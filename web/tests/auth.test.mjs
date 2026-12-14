@@ -146,9 +146,17 @@ test("login throttles repeated attempts in database and recovers after the windo
   const { handlers, sqlite, advance } = fixture(t);
   await register(handlers);
   for (let i = 0; i < 10; i++) assert.equal((await handlers.login(request("login", { ...credentials, password: "Wrong123" }))).status, 401);
-  assert.equal((await handlers.login(request("login", credentials))).status, 429);
+  advance(42_500);
+  const throttled = await handlers.login(request("login", credentials));
+  assert.equal(throttled.status, 429);
+  assert.equal(throttled.headers.get("Retry-After"), "858");
+  assert.deepEqual(await throttled.json(), { error: "操作过于频繁，请等待限流解除后重试", code: "RATE_LIMITED", retryAfterSeconds: 858 });
   assert.ok(sqlite.prepare("SELECT count FROM auth_rate_limits WHERE count > 10").get());
-  advance(15 * 60 * 1000);
+  advance(857_499);
+  const beforeReset = await handlers.login(request("login", credentials));
+  assert.equal(beforeReset.status, 429);
+  assert.equal(beforeReset.headers.get("Retry-After"), "1");
+  advance(1);
   assert.equal((await handlers.login(request("login", credentials))).status, 200);
 });
 

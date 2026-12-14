@@ -1,7 +1,10 @@
+import type { SignalSeries } from "../../lib/signalEvidence";
+import type { QuoteEvidence } from "../../lib/quoteEvidence";
 import type { Candle, IntentAnalysis } from "../../lib/market";
 import type { NewsItem } from "../../lib/news";
 import type { NextDayPredictionReport } from "../../lib/nextDayPrediction";
 import type { StockScoreReport } from "../../lib/stockScore";
+import type { HoldingDailyHistory } from "../../lib/holdingDailyLevels";
 
 export type QuoteStatus = "idle" | "loading" | "ready" | "error";
 
@@ -23,6 +26,17 @@ export type PortfolioQuote = {
   time: string;
   marketStatus: string;
   source: string;
+  quoteKind?: QuoteEvidence["quoteKind"];
+  fetchedAt?: string;
+  quoteRefreshFailed?: boolean;
+  realtimeFetch?: "loading" | "ready" | "error";
+  minuteFetch?: { status: "ready" | "empty" | "error"; updatedAt: string; source: string };
+  dailyFetch?: QuoteStatus | "delayed";
+  dailyRequestedAt?: number;
+  dailyHistory?: HoldingDailyHistory;
+  dailyHistoryRetained?: boolean;
+  minuteSignals?: SignalSeries;
+  dailySignals?: SignalSeries;
   error: string;
   score: StockScoreReport | null;
   intent: IntentAnalysis | null;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { passwordValidationMessage, safeAuthReturnPath } from "../app/lib/authClient.ts";
+import { authRequest, passwordValidationMessage, safeAuthReturnPath } from "../app/lib/authClient.ts";
 
 test("login return path preserves internal routes and stock selections", () => {
   assert.equal(safeAuthReturnPath("/account"), "/account");
@@ -21,4 +21,18 @@ test("registration and password-change checks match server minimum requirements"
   assert.ok(passwordValidationMessage("a".repeat(128) + "1"));
   assert.equal(passwordValidationMessage("research8"), null);
   assert.equal(passwordValidationMessage("a".repeat(127) + "1"), null);
+});
+
+test("login distinguishes invalid credentials from throttling and uses the server retry interval", async (t) => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ error: "邮箱或密码不正确", code: "INVALID_CREDENTIALS" }, { status: 401 }));
+  await assert.rejects(authRequest("/api/auth/login"), /邮箱或密码不正确/);
+  fetch.mock.mockImplementation(async () => Response.json({ error: "操作过于频繁", retryAfterSeconds: 900 }, { status: 429, headers: { "Retry-After": "73" } }));
+  await assert.rejects(authRequest("/api/auth/login"), /登录尝试过于频繁.*请等待 73 秒后重试/);
+  fetch.mock.mockImplementation(async () => new Response("Too many requests", { status: 429 }));
+  await assert.rejects(authRequest("/api/auth/login"), /安全限流，请稍后重试/);
+});
+
+test("throttled auth requests accept a JSON retry interval when the header is missing", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ retryAfterSeconds: 65 }, { status: 429 }));
+  await assert.rejects(authRequest("/api/auth/password"), /操作过于频繁.*请等待 65 秒后重试/);
 });

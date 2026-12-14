@@ -1,3 +1,4 @@
+import { createRequestDeadline } from "./requestDeadline.ts";
 import { parseUSMarketResponse, US_INDEXES, US_QUOTE_SYMBOLS, type USIndexSessionQuote } from "./usMarketIndexes.ts";
 
 const quoteEndpoint = "https://hq.sinajs.cn/list=";
@@ -115,13 +116,15 @@ export const GLOBAL_INDEXES: GlobalIndexDefinition[] = [
   { id: "asx", symbol: "b_AS30", code: "AS30", name: "澳大利亚 ASX 200", city: "悉尼", country: "澳大利亚", region: "亚太", timezone: "Australia/Sydney", session: { open: "10:00", close: "16:00" }, map: { longitude: 151.2094, latitude: -33.8648, anchor: "right" } },
 ];
 
-export async function fetchGlobalIndexFeed(now = new Date()): Promise<GlobalIndexFeed> {
+export async function fetchGlobalIndexFeed(now = new Date(), signal?: AbortSignal): Promise<GlobalIndexFeed> {
+  signal?.throwIfAborted();
   const symbols = [...new Set([...GLOBAL_INDEXES.map((item) => item.symbol), ...US_QUOTE_SYMBOLS, "b_VIX"])].join(",");
   const [body, vixHistory, shanghaiHistory] = await Promise.all([
-    fetchQuoteText(`${quoteEndpoint}${symbols}`),
-    fetchVixHistory(),
-    fetchShanghaiIndexHistory(now),
+    fetchQuoteText(`${quoteEndpoint}${symbols}`, signal),
+    fetchVixHistory(signal),
+    fetchShanghaiIndexHistory(now, signal),
   ]);
+  signal?.throwIfAborted();
   const quotes = parseGlobalIndexResponse(body, now);
   const usQuotes = parseUSMarketResponse(body, now);
   const fearGauges = parseFearGaugeQuotes(body, quotes, now, vixHistory);
@@ -327,63 +330,81 @@ export function analyzeShanghaiIndexHistory(candles: ShanghaiIndexCandle[]): Sha
   };
 }
 
-async function fetchVixHistory(): Promise<FearGaugeCandle[]> {
+async function fetchVixHistory(signal?: AbortSignal): Promise<FearGaugeCandle[]> {
+  signal?.throwIfAborted();
   const now = Date.now();
   if (vixHistoryCache && vixHistoryCache.expiresAt > now) return vixHistoryCache.candles;
+  const deadline = createRequestDeadline(signal, 10_000);
   try {
-    const response = await fetch(vixHistoryEndpoint, {
-      cache: "no-store",
-      headers: { Accept: "text/csv" },
-      signal: AbortSignal.timeout(10_000),
+    return await deadline.run(async () => {
+      const response = await fetch(vixHistoryEndpoint, {
+        cache: "no-store",
+        headers: { Accept: "text/csv" },
+        signal: deadline.signal,
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const body = await response.text();
+      if (new TextEncoder().encode(body).byteLength > maxVixHistoryBytes) throw new Error("历史响应超过安全上限");
+      const candles = parseVixHistoryCsv(body);
+      if (candles.length < 20) throw new Error("历史数据不足");
+      deadline.signal.throwIfAborted();
+      vixHistoryCache = { candles, expiresAt: now + vixHistoryCacheTtlMs };
+      return candles;
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const body = await response.text();
-    if (new TextEncoder().encode(body).byteLength > maxVixHistoryBytes) throw new Error("历史响应超过安全上限");
-    const candles = parseVixHistoryCsv(body);
-    if (candles.length < 20) throw new Error("历史数据不足");
-    vixHistoryCache = { candles, expiresAt: now + vixHistoryCacheTtlMs };
-    return candles;
   } catch {
+    signal?.throwIfAborted();
     return vixHistoryCache?.candles ?? [];
+  } finally {
+    deadline.dispose();
   }
 }
 
-async function fetchShanghaiIndexHistory(now: Date): Promise<ShanghaiIndexCandle[]> {
+async function fetchShanghaiIndexHistory(now: Date, signal?: AbortSignal): Promise<ShanghaiIndexCandle[]> {
+  signal?.throwIfAborted();
   const cacheNow = Date.now();
   if (shanghaiHistoryCache && shanghaiHistoryCache.expiresAt > cacheNow) return shanghaiHistoryCache.candles;
   try {
     const start = new Date(now.getTime() - 550 * 24 * 60 * 60 * 1000);
     const startDate = zonedDate(start, "Asia/Shanghai").replaceAll("-", "");
     const endDate = zonedDate(now, "Asia/Shanghai").replaceAll("-", "");
-    const shanghaiCandles = await fetchSohuIndexHistory("zs_000001", startDate, endDate);
-    const shenzhenCandles = await fetchSohuIndexHistory("zs_399106", startDate, endDate);
+    const shanghaiCandles = await fetchSohuIndexHistory("zs_000001", startDate, endDate, signal);
+    const shenzhenCandles = await fetchSohuIndexHistory("zs_399106", startDate, endDate, signal);
     const candles = mergeShanghaiIndexWithShenzhenTurnover(shanghaiCandles, shenzhenCandles);
     if (candles.length < 20) throw new Error("上证历史日线不足");
+    signal?.throwIfAborted();
     shanghaiHistoryCache = { candles, expiresAt: cacheNow + shanghaiHistoryCacheTtlMs };
     return candles;
   } catch {
+    signal?.throwIfAborted();
     return shanghaiHistoryCache?.candles ?? [];
   }
 }
 
-async function fetchSohuIndexHistory(code: "zs_000001" | "zs_399106", startDate: string, endDate: string): Promise<ShanghaiIndexCandle[]> {
-  const endpoint = new URL(shanghaiHistoryEndpoint);
-  endpoint.searchParams.set("code", code);
-  endpoint.searchParams.set("start", startDate);
-  endpoint.searchParams.set("end", endDate);
-  endpoint.searchParams.set("stat", "1");
-  endpoint.searchParams.set("order", "D");
-  endpoint.searchParams.set("period", "d");
-  endpoint.searchParams.set("rt", "json");
-  const response = await fetch(endpoint, {
-    cache: "no-store",
-    headers: { Accept: "application/json", Referer: "https://q.stock.sohu.com/", "User-Agent": "Mozilla/5.0 (compatible; TickLens/2.0)" },
-    signal: AbortSignal.timeout(12_000),
-  });
-  if (!response.ok) throw new Error(`${code} HTTP ${response.status}`);
-  const body = await response.text();
-  if (new TextEncoder().encode(body).byteLength > maxShanghaiHistoryBytes) throw new Error(`${code} 历史响应超过安全上限`);
-  return parseShanghaiIndexHistory(body);
+async function fetchSohuIndexHistory(code: "zs_000001" | "zs_399106", startDate: string, endDate: string, signal?: AbortSignal): Promise<ShanghaiIndexCandle[]> {
+  const deadline = createRequestDeadline(signal, 12_000);
+  try {
+    return await deadline.run(async () => {
+      const endpoint = new URL(shanghaiHistoryEndpoint);
+      endpoint.searchParams.set("code", code);
+      endpoint.searchParams.set("start", startDate);
+      endpoint.searchParams.set("end", endDate);
+      endpoint.searchParams.set("stat", "1");
+      endpoint.searchParams.set("order", "D");
+      endpoint.searchParams.set("period", "d");
+      endpoint.searchParams.set("rt", "json");
+      const response = await fetch(endpoint, {
+        cache: "no-store",
+        headers: { Accept: "application/json", Referer: "https://q.stock.sohu.com/", "User-Agent": "Mozilla/5.0 (compatible; TickLens/2.0)" },
+        signal: deadline.signal,
+      });
+      if (!response.ok) throw new Error(`${code} HTTP ${response.status}`);
+      const body = await response.text();
+      if (new TextEncoder().encode(body).byteLength > maxShanghaiHistoryBytes) throw new Error(`${code} 历史响应超过安全上限`);
+      return parseShanghaiIndexHistory(body);
+    });
+  } finally {
+    deadline.dispose();
+  }
 }
 
 function normalizeCboeDate(value: string | undefined): string {
@@ -476,21 +497,28 @@ function resolveMarketStatus(definition: GlobalIndexDefinition, now: Date): stri
   return "已收盘";
 }
 
-async function fetchQuoteText(endpoint: string): Promise<string> {
-  let response: Response;
+async function fetchQuoteText(endpoint: string, signal?: AbortSignal): Promise<string> {
+  const deadline = createRequestDeadline(signal, 10_000);
   try {
-    response = await fetch(endpoint, {
-      cache: "no-store",
-      headers: { Accept: "*/*", "Cache-Control": "no-cache", Referer: "https://finance.sina.com.cn/", "User-Agent": "Mozilla/5.0 (compatible; TickLens/2.0)" },
-      signal: AbortSignal.timeout(10_000),
+    return await deadline.run(async () => {
+      let response: Response;
+      try {
+        response = await fetch(endpoint, {
+          cache: "no-store",
+          headers: { Accept: "*/*", "Cache-Control": "no-cache", Referer: "https://finance.sina.com.cn/", "User-Agent": "Mozilla/5.0 (compatible; TickLens/2.0)" },
+          signal: deadline.signal,
+        });
+      } catch (reason) {
+        throw new Error(`全球行情网络请求失败：${reason instanceof Error ? reason.message : "连接异常"}`);
+      }
+      if (!response.ok) throw new Error(`全球行情服务请求失败：HTTP ${response.status}`);
+      const bytes = await response.arrayBuffer();
+      if (bytes.byteLength > maxResponseBytes) throw new Error("全球行情响应超过安全上限");
+      try { return new TextDecoder("gbk").decode(bytes); } catch { return new TextDecoder().decode(bytes); }
     });
-  } catch (reason) {
-    throw new Error(`全球行情网络请求失败：${reason instanceof Error ? reason.message : "连接异常"}`);
+  } finally {
+    deadline.dispose();
   }
-  if (!response.ok) throw new Error(`全球行情服务请求失败：HTTP ${response.status}`);
-  const bytes = await response.arrayBuffer();
-  if (bytes.byteLength > maxResponseBytes) throw new Error("全球行情响应超过安全上限");
-  try { return new TextDecoder("gbk").decode(bytes); } catch { return new TextDecoder().decode(bytes); }
 }
 
 function zonedDate(value: Date, timezone: string): string {

@@ -1725,7 +1725,8 @@ body {
   cursor: pointer;
 }
 
-.realtime-download-button:disabled { opacity: .45; cursor: wait; }
+.realtime-export-button:disabled { opacity: .45; cursor: wait; }
+.realtime-export-info { margin: 0; padding: 10px 16px; color: var(--apple-secondary); font-size: 13px; }
 
 .realtime-auto-refresh {
   display: inline-flex;

@@ -16,7 +16,11 @@ import {
   type KlineRange,
 } from "../lib/klineViewport";
 import type { RealtimeMinuteCandle, RealtimeSnapshot } from "../lib/realtimeMarket";
-import { analyzeRealtimeSignals, type RealtimeGuidePoint } from "../lib/realtimeSignals";
+import type { RealtimeGuidePoint } from "../lib/realtimeSignals";
+import { inspectMinuteSignals, type MinuteSignalSeries } from "../lib/signalEvidence";
+import { describeQuote } from "../lib/quoteEvidence";
+import { readDailyTradesMetadata } from "../lib/dailyTrades";
+import SignalInspection from "./SignalInspection";
 import type { StockMarket } from "../lib/security";
 import {
   CN_CLOSING_AUCTION_START_MINUTE,
@@ -27,7 +31,7 @@ import {
 
 type LoadState = { phase: "idle" | "loading" | "success" | "error"; detail: string };
 type HoverPoint = { index: number; x: number; y: number; price: number };
-type DownloadState = { phase: "idle" | "loading" | "success" | "error"; detail: string; requestKey: string };
+type DownloadState = { phase: "idle" | "loading" | "ready" | "success" | "error"; detail: string; requestKey: string; csv?: string };
 type RealtimeChartQuote = {
   price: number;
   change: number;
@@ -46,11 +50,15 @@ export default function RealtimeTradingPanel({
   snapshot,
   load,
   market = "CN",
+  minuteSignals,
+  lastDailyDate,
   onRefresh,
 }: {
   snapshot: RealtimeSnapshot | null;
   load: LoadState;
   market?: StockMarket;
+  minuteSignals?: MinuteSignalSeries | null;
+  lastDailyDate?: string;
   onRefresh: () => void;
 }) {
   const [download, setDownload] = useState<DownloadState>({ phase: "idle", detail: "", requestKey: "" });
@@ -60,18 +68,33 @@ export default function RealtimeTradingPanel({
     const ask = snapshot.asks.reduce((sum, item) => sum + item.volume, 0);
     return bid + ask ? ((bid - ask) / (bid + ask)) * 100 : 0;
   }, [snapshot]);
-  const signalAnalysis = useMemo(
-    () => analyzeRealtimeSignals(snapshot?.minuteCandles ?? [], snapshot?.date ?? ""),
-    [snapshot?.date, snapshot?.minuteCandles],
+  const series = useMemo(
+    () => minuteSignals ?? (snapshot ? inspectMinuteSignals(snapshot, market) : null),
+    [market, minuteSignals, snapshot],
   );
+  const quote = snapshot ? describeQuote(snapshot, market) : null;
+  const coverage = market === "US" ? "分钟信号暂未覆盖" : "分钟数据暂不可用";
   const direction = (snapshot?.change ?? 0) >= 0 ? "is-up" : "is-down";
   const refreshLabel = snapshot?.marketStatus === "交易中" ? "1 秒自动刷新" : "15 秒更新快照";
   const snapshotKey = snapshot ? `${snapshot.code}:${snapshot.date}` : "";
+  const sameExport = download.requestKey === snapshotKey;
+  const exportLoading = sameExport && download.phase === "loading";
+  const exportMetadata = sameExport && download.csv ? readDailyTradesMetadata(download.csv) : null;
 
   const downloadDailyTrades = async () => {
-    if (!snapshot || market !== "CN" || download.phase === "loading") return;
+    if (!snapshot || market !== "CN" || exportLoading) return;
     const requestKey = `${snapshot.code}:${snapshot.date}`;
-    setDownload({ phase: "loading", detail: "正在汇总当日全部 L1 成交明细…", requestKey });
+    if (sameExport && download.phase === "ready" && download.csv) {
+      const url = URL.createObjectURL(new Blob([download.csv], { type: "text/csv;charset=utf-8" }));
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `${snapshot.code}-${snapshot.date}-level1-trades.csv`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+      setDownload({ phase: "success", detail: `已下载 ${snapshot.date} 成交明细`, requestKey });
+      return;
+    }
+    setDownload({ phase: "loading", detail: "正在准备 L1 成交明细…", requestKey });
     try {
       const response = await fetch("/api/local-stock-trades", {
         method: "POST",
@@ -81,19 +104,14 @@ export default function RealtimeTradingPanel({
       });
       const body = await response.text();
       if (!response.ok) {
-        let message = "逐笔成交下载失败";
+        let message = "L1 成交明细下载失败";
         try { message = String((JSON.parse(body) as { error?: unknown }).error || message); } catch { /* keep fallback */ }
         throw new Error(message);
       }
-      const url = URL.createObjectURL(new Blob([body], { type: "text/csv;charset=utf-8" }));
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `${snapshot.code}-${snapshot.date}-level1-trades.csv`;
-      anchor.click();
-      URL.revokeObjectURL(url);
-      setDownload({ phase: "success", detail: `已下载 ${snapshot.date} 全部 L1 成交明细`, requestKey });
+      setDownload((current) => current.requestKey === requestKey ? { phase: "ready", detail: "成交明细已准备", requestKey, csv: body } : current);
     } catch (reason) {
-      setDownload({ phase: "error", detail: reason instanceof Error ? reason.message : "逐笔成交下载失败", requestKey });
+      setDownload((current) => current.requestKey === requestKey
+        ? { phase: "error", detail: reason instanceof Error ? reason.message : "L1 成交明细下载失败", requestKey } : current);
     }
   };
 
@@ -109,26 +127,27 @@ export default function RealtimeTradingPanel({
             <>
               <span className={`market-status ${snapshot.marketStatus === "交易中" ? "is-live" : ""}`}><i />{snapshot.marketStatus}</span>
               <span className={`realtime-auto-refresh ${snapshot.marketStatus === "交易中" ? "is-live" : ""}`}><i />{refreshLabel}</span>
-              <span>{snapshot.date} {snapshot.time}</span>
+              <span>{quote?.stamp} · {quote?.label}</span>
             </>
           ) : null}
           {market === "CN" && snapshot ? (
             <button
-              className="icon-button realtime-download-button"
+              className="realtime-export-button"
               type="button"
               onClick={() => void downloadDailyTrades()}
-              disabled={download.phase === "loading"}
-              aria-busy={download.phase === "loading"}
-              aria-label={download.phase === "loading" ? "正在下载逐笔成交" : "下载逐笔成交"}
-              title="下载当前交易日全部 Level-1 成交明细；公开源约 3 秒聚合，不是 Level-2 原始订单"
+              disabled={exportLoading}
+              aria-busy={exportLoading}
             >
-              ⇩
+              {exportLoading ? "正在准备…" : exportMetadata?.label ?? "准备 L1 成交明细"}
             </button>
           ) : null}
           <button type="button" onClick={onRefresh} disabled={load.phase === "loading"}>{load.phase === "loading" ? "刷新中…" : "立即刷新"}</button>
-          {download.detail && download.requestKey === snapshotKey ? <span className="sr-only" role="status">{download.detail}</span> : null}
+          {download.detail && sameExport ? <span role="status">{download.detail}</span> : null}
         </div>
       </header>
+      {exportMetadata ? <p className="realtime-export-info">
+        来源 {exportMetadata.source} · 粒度 {exportMetadata.granularity} · 截止 {exportMetadata.cutoff} · 上游提供成交笔数 {exportMetadata.tradeCount}
+      </p> : null}
 
       {snapshot ? (
         <div className="realtime-layout">
@@ -140,35 +159,34 @@ export default function RealtimeTradingPanel({
               <RealtimeMetric label="成交量" value={compact(snapshot.volume)} />
               <RealtimeMetric label="成交额" value={compact(snapshot.amount)} />
             </div>
-            {snapshot.minuteCandles.length ? <div className="realtime-signal-bar">
-              <div className="realtime-signal-legend"><span className="is-buy">B</span>偏多规则 <span style={{ background: "var(--apple-warning)" }}>b</span>弱B观察 <span className="is-sell">S</span>风险规则</div>
-              {signalAnalysis.latestSignal ? (
-                <strong className={signalAnalysis.latestSignal.guide.confidence === "watch" ? "" : signalAnalysis.latestSignal.guide.type === "buy" ? "is-up" : "is-down"} style={signalAnalysis.latestSignal.guide.confidence === "watch" ? { color: "var(--apple-warning)" } : undefined}>
-                  最近 {signalAnalysis.latestSignal.guide.confidence === "watch" ? "b" : signalAnalysis.latestSignal.guide.type === "buy" ? "B" : "S"}{signalAnalysis.latestSignal.guide.score} · {signalAnalysis.latestSignal.time}{signalAnalysis.latestSignal.guide.provisional ? " · 形成中" : ""}
-                </strong>
-              ) : <span>当前交易日暂无复合 B/S 点</span>}
-              <small>规则模型辅助信号，不构成投资建议</small>
-            </div> : null}
-            <MinuteCandlestickChart
-              key={`${snapshot.code}-${snapshot.date}`}
-              candles={snapshot.minuteCandles}
-              previousClose={snapshot.previousClose}
-              guidePoints={signalAnalysis.guidePoints}
-              market={market}
-              quote={{
-                price: snapshot.price,
-                change: snapshot.change,
-                changePct: snapshot.changePct,
-                time: snapshot.time,
-                marketStatus: snapshot.marketStatus,
-              }}
-            />
+            {series?.count ? <>
+              <div className="realtime-signal-bar">
+                <span>分钟信号 · 最后有效 K 线 {series.date} {series.lastTime}</span>
+                {series.closed ? <small>15:00 收盘 K 线已核对</small> : <small>盘中下一根有效 K 线到达后确认。15:00 收盘 K 线在收盘快照与分钟收价一致后确认。</small>}
+              </div>
+              {series.records.length ? <>
+                <SignalInspection signal={series.records[0]} source={series.source} currency={market === "US" ? "USD" : "CNY"} />
+                {series.records.length > 1 ? <details>
+                  <summary>更早的分钟信号（{series.records.length - 1}）</summary>
+                  {series.records.slice(1).map((signal) => <SignalInspection key={signal.key} signal={signal} source={series.source} currency={market === "US" ? "USD" : "CNY"} />)}
+                </details> : null}
+              </> : <p>{series.count > 1 ? "已覆盖的分钟 K 线尚无规则触发" : "分钟 K 线不足，等待后续数据"}</p>}
+              <MinuteCandlestickChart
+                key={`${snapshot.code}-${snapshot.date}`}
+                candles={series.candles}
+                previousClose={snapshot.previousClose}
+                guidePoints={series.analysis.guidePoints}
+                market={market}
+                quote={{ price: snapshot.price, change: snapshot.change, changePct: snapshot.changePct, time: snapshot.time, marketStatus: snapshot.marketStatus }}
+              />
+            </> : <div className="realtime-empty">
+              <strong>{coverage}</strong>
+              <p>{market === "US" ? `已支持日 K · 最后一根有效日 K ${lastDailyDate || "待取得"} · 延时报价，延迟未核验` : "上游未返回有效分钟 K 线，等待刷新。"}</p>
+            </div>}
             <div className="realtime-chart-footer">
-              <span>1 分钟 K 线 · {snapshot.minuteCandles.length} 根 · B/S {signalAnalysis.signalCount} 个{market === "CN" ? " · 可下载当日 L1 成交明细" : ""}</span>
-              <span title={market === "CN" ? "A 股分时固定显示 09:30–11:30 与 13:00–15:00；电脑悬停、手机点按、方向键均可查看单根分钟 K。" : "普通滚轮滚动页面；Ctrl/⌘ + 滚轮缩放；Shift + 滚轮或横向拖动平移；双击复位；方向键定位。"}>
-                {market === "CN" ? <>固定四小时交易轴 · 不缩放<br />电脑悬停 / 手机点按 · ← → 定位</> : <>普通滚轮滚页面 · Ctrl/⌘ + 滚轮缩放<br />Shift + 滚轮/横拖平移 · 双击复位 · ← → 定位</>}
-              </span>
-              <span title={snapshot.source}>{market === "US" ? "美股延时报价" : "新浪 L1"} · 更新：{formatFetchedAt(snapshot.fetchedAt)}</span>
+              {series?.count ? <span>1 分钟 K 线 · {series.count} 根{market === "CN" ? " · 可下载当日 L1 成交明细" : ""}</span> : null}
+              {series?.count ? <span>{market === "CN" ? "固定四小时交易轴 · 悬停、点按或方向键定位" : "普通滚轮滚页面 · Ctrl/⌘ + 滚轮缩放 · Shift + 滚轮/横拖平移"}</span> : null}
+              <span>{snapshot.source} · 获取 {formatFetchedAt(snapshot.fetchedAt)}</span>
             </div>
           </section>
 
@@ -189,12 +207,13 @@ export default function RealtimeTradingPanel({
               <div><span>买五合计</span><strong>{compact(snapshot.bids.reduce((sum, item) => sum + item.volume, 0))}</strong></div>
               <div><span>卖五合计</span><strong>{compact(snapshot.asks.reduce((sum, item) => sum + item.volume, 0))}</strong></div>
             </div>
-          </aside> : <aside className="orderbook-card"><div className="realtime-empty"><strong>该市场不提供五档委托</strong><p>美股报价源仅返回价格、涨跌和成交统计，未将缺失盘口模拟为真实数据。</p></div></aside>}
+          </aside> : <aside className="orderbook-card"><div className="realtime-empty"><strong>{market === "US" ? "该报价源不提供五档委托" : "五档盘口暂不可用"}</strong><p>{market === "US" ? "当前来源提供价格、涨跌和成交统计。" : "本次快照未返回五档买卖盘。"}</p></div></aside>}
         </div>
       ) : (
         <div className={`realtime-empty is-${load.phase}`}>
           <strong>{load.phase === "loading" ? "正在获取当前交易日实时行情" : load.phase === "error" ? "实时行情暂不可用" : "查询股票后显示实时行情"}</strong>
           <p>{load.detail}</p>
+          {market === "US" ? <p>{coverage} · 已支持日 K · 最后一根有效日 K {lastDailyDate || "待取得"}</p> : null}
         </div>
       )}
     </section>
@@ -722,7 +741,7 @@ function MinuteCandlestickChart({
             <header><strong>{hoveredCandle.time}</strong><span className={hoveredChange >= 0 ? "is-up" : "is-down"}>{hoveredChange >= 0 ? "+" : ""}{hoveredChange.toFixed(3)} · {hoveredChangePct >= 0 ? "+" : ""}{hoveredChangePct.toFixed(2)}%</span></header>
             <div><span>开 <b>{hoveredCandle.open.toFixed(3)}</b></span><span>高 <b>{hoveredCandle.high.toFixed(3)}</b></span><span>低 <b>{hoveredCandle.low.toFixed(3)}</b></span><span>收 <b>{hoveredCandle.close.toFixed(3)}</b></span></div>
             <footer><span>量 {compact(hoveredCandle.volume)}</span><span>额 {compact(hoveredCandle.amount)}</span></footer>
-            {hoveredGuide ? <p className={hoveredGuide.confidence === "watch" ? "" : hoveredGuide.type === "buy" ? "is-up" : "is-down"} style={hoveredGuide.confidence === "watch" ? { color: "var(--apple-warning)" } : undefined}><b>{hoveredGuide.confidence === "watch" ? "b" : hoveredGuide.type === "buy" ? "B" : "S"}{hoveredGuide.score}</b> {hoveredGuide.reasons.join(" · ")}{hoveredGuide.provisional ? " · 形成中" : ""}</p> : null}
+            {hoveredGuide ? <p className={hoveredGuide.confidence === "watch" ? "" : hoveredGuide.type === "buy" ? "is-up" : "is-down"} style={hoveredGuide.confidence === "watch" ? { color: "var(--apple-warning)" } : undefined}><b>{hoveredGuide.confidence === "watch" ? "b" : hoveredGuide.type === "buy" ? "B" : "S"}{hoveredGuide.score}</b> {hoveredGuide.reasons.join(" · ")}{hoveredGuide.provisional ? " · 形成中" : hoveredGuide.confidence === "watch" ? " · 观察" : " · 已确认"}</p> : null}
           </div>
         ) : null}
       </div>

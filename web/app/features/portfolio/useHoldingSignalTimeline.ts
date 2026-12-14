@@ -1,0 +1,217 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import type {
+  SignalObservation, SignalTimelineFilters, SignalTimelineOverview, SignalTimelinePage,
+} from "../../lib/holdingSignalTimeline";
+
+type TimelineSync = {
+  enqueue: (observations: SignalObservation[]) => void;
+  retry: () => Promise<void>;
+  mark: (through: number) => Promise<void>;
+};
+
+class TimelineChanged extends Error {}
+
+async function signalRequest<T>(userId: string, signal: AbortSignal, query = "", payload?: object): Promise<T> {
+  const response = await fetch(`/api/holding-signals?userId=${encodeURIComponent(userId)}${query}`, {
+    cache: "no-store",
+    signal,
+    ...(payload ? {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userId, ...payload }),
+    } : {}),
+  });
+  if (response.status === 409) throw new TimelineChanged();
+  if (!response.ok) throw new Error("持仓信号同步失败");
+  return response.json() as Promise<T>;
+}
+
+export function useHoldingSignalTimeline(userId: string | undefined, observations: SignalObservation[]) {
+  const [snapshot, setSnapshot] = useState<{ userId: string; data: SignalTimelineOverview } | null>(null);
+  const [syncError, setSyncError] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const syncRef = useRef<TimelineSync | null>(null);
+
+  useEffect(() => {
+    if (!userId) return;
+    const abort = new AbortController();
+    const request = <T,>(query = "", payload?: object) => signalRequest<T>(userId, abort.signal, query, payload);
+    const pending: SignalObservation[] = [];
+    const enqueued = new Map<string, { observedAt: string; signature: string }>();
+    const encoder = new TextEncoder();
+    let running: Promise<void> | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    function reportError(failed: boolean) {
+      if (!abort.signal.aborted) setSyncError(failed);
+    }
+
+    async function refresh() {
+      const data = await request<SignalTimelineOverview>("&overview=1");
+      if (!abort.signal.aborted) setSnapshot({ userId: userId!, data });
+    }
+
+    function flush() {
+      if (running) return running;
+      running = (async () => {
+        try {
+          while (pending.length && !abort.signal.aborted) {
+            // Keep each series in observation order and bound the request size.
+            const keys = new Set<string>();
+            const batch: SignalObservation[] = [];
+            let bytes = 0;
+            for (const entry of pending.slice(0, 12)) {
+              const key = `${entry.stockKey}:${entry.period}`;
+              const size = encoder.encode(JSON.stringify(entry)).byteLength;
+              if (keys.has(key) || (batch.length && bytes + size > 400 * 1024)) break;
+              keys.add(key);
+              batch.push(entry);
+              bytes += size;
+            }
+            await request("", { observations: batch });
+            pending.splice(0, batch.length);
+          }
+          await refresh();
+          reportError(false);
+          scheduleFlush();
+        } catch {
+          reportError(true);
+        } finally {
+          running = null;
+        }
+      })();
+      return running;
+    }
+
+    function scheduleFlush() {
+      if (!abort.signal.aborted && pending.length && !timer) {
+        timer = setTimeout(() => { timer = undefined; void flush(); }, 750);
+      }
+    }
+
+    function refreshOnFocus() {
+      if (document.visibilityState === "visible") void flush();
+    }
+
+    syncRef.current = {
+      enqueue(next) {
+        for (const entry of next) {
+          const key = `${entry.stockKey}:${entry.period}`;
+          const previous = enqueued.get(key);
+          if (previous && previous.observedAt >= entry.observedAt) continue;
+          const signature = JSON.stringify([entry.source, entry.bars]);
+          if (previous?.signature === signature && Date.parse(entry.observedAt) - Date.parse(previous.observedAt) < 60_000) continue;
+          enqueued.set(key, { observedAt: entry.observedAt, signature });
+          pending.push(entry);
+        }
+        scheduleFlush();
+      },
+      retry: flush,
+      async mark(through) {
+        try {
+          if (running) await running;
+          await request("", { readThrough: through });
+          await flush();
+        } catch { reportError(true); }
+      },
+    };
+    void flush();
+    window.addEventListener("focus", refreshOnFocus);
+    window.addEventListener("online", refreshOnFocus);
+    document.addEventListener("visibilitychange", refreshOnFocus);
+    const interval = window.setInterval(refreshOnFocus, 60_000);
+    return () => {
+      abort.abort();
+      clearTimeout(timer);
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refreshOnFocus);
+      window.removeEventListener("online", refreshOnFocus);
+      document.removeEventListener("visibilitychange", refreshOnFocus);
+      syncRef.current = null;
+    };
+  }, [userId]);
+
+  useEffect(() => { syncRef.current?.enqueue(observations); }, [observations, userId]);
+
+  const overview = snapshot?.userId === userId ? snapshot?.data ?? null : null;
+  async function act(operation: "retry" | "mark") {
+    const sync = syncRef.current;
+    if (!sync || busy) return;
+    setBusy(true);
+    try {
+      if (operation === "retry") await sync.retry();
+      if (operation === "mark" && overview) await sync.mark(overview.revision);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { overview, syncError, busy, act };
+}
+
+type TimelineWindow = { page: SignalTimelinePage; depth: number };
+
+export async function readSignalPages(
+  userId: string, filters: SignalTimelineFilters, signal: AbortSignal, depth: number, previous?: TimelineWindow,
+): Promise<TimelineWindow> {
+  const query = `&${new URLSearchParams(filters)}`;
+  // A write can alter a prior row and its neighbour's reversal. Use one version
+  // across the window, including export, and rebuild if a concurrent write wins.
+  for (let attempt = 0; ; attempt++) {
+    const head = await signalRequest<SignalTimelinePage>(userId, signal, query);
+    const retained = previous?.page.version === head.version && previous.page.reviewedAt === head.reviewedAt && previous.depth <= depth
+      ? previous : undefined;
+    const start = retained?.page ?? head;
+    const records = [...start.records];
+    let next = start.next;
+    let loaded = retained?.depth ?? 1;
+    try {
+      while (next && loaded < depth) {
+        const suffix = new URLSearchParams({ version: head.version, before: next });
+        const page = await signalRequest<SignalTimelinePage>(userId, signal, `${query}&${suffix}`);
+        records.push(...page.records);
+        next = page.next;
+        loaded++;
+      }
+      return { page: { ...head, records, next }, depth: loaded };
+    } catch (reason) {
+      if (!(reason instanceof TimelineChanged) || attempt >= 2) throw reason;
+      previous = undefined;
+    }
+  }
+}
+
+export function useSignalTimelinePages(
+  userId: string | undefined, filters: SignalTimelineFilters, open: boolean, overview: SignalTimelineOverview | null,
+) {
+  const key = JSON.stringify([userId, filters]);
+  const [requested, setRequested] = useState({ key, depth: 1 });
+  const [result, setResult] = useState<{ key: string; window: TimelineWindow } | null>(null);
+  const [failedKey, setFailedKey] = useState("");
+  const [retry, setRetry] = useState(0);
+  const latest = useRef<typeof result>(null);
+  const depth = requested.key === key ? requested.depth : 1;
+  useEffect(() => {
+    if (!userId || !open) return;
+    const controller = new AbortController();
+    const previous = latest.current?.key === key ? latest.current.window : undefined;
+    void readSignalPages(userId, filters, controller.signal, depth, previous).then((window) => {
+      if (controller.signal.aborted) return;
+      const entry = { key, window };
+      latest.current = entry;
+      setResult(entry);
+      setFailedKey("");
+    }).catch(() => { if (!controller.signal.aborted) setFailedKey(key); });
+    return () => controller.abort();
+  }, [userId, open, filters, key, depth, retry, overview]);
+
+  const current = result?.key === key ? result.window : null;
+  return {
+    page: current?.page ?? null,
+    loading: failedKey !== key && (!current || (!!current.page.next && current.depth < depth)),
+    failed: failedKey === key,
+    older: () => setRequested({ key, depth: depth + 1 }),
+    retry: () => setRetry((value) => value + 1),
+  };
+}

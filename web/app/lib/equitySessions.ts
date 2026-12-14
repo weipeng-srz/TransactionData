@@ -1,0 +1,103 @@
+import { exchangeClock, wasQuoteObserved, type QuoteEvidence } from "./quoteEvidence.ts";
+import type { StockMarket } from "./security.ts";
+
+// Cash-equity sessions. Weekends are closed even when they are make-up workdays.
+// https://www.sse.com.cn/disclosure/dealinstruc/closed/
+// https://www.szse.cn/English/services/trading/calendar/
+// 2027 statutory holidays, with exchange weekends closed:
+// https://chinajob.mohrss.gov.cn/h5/c/2026-11-09/635850.shtml
+// https://www.nyse.com/trade/hours-calendars
+// https://www.nasdaq.com/docs/2025/01/06/2025holidayandtradinghours.pdf
+const closedDates: Record<StockMarket, Record<string, readonly string[]>> = {
+  CN: {
+    "2025": [
+      "01-01", "01-28", "01-29", "01-30", "01-31", "02-03", "02-04", "04-04",
+      "05-01", "05-02", "05-05", "06-02", "10-01", "10-02", "10-03", "10-06", "10-07", "10-08",
+    ],
+    "2026": [
+      "01-01", "01-02", "02-16", "02-17", "02-18", "02-19", "02-20", "02-23", "04-06",
+      "05-01", "05-04", "05-05", "06-19", "09-25", "10-01", "10-02", "10-05", "10-06", "10-07",
+    ],
+    "2027": [
+      "01-01", "02-05", "02-08", "02-09", "02-10", "02-11", "02-12", "04-05",
+      "05-03", "05-04", "05-05", "06-09", "09-15", "10-01", "10-04", "10-05", "10-06", "10-07",
+    ],
+  },
+  US: {
+    "2025": ["01-01", "01-09", "01-20", "02-17", "04-18", "05-26", "06-19", "07-04", "09-01", "11-27", "12-25"],
+    "2026": ["01-01", "01-19", "02-16", "04-03", "05-25", "06-19", "07-03", "09-07", "11-26", "12-25"],
+    "2027": ["01-01", "01-18", "02-15", "03-26", "05-31", "06-18", "07-05", "09-06", "11-25", "12-24"],
+    "2028": ["01-17", "02-21", "04-14", "05-29", "06-19", "07-04", "09-04", "11-23", "12-25"],
+  },
+};
+
+const usEarlyCloses = new Set([
+  "2025-07-03", "2025-11-28", "2025-12-24",
+  "2026-11-27", "2026-12-24", "2027-11-26",
+  "2028-07-03", "2028-11-24",
+]);
+
+export function equitySessionClose(market: StockMarket, date: string): string | null | undefined {
+  const holidays = closedDates[market][date.slice(0, 4)];
+  const day = new Date(`${date}T00:00:00Z`);
+  if (!holidays || !Number.isFinite(day.valueOf()) || day.toISOString().slice(0, 10) !== date) return undefined;
+  if (day.getUTCDay() === 0 || day.getUTCDay() === 6 || holidays.includes(date.slice(5))) return null;
+  return market === "CN" ? "15:00:00" : usEarlyCloses.has(date) ? "13:00:00" : "16:00:00";
+}
+
+export function equitySessionLabel(market: StockMarket, date: string, time: string): string {
+  const close = equitySessionClose(market, date);
+  if (close === undefined || !/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(time)) return "时段待核验";
+  const clock = time.length === 5 ? time + ":00" : time;
+  if (market === "US") {
+    if (clock >= "20:00:00") {
+      const next = new Date(`${date}T00:00:00Z`);
+      next.setUTCDate(next.getUTCDate() + 1);
+      return equitySessionClose(market, next.toISOString().slice(0, 10)) ? "夜盘时段" : "休市";
+    }
+    if (!close) return "休市";
+    if (clock < "04:00:00") return "夜盘时段";
+    if (clock < "09:30:00") return "盘前";
+    return clock <= close ? "常规盘" : "盘后";
+  }
+  if (!close) return "休市";
+  if (clock < "09:15:00") return "开盘前";
+  if (clock <= "09:25:00") return "开盘集合竞价";
+  if (clock < "09:30:00") return "开盘前";
+  if (clock > "11:30:00" && clock < "13:00:00") return "午休";
+  if (clock < "14:57:00") return "连续竞价";
+  return clock <= close ? "收盘集合竞价" : "盘后";
+}
+
+export function isObservedRegularClose(quote: QuoteEvidence, market: StockMarket, clock = exchangeClock(market)): boolean {
+  const close = equitySessionClose(market, quote.date);
+  const quoteTime = quote.time.length === 5 ? quote.time + ":00" : quote.time;
+  if (!close || quoteTime !== close || !wasQuoteObserved(quote, market)) return false;
+  return `${clock.date} ${clock.time}` >= `${quote.date} ${quoteTime}`;
+}
+
+function previousDate(date: string): string {
+  const day = new Date(`${date}T00:00:00Z`);
+  day.setUTCDate(day.getUTCDate() - 1);
+  return day.toISOString().slice(0, 10);
+}
+
+export function getHoldingDailySession(market: StockMarket, now = new Date()) {
+  const { date: localDate, time: localTime } = exchangeClock(market, now);
+  for (let date = localDate; ; date = previousDate(date)) {
+    const closeTime = equitySessionClose(market, date);
+    if (closeTime === undefined) return null;
+    if (closeTime) return { date, closeTime, localDate, localTime };
+  }
+}
+
+export function previousEquitySessions(market: StockMarket, evaluationDate: string, count: number): string[] {
+  const dates: string[] = [];
+  if (!equitySessionClose(market, evaluationDate)) return dates;
+  for (let date = previousDate(evaluationDate); dates.length < count; date = previousDate(date)) {
+    const closeTime = equitySessionClose(market, date);
+    if (closeTime === undefined) break;
+    if (closeTime) dates.push(date);
+  }
+  return dates;
+}

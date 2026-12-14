@@ -184,7 +184,7 @@ function FinancialDashboard({ dataset, load, currency = "CNY" }: { dataset: Fina
       </header>
 
       {hasAnalysis ? (
-        <div className="finance-filter-bar" aria-label="财报筛选">
+        <div className="finance-filter-bar" aria-label="财报筛选" aria-describedby={range.endsWith("y") ? "finance-range-help" : undefined}>
           <FilterGroup label="周期" value={range} options={[
             ["8q", "最近8季度"], ["12q", "最近12季度"], ["5y", "近5年"], ["10y", "近10年"],
           ]} onChange={(value) => setRange(value as RangeKey)} />
@@ -200,6 +200,10 @@ function FinancialDashboard({ dataset, load, currency = "CNY" }: { dataset: Fina
           <div className="finance-static-filters"><span>合并报表</span><span>正式财报</span></div>
         </div>
       ) : null}
+
+      {hasAnalysis && range.endsWith("y") ? <p id="finance-range-help" className="finance-range-help">
+        近 5 年 / 近 10 年仅展示年报累计值；查看单季度或 TTM，请切换到最近 8 季度或最近 12 季度。
+      </p> : null}
 
       {hasAnalysis ? <WorkspaceTabs id="finance" label="财务信息分组" sticky={false} value={financialView} onChange={setFinancialView} tabs={[
         { id: "summary", label: "关键指标" }, { id: "trends", label: "趋势图表" }, { id: "details", label: "明细与结论" },

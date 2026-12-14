@@ -77,7 +77,8 @@ test("screener prioritizes candidates and exposes complete professional UX workf
 });
 
 test("screener loads same-origin real market data and labels model-derived values", () => {
-  assert.match(pageSource, /fetch\(`\/api\/screener\?market=\$\{market\}`/);
+  assert.match(pageSource, /fetch\(`\/api\/screener\?market=\$\{market\}/);
+  assert.match(pageSource, /forceRefresh \? "&refresh=1"/);
   assert.match(pageSource, /真实市场行情/);
   assert.match(pageSource, /公开免费行情可能延时/);
   assert.doesNotMatch(pageSource, /const opportunities:/);

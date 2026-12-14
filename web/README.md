@@ -45,7 +45,7 @@ pnpm dev
 | `app/components/` | 图表、财务、组合、研究面板和共享 UI |
 | `app/lib/` | 领域计算、解析器、上游适配、账户状态与导航工具 |
 | `app/api/`、`middleware.ts` | 同域接口与访问控制 |
-| `db/`、`drizzle/` | D1 连接、两个 schema 文件、SQL 迁移 |
+| `db/`、`drizzle/` | D1 连接、各业务表 schema、SQL 迁移 |
 | `worker/`、`plugins/` | Worker 入口与 Sites 构建元数据打包 |
 | `tests/` | Node 测试：计算、契约、SQLite、源码约束和构建产物验证 |
 | `scripts/`、`reports/` | 本地迁移、模型研究/回测脚本、历史研究报告 |
@@ -56,11 +56,18 @@ pnpm dev
 - 行情、财务、新闻经同域 API 获取；A 股与美股端点分开，响应约定见 [数据格式](../docs/data-formats.md)。
 - 账户资料、密码哈希、会话和个人工作区数据保存到 D1。`accountStorage` 是内存门面，通过 `/api/account-data` 按用户与数据键持久化；不把私人数据写入 Local Storage。
 - `middleware.ts` 与 `accessPolicy.ts` 保护非公开页面和接口。账户数据写入校验用户、逐键版本与幂等请求 ID；冲突不会覆盖其他窗口的保存。
-- 历史行情/新闻成功 CSV 可进入浏览器 Cache API，网络异常时使用七天内只读缓存；该机制不覆盖账户保存或财务请求。
+- `/api/telemetry` 对访客开放，只接收白名单事件的每日次数/耗时，不收集证券查询或个人研究内容；其他账户接口仍需登录。
+- 个股查询共用 15 秒预算；超时显示错误和重试，切换/离开页面取消旧请求。历史行情/新闻成功 CSV 可异步进入浏览器 Cache API，仅在预算内网络异常时使用七天内只读缓存；HTTP 错误、取消与整体超时不回退，该机制不覆盖账户保存或财务请求。
 - 旧 `research-state` 接口保留兼容清理逻辑；旧浏览器/`local-preview` 数据不自动归属新账户。`ticklens.*` 是仍在使用的兼容标识。
 - 预测、评分与回测口径见 [功能研究地图](../docs/feature-research-map.md) 和 [领域约束](../docs/ai/domain-invariants.md)，不要把历史报告结论当成当前模型保证。
 
 ## 数据库与托管
+
+持仓页展示逐只行情时点、按市场交易日的浮动盈亏和持仓信号。展开时间线可按周期、未读、方向反转与收盘确认筛选、分页及导出。首次确认和最近复核独立记录，采集覆盖按实际核验的 K 线计算。账本通过 `/api/holding-signals` 保存到 D1。
+
+持仓行展示前一交易日低点、前 10 日低点和前 20 日高点，并分别支持 ±2% 筛选。持仓可沿用个股详情缓存中的已核验历史日 K。盘中同刻成交额与盘后全天成交量比分开显示。时间线中的单条信号可展开「公告与信号时间对照」。同行与公告覆盖有可核验数据的沪深 A 股。
+
+两窗口核对通过 `GET /api/account-data?key=ticklens.holdings.v1` 读取已确认版本。持仓批量回执列出新增、更新与未保存行。相关回归见 [验证指南](../docs/ai/verification.md#按功能选组)。
 
 默认本地 D1 存储根为 `.wrangler/state`，实际库位于其下 `v3/d1`；`pnpm dev` 和迁移脚本使用同一位置。需要验证全新库时，用临时目录运行迁移，方法见 [验证指南](../docs/ai/verification.md)，无需删除现有账户数据。
 

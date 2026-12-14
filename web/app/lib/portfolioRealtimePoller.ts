@@ -1,9 +1,9 @@
-import type { RealtimeSnapshot } from "./realtimeMarket.ts";
+import type { PortfolioRealtimeSnapshot } from "./realtimeMarket.ts";
 import { marketOf } from "./security.ts";
 import type { WatchlistStock } from "./watchlist.ts";
 
 type QuoteHandlers = {
-  onQuote: (stock: WatchlistStock, snapshot: RealtimeSnapshot) => void;
+  onQuote: (stock: WatchlistStock, snapshot: PortfolioRealtimeSnapshot) => void;
   onError: (stock: WatchlistStock) => void;
 };
 
@@ -26,16 +26,17 @@ export function createPortfolioRealtimePoller({
           controller.signal.addEventListener("abort", cancelRequest, { once: true });
           const timeout = setTimeout(cancelRequest, timeoutMs);
           try {
-            const response = await fetchImpl(marketOf(stock) === "US" ? "/api/us-stock-realtime" : "/api/realtime-market", {
+            const market = marketOf(stock);
+            const response = await fetchImpl(market === "US" ? "/api/us-stock-realtime" : "/api/realtime-market", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ code: stock.code }),
+              body: JSON.stringify({ code: stock.code, ...(market === "CN" ? { includeMinuteFallback: true } : {}) }),
               cache: "no-store",
               signal: requestController.signal,
             });
-            const body = await response.json() as RealtimeSnapshot | { error?: unknown };
+            const body = await response.json() as PortfolioRealtimeSnapshot | { error?: unknown };
             if (!response.ok) throw new Error(String((body as { error?: unknown }).error || "实时行情获取失败"));
-            const snapshot = body as RealtimeSnapshot;
+            const snapshot = body as PortfolioRealtimeSnapshot;
             if (snapshot.code !== stock.code) throw new Error("实时行情股票代码不匹配");
             if (!controller.signal.aborted && !requestController.signal.aborted) handlers.onQuote(stock, snapshot);
           } catch {

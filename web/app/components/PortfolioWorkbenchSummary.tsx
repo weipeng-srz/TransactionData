@@ -168,7 +168,7 @@ export default function PortfolioWorkbenchSummary({
         </div>
         <div className={styles.asOf}>
           <span>行情可用 {digest.quoteCoverage.ready + digest.quoteCoverage.partial}/{digest.quoteCoverage.tracked || 0}{digest.quoteCoverage.partial ? ` · ${digest.quoteCoverage.partial} 只部分可用` : ""}{digest.quoteCoverage.loading ? ` · ${digest.quoteCoverage.loading} 只加载中` : ""}{digest.quoteCoverage.failed ? ` · ${digest.quoteCoverage.failed} 只失败` : ""}{digest.quoteCoverage.lagging ? ` · ${digest.quoteCoverage.lagging} 只落后同市场` : ""}</span>
-          <small>{digest.quoteCoverage.latestUpdate ? `最新时点 ${digest.quoteCoverage.latestUpdate.slice(0, 16)}` : "尚无可核验行情时点"} · 模型结论不是自动交易指令</small>
+          <small>逐只报价时点见自选与持仓列表</small>
         </div>
       </header>
 
@@ -308,7 +308,7 @@ export default function PortfolioWorkbenchSummary({
               <button key={signal.key} className={styles.signalRow} type="button" onClick={() => onOpenStock(stockRouteKey({ code: signal.code, market: signal.market }))}>
                 <i className={signal.kind === "technical" ? signal.side === "B" ? styles.buySignal : styles.sellSignal : signal.side === "B" ? styles.positiveEvidence : styles.riskEvidence}>{signal.kind === "technical" ? signal.side : signal.side === "B" ? "偏强" : "偏弱"}</i>
                 <span><b>{signal.stockName} · {signal.headline}</b><small>{signal.detail}</small></span>
-                <span><b>{signal.kind === "technical" ? signal.price == null ? "—" : price(signal.price, signal.market === "US" ? "USD" : "CNY") : signal.score}</b><small>{signal.kind === "technical" ? signal.occurredAt || "时点待核验" : `覆盖 ${signal.coverage ?? 0}%`}{signal.hasHolding ? " · 持仓" : " · 自选"}</small></span>
+                <span><b>{signal.kind === "technical" ? signal.price == null ? "—" : price(signal.price, signal.market === "US" ? "USD" : "CNY") : signal.score}</b><small>{signal.kind === "technical" ? `日 K 收盘价 · ${signal.occurredAt || "时点待核验"}` : `覆盖 ${signal.coverage ?? 0}%`}{signal.hasHolding ? " · 持仓" : " · 自选"}</small></span>
               </button>
             )) : <EmptyCopy>{signalKpi.emptyText}</EmptyCopy>}
           </div>

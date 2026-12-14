@@ -1,0 +1,88 @@
+import { clockMinuteOfDay, cnTradingMinuteOffset } from "../../lib/cnTradingSession.ts";
+import { equitySessionLabel, isObservedRegularClose, previousEquitySessions } from "../../lib/equitySessions.ts";
+import { getHoldingDailySession, verifyHoldingDailyClose } from "../../lib/holdingDailyLevels.ts";
+import { describeQuote, exchangeClock } from "../../lib/quoteEvidence.ts";
+import type { StockMarket } from "../../lib/security.ts";
+import type { PortfolioQuote } from "./types.ts";
+
+type FeedState = "loading" | "failed" | "not-covered" | "delayed" | "empty" | "ready" | "pending" | "close" | "unavailable" | "insufficient";
+
+type FeedStatus = {
+  state: FeedState;
+  label: string;
+  dataTime: string;
+  updatedAt: string;
+  source: string;
+  tradeDate: string;
+  session: string;
+  finality: string;
+};
+
+export function describePortfolioFeeds(quote: PortfolioQuote | undefined, market: StockMarket, now = new Date()) {
+  const session = getHoldingDailySession(market, now);
+  const zone = market === "CN" ? "北京时间" : "美东时间";
+  const clock = exchangeClock(market, now);
+  const evidence = describeQuote(quote, market, session?.date ?? "", now);
+  const regulationClose = quote && isObservedRegularClose(quote, market, clock);
+  const quoteLoading = !quote || quote.realtimeFetch === "loading" || quote.status === "idle"
+    || (quote.status === "loading" && !quote.fetchedAt);
+  const quoteFailed = quote?.realtimeFetch === "error" || quote?.quoteRefreshFailed;
+  const quoteMinute = market === "US" ? clockMinuteOfDay(quote?.time || "") : null;
+  const lateUsQuote = session?.date === clock.date && quoteMinute != null && !regulationClose
+    && (clockMinuteOfDay(clock.time) ?? 0) - quoteMinute > 20 && clock.time >= "09:30:00";
+  let quoteStatus: FeedStatus = {
+    state: "ready", label: evidence.label, dataTime: quote?.date ? evidence.stamp : "", updatedAt: quote?.fetchedAt ?? "", source: evidence.source,
+    tradeDate: quote?.date || "", session: quote?.time ? equitySessionLabel(market, quote.date, quote.time) : "时段待核验",
+    finality: regulationClose ? "已观测收盘报价" : "收盘报价未核验",
+  };
+  if (quoteFailed) quoteStatus = { ...quoteStatus, state: "failed", label: quoteStatus.dataTime ? "报价拉取失败 · 保留旧值" : "报价拉取失败" };
+  else if (quoteLoading) quoteStatus = { ...quoteStatus, state: "loading", label: "报价加载中" };
+  else if (regulationClose && quote?.date === session?.date && evidence.kind !== "stale") quoteStatus = { ...quoteStatus, state: "close", label: "收盘报价已到" };
+  else if (quote?.quoteKind === "daily-close" || quote?.quoteKind === "daily-bar") quoteStatus = { ...quoteStatus, state: "delayed", label: "日 K 回退报价" };
+  else if (evidence.kind === "stale" || lateUsQuote) quoteStatus = { ...quoteStatus, state: "delayed", label: "报价延迟" };
+  else if (evidence.kind === "delayed") quoteStatus = { ...quoteStatus, state: "delayed", label: "延时报价" };
+  else if (evidence.kind === "missing" || evidence.kind === "unverified") quoteStatus = { ...quoteStatus, state: "unavailable" };
+
+  const minute = quote?.minuteSignals;
+  const minuteFetch = quote?.minuteFetch;
+  let minuteStatus: FeedStatus = {
+    state: "loading", label: "分钟 K 加载中",
+    dataTime: minute?.count ? `${minute.date} ${minute.lastTime} · ${zone}` : "",
+    updatedAt: minute?.observedAt || "", source: minute?.source || minuteFetch?.source || "",
+    tradeDate: minute?.date || "",
+    session: minute?.count ? equitySessionLabel(market, minute.date, minute.lastTime) : "时段待核验",
+    finality: minute?.closed ? "尾根已确认" : minute?.count ? "尾根未定稿" : "无可定稿数据",
+  };
+  const cnOffset = cnTradingMinuteOffset(clock.time) ?? (clock.time > "11:30:00" && clock.time < "13:00:00" ? 120 : null);
+  const minuteOffset = cnTradingMinuteOffset(minute?.lastTime ?? "");
+  const outsideToday = session && session.localDate === session.date && session.localTime < "09:30:00";
+  if (market === "US" || outsideToday) minuteStatus = { ...minuteStatus, state: "not-covered", label: market === "US" ? "分钟信号未覆盖" : "当前时段未覆盖分钟信号" };
+  else if (minuteFetch?.status === "error" || (!minuteFetch && quoteFailed)) minuteStatus = { ...minuteStatus, state: "failed", label: minuteStatus.dataTime ? "分钟 K 拉取失败 · 保留旧值" : "分钟 K 拉取失败" };
+  else if (minuteFetch?.status === "empty") minuteStatus = { ...minuteStatus, state: minute?.count ? "delayed" : "unavailable",
+    label: minute?.count ? "分钟 K 延迟，保留旧值" : "本次未取得分钟 K" };
+  else if (minute?.count && session && (minute.date < session.date
+    || (clock.date === session.date && cnOffset != null && (minuteOffset == null || cnOffset - minuteOffset > 2))
+    || (clock.date === session.date && session.localTime > session.closeTime && !minute.closed))) {
+    minuteStatus = { ...minuteStatus, state: "delayed", label: "分钟 K 延迟或待核验" };
+  } else if (minute?.count) minuteStatus = { ...minuteStatus, state: minute.closed ? "close" : "ready", label: minute.closed ? "分钟 K 已确认至收盘" : "分钟 K 已更新" };
+
+  const history = quote?.dailyHistory;
+  let dailyStatus: FeedStatus = {
+    state: "loading", label: "日 K 加载中", dataTime: history?.dataAt || "",
+    updatedAt: history?.updatedAt || "", source: history?.source || "",
+    tradeDate: history?.dataAt || "", session: history?.dataAt ? "常规会话（日 K）" : "时段待核验",
+    finality: "当日 K 定稿待核验",
+  };
+  if (quote?.dailyFetch === "error") dailyStatus = { ...dailyStatus, state: "failed", label: history?.dataAt ? "日 K 拉取失败 · 保留旧值" : "日 K 拉取失败" };
+  else if (quote?.dailyFetch === "delayed") dailyStatus = { ...dailyStatus, state: "delayed", label: "日 K 延迟，保留旧值" };
+  else if (quote?.dailyFetch === "ready" || history?.dataAt) {
+    const final = verifyHoldingDailyClose(history, quote ?? null, market, now);
+    const expectedPrior = session && previousEquitySessions(market, session.date, 1)[0];
+    if (!history || history.covered === false) dailyStatus = { ...dailyStatus, state: "not-covered", label: "日 K 未覆盖" };
+    else if (!history.dataAt) dailyStatus = { ...dailyStatus, state: "insufficient", label: "日 K 样本不足" };
+    else if (expectedPrior && history.dataAt < expectedPrior) dailyStatus = { ...dailyStatus, state: "delayed", label: "日 K 延迟 · 显示历史" };
+    else if (!final) dailyStatus = { ...dailyStatus, state: "pending", label: "当日 K 线未定稿" };
+    else dailyStatus = { ...dailyStatus, state: "close", label: "日 K 已定稿", finality: "当日 K 已定稿" };
+  }
+  return { quote: quoteStatus, minute: minuteStatus, daily: dailyStatus };
+}

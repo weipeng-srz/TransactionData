@@ -14,6 +14,7 @@ export type RealtimeSignalAnalysis = {
 export function analyzeRealtimeSignals(
   candles: RealtimeMinuteCandle[],
   date: string,
+  lastBarConfirmed = false,
 ): RealtimeSignalAnalysis {
   if (!candles.length) return { guidePoints: [], signalCount: 0, latestSignal: null };
 
@@ -41,7 +42,7 @@ export function analyzeRealtimeSignals(
   const indicators = calculateIndicators(marketCandles);
   const guidePoints = indicators.guidePoints.map((guide, index) => guide ? {
     ...guide,
-    provisional: index === candles.length - 1,
+    provisional: !lastBarConfirmed && index === candles.length - 1,
   } : null);
   let latestSignal: RealtimeSignalAnalysis["latestSignal"] = null;
   for (let index = guidePoints.length - 1; index >= 0; index -= 1) {

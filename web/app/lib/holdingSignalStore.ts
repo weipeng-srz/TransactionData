@@ -1,0 +1,320 @@
+import { auditSignalObservation, describeSignalCoverage, signalTradeDates, type StoredSignalCoverage } from "./holdingSignalCoverage.ts";
+import type {
+  HoldingSignalHighlights, SignalObservation, SignalTimelineFilters, SignalTimelineOverview,
+  SignalTimelinePage, SignalTimelineStatus, TimelineRecord, TimelineSignal,
+} from "./holdingSignalTimeline.ts";
+import { exchangeClock } from "./quoteEvidence.ts";
+import { signalStateLabels } from "./signalEvidence.ts";
+import { cnTradingMinuteOffset } from "./cnTradingSession.ts";
+import { equitySessionClose } from "./equitySessions.ts";
+import { cnStockCodePattern, usStockSymbolPattern } from "./security.ts";
+
+const isoTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object");
+}
+
+export function parseSignalObservations(value: unknown, now: string): SignalObservation[] | null {
+  if (!Array.isArray(value) || value.length > 24) return null;
+  const seen = new Set<string>();
+  const output: SignalObservation[] = [];
+  for (const series of value) {
+    if (!isObject(series)) return null;
+    const { stockKey, period, source, observedAt, bars, audit } = series;
+    if (typeof stockKey !== "string" || !(cnStockCodePattern.test(stockKey)
+      || (stockKey.startsWith("US:") && usStockSymbolPattern.test(stockKey.slice(3)))) || (period !== "1m" && period !== "1d")
+      || (stockKey.startsWith("US:") && period === "1m") || typeof source !== "string" || !source.length || source.length > 120
+      || typeof observedAt !== "string" || !isoTime.test(observedAt) || !Number.isFinite(Date.parse(observedAt))
+      || Date.parse(observedAt) > Date.parse(now) + 5 * 60_000 || !Array.isArray(bars) || !bars.length
+      || bars.length > (period === "1m" ? 242 : 5) || (audit !== undefined && audit !== true)) return null;
+    const seriesKey = `${stockKey}:${period}`;
+    if (seen.has(seriesKey)) return null;
+    seen.add(seriesKey);
+    const normalized: SignalObservation["bars"] = [];
+    const barKeys = new Set<string>();
+    const clock = exchangeClock(stockKey.startsWith("US:") ? "US" : "CN", new Date(observedAt));
+    for (const bar of bars) {
+      if (!isObject(bar)) return null;
+      const { date, time, provisional, signal } = bar;
+      if (typeof date !== "string" || !datePattern.test(date) || date > clock.date || typeof time !== "string"
+        || (period === "1m" ? time.length !== 5 || cnTradingMinuteOffset(time) == null : time !== "")
+        || typeof provisional !== "boolean") return null;
+      const key = `${date}:${time}`;
+      if (barKeys.has(key)) return null;
+      barKeys.add(key);
+      if (signal === null) {
+        normalized.push({ date, time, provisional, signal });
+        continue;
+      }
+      if (!isObject(signal)) return null;
+      const { side, score, state, price = null, reasons, atClose } = signal;
+      if ((side !== "B" && side !== "S" && side !== "b") || (state !== "forming" && state !== "confirmed" && state !== "watch")
+        || typeof score !== "number" || !Number.isInteger(score) || score < 0 || score > 100
+        || (price != null && (typeof price !== "number" || !Number.isFinite(price) || price <= 0))
+        || !Array.isArray(reasons) || reasons.length > 36 || reasons.some((reason) => typeof reason !== "string" || reason.length > 240)
+        || typeof atClose !== "boolean" || (atClose && state !== "confirmed") || (provisional && state !== "forming")) return null;
+      normalized.push({ date, time, provisional, signal: { side, score, state, price: price ?? null, reasons, atClose } });
+    }
+    output.push({ stockKey, period, source, observedAt, bars: normalized, audit });
+  }
+  return output;
+}
+
+export async function startSignalTimeline(db: D1Database, user: string, now: string) {
+  await db.prepare("INSERT INTO holding_signal_timelines (user_key, started_at) VALUES (?, ?) ON CONFLICT DO NOTHING").bind(user, now).run();
+}
+
+const accountQuery = "SELECT started_at, read_through, revision FROM holding_signal_timelines WHERE user_key = ?";
+
+const applyObservations = `
+WITH observations AS (
+  SELECT series.value AS series, prior.observed_at AS prior_observed_at
+  FROM json_each(?2) series
+  LEFT JOIN holding_signal_series prior
+    ON prior.user_key = ?1 AND prior.stock_key = series.value->>'stockKey' AND prior.period = series.value->>'period'
+), next_rows AS (
+  SELECT
+    series->>'stockKey' AS stock_key, series->>'period' AS period, bar.value->>'date' AS trade_date,
+    bar.value->>'time' AS bar_time, bar.value->>'timelineKey' AS timeline_key, series->>'observedAt' AS observed_at,
+    CASE WHEN rec.payload->>'atClose' = 1 AND bar.value->>'retainVerifiedHistory' = 1 THEN rec.payload
+      WHEN bar.value->>'signal' IS NOT NULL THEN json(bar.value->'signal')
+      ELSE json_set(rec.payload, '$.state', 'withdrawn', '$.atClose', json('false'),
+        '$.label', (rec.payload->>'side') || (rec.payload->>'score') || ' 已撤销')
+    END AS payload,
+    rec.payload AS previous_payload,
+    rec.changes AS previous_changes,
+    rec.first_confirmed_at AS first_confirmed_at
+  FROM observations, json_each(observations.series, '$.bars') bar
+  LEFT JOIN holding_signal_records rec ON rec.user_key = ?1 AND rec.timeline_key = bar.value->>'timelineKey'
+  LEFT JOIN holding_signal_daily_coverage coverage ON coverage.user_key = ?1 AND coverage.stock_key = series->>'stockKey'
+    AND coverage.period = series->>'period' AND coverage.trade_date = bar.value->>'date'
+  WHERE (rec.timeline_key IS NOT NULL OR (bar.value->>'newEligible' = 1 AND bar.value->>'signal' IS NOT NULL))
+    AND (rec.payload->>'state' IS NOT 'confirmed' OR bar.value->>'provisional' = 0)
+    AND (prior_observed_at IS NULL OR prior_observed_at < series->>'observedAt'
+      OR (rec.timeline_key IS NULL AND bar.value->>'recoverable' = 1 AND NOT EXISTS (
+        SELECT 1 FROM json_each(coverage.evaluated) WHERE key = bar.value->>'clockTime' AND value = 1
+      )))
+)
+INSERT INTO holding_signal_records
+  (user_key, stock_key, period, trade_date, bar_time, timeline_key, payload, changes, updated_at, revision, first_confirmed_at, last_reviewed_at)
+SELECT ?1, stock_key, period, trade_date, bar_time, timeline_key, payload,
+  json_insert(coalesce(previous_changes, '[]'), '$[#]', json_object(
+    'at', observed_at, 'from', coalesce(previous_payload->>'label', ''), 'to', payload->>'label',
+    'price', payload->>'price', 'reasons', json(payload->'reasons'), 'atClose', json(payload->'atClose'))),
+  observed_at, (SELECT revision FROM holding_signal_timelines WHERE user_key = ?1),
+  coalesce(first_confirmed_at, CASE WHEN payload->>'state' = 'confirmed' AND payload->>'side' IN ('B', 'S') AND (
+    previous_payload IS NULL OR (
+      previous_payload->>'state' <> 'confirmed' AND previous_changes->0->>'from' = ''
+      AND NOT EXISTS (SELECT 1 FROM json_each(previous_changes) WHERE
+        value->>'to' LIKE '% 已确认' OR value->>'from' LIKE '% 已确认')
+    )
+  ) THEN observed_at END),
+  observed_at
+FROM next_rows
+WHERE true
+ON CONFLICT (user_key, stock_key, period, trade_date, bar_time) DO UPDATE SET
+  payload = excluded.payload,
+  changes = CASE WHEN excluded.payload <> holding_signal_records.payload THEN excluded.changes ELSE holding_signal_records.changes END,
+  updated_at = CASE WHEN excluded.payload <> holding_signal_records.payload THEN excluded.updated_at ELSE holding_signal_records.updated_at END,
+  revision = CASE WHEN excluded.payload <> holding_signal_records.payload THEN excluded.revision ELSE holding_signal_records.revision END,
+  first_confirmed_at = coalesce(holding_signal_records.first_confirmed_at, excluded.first_confirmed_at),
+  last_reviewed_at = excluded.last_reviewed_at
+WHERE excluded.last_reviewed_at > coalesce(holding_signal_records.last_reviewed_at, holding_signal_records.updated_at)
+`;
+
+function materializeObservations(startedAt: string, observations: SignalObservation[]) {
+  return observations.map((observation) => {
+    const { stockKey, period, observedAt, source } = observation;
+    const market = stockKey.startsWith("US:") ? "US" : "CN";
+    const start = exchangeClock(market, new Date(startedAt));
+    const observed = exchangeClock(market, new Date(observedAt));
+    const coverage = auditSignalObservation(observation);
+    return { stockKey, period, observedAt, coverage, bars: observation.bars.flatMap((bar) => {
+      const closeTime = equitySessionClose(market, bar.date);
+      if (!closeTime) return [];
+      const time = bar.time || closeTime.slice(0, 5);
+      const afterStart = `${bar.date} ${time}:00` >= `${start.date} ${start.time}`;
+      const recoverable = coverage?.date === bar.date && !!coverage.evaluated[time] && time <= coverage.verifiedThrough;
+      const newEligible = bar.date === observed.date && (recoverable || (observedAt >= startedAt && afterStart));
+      const retainVerifiedHistory = period === "1d" && bar.date < observed.date && !bar.signal?.atClose;
+      const timelineKey = `${bar.date}|${market === "US" ? 1 : 0}|${time}|${period}|${stockKey}`;
+      const signal = bar.signal ? {
+        ...bar.signal,
+        atClose: bar.signal.atClose && (period === "1d" || time === "15:00"),
+        source,
+        label: `${bar.signal.side}${bar.signal.score} ${signalStateLabels[bar.signal.state]}`,
+      } : null;
+      return [{ ...bar, timelineKey, newEligible, recoverable, clockTime: time, retainVerifiedHistory, signal }];
+    }) };
+  });
+}
+
+export async function saveSignalObservations(db: D1Database, user: string, observations: SignalObservation[]) {
+  const account = await db.prepare(accountQuery).bind(user).first<{ started_at: string }>();
+  if (!account) throw new Error("Signal timeline has not been initialized");
+  const updates = materializeObservations(account.started_at, observations);
+  await db.batch([
+    db.prepare("UPDATE holding_signal_timelines SET revision = revision + 1 WHERE user_key = ?").bind(user),
+    db.prepare(applyObservations).bind(user, JSON.stringify(updates)),
+    db.prepare(`INSERT INTO holding_signal_daily_coverage
+      (user_key, stock_key, period, trade_date, observed_at, evaluated, verified_through)
+      SELECT ?1, value->>'stockKey', value->>'period', value->>'$.coverage.date', value->>'observedAt',
+        value->'$.coverage.evaluated', value->>'$.coverage.verifiedThrough'
+      FROM json_each(?2) WHERE value->>'$.coverage.date' IS NOT NULL
+      ON CONFLICT (user_key, stock_key, period, trade_date) DO UPDATE SET
+        observed_at = max(holding_signal_daily_coverage.observed_at, excluded.observed_at),
+        evaluated = (
+          SELECT json_group_object(key, strength) FROM (
+            SELECT key, max(value) AS strength FROM (
+              SELECT key, value FROM json_each(holding_signal_daily_coverage.evaluated)
+              UNION ALL SELECT key, value FROM json_each(excluded.evaluated)
+            ) GROUP BY key
+          )
+        ),
+        verified_through = max(holding_signal_daily_coverage.verified_through, excluded.verified_through)
+      WHERE excluded.observed_at > holding_signal_daily_coverage.observed_at
+        OR excluded.verified_through > holding_signal_daily_coverage.verified_through
+        OR EXISTS (SELECT 1 FROM json_each(excluded.evaluated) incoming
+          LEFT JOIN json_each(holding_signal_daily_coverage.evaluated) previous USING (key)
+          WHERE previous.key IS NULL OR incoming.value > previous.value)`).bind(user, JSON.stringify(updates)),
+    db.prepare(`INSERT INTO holding_signal_series (user_key, stock_key, period, observed_at)
+      SELECT ?1, value->>'stockKey', value->>'period', value->>'observedAt'
+      FROM json_each(?2) WHERE true
+      ON CONFLICT (user_key, stock_key, period) DO UPDATE SET observed_at = excluded.observed_at
+      WHERE excluded.observed_at > holding_signal_series.observed_at`).bind(user, JSON.stringify(updates)),
+  ]);
+}
+
+export async function markSignalTimelineRead(db: D1Database, user: string, through: number) {
+  // The request may only mark the exact revision shown before the user clicked.
+  await db.prepare(`UPDATE holding_signal_timelines SET read_through = max(read_through, min(?, revision))
+    WHERE user_key = ?`).bind(through, user).run();
+}
+
+const pageSize = 150;
+type StoredSignal = {
+  stock_key: string;
+  period: TimelineSignal["period"];
+  trade_date: string;
+  bar_time: string;
+  timeline_key: string;
+  payload: string;
+  changes: string;
+  updated_at: string;
+  first_confirmed_at: string | null;
+  last_reviewed_at: string | null;
+  revision: number;
+  prior_side: string | null;
+  prior_key: string | null;
+  total?: number;
+  highlight?: keyof HoldingSignalHighlights;
+};
+
+const statusQuery = `SELECT started_at, read_through, revision,
+  (SELECT coalesce(max(revision), 0) FROM holding_signal_records WHERE user_key = t.user_key) AS record_version,
+  (SELECT max(last_reviewed_at) FROM holding_signal_records WHERE user_key = t.user_key) AS reviewed_at,
+  (SELECT count(*) FROM holding_signal_records WHERE user_key = t.user_key AND revision > t.read_through) AS unread
+  FROM holding_signal_timelines t WHERE user_key = ?`;
+type StoredTimelineStatus = { started_at: string; read_through: number; revision: number; record_version: number; unread: number; reviewed_at: string | null };
+
+function timelineStatus(row: unknown, tradeDates: SignalTimelineStatus["tradeDates"]): SignalTimelineStatus {
+  const account = row as StoredTimelineStatus | undefined;
+  const readThrough = account?.read_through ?? 0;
+  return {
+    startedAt: account?.started_at ?? "", readThrough, revision: account?.revision ?? 0,
+    version: `${account?.record_version ?? 0}:${readThrough}:${tradeDates.CN}:${tradeDates.US}`,
+    reviewedAt: account?.reviewed_at ?? null,
+    unread: account?.unread ?? 0, tradeDates,
+  };
+}
+
+function deserializeSignal(row: StoredSignal): TimelineRecord {
+  const { source, atClose, side, score, state, price, reasons } = JSON.parse(row.payload) as
+    Pick<TimelineSignal, "side" | "score" | "state" | "price" | "reasons"> & { source: string; atClose: boolean };
+  const changes = JSON.parse(row.changes) as TimelineSignal["changes"];
+  const confirmation = /^[BS]\d+ 已确认$/;
+  const firstChange = row.first_confirmed_at ? undefined : changes.find((change) => confirmation.test(change.from) || confirmation.test(change.to));
+  const firstConfirmedAt = row.first_confirmed_at ?? (firstChange && confirmation.test(firstChange.to) && !confirmation.test(firstChange.from)
+    && isoTime.test(firstChange.at) && Number.isFinite(Date.parse(firstChange.at)) ? firstChange.at : null);
+  const reversal = side === "S" && row.prior_side === "B" ? "B→S" : side === "B" && row.prior_side === "S" ? "S→B" : "";
+  return {
+    stockKey: row.stock_key, timelineKey: row.timeline_key, revision: row.revision, source,
+    atClose: atClose && state === "confirmed" && (row.period === "1d" || row.bar_time === "15:00"),
+    reversal, sameDirection: side === row.prior_side, previousKey: row.prior_key,
+    record: {
+      key: `${row.period}:${row.trade_date}:${row.bar_time}`, period: row.period, date: row.trade_date,
+      time: row.bar_time, side, score, state, price: price ?? null, reasons, observedAt: row.updated_at, changes,
+      confirmedAt: firstConfirmedAt, firstConfirmedAt, lastReviewedAt: row.last_reviewed_at,
+    },
+  };
+}
+
+const marketScope = `(?2 = 'all' OR r.trade_date = CASE WHEN r.stock_key LIKE 'US:%' THEN ?4 ELSE ?3 END)
+  AND (?5 = '' OR (r.stock_key LIKE 'US:%') = (?5 = 'US'))
+  AND (?6 = '' OR r.stock_key = ?6) AND (?7 = '' OR r.period = ?7)`;
+const storedDirection = "payload->>'side'";
+const confirmedTimeline = `SELECT timeline_key, lag(${storedDirection}) OVER series AS prior_side,
+  lag(timeline_key) OVER series AS prior_key FROM eligible
+  WHERE payload->>'state' = 'confirmed' AND ${storedDirection} IN ('B', 'S')
+  WINDOW series AS (PARTITION BY stock_key, period, trade_date ORDER BY bar_time)`;
+
+export async function readSignalTimeline(
+  db: D1Database, user: string, filters: SignalTimelineFilters, before: string, now: Date,
+): Promise<SignalTimelinePage> {
+  const tradeDates = signalTradeDates(now);
+  const scope = [user, filters.scope, tradeDates.CN, tradeDates.US, filters.market, filters.stockKey, filters.period];
+  const [account, page, cover, securities] = await db.batch([
+    db.prepare(statusQuery).bind(user),
+    db.prepare(`WITH eligible AS (
+      SELECT r.* FROM holding_signal_records r WHERE r.user_key = ?1 AND ${marketScope}
+    ), confirmed AS (${confirmedTimeline}), matching AS (
+      SELECT r.*, c.prior_side, c.prior_key, count(*) OVER () AS total
+      FROM eligible r LEFT JOIN confirmed c USING (timeline_key)
+      WHERE (?8 = '' OR r.payload->>'side' = ?8) AND (?9 = '' OR r.payload->>'state' = ?9)
+        AND (?10 <> 'unread' OR r.revision > (SELECT read_through FROM holding_signal_timelines WHERE user_key = ?1))
+        AND (?10 <> 'important' OR (c.prior_side <> r.payload->>'side')
+          OR (r.payload->>'state' = 'confirmed' AND r.payload->>'atClose' = 1 AND (r.period = '1d' OR r.bar_time = '15:00')))
+    )
+    SELECT * FROM matching WHERE (?11 = '' OR timeline_key < ?11) ORDER BY timeline_key DESC LIMIT ?12`)
+      .bind(...scope, filters.side, filters.state, filters.view, before, pageSize + 1),
+    db.prepare(`SELECT r.*, (SELECT json_group_array(bar_time) FROM holding_signal_records s
+      WHERE s.user_key = r.user_key AND s.stock_key = r.stock_key AND s.period = r.period AND s.trade_date = r.trade_date) AS events
+      FROM holding_signal_daily_coverage r WHERE r.user_key = ?1 AND ${marketScope} AND ?2 = 'today' AND ?8 = ''
+      ORDER BY r.stock_key, r.period`).bind(...scope, before),
+    db.prepare(`SELECT DISTINCT stock_key FROM holding_signal_records WHERE user_key = ?1 AND ?2 = '' ORDER BY stock_key`)
+      .bind(user, before),
+  ]);
+  const rows = page.results as StoredSignal[];
+  const records = rows.slice(0, pageSize).map(deserializeSignal);
+  return {
+    ...timelineStatus(account.results?.[0], tradeDates),
+    next: rows.length > pageSize ? records.at(-1)!.timelineKey : null,
+    total: rows[0]?.total ?? 0, records,
+    stockKeys: (securities.results as { stock_key: string }[]).map((row) => row.stock_key),
+    coverage: (cover.results as StoredSignalCoverage[]).map((row) => describeSignalCoverage(row, now)),
+  };
+}
+
+export async function readSignalHighlights(db: D1Database, user: string, now: Date): Promise<SignalTimelineOverview> {
+  const [account, rows] = await db.batch([
+    db.prepare(statusQuery).bind(user),
+    db.prepare(`WITH eligible AS (
+      SELECT r.* FROM holding_signal_records r WHERE user_key = ? AND period = '1m'
+    ), confirmed AS (${confirmedTimeline}), ranked AS (
+      SELECT r.*, c.prior_side, c.prior_key,
+        row_number() OVER (PARTITION BY stock_key ORDER BY r.timeline_key DESC) AS last_confirmed,
+        row_number() OVER (PARTITION BY stock_key, (c.prior_side IS NOT NULL AND c.prior_side <> r.payload->>'side')
+          ORDER BY r.timeline_key DESC) AS last_direction
+      FROM eligible r JOIN confirmed c USING (timeline_key)
+    ) SELECT ranked.*, 'latest' AS highlight FROM ranked WHERE last_confirmed = 1
+    UNION ALL SELECT ranked.*, 'reversal' FROM ranked
+      WHERE last_direction = 1 AND prior_side <> payload->>'side'`).bind(user),
+  ]);
+  const highlights: SignalTimelineOverview["highlights"] = {};
+  for (const row of rows.results as StoredSignal[]) {
+    (highlights[row.stock_key] ??= {})[row.highlight!] = deserializeSignal(row);
+  }
+  return { ...timelineStatus(account.results?.[0], signalTradeDates(now)), highlights };
+}

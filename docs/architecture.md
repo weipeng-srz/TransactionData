@@ -39,14 +39,19 @@ flowchart LR
 2. `fetchStockData` 为该市场选择端点，并行加载历史行情 CSV、新闻 CSV、基本面 JSON；各区域独立完成或报错。
 3. `parseMarketCsv` → `aggregateCandles` → 指标/研究模型 → 图表与研究组件；新闻通过 `parseNewsCsv` 进入新闻领域模型。
 4. 实时报价独立轮询；[realtimeDailyCandle.ts](../web/app/lib/realtimeDailyCandle.ts)、[closedMarketDay.ts](../web/app/lib/closedMarketDay.ts) 处理实时日 K 合并和完整交易日边界。
-5. 切换标的时使用 `AbortController` 与请求版本判断，避免旧响应覆盖新标的；模型与面板也有各自的生命周期保护。
+5. 一次查询共用 15 秒整体预算，覆盖证券识别、行情/新闻/财务 fetch、响应体和缓存读取；`requestDeadline.ts` 即使遇到忽略取消的 Promise 也会结束等待。超时显示可重试错误，已经成功的数据区域保留。切换标的或卸载时使用 `AbortController` 与请求版本判断，避免旧响应覆盖新标的；初始加载 effect 支持开发模式重放。
+6. `signalEvidence.ts` 从分钟与日 K 生成信号明细，持仓与个股共用 `SignalInspection`。列表来源的上下只切换和返回位置由 `Home` 维护。
+7. 最近查询记录的状态更新函数只计算新列表，持久化在账户数据就绪后的 effect 中执行，避免渲染阶段通知 `AuthProvider`。
 
 相关契约：`market.ts` 的 `TickRow` / `Candle` / `ParsedDataset`，`news.ts` 的 `ParsedNewsDataset`，`financials.ts` 的 `FinancialDataset`，`realtimeMarket.ts` 的 `RealtimeSnapshot`。字段含义见 [数据格式](data-formats.md)，上游限制见 [数据来源](data-sources.md)。
 
 ### 选股、全球市场与个人工作区
 
-- [screener/page.tsx](../web/app/screener/page.tsx) → `GET /api/screener?market=CN|US` → `screenerData.ts`；聚合行情、日 K、指数与研究评分，服务端维护短时缓存和并发合并。跨层契约是 [screenerTypes.ts](../web/app/lib/screenerTypes.ts) 的 `ScreenerFeed`。
+- [screener/page.tsx](../web/app/screener/page.tsx) → `GET /api/screener?market=CN|US` → `screenerData.ts`；聚合行情、日 K、指数与研究评分。仅共享已完成快照，不跨 HTTP 请求复用在途 Promise；每次请求独立取消，`request.signal` 沿分页、历史、财务、指数及其依赖透传，取消后停止队列/重试且不写入快照缓存。路由和数据函数各有 25 秒上限，浏览器为 30 秒，响应体读取也在预算内。跨层契约是 [screenerTypes.ts](../web/app/lib/screenerTypes.ts) 的 `ScreenerFeed`。
+- 选股分页或候选历史出现失败时，`diagnostics.incomplete/warnings` 明确记录缺口；部分结果最多缓存 20 秒，HTTP 使用 `no-store`，页面可重试且保留已有快照。完整快照仍按 CN 90 秒 / US 120 秒复用；上游普通失败可回退 15 分钟内旧快照并标注，整体超时或取消不进行此回退。
+- 并发选股请求按快照 `fetchedAt` 防止旧结果覆盖新缓存；某请求失败时优先读取其他请求刚生成的有效快照，不能用开始请求时捕获的旧缓存覆盖或降级新结果。
 - [global-markets/page.tsx](../web/app/global-markets/page.tsx) → `GET /api/global-indexes` → `globalIndexes.ts` / `usMarketIndexes.ts`；响应契约是 `GlobalIndexFeed`。
+- 组合报价由 `quoteSnapshot.ts` 合并，`quoteEvidence.ts` 提供逐只状态与分市场日收益口径。日 K 关键位可先读同证券已缓存的公开数据。持仓工作区提交实际评估过的分钟 K 和日 K 至 [持仓信号接口](../web/app/api/holding-signals/route.ts)，由 D1 保存采集覆盖、时间线和已读进度。当天实际核验过的 K 线可以恢复为已采集证据。
 - 组合、自选、持仓、复盘和偏好 → `accountStorage` 内存门面 → `/api/account-data` → D1；复盘领域模型和导入校验在 `tradingJournal.ts`。复盘具体流转见 [交易复盘](trading-review.md)。
 
 ## API 导航
@@ -64,8 +69,10 @@ flowchart LR
 | `GET /api/screener`、`/api/global-indexes` | `screenerData.ts` / `globalIndexes.ts`；聚合 JSON | 必须登录 |
 | `GET /api/auth/me`；`POST /api/auth/register`、`login`、`logout`、`password`；`PATCH /api/auth/profile` | [auth 路由](../web/app/api/auth)、`authServer.ts`、`authClient.ts` | 中间件放行；各 handler 执行自己的身份与输入检查 |
 | `GET/PUT /api/account-data` | `accountData.ts` 的键白名单、`AccountDataEntry` / `AccountDataWrite` | 必须登录 |
+| `GET/POST /api/holding-signals` | [持仓信号路由](../web/app/api/holding-signals/route.ts)、[时间线契约](../web/app/lib/holdingSignalTimeline.ts) | 必须登录；POST 校验同源 |
+| `GET /api/holding-turnover`、`/api/holding-announcements` | 持仓详情按需拉取同刻量能、同行或信号日期附近的原始公告 | 必须登录 |
 | `GET/PUT /api/research-state` | 旧研究状态兼容接口，`route.ts` 内 `sanitizeState` / `sanitizeStoredState` | 必须登录 |
-| `POST /api/telemetry` | `telemetry.ts`、路由内事件白名单；每日次数和耗时汇总 | 必须登录 |
+| `POST /api/telemetry` | `telemetry.ts`、路由内事件白名单；每日次数和耗时汇总 | 访客可用，只接受匿名聚合事件 |
 
 新增或调整接口时，一起检查路由校验、客户端调用、领域类型、解析器和 [api-route-contracts.test.mjs](../web/tests/api-route-contracts.test.mjs)，不要只改响应样例。
 
@@ -73,21 +80,26 @@ flowchart LR
 
 当前身份链路是 `authServer.getAuthenticatedUser` → `serverIdentity.resolveUserKey`；身份来自数据库会话，不采信外部邮箱头或 `local-preview`。登录/注册、资料与密码逻辑集中在 [authServer.ts](../web/app/lib/authServer.ts)。
 
+登录限流使用 15 分钟固定窗口：每邮箱 10 次、每 IP 60 次。达到限制返回 `429 / RATE_LIMITED`，同时用 `Retry-After` 与 `retryAfterSeconds` 提供当前窗口剩余秒数；客户端将安全限流与账号/密码错误分别提示，不承诺等待一分钟即可恢复。
+
 | 表 | 定义 | 语义 |
 | --- | --- | --- |
 | `users`、`auth_sessions`、`auth_rate_limits` | `db/schema.ts` | 用户资料、加盐密码哈希、会话令牌哈希及过期时间、认证限流 |
 | `account_data` | `db/accountSchema.ts` | `(user_key, key)` 复合主键，存储个人工作区与偏好；键白名单在 `accountData.ts` |
+| `holding_signal_timelines`、`holding_signal_series`、`holding_signal_records`、`holding_signal_daily_coverage` | [holdingSignalSchema.ts](../web/db/holdingSignalSchema.ts)、[时间线迁移](../web/drizzle/0004_holding_signal_timeline.sql)、[覆盖迁移](../web/drizzle/0005_holding_signal_daily_coverage.sql)、[复核时间迁移](../web/drizzle/0006_holding_signal_review_times.sql) | 采集启用、已读进度、按日评估范围、逐 K 线证据、首次确认与最近复核 |
 | `research_states` | `db/schema.ts` | 旧版研究接口保留；读写均使用真实会话，清理旧持仓载荷，不能作为新的持仓持久化入口 |
 | `telemetry_daily` | `db/schema.ts` | 白名单事件的按日汇总，不保存股票查询或研究正文 |
 
 [AuthProvider.tsx](../web/app/components/AuthProvider.tsx) 先确认会话，再 `hydrateAccountStorage(user.id)`，完成后才挂载工作区。账户切换、会话失效时清空内存，并通过账户 key 重新挂载子树；尚未保存的编辑可在内存中保留为原账户的临时备份。
 
-[accountStorage.ts](../web/app/lib/accountStorage.ts) 虽暴露 `getItem/setItem/removeItem`，实际是**内存 + 账户 API**，不是 Local Storage。`PUT` 必须匹配会话用户、数据键和 `revision`；`mutationId` 支持丢失响应后的幂等重试，冲突返回 409，不静默覆盖新数据。新个人数据键必须同步加入白名单，并检查跨账户、并发和错误恢复。
+[accountStorage.ts](../web/app/lib/accountStorage.ts) 虽暴露 `getItem/setItem/removeItem`，实际是**内存 + 账户 API**，不是 Local Storage。`PUT` 必须匹配会话用户、数据键和 `revision`；`mutationId` 支持丢失响应后的幂等重试，冲突返回 409，不静默覆盖新数据。不同数据键的失败可独立重试。持仓保存通过 [useHoldingsSync.ts](../web/app/hooks/useHoldingsSync.ts) 展示已确认版本、服务器条数和 UTC 更新时间，并支持逐键核对。新个人数据键需加入白名单并检查跨账户、并发和错误恢复。
+
+[holdingSignalStore.ts](../web/app/lib/holdingSignalStore.ts) 在同一 D1 批处理中应用信号观察与评估时点。账户、证券、周期、交易日及 K 线时点共同标识一条信号。较旧的观察不能回滚已经处理的新状态。信号变化追加证据和更新时间，重新拉取内容一致的 K 线不增加时间线条目，也不重置其已读状态。
 
 ### 浏览器与服务端缓存
 
 - 个人数据不写共享的 Local Storage；数据库响应使用 `private, no-store` 或 `no-store`。
-- [browserCache.ts](../web/app/lib/browserCache.ts) 使用 Cache API 的 `ticklens-research-v2` 保存成功的公共行情/新闻 CSV，默认有效期七天。`fetchStockData.requestCsv` 仅在请求抛出网络异常时回退；HTTP 错误仍报错。财务与账户数据不走该回退。
+- [browserCache.ts](../web/app/lib/browserCache.ts) 使用 Cache API 的 `ticklens-research-v2` 保存成功的公共行情/新闻 CSV，默认有效期七天。`fetchStockData.requestCsv` 仅在预算尚未结束的网络异常时回退，缓存读取受同一预算约束；HTTP 错误、取消和整体超时不回退。缓存写入不阻塞页面加载。财务与账户数据不走该回退。
 - 上游客户端的模块级缓存与响应缓存头用于公共行情复用，不是持久数据库，也不保证跨 Worker 实例共享。
 - `ticklens.*` 存储键、缓存名与部分响应头是兼容性标识。产品名为 TrendSight，不能仅为统一命名而批量替换它们。
 

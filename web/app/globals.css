@@ -3379,6 +3379,14 @@ tbody tr:last-child td {
   gap: 7px;
 }
 
+.finance-range-help {
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 .finance-filter-group > span {
   color: var(--muted);
   font: 700 11px var(--mono);

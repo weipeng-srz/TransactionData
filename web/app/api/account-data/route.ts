@@ -17,11 +17,15 @@ export function createAccountDataHandlers(overrides: Partial<Dependencies> = {})
     try {
       const userId = await dependencies.identifyUser(request);
       if (!userId) return error("请先登录", 401, "UNAUTHENTICATED");
-      const expected = new URL(request.url).searchParams.get("userId");
+      const params = new URL(request.url).searchParams;
+      const expected = params.get("userId");
       if (expected && expected !== userId) return error("登录账号已变化，请重新加载", 401, "ACCOUNT_CHANGED");
+      const key = params.get("key");
+      if (key !== null && !isAccountDataKey(key)) return error("账户数据键无效", 400, "INVALID_ACCOUNT_DATA");
       const db = await dependencies.getDatabase();
-      const rows = await db.select().from(accountData).where(eq(accountData.userKey, userId));
-      return Response.json({ userId, entries: rows.map(({ key, value, revision, mutationId }) => ({ key, value, revision, mutationId })) }, { headers });
+      const owner = eq(accountData.userKey, userId);
+      const rows = await db.select().from(accountData).where(key === null ? owner : and(owner, eq(accountData.key, key)));
+      return Response.json({ userId, entries: rows.map(({ key, value, revision, mutationId, updatedAt }) => ({ key, value, revision, mutationId, updatedAt })) }, { headers });
     } catch {
       return error("账户数据暂不可用，请稍后重试", 503, "ACCOUNT_DATA_UNAVAILABLE");
     }
@@ -62,7 +66,7 @@ export function createAccountDataHandlers(overrides: Partial<Dependencies> = {})
           return error("这项数据已在其他窗口修改，当前编辑未覆盖数据库。请备份编辑后重新加载并合并。", 409, "ACCOUNT_DATA_CONFLICT");
         }
       }
-      return Response.json({ userId, entry: { key: row.key, value: row.value, revision: row.revision, mutationId: row.mutationId } }, { headers });
+      return Response.json({ userId, entry: { key: row.key, value: row.value, revision: row.revision, mutationId: row.mutationId, updatedAt: row.updatedAt } }, { headers });
     } catch {
       return error("账户数据保存失败，请重试", 503, "ACCOUNT_DATA_UNAVAILABLE");
     }

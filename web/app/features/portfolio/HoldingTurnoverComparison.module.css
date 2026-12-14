@@ -1,0 +1,17 @@
+.panel {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  font-size: .875rem;
+}
+
+.panel h4, .panel p, .panel ul { margin: 0; }
+.panel ul { padding-left: 16px; }
+.panel p, .panel li { color: var(--portfolio-secondary); }
+.comparisons {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+  gap: 8px 16px;
+}
+.comparisons > div { display: grid; align-content: start; gap: 4px; }
+.panel .source { font-size: .8125rem; }

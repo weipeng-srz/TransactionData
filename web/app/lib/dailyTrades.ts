@@ -1,3 +1,5 @@
+import { parseCsvRecords } from "./csv.ts";
+
 const eastmoneyDailyTradesEndpoint = "https://push2.eastmoney.com/api/qt/stock/details/get";
 const tencentDailyTradesEndpoint = "https://stock.gtimg.cn/data/index.php";
 const maxResponseBytes = 4 * 1024 * 1024;
@@ -24,6 +26,8 @@ export type ParsedDailyTrades = {
   previousClose: number | null;
   trades: DailyTrade[];
   source: string;
+  recordKind: "aggregate" | "individual";
+  granularity: string;
   tradeCountBasis: string;
   amountBasis: string;
 };
@@ -56,11 +60,11 @@ export async function fetchDailyTradesCsv(request: DailyTradesRequest): Promise<
     try {
       parsed = await fetchTencentDailyTrades(request, timeline);
     } catch (fallbackError) {
-      throw new Error(`逐笔成交主备服务均不可用：主源 ${errorMessage(primaryError)}；备用源 ${errorMessage(fallbackError)}`);
+      throw new Error(`L1 成交明细主备服务均不可用：主源 ${errorMessage(primaryError)}；备用源 ${errorMessage(fallbackError)}`);
     }
   }
-  if (parsed.code !== request.code) throw new Error("逐笔成交服务返回了不匹配的股票代码");
-  if (!parsed.trades.length) throw new Error("该交易日暂未返回可下载的逐笔成交明细");
+  if (parsed.code !== request.code) throw new Error("成交明细服务返回了不匹配的股票代码");
+  if (!parsed.trades.length) throw new Error("该交易日暂未返回可下载的 L1 成交明细");
   return buildDailyTradesCsv(request, parsed);
 }
 
@@ -74,7 +78,7 @@ async function fetchEastmoneyDailyTrades(code: string): Promise<ParsedDailyTrade
   endpoint.searchParams.set("iscca", "1");
   endpoint.searchParams.set("ndays", "1");
   endpoint.searchParams.set("_", Date.now().toString());
-  return parseDailyTradesResponse(await fetchProviderText(endpoint, "https://quote.eastmoney.com/", "东方财富逐笔成交"));
+  return parseDailyTradesResponse(await fetchProviderText(endpoint, "https://quote.eastmoney.com/", "东方财富 L1 成交明细"));
 }
 
 async function fetchTencentTradeTimeline(code: string): Promise<ReturnType<typeof parseTencentTradeTimeline>> {
@@ -107,6 +111,8 @@ async function fetchTencentDailyTrades(request: DailyTradesRequest, timeline: Re
     previousClose: request.previousClose,
     trades,
     source: "腾讯公开Level-1成交明细（东方财富主源不可用时自动降级）",
+    recordKind: "aggregate",
+    granularity: "约 3 秒聚合切片",
     tradeCountBasis: "备用源不提供切片内成交笔数，字段留空",
     amountBasis: "上游成交额",
   };
@@ -138,15 +144,15 @@ export function parseDailyTradesResponse(body: string): ParsedDailyTrades {
   try {
     payload = JSON.parse(body);
   } catch {
-    throw new Error("逐笔成交数据无法解析");
+    throw new Error("成交明细数据无法解析");
   }
   const root = payload as { rc?: unknown; data?: { code?: unknown; prePrice?: unknown; details?: unknown } } | null;
   if (Number(root?.rc) !== 0 || !root?.data || !Array.isArray(root.data.details)) {
-    throw new Error("逐笔成交服务返回了异常内容");
+    throw new Error("成交明细服务返回了异常内容");
   }
   const code = String(root.data.code ?? "").trim();
   const previousClose = positiveNumber(root.data.prePrice);
-  if (!/^\d{6}$/.test(code) || !previousClose) throw new Error("逐笔成交基础字段不完整");
+  if (!/^\d{6}$/.test(code) || !previousClose) throw new Error("成交明细基础字段不完整");
   const trades = root.data.details.flatMap((raw) => {
     const fields = String(raw).split(",");
     const time = String(fields[0] ?? "").trim();
@@ -154,7 +160,7 @@ export function parseDailyTradesResponse(body: string): ParsedDailyTrades {
     const volumeLots = nonNegativeInteger(fields[2]);
     const tradeCount = nonNegativeInteger(fields[3]);
     const sideCode = String(fields[4] ?? "").trim();
-    // 集合竞价期间的未成交快照通常为 0 笔；它们不是成交记录，不能写进逐笔文件。
+    // 集合竞价期间的 0 笔快照没有成交。
     if (!/^\d{2}:\d{2}:\d{2}$/.test(time) || !price || volumeLots == null || !tradeCount) return [];
     return [{ time, price, priceChange: null, volumeLots, tradeCount, amount: null, sideCode }];
   });
@@ -163,6 +169,8 @@ export function parseDailyTradesResponse(body: string): ParsedDailyTrades {
     previousClose,
     trades,
     source: "东方财富公开Level-1成交明细",
+    recordKind: "aggregate",
+    granularity: "上游聚合时间切片",
     tradeCountBasis: "单条Level-1时间切片内聚合的成交笔数",
     amountBasis: "成交价×成交量估算",
   };
@@ -194,13 +202,18 @@ export function parseTencentDailyTradePage(body: string): DailyTrade[] {
 
 export function buildDailyTradesCsv(request: DailyTradesRequest, parsed: ParsedDailyTrades): string {
   const fetchedAt = new Date().toISOString();
+  const lastTradeTime = parsed.trades.reduce((latest, trade) => trade.time > latest ? trade.time : latest, "");
+  const dataLevel = parsed.recordKind === "individual" ? "公开Level-1逐笔成交" : "公开Level-1成交明细";
   const lines: string[][] = [[
     "#META",
     `股票代码=${request.code}`,
     `股票名称=${request.name}`,
     `交易日期=${request.date}`,
-    "成交数据级别=公开Level-1成交明细",
-    "成交时间精度=约3秒",
+    `成交数据级别=${dataLevel}`,
+    `记录类型=${parsed.recordKind === "individual" ? "逐笔" : "聚合"}`,
+    `聚合粒度=${parsed.granularity}`,
+    `数据截止=${lastTradeTime ? `${request.date} ${lastTradeTime} 北京时间` : "未知"}`,
+    `上游提供成交笔数=${parsed.trades.some((trade) => trade.tradeCount != null) ? "是" : "否"}`,
     "数据序号口径=文件内单日顺序",
     `成交笔数口径=${parsed.tradeCountBasis}`,
     `成交金额口径=${parsed.amountBasis}`,
@@ -231,13 +244,24 @@ export function buildDailyTradesCsv(request: DailyTradesRequest, parsed: ParsedD
       sideName(trade.sideCode),
       trade.sideCode,
       sessionName(trade.time),
-      "公开Level-1成交明细（约3秒聚合）",
+      `${dataLevel}（${parsed.granularity}）`,
     ]);
     previousPrice = trade.price;
   });
   return `\uFEFF${lines.map((line) => line.map(csvCell).join(",")).join("\r\n")}\r\n`;
 }
 
+export function readDailyTradesMetadata(csv: string) {
+  const [cells] = parseCsvRecords(csv.replace(/^\uFEFF/, "").split(/\r?\n/, 1)[0] ?? "");
+  const get = (key: string) => cells?.find((cell) => cell.startsWith(`${key}=`))?.slice(key.length + 1) || "未知";
+  return {
+    label: get("记录类型") === "逐笔" ? "下载逐笔成交" : "下载 L1 成交明细",
+    source: get("数据来源"),
+    granularity: get("聚合粒度"),
+    cutoff: get("数据截止"),
+    tradeCount: get("上游提供成交笔数"),
+  };
+}
 function sideName(value: string): string {
   if (value === "1" || value === "S") return "卖盘";
   if (value === "2" || value === "B") return "买盘";

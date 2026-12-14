@@ -5,7 +5,7 @@ import { isUSStockSymbol, normalizeUSSymbol } from "../../lib/security.ts";
 
 export type ReviewQuoteEntry = { market: "CN" | "US"; code: string };
 export type ReviewQuote = { price: number; updatedAt: string; asOfDate: string };
-type QuoteResponse = { code?: unknown; price?: unknown; date?: unknown; time?: unknown; source?: unknown; fetchedAt?: unknown; error?: unknown };
+type QuoteResponse = { code?: unknown; price?: unknown; date?: unknown; time?: unknown; source?: unknown; quoteKind?: unknown; fetchedAt?: unknown; error?: unknown };
 
 export function uniqueReviewQuoteEntries(entries: ReviewQuoteEntry[]): ReviewQuoteEntry[] {
   const unique = new Map<string, ReviewQuoteEntry>();
@@ -29,19 +29,18 @@ export function reviewQuoteFromResponse(entry: ReviewQuoteEntry, snapshot: Quote
   let updatedAt = "行情时间未提供";
   if (entry.market === "CN" && date) {
     updatedAt = `${date}${time ? ` ${time}` : ""} 北京时间`;
-  } else if (entry.market === "US" && String(snapshot.source).includes("日K") && date) {
+  } else if (entry.market === "US" && (snapshot.quoteKind === "daily-close" || (snapshot.quoteKind == null && String(snapshot.source).includes("日K"))) && date) {
     updatedAt = `${date}${time ? ` ${time}` : ""} 美东收盘`;
+  } else if (entry.market === "US" && snapshot.quoteKind === "daily-bar" && date) {
+    updatedAt = `${date} 日 K 备用价 · 美东时间`;
+  } else if (entry.market === "US" && snapshot.quoteKind === "delayed" && date && time) {
+    updatedAt = `${date} ${time} 美东时间 · 延时报价`;
   } else if (entry.market === "US") {
-    // The existing US provider builds date/time from its fetch clock, not the
-    // exchange quote timestamp. Never present those fields as execution time.
     const fetchedAt = typeof snapshot.fetchedAt === "string" ? new Date(snapshot.fetchedAt) : null;
     updatedAt = fetchedAt && Number.isFinite(fetchedAt.getTime())
       ? `延时报价 · 获取于 ${fetchedAt.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })} 北京时间`
       : "延时报价 · 行情时间未提供";
   }
-  // For the US delayed source this is the provider's fetch-clock date, not an
-  // exchange timestamp. It only bounds comparisons against future operations;
-  // updatedAt explicitly labels the retrieval time and delayed quote semantics.
   return { price: snapshot.price, updatedAt, asOfDate: date };
 }
 

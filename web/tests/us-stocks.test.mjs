@@ -50,12 +50,18 @@ test("keeps an unknown ticker-shaped search inline instead of accepting a synthe
   }
 });
 
-test("normalizes Sina's Beijing server clock to the New York exchange clock", () => {
+test("uses the regular quote stamp across market days, never the provider or retrieval clock", () => {
   const fields = ["苹果", "224", "1.5", "2026-08-19 18:33:08", "3.3", "221", "225", "219", "250", "170", "1000", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "", "", "220", "0", "0", "0", "224000"];
+  fields[24] = "Aug 18 07:59PM EDT";
+  fields[25] = "Aug 18 04:00PM EDT";
   const now = new Date("2026-08-19T10:33:08.000Z");
   const quote = parseUSQuoteResponse(`var hq_str_gb_aapl="${fields.join(",")}";`, "AAPL", now);
-  assert.equal(quote.date, "2026-08-19");
-  assert.equal(quote.time, "06:33:08");
+  assert.equal(quote.date, "2026-08-18");
+  assert.equal(quote.time, "16:00:00");
+  assert.equal(quote.fetchedAt, now.toISOString());
+  assert.equal(quote.quoteKind, "delayed");
+  fields[25] = "";
+  assert.equal(parseUSQuoteResponse(`var hq_str_gb_aapl="${fields.join(",")}";`, "AAPL", now).date, "");
   assert.equal(quote.marketStatus, "盘前");
   assert.match(quote.source, /美东时间/);
   assert.equal(usMarketStatus(now), "盘前");

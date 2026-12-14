@@ -1,0 +1,364 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { createHoldingSignalHandlers } from "../app/api/holding-signals/route.ts";
+import { buildSignalObservation, groupRepeatedSignals } from "../app/lib/holdingSignalTimeline.ts";
+import { exportHoldingSignalCsv } from "../app/features/portfolio/holdingSignalCsv.ts";
+import { readSignalPages } from "../app/features/portfolio/useHoldingSignalTimeline.ts";
+
+const date = "2026-12-07";
+const utc = (hour) => `${date}T${hour}:00.000Z`;
+const stockKey = "002080";
+const signal = (side, score, state = "confirmed", price = 42) => ({
+  side, score, state, price, reasons: ["测试规则依据"], atClose: false,
+});
+const snapshot = (observedAt, bars, period = "1m", key = stockKey) => ({
+  stockKey: key, period, observedAt, source: "测试行情源",
+  bars: bars.map(([time, evidence, provisional = false, tradeDate = date]) => ({ date: tradeDate, time, provisional, signal: evidence })),
+});
+
+function service({ legacy = false } = {}) {
+  const sqlite = new DatabaseSync(":memory:");
+  const migrations = new URL("../drizzle/", import.meta.url);
+  for (const name of readdirSync(migrations).filter((name) => name.endsWith(".sql") && (!legacy || name < "0006")).sort()) {
+    sqlite.exec(readFileSync(new URL(name, migrations), "utf8"));
+  }
+  for (const user of ["alice", "bob"]) {
+    sqlite.prepare("INSERT INTO users (id,email,display_name,password_hash,created_at,updated_at) VALUES (?,?,?,?,?,?)")
+      .run(user, user + "@example.test", user, "fixture", utc("05:00"), utc("05:00"));
+  }
+  const db = {
+    prepare(sql) {
+      return {
+        bind(...args) {
+          const statement = sqlite.prepare(sql);
+          // Node's SQLite wrapper binds numbered parameters by name. D1's bind uses positional values.
+          const parameters = sql.includes("?1") ? [Object.fromEntries(args.map((value, index) => ["?" + (index + 1), value]))] : args;
+          return {
+            run: () => statement.run(...parameters),
+            first: () => statement.get(...parameters) ?? null,
+            all: () => ({ results: statement.all(...parameters) }),
+          };
+        },
+      };
+    },
+    async batch(statements) {
+      sqlite.exec("BEGIN");
+      try {
+        const output = statements.map((statement) => statement.all());
+        sqlite.exec("COMMIT");
+        return output;
+      } catch (error) {
+        sqlite.exec("ROLLBACK");
+        throw error;
+      }
+    },
+  };
+  let now = utc("05:00");
+  let user = "alice";
+  const { POST, GET } = createHoldingSignalHandlers({ getDatabase: async () => db, identifyUser: async () => user, now: () => now });
+  const endpoint = "https://trendsight.example/api/holding-signals";
+  async function post(payload, { account = user, origin = "https://trendsight.example" } = {}) {
+    return POST(new Request(endpoint, {
+      method: "POST", headers: { "Content-Type": "application/json", Origin: origin }, body: JSON.stringify({ userId: account, ...payload }),
+    }));
+  }
+  async function query(params = {}) {
+    return GET(new Request(endpoint + "?" + new URLSearchParams({ userId: user, ...params })));
+  }
+  async function read(params) {
+    const response = await query(params);
+    const body = await response.text();
+    assert.equal(response.status, 200, body);
+    return JSON.parse(body);
+  }
+  async function write(observations) {
+    const response = await post({ observations });
+    assert.equal(response.status, 200, await response.text());
+  }
+  return { sqlite, post, read, query, write, at: (value) => { now = value; }, identify: (value) => { user = value; } };
+}
+
+test("12-08 通富微电 B7 → S2 → S4 keeps the 14:09 reversal ahead of the continuation after replay", async (t) => {
+  const api = service(); t.after(() => api.sqlite.close());
+  await api.write([]);
+  const day = "2026-12-08";
+  const stock = "002156";
+  const observed = day + "T06:38:30.000Z";
+  api.at(day + "T06:50:00.000Z");
+  const first = ["13:34", signal("B", 7, "confirmed", 41.23), false, day];
+  const reverse = ["14:09", signal("S", 2, "confirmed", null), false, day];
+  const repeat = ["14:37", signal("S", 4, "confirmed", 39.91), false, day];
+  const batch = snapshot(observed, [first, reverse, repeat], "1m", stock);
+  await api.write([batch]);
+  const appeared = await api.read({ scope: "today", stockKey: stock });
+  assert.equal(appeared.startedAt, utc("05:00"));
+  assert.equal(appeared.unread, 3);
+  assert.deepEqual(appeared.records.map(({ record }) => [record.time, record.side, record.score, record.price]), [
+    ["14:37", "S", 4, 39.91], ["14:09", "S", 2, null], ["13:34", "B", 7, 41.23],
+  ]);
+  assert.deepEqual(appeared.records.filter((row) => row.reversal).map(({ record, reversal }) => [record.time, reversal]), [["14:09", "B→S"]]);
+  assert.equal(appeared.records[0].sameDirection, true);
+  assert.equal(appeared.records[1].record.confirmedAt, observed);
+  const groups = groupRepeatedSignals(appeared.records);
+  assert.deepEqual(groups.map(({ first: item, repeats }) => [item.record.time, repeats.map(({ record }) => record.time)]), [
+    ["14:09", ["14:37"]], ["13:34", []],
+  ]);
+  const important = await api.read({ scope: "today", stockKey: stock, side: "S", view: "important", state: "confirmed" });
+  assert.deepEqual(important.records.map((row) => row.record.time), ["14:09"]);
+  const { highlights } = await api.read({ overview: "1" });
+  assert.equal(highlights[stock].latest.record.score, 4);
+  assert.equal(highlights[stock].reversal.record.score, 2);
+  await api.write([batch]);
+  const reviewed = day + "T06:49:00.000Z";
+  await api.write([{ ...batch, observedAt: reviewed }]);
+  const unchanged = await api.read();
+  assert.deepEqual(unchanged.records.map(({ record, ...entry }) => ({ ...entry, record: { ...record, lastReviewedAt: observed } })), appeared.records);
+  assert.ok(unchanged.records.every(({ record }) => record.firstConfirmedAt === observed && record.lastReviewedAt === reviewed));
+  assert.equal(unchanged.unread, 3);
+  assert.equal((await api.post({ readThrough: appeared.revision })).status, 200);
+  assert.equal((await api.read()).unread, 0);
+});
+
+test("formation, close confirmation and withdrawal are durable; reads acknowledge only the displayed revision", async (t) => {
+  const api = service(); t.after(() => api.sqlite.close());
+  await api.write([]);
+  api.at(utc("07:05"));
+  const forming = snapshot(utc("06:59"), [["15:00", signal("S", 4, "forming", 42), true]]);
+  const confirmed = snapshot(utc("07:01"), [["15:00", { ...signal("S", 3, "confirmed", 41), atClose: true }]]);
+  const withdrawn = snapshot(utc("07:02"), [["15:00", null]]);
+  for (const row of [forming, confirmed]) await api.write([row]);
+  const shown = await api.read();
+  assert.equal(shown.records[0].atClose, true);
+  // An incomplete refresh cannot revoke a completed observation.
+  await api.write([snapshot(`${date}T07:01:10.000Z`, [["15:00", null, true]])]);
+  assert.equal((await api.read()).records[0].record.state, "confirmed");
+  await api.write([withdrawn]);
+  await api.write([confirmed]);
+  await api.write([withdrawn]);
+  assert.equal((await api.post({ readThrough: shown.revision })).status, 200);
+  const after = await api.read();
+  assert.equal(after.unread, 1);
+  assert.equal(after.records[0].record.state, "withdrawn");
+  assert.equal(after.records[0].record.firstConfirmedAt, utc("07:01"));
+  assert.equal(after.records[0].record.lastReviewedAt, utc("07:02"));
+  assert.equal(after.records[0].atClose, false);
+  assert.deepEqual(after.records[0].record.changes.map(({ from, to, price }) => [from, to, price]), [
+    ["", "S4 形成中", 42],
+    ["S4 形成中", "S3 已确认", 41],
+    ["S3 已确认", "S3 已撤销", 41],
+  ]);
+});
+
+test("coverage excludes old candles, preserves cross-session entries and isolates accounts", async (t) => {
+  const api = service(); t.after(() => api.sqlite.close());
+  await api.write([]);
+  api.at(utc("06:40"));
+  await api.write([snapshot(utc("06:39"), [
+    ["14:30", signal("B", 5), false, "2026-12-04"],
+    ["10:10", signal("B", 5)],
+    ["14:39", signal("S", 6)],
+  ])]);
+  const tomorrow = "2026-12-08";
+  const nextTime = tomorrow + "T02:31:00.000Z";
+  api.at(nextTime);
+  await api.write([snapshot(nextTime, [["10:30", signal("B", 4), false, tomorrow]])]);
+  assert.deepEqual((await api.read()).records.map(({ record, reversal }) => [record.date, record.time, reversal]), [[tomorrow, "10:30", ""], [date, "14:39", ""]]);
+  assert.equal((await api.post({ readThrough: 99 }, { origin: "https://other.example" })).status, 403);
+  api.identify("bob");
+  assert.equal((await api.post({ readThrough: 99 }, { account: "alice" })).status, 401);
+  await api.write([]);
+  assert.deepEqual((await api.read()).records, []);
+});
+
+test("an evaluated no-signal bar is sent as evidence while an omitted bar cannot revoke a saved record", () => {
+  const evidence = buildSignalObservation(stockKey, "1m", {
+    records: [], date, count: 1, lastTime: "14:55", closed: false, source: "测试",
+    observedAt: utc("06:56"), evaluatedBars: [{ date, time: "14:55", provisional: false }],
+  });
+  assert.deepEqual(evidence.bars, [{ date, time: "14:55", provisional: false, signal: null }]);
+  assert.equal(buildSignalObservation(stockKey, "1m", { evaluatedBars: [] }), undefined);
+});
+
+test("daily close confirmation survives historical reload after a rollover", async (t) => {
+  const api = service(); t.after(() => api.sqlite.close());
+  await api.write([]);
+  api.at(utc("07:01"));
+  await api.write([snapshot(utc("07:01"), [["", { ...signal("B", 4), atClose: true }]], "1d")]);
+  const before = await api.read();
+  assert.equal(before.records[0].atClose, true);
+  const newDate = "2026-12-08";
+  const newTime = newDate + "T03:00:00.000Z";
+  api.at(newTime);
+  await api.write([snapshot(newTime, [["", signal("B", 4), false, date]], "1d")]);
+  const after = await api.read();
+  assert.deepEqual(after.records, [{ ...before.records[0], record: { ...before.records[0].record, lastReviewedAt: newTime } }]);
+});
+
+test("only the first opposite valid signal reverses; reconnect keeps time, deduplication, and unread state", async (t) => {
+  const api = service(); t.after(() => api.sqlite.close());
+  await api.write([]);
+  api.at(utc("07:45"));
+  const confirmedAt = `${date}T05:22:12.000Z`;
+  const reviewedAt = `${date}T05:52:57.000Z`;
+  await api.write([snapshot(confirmedAt, [["13:10", signal("S", 3, "confirmed", null)]])]);
+  await api.write([snapshot(reviewedAt, [["13:10", signal("S", 3, "confirmed", null)]])]);
+  const afterReview = await api.read();
+  assert.equal(afterReview.records[0].record.firstConfirmedAt, confirmedAt);
+  assert.equal(afterReview.records[0].record.lastReviewedAt, reviewedAt);
+  assert.equal(afterReview.records[0].record.price, null);
+  const otherKey = "002156";
+  const observations = snapshot(utc("07:01"), [
+    ["13:32", signal("S", 2, "forming"), true],
+    ["13:34", signal("B", 7)], ["13:58", signal("S", 2)], ["14:09", signal("S", 2)], ["14:37", signal("S", 4)],
+  ], "1m", otherKey);
+  await api.write([observations]);
+  await api.write([observations]);
+  const page = await api.read();
+  assert.equal(page.records.length, 6);
+  assert.deepEqual(page.records.filter(({ reversal }) => reversal).map(({ record }) => record.time), ["13:58"]);
+  await api.post({ readThrough: page.revision });
+  await api.write([{ ...observations, observedAt: utc("07:02") }]);
+  assert.equal((await api.read()).unread, 0);
+});
+
+test("a fresh page traversal reads all 226 saved same-day records across the cursor", async (t) => {
+  const api = service(); t.after(() => api.sqlite.close());
+  api.at(utc("01:00"));
+  await api.write([]);
+  api.at(utc("07:05"));
+  const minuteLabel = (minute) => `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
+  const bars = Array.from({ length: 226 }, (_, index) => [
+    minuteLabel(index < 121 ? 570 + index : 780 + index - 121), signal(index < 120 ? "B" : "S", 3),
+  ]);
+  await api.write([snapshot(utc("07:01"), bars)]);
+  for (let reload = 0; reload < 2; reload++) {
+    const first = await api.read();
+    const next = await api.read({ before: first.next, version: first.version });
+    assert.deepEqual([first.records.length, next.records.length, next.next], [150, 76, null]);
+    assert.equal(new Set([...first.records, ...next.records].map(({ timelineKey }) => timelineKey)).size, 226);
+    assert.equal(first.startedAt, utc("01:00"));
+  }
+});
+
+test("migration restores a recorded confirmation and leaves a missing audit trail unknown", async (t) => {
+  const api = service({ legacy: true }); t.after(() => api.sqlite.close());
+  await api.write([]);
+  const insert = api.sqlite.prepare(`INSERT INTO holding_signal_records
+    (user_key,stock_key,period,trade_date,bar_time,timeline_key,payload,changes,updated_at,revision)
+    VALUES ('alice',?,'1m',?,?,?,?,?,?,1)`);
+  for (const [time, changes] of [["13:10", [{ at: utc("05:22"), from: "S3 形成中", to: "S3 已确认" }]], ["13:11", []]]) {
+    insert.run(stockKey, date, time, `${date}|0|${time}|1m|${stockKey}`,
+      JSON.stringify({ ...signal("S", 3), label: "S3 已确认", source: "测试行情源" }), JSON.stringify(changes), utc("05:23"));
+  }
+  api.sqlite.exec(readFileSync(new URL("../drizzle/0006_holding_signal_review_times.sql", import.meta.url), "utf8"));
+  api.at(utc("05:55"));
+  await api.write([snapshot(utc("05:54"), [["13:10", signal("S", 3)], ["13:11", signal("S", 3)]])]);
+  const { records } = await api.read();
+  assert.deepEqual(records.map(({ record }) => [record.firstConfirmedAt, record.lastReviewedAt]), [
+    [null, utc("05:54")], [utc("05:22"), utc("05:54")],
+  ]);
+});
+
+const caseDay = "2026-12-08";
+const morning = Array.from({ length: 120 }, (_, index) => {
+  const minute = 9 * 60 + 31 + index;
+  return [Math.floor(minute / 60), minute % 60].map((value) => String(value).padStart(2, "0")).join(":");
+});
+const audit = (key, bars, observedAt) => ({ ...snapshot(observedAt, bars.map(([time, event, provisional]) =>
+  [time, event, provisional ?? false, caseDay]), "1m", key), audit: true });
+const todayFilters = { scope: "today", market: "CN", stockKey: "", side: "", state: "", period: "1m", view: "all" };
+
+test("12-08 14:41 serves all saved minute events and distinguishes coverage gaps and verified empty slots", async (t) => {
+  const api = service(); t.after(() => api.sqlite.close());
+  api.at(caseDay + "T06:41:00.000Z");
+  const lookedBack = caseDay + "T06:40:10.000Z";
+  const early = audit("002156", morning.map((time) => [time, time === "09:32" ? null : signal("B", 7)]), lookedBack);
+  const late = audit("002080", morning.slice(morning.indexOf("10:25")).map((time) => [time, signal("S", 2)]), lookedBack);
+  await api.write([early, late]);
+  // Late-only sample had no reliable opening prefix, but legacy events actually
+  // observed after registration still enter the ledger for a different security.
+  const otherStock = audit("002747", morning.map((time) => [time, signal("B", 5)]), caseDay + "T06:41:01.000Z");
+  await api.write([otherStock]);
+  const old = audit("002192", morning.slice(0, 12).map((time) => [time, null]), lookedBack);
+  const incomplete = audit("002192", [["10:25", null], ["10:26", null, true]], caseDay + "T06:41:01.000Z");
+  // Reconnect delivers a delayed observation after a newer session probe.
+  await api.write([incomplete]);
+  await api.write([old]);
+
+  const head = await api.read(todayFilters);
+  assert.equal(head.total, 239);
+  assert.equal(head.records.length, 150);
+  assert.ok(head.next);
+  const tail = await api.read({ ...todayFilters, before: head.next, version: head.version });
+  const all = [...head.records, ...tail.records];
+  assert.equal(all.length, head.total);
+  assert.equal(new Set(all.map((entry) => entry.timelineKey)).size, all.length);
+  assert.equal(tail.next, null);
+  assert.ok(tail.records.some(({ record }) => record.time === "09:31"));
+  assert.deepEqual(all.filter(({ record }) => record.time === "09:31").map(({ stockKey }) => stockKey).sort(), ["002156", "002747"]);
+  const fullCoverage = head.coverage.find((row) => row.stockKey === "002156");
+  assert.equal(fullCoverage.from, "09:31");
+  assert.ok(fullCoverage.spans.some((span) => span.from === "09:32" && span.state === "no-signal"));
+  const dayWithGap = head.coverage.find((row) => row.stockKey === "002080");
+  assert.equal(dayWithGap.from, "10:25");
+  assert.deepEqual(dayWithGap.spans[0], { from: "09:31", through: "10:24", state: "missing" });
+  assert.ok(dayWithGap.spans.some((span) => span.from === "10:25" && span.state === "unknown"));
+  assert.ok(dayWithGap.spans.every((span) => span.through <= "11:30" || span.from >= "13:01"));
+  assert.equal(head.coverage.find((row) => row.stockKey === "002192").spans[0].state, "no-signal");
+  assert.equal((await api.read({ scope: "today", stockKey: "600410" })).coverage.length, 0);
+
+  let injected = false;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const params = Object.fromEntries(new URL(url, "https://trendsight.example").searchParams);
+    if (params.before && !injected) {
+      injected = true;
+      const stamped = caseDay + "T06:41:30.000Z";
+      await api.write([audit("002156", morning.map((time) => [time, signal("B", time === "09:32" ? 3 : 7)]), stamped)]);
+    }
+    return api.query(params);
+  });
+  const exported = await readSignalPages("alice", todayFilters, new AbortController().signal, Infinity);
+  assert.equal(exported.page.records.length, 240);
+  assert.equal(new Set(exported.page.records.map((entry) => entry.timelineKey)).size, 240);
+  assert.ok(exported.page.records.some(({ stockKey, record }) => stockKey === "002156" && record.time === "09:32"));
+  const csv = exportHoldingSignalCsv(exported.page, todayFilters);
+  assert.match(csv, /"002156","2026-12-08","1m","09:31","B"/);
+  assert.match(csv, /仅导出本账户实际保存的匹配记录/);
+  assert.match(csv, /该时段未采集/);
+  assert.equal((await api.read()).unread, 240);
+  assert.equal((await api.query({ ...todayFilters, before: head.next, version: head.version })).status, 409);
+});
+
+test("confirmed adjacency ignores b, forming, withdrawn, other periods, and the prior market session", async (t) => {
+  const api = service(); t.after(() => api.sqlite.close());
+  await api.write([]);
+  api.at(utc("07:02"));
+  await api.write([snapshot(utc("07:01"), [
+    ["13:12", signal("S", 3)], ["13:20", signal("b", 4, "confirmed")],
+    ["13:30", signal("B", 2, "forming"), true], ["13:40", signal("B", 4)], ["14:01", signal("S", 5)],
+  ]), snapshot(utc("07:01"), [["", signal("B", 4)]], "1d")]);
+  await api.write([snapshot(utc("07:02"), [["13:40", null]])]);
+  const current = await api.read({ scope: "today", period: "1m" });
+  assert.ok(current.records.every((entry) => !entry.reversal));
+  assert.equal(current.records.find((entry) => entry.record.time === "14:01").sameDirection, true);
+  const withdrawn = await api.read({ scope: "today", state: "withdrawn" });
+  assert.deepEqual(withdrawn.records.map((entry) => entry.record.time), ["13:40"]);
+  assert.equal(withdrawn.records[0].record.changes.length, 2);
+
+  api.at(date + "T21:02:00.000Z");
+  await api.write([snapshot(date + "T21:01:00.000Z", [["", { ...signal("S", 1), atClose: true }]], "1d", "US:AAPL")]);
+  api.at(caseDay + "T01:10:00.000Z"); // 09:10 Shanghai / 20:10 New York (prior date).
+  const acrossMarkets = await api.read({ scope: "today" });
+  assert.deepEqual(acrossMarkets.tradeDates, { CN: caseDay, US: date });
+  assert.deepEqual(acrossMarkets.records.map(({ stockKey }) => stockKey), ["US:AAPL"]);
+  assert.equal(acrossMarkets.records[0].atClose, true);
+  api.at(caseDay + "T07:05:00.000Z");
+  const newDay = caseDay + "T07:04:00.000Z";
+  await api.write([snapshot(newDay, [["15:00", signal("B", 5), false, caseDay]], "1m"),
+    snapshot(newDay, [["", { ...signal("S", 4), atClose: true }, false, caseDay]], "1d")]);
+  const sameMinute = await api.read({ scope: "today", market: "CN" });
+  assert.deepEqual(sameMinute.records.map((entry) => [entry.record.period, entry.reversal, entry.atClose]),
+    [["1m", "", false], ["1d", "", true]]);
+});

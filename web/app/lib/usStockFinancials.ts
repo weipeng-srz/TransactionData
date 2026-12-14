@@ -1,3 +1,4 @@
+import { createRequestDeadline } from "./requestDeadline.ts";
 import {
   emptyFundamentalSnapshot,
   emptyHolderStructure,
@@ -55,19 +56,21 @@ export function normalizeUSFinancialRequest(value: unknown): { code: string } {
   return { code };
 }
 
-export async function fetchUSFinancials(code: string): Promise<FinancialDataset> {
+export async function fetchUSFinancials(code: string, signal?: AbortSignal): Promise<FinancialDataset> {
   const normalized = normalizeUSFinancialRequest({ code }).code;
-  const tickers = await fetchSecTickers();
+  signal?.throwIfAborted();
+  const tickers = await fetchSecTickers(signal);
   const secSymbol = normalized.replaceAll(".", "-");
   const ticker = Object.values(tickers).find((item) => String(item.ticker ?? "").toUpperCase() === secSymbol);
   const cik = Number(ticker?.cik_str);
   if (!Number.isInteger(cik) || cik <= 0) throw new Error("SEC 未找到该美股代码对应的公司档案");
   const cikText = String(cik).padStart(10, "0");
   const [companyFacts, identity, quote] = await Promise.all([
-    fetchSecJson<SecCompanyFacts>(`${companyFactsEndpoint}/CIK${cikText}.json`),
-    lookupUSStock(normalized).catch(() => ({ code: normalized, name: String(ticker?.title ?? normalized), market: "US" as const, currency: "USD" as const })),
-    fetchUSRealtimeSnapshot(normalized).catch(() => null),
+    fetchSecJson<SecCompanyFacts>(`${companyFactsEndpoint}/CIK${cikText}.json`, signal),
+    lookupUSStock(normalized, signal).catch(() => ({ code: normalized, name: String(ticker?.title ?? normalized), market: "US" as const, currency: "USD" as const })),
+    fetchUSRealtimeSnapshot(normalized, signal).catch(() => null),
   ]);
+  signal?.throwIfAborted();
   const periods = buildUSFinancialPeriods(companyFacts);
   if (!periods.length) throw new Error("SEC Company Facts 未返回可用的季度财务数据");
   const reports = buildReports(periods);
@@ -305,17 +308,26 @@ function growth(a: number | null, b: number | null): number | null { return a ==
 function difference(a: number | null, b: number | null): number | null { return a == null || b == null ? null : a - b; }
 function multiple(a: number | null, b: number | null): number | null { return a == null || b == null || b <= 0 ? null : a / b; }
 
-async function fetchSecTickers(): Promise<Record<string, SecTicker>> {
+async function fetchSecTickers(signal?: AbortSignal): Promise<Record<string, SecTicker>> {
+  signal?.throwIfAborted();
   if (tickerCache && tickerCache.expiresAt > Date.now()) return tickerCache.value;
-  const value = await fetchSecJson<Record<string, SecTicker>>(tickerEndpoint);
+  const value = await fetchSecJson<Record<string, SecTicker>>(tickerEndpoint, signal);
+  signal?.throwIfAborted();
   tickerCache = { value, expiresAt: Date.now() + cacheLifetimeMs };
   return value;
 }
 
-async function fetchSecJson<T>(endpoint: string): Promise<T> {
-  const response = await fetch(endpoint, { headers: { Accept: "application/json", "User-Agent": secUserAgent }, signal: AbortSignal.timeout(18_000) });
-  if (!response.ok) throw new Error(`SEC 数据服务请求失败：HTTP ${response.status}`);
-  const body = await response.text();
-  if (new TextEncoder().encode(body).byteLength > maxResponseBytes) throw new Error("SEC 数据响应超过安全上限");
-  try { return JSON.parse(body) as T; } catch { throw new Error("SEC 数据服务返回了异常内容"); }
+async function fetchSecJson<T>(endpoint: string, signal?: AbortSignal): Promise<T> {
+  const deadline = createRequestDeadline(signal, 18_000);
+  try {
+    return await deadline.run(async () => {
+      const response = await fetch(endpoint, { headers: { Accept: "application/json", "User-Agent": secUserAgent }, signal: deadline.signal });
+      if (!response.ok) throw new Error(`SEC 数据服务请求失败：HTTP ${response.status}`);
+      const body = await response.text();
+      if (new TextEncoder().encode(body).byteLength > maxResponseBytes) throw new Error("SEC 数据响应超过安全上限");
+      try { return JSON.parse(body) as T; } catch { throw new Error("SEC 数据服务返回了异常内容"); }
+    });
+  } finally {
+    deadline.dispose();
+  }
 }

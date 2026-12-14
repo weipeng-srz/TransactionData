@@ -1,3 +1,6 @@
+import { createRequestDeadline } from "./requestDeadline.ts";
+import { equitySessionLabel } from "./equitySessions.ts";
+import { exchangeClock } from "./quoteEvidence.ts";
 import { fetchGlobalIndexFeed, type GlobalIndexFeed } from "./globalIndexes.ts";
 import { emptyFinancialDataset, type FinancialDataset } from "./financials.ts";
 import { buildFinancialAnalysis } from "./financialAnalysis.ts";
@@ -28,11 +31,12 @@ const maxResponseBytes = 2 * 1024 * 1024;
 const cacheTtlMs: Record<ScreenerMarket, number> = { CN: 90_000, US: 120_000 };
 const maxStaleFeedMs = 15 * 60_000;
 const staleRetryTtlMs = 20_000;
-const screenerModelVersion = "rules-2026.08.4";
+const screenerModelVersion = "rules-2026.12.1";
 const historyWindowDays = 90;
 const defaultRiskPerTradePercent = .5;
 const cache = new Map<ScreenerMarket, { value: ScreenerFeed; expiresAt: number }>();
-const pending = new Map<ScreenerMarket, Promise<ScreenerFeed>>();
+const lastCompleted = new Map<ScreenerMarket, ScreenerFeed>();
+export const screenerRequestTimeoutMs = 25_000;
 const researchFinancialCache = new Map<string, { rows: Array<Record<string, unknown>>; expiresAt: number }>();
 const researchUSFinancialCache = new Map<string, { value: FinancialDataset; expiresAt: number }>();
 const researchFinancialTtlMs = 30 * 60_000;
@@ -125,34 +129,46 @@ type AnalysisSeed = {
   qualityTier: "standard" | "expanded";
   wasYesterdayLimit: boolean;
   isCurrentLimit: boolean;
+  limitStatus?: ScreenerOpportunity["limitStatus"];
 };
 
-export async function fetchScreenerFeed(market: ScreenerMarket): Promise<ScreenerFeed> {
+export async function fetchScreenerFeed(market: ScreenerMarket, signal?: AbortSignal, force = false): Promise<ScreenerFeed> {
+  signal?.throwIfAborted();
   const now = Date.now();
   const cached = cache.get(market);
-  if (cached && cached.expiresAt > now) return cached.value;
-  const active = pending.get(market);
-  if (active) return active;
-
-  const request = (market === "CN" ? buildCNFeed() : buildUSFeed())
-    .then((value) => {
-      cache.set(market, { value, expiresAt: Date.now() + cacheTtlMs[market] });
-      return value;
-    })
-    .catch((reason) => {
-      const cachedAt = cached ? Date.parse(cached.value.fetchedAt) : Number.NaN;
-      if (!cached || !Number.isFinite(cachedAt) || now - cachedAt > maxStaleFeedMs) throw reason;
-      const value: ScreenerFeed = {
-        ...cached.value,
-        quoteStatus: cached.value.quoteStatus.startsWith("缓存快照") ? cached.value.quoteStatus : `缓存快照 · ${cached.value.quoteStatus}`,
-        diagnostics: { ...cached.value.diagnostics, delayed: true },
-      };
-      cache.set(market, { value, expiresAt: Date.now() + staleRetryTtlMs });
-      return value;
-    })
-    .finally(() => pending.delete(market));
-  pending.set(market, request);
-  return request;
+  if (!force && cached && cached.expiresAt > now) return cached.value;
+  // Only completed snapshots cross request boundaries. Workerd I/O and cancellation
+  // belong to the request that started them, so never share in-flight promises.
+  const deadline = createRequestDeadline(signal, screenerRequestTimeoutMs);
+  try {
+    const value = await deadline.run(() => market === "CN" ? buildCNFeed(deadline.signal) : buildUSFeed(deadline.signal));
+    deadline.signal.throwIfAborted();
+    const latest = cache.get(market);
+    if (!latest || Date.parse(value.fetchedAt) >= Date.parse(latest.value.fetchedAt)) {
+      cache.set(market, { value, expiresAt: Date.now() + (value.diagnostics.incomplete ? staleRetryTtlMs : cacheTtlMs[market]) });
+    }
+    const completed = lastCompleted.get(market);
+    if (!value.diagnostics.incomplete && (!completed || value.fetchedAt >= completed.fetchedAt)) lastCompleted.set(market, value);
+    return value;
+  } catch (reason) {
+    deadline.signal.throwIfAborted();
+    const latest = cache.get(market);
+    if (latest && latest !== cached && latest.expiresAt > Date.now()) return latest.value;
+    const fallback = lastCompleted.get(market);
+    const cachedAt = fallback ? Date.parse(fallback.fetchedAt) : Number.NaN;
+    if (!fallback || !Number.isFinite(cachedAt) || Date.now() - cachedAt > maxStaleFeedMs) throw reason;
+    const value: ScreenerFeed = {
+      ...fallback,
+      delivery: "fallback",
+      quoteStatus: `缓存快照 · ${fallback.quoteStatus}`,
+      diagnostics: { ...fallback.diagnostics, delayed: true },
+    };
+    cache.set(market, { value, expiresAt: Date.now() + staleRetryTtlMs });
+    return value;
+  } finally {
+    deadline.cancel();
+    deadline.dispose();
+  }
 }
 
 export function normalizeScreenerMarket(value: unknown): ScreenerMarket {
@@ -293,8 +309,18 @@ export function scoreScreenerOpportunity(seed: AnalysisSeed, rows: DailyRow[], b
   const volumeScore = clamp(40 + Math.min(volumeRatio, 3) * 20 + (seed.change > 0 ? 8 : -8) - Math.max(0, volumeRatio - 4) * 8, 0, 100);
   const momentumScore = clamp(46 + return5 * 2 + return20 * .65 + (breakout20 ? 11 : 0) + (breakout60 ? 7 : 0), 0, 100);
   const contextScore = clamp(52 + Math.min(seed.streak, 3) * 6 + (seed.isCurrentLimit ? 10 : 0) + (seed.wasYesterdayLimit ? 4 : 0), 0, 100);
-  const risk = Math.round(clamp(20 + atrPct * 4 + Math.max(0, ma5Distance - 5) * 3 + Math.max(0, return5 - 15) * 1.2 + Math.max(0, seed.turnover - 12) * 1.15 + Math.max(0, seed.streak - 2) * 8, 8, 92));
-  const score = Math.round(clamp(strengthScore * .2 + trendScore * .25 + volumeScore * .18 + momentumScore * .22 + contextScore * .15 - Math.max(0, risk - 55) * .18, 0, 100));
+  const riskFactors = [
+    { label: "14 日真实波幅", value: `${atrPct.toFixed(1)}%`, points: atrPct * 4 },
+    { label: "MA5 乖离", value: `${ma5Distance.toFixed(1)}%`, points: Math.max(0, ma5Distance - 5) * 3 },
+    { label: "5 日累计涨幅", value: `${return5.toFixed(1)}%`, points: Math.max(0, return5 - 15) * 1.2 },
+    { label: "换手率", value: `${seed.turnover.toFixed(1)}%`, points: Math.max(0, seed.turnover - 12) * 1.15 },
+    { label: "连板", value: `${seed.streak} 板`, points: Math.max(0, seed.streak - 2) * 8 },
+  ].filter((factor) => factor.points > 0).sort((a, b) => b.points - a.points);
+  const rawRisk = 20 + riskFactors.reduce((sum, factor) => sum + factor.points, 0);
+  const excess = Math.max(0, rawRisk - 70);
+  const risk = Math.round(Math.min(rawRisk, 70) + 29 * excess / (31 + excess));
+  const riskPenalty = Math.max(0, risk - 55) * .18;
+  const score = Math.round(clamp(strengthScore * .2 + trendScore * .25 + volumeScore * .18 + momentumScore * .22 + contextScore * .15 - riskPenalty, 0, 100));
   const confidence = Math.round(clamp(38 + score * .46 - risk * .13, 35, 82));
   const recommendation = recommendationFor(score, risk);
 
@@ -333,6 +359,8 @@ export function scoreScreenerOpportunity(seed: AnalysisSeed, rows: DailyRow[], b
     change: seed.change,
     score,
     risk,
+    riskEvidence: { raw: round(rawRisk, 1), penalty: round(riskPenalty, 1), factors: riskFactors.map((factor) => ({ ...factor, points: round(factor.points, 1) })) },
+    limitStatus: seed.limitStatus,
     confidence,
     recommendation,
     signal,
@@ -639,6 +667,7 @@ async function enrichResearchScores(
   items: Array<{ opportunity: ScreenerOpportunity; rows: DailyRow[] }>,
   benchmarkRows: DailyRow[],
   market: ScreenerMarket,
+  signal: AbortSignal,
 ): Promise<void> {
   const candidates = [...items]
     .sort((left, right) => right.opportunity.score - left.opportunity.score)
@@ -648,8 +677,8 @@ async function enrichResearchScores(
     const candles = researchCandles(rows);
     if (candles.length < 20) return;
     const financials = market === "CN"
-      ? await fetchCNResearchFinancials(opportunity.symbol, opportunity.price)
-      : await fetchCachedUSResearchFinancials(opportunity.symbol);
+      ? await fetchCNResearchFinancials(opportunity.symbol, opportunity.price, signal)
+      : await fetchCachedUSResearchFinancials(opportunity.symbol, signal);
     const indicators = calculateIndicators(candles);
     const report = buildStockScore({
       candles,
@@ -688,10 +717,10 @@ async function enrichResearchScores(
         coverage: dimension.coverage,
       })),
     };
-  });
+  }, signal);
 }
 
-async function fetchCNResearchFinancials(code: string, price: number): Promise<FinancialDataset> {
+async function fetchCNResearchFinancials(code: string, price: number, signal: AbortSignal): Promise<FinancialDataset> {
   const cacheKey = `CN:${code}`;
   const cached = researchFinancialCache.get(cacheKey);
   let rows = cached && cached.expiresAt > Date.now() ? cached.rows : null;
@@ -714,7 +743,7 @@ async function fetchCNResearchFinancials(code: string, price: number): Promise<F
       source: "WEB",
       client: "WEB",
     })) url.searchParams.set(key, value);
-    const payload = JSON.parse(await fetchText(url.toString(), 768 * 1024)) as { result?: { data?: unknown } };
+    const payload = JSON.parse(await fetchText(url.toString(), 768 * 1024, signal)) as { result?: { data?: unknown } };
     rows = Array.isArray(payload.result?.data)
       ? payload.result.data.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
       : [];
@@ -781,10 +810,10 @@ async function fetchCNResearchFinancials(code: string, price: number): Promise<F
   return dataset;
 }
 
-async function fetchCachedUSResearchFinancials(symbol: string): Promise<FinancialDataset> {
+async function fetchCachedUSResearchFinancials(symbol: string, signal: AbortSignal): Promise<FinancialDataset> {
   const cached = researchUSFinancialCache.get(symbol);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
-  const value = await fetchUSFinancials(symbol);
+  const value = await fetchUSFinancials(symbol, signal);
   researchUSFinancialCache.set(symbol, { value, expiresAt: Date.now() + researchFinancialTtlMs });
   return value;
 }
@@ -870,18 +899,20 @@ function priceRangePercent(rows: DailyRow[]): number {
   return percentChange(Math.max(...rows.map((row) => row.high)), low);
 }
 
-async function buildCNFeed(): Promise<ScreenerFeed> {
+async function buildCNFeed(signal: AbortSignal): Promise<ScreenerFeed> {
   const now = new Date();
   const dateKey = zonedDate(now, "Asia/Shanghai").replaceAll("-", "");
-  const [quotes, limitPool, yesterdayPool, downPool, indexes, benchmarkRows] = await Promise.all([
-    fetchCNUniverse(),
-    fetchLimitPool("getTopicZTPool", dateKey).catch(() => emptyPool()),
-    fetchLimitPool("getYesterdayZTPool", dateKey).catch(() => emptyPool()),
-    fetchLimitPool("getTopicDTPool", dateKey).catch(() => emptyPool()),
-    fetchGlobalIndexFeed().catch(() => null),
-    fetchCNDailyRows("sh000300").catch(() => [] as DailyRow[]),
+  const [marketList, limitPool, yesterdayPool, downPool, indexes, benchmarkRows] = await Promise.all([
+    fetchCNUniverse(signal),
+    fetchLimitPool("getTopicZTPool", dateKey, signal).catch(() => emptyPool()),
+    fetchLimitPool("getYesterdayZTPool", dateKey, signal).catch(() => emptyPool()),
+    fetchLimitPool("getTopicDTPool", dateKey, signal).catch(() => emptyPool()),
+    fetchGlobalIndexFeed(now, signal).catch(() => null),
+    fetchCNDailyRows("sh000300", signal).catch(() => [] as DailyRow[]),
   ]);
-  if (quotes.length < 100) throw new Error("A股全市场行情返回数量不足");
+  signal.throwIfAborted();
+  const quotes = marketList.quotes;
+  if (!quotes.length || (quotes.length < 100 && !marketList.failedPageCount)) throw new Error("未能读取足够的 A 股报价");
 
   const quoteByCode = new Map(quotes.map((quote) => [quote.code, quote]));
   const currentByCode = new Map(limitPool.items.map((item) => [item.code, item]));
@@ -899,16 +930,26 @@ async function buildCNFeed(): Promise<ScreenerFeed> {
     const quote = quoteByCode.get(code)!;
     const currentLimit = currentByCode.get(code);
     const yesterdayLimit = yesterdayByCode.get(code);
-    const seed = cnSeed(quote, currentLimit, yesterdayLimit);
-    const rows = await fetchCNDailyRows(quote.symbol);
-    return { opportunity: scoreScreenerOpportunity(seed, rows, benchmarkReturn20), rows };
-  });
+    const rows = await fetchCNDailyRows(quote.symbol, signal);
+    const poolDate = limitPool.tradeDate;
+    const isRelevantPool = Boolean(poolDate && (poolDate === zonedDate(now, "Asia/Shanghai") || poolDate === rows.at(-1)?.date));
+    const seed = cnSeed(quote, isRelevantPool ? currentLimit : undefined, yesterdayLimit,
+      isRelevantPool ? poolDate : "", limitPool.items.length >= limitPool.total);
+    const opportunity = scoreScreenerOpportunity(seed, rows, benchmarkReturn20);
+    opportunity.quoteEvidence = {
+      source: "新浪财经沪深京报价列表", tradeDate: "", time: quote.tickTime,
+      session: "待核验", finality: "收盘报价待核验",
+    };
+    opportunity.audit.source = "新浪 A 股日 K";
+    opportunity.audit.finality = "最新日 K 定稿待核验";
+    return { opportunity, rows };
+  }, signal);
   const analyzedItems = analyzed.flatMap((result) => result.ok ? [result.value] : []);
-  await enrichResearchScores(analyzedItems, benchmarkRows, "CN");
+  await enrichResearchScores(analyzedItems, benchmarkRows, "CN", signal);
   const opportunities = rankPhaseOpportunities(analyzedItems.map((item) => item.opportunity)).sort((left, right) => right.score - left.score);
   opportunities.slice(0, 12).forEach((item) => item.strategies.unshift("今日精选"));
   const failedHistoryCount = analyzed.filter((result) => !result.ok).length;
-  const tradeDate = limitPool.tradeDate || yesterdayPool.tradeDate || latestOpportunityDate(opportunities, now, "Asia/Shanghai");
+  const tradeDate = limitPool.tradeDate || latestOpportunityDate(opportunities) || yesterdayPool.tradeDate;
   const themes = buildThemes([
     ...limitPool.items.map((item) => ({ name: item.sector, change: item.change })),
     ...yesterdayPool.items.map((item) => ({ name: item.sector, change: item.change })),
@@ -920,6 +961,7 @@ async function buildCNFeed(): Promise<ScreenerFeed> {
     tradeDate,
     fetchedAt: now.toISOString(),
     quoteStatus: cnQuoteStatus(now, tradeDate),
+    session: equitySessionLabel("CN", exchangeClock("CN", now).date, exchangeClock("CN", now).time),
     source: "新浪财经沪深京行情与日K、东方财富涨跌停池、公开指数行情",
     sourceLinks: [
       { label: "新浪财经行情中心", url: "https://vip.stock.finance.sina.com.cn/mkt/" },
@@ -932,13 +974,14 @@ async function buildCNFeed(): Promise<ScreenerFeed> {
     structure: buildCNStructure(limitPool, yesterdayPool),
     strategyEvidence: buildStrategyEvidence("CN", analyzedItems.map((item) => item.rows)),
     diagnostics: {
-      universeCount: quotes.length,
+      universeCount: marketList.count,
       scannedCount: quotes.length,
       qualityCount: qualityQuotes.length,
       expandedQualityCount: qualityQuotes.length,
       prefilterCount: selectedCodes.length,
       analyzedCount: opportunities.length,
       failedHistoryCount,
+      ...coverageDiagnostics(marketList, failedHistoryCount),
       historyWindowDays,
       modelVersion: screenerModelVersion,
       delayed: true,
@@ -946,13 +989,14 @@ async function buildCNFeed(): Promise<ScreenerFeed> {
   };
 }
 
-async function buildUSFeed(): Promise<ScreenerFeed> {
+async function buildUSFeed(signal: AbortSignal): Promise<ScreenerFeed> {
   const now = new Date();
   const [marketList, indexes, benchmarkRows] = await Promise.all([
-    fetchUSTopMovers(14),
-    fetchGlobalIndexFeed().catch(() => null),
-    fetchUSDailyRows("SPY", historyWindowDays).catch(() => [] as DailyRow[]),
+    fetchUSTopMovers(14, signal),
+    fetchGlobalIndexFeed(now, signal).catch(() => null),
+    fetchUSDailyRows("SPY", historyWindowDays, signal).catch(() => [] as DailyRow[]),
   ]);
+  signal.throwIfAborted();
   const qualityQuotes = marketList.quotes.filter((quote) => isUSQualityQuote(quote, "standard"));
   const expandedQuotes = marketList.quotes.filter((quote) => isUSQualityQuote(quote, "expanded"));
   const standardSymbols = new Set(qualityQuotes.map((quote) => quote.symbol));
@@ -962,7 +1006,7 @@ async function buildUSFeed(): Promise<ScreenerFeed> {
   ].map((quote) => [quote.symbol, quote])).values()];
   const benchmarkReturn20 = historicalReturn(benchmarkRows, 20);
   const analyzed = await mapLimited(selected, 6, async (quote) => {
-    const rows = await fetchUSDailyRows(quote.symbol, 100);
+    const rows = await fetchUSDailyRows(quote.symbol, 100, signal);
     const latest = rows.at(-1);
     const effective = latest ? {
       ...quote,
@@ -975,22 +1019,29 @@ async function buildUSFeed(): Promise<ScreenerFeed> {
       volume: latest.volume,
       amount: latest.amount || latest.close * latest.volume,
     } : quote;
-    return {
-      opportunity: scoreScreenerOpportunity(usSeed(effective, standardSymbols.has(quote.symbol) ? "standard" : "expanded"), rows, benchmarkReturn20),
-      rows,
+    const opportunity = scoreScreenerOpportunity(usSeed(effective, standardSymbols.has(quote.symbol) ? "standard" : "expanded"), rows, benchmarkReturn20);
+    opportunity.quoteEvidence = {
+      source: "新浪美股日 K（评分参考价）", tradeDate: latest?.date || "", time: "",
+      session: "常规会话（日 K）", finality: "日 K 定稿待核验",
     };
-  });
+    opportunity.audit.source = "新浪美股日 K";
+    opportunity.audit.finality = "最新日 K 定稿待核验";
+    return { opportunity, rows };
+  }, signal);
   const analyzedItems = analyzed.flatMap((result) => result.ok ? [result.value] : []);
-  await enrichResearchScores(analyzedItems, benchmarkRows, "US");
+  await enrichResearchScores(analyzedItems, benchmarkRows, "US", signal);
   const opportunities = rankPhaseOpportunities(analyzedItems.map((item) => item.opportunity)).sort((left, right) => right.score - left.score);
   opportunities.slice(0, 12).forEach((item) => item.strategies.unshift("今日精选"));
-  const tradeDate = await inferUSLatestDate(selected[0]?.symbol).catch(() => zonedDate(now, "America/New_York"));
+  const tradeDate = analyzedItems.map(({ opportunity }) => opportunity.audit.lastBarDate).sort().at(-1)
+    || await inferUSLatestDate(selected[0]?.symbol, signal).catch(() => "");
   const snapshot = buildUSSnapshot(marketList.quotes, qualityQuotes.length, opportunities, indexes);
+  const usClock = exchangeClock("US", now);
   return {
     market: "US",
     tradeDate,
     fetchedAt: now.toISOString(),
-    quoteStatus: usQuoteStatus(indexes),
+    quoteStatus: usQuoteStatus(),
+    session: equitySessionLabel("US", usClock.date, usClock.time),
     source: "新浪财经美股涨幅榜与日K、公开指数与 CBOE VIX 行情",
     sourceLinks: [
       { label: "新浪财经美股", url: "https://finance.sina.com.cn/stock/usstock/" },
@@ -1013,6 +1064,7 @@ async function buildUSFeed(): Promise<ScreenerFeed> {
       prefilterCount: selected.length,
       analyzedCount: opportunities.length,
       failedHistoryCount: analyzed.filter((result) => !result.ok).length,
+      ...coverageDiagnostics(marketList, analyzed.filter((result) => !result.ok).length),
       historyWindowDays,
       modelVersion: screenerModelVersion,
       delayed: true,
@@ -1020,8 +1072,8 @@ async function buildUSFeed(): Promise<ScreenerFeed> {
   };
 }
 
-async function fetchCNUniverse(): Promise<CNQuote[]> {
-  const countBody = await fetchText(`${cnCountEndpoint}?node=hs_a`, 32 * 1024);
+async function fetchCNUniverse(signal: AbortSignal): Promise<{ count: number; quotes: CNQuote[]; requestedPageCount: number; failedPageCount: number }> {
+  const countBody = await fetchText(`${cnCountEndpoint}?node=hs_a`, 32 * 1024, signal);
   const count = Math.min(6_000, Math.max(100, Math.floor(finiteNumber(countBody.replaceAll('"', "")))));
   const pages = Array.from({ length: Math.ceil(count / 100) }, (_, index) => index + 1);
   const responses = await mapLimited(pages, 4, async (page) => {
@@ -1033,15 +1085,15 @@ async function fetchCNUniverse(): Promise<CNQuote[]> {
     url.searchParams.set("node", "hs_a");
     url.searchParams.set("symbol", "");
     url.searchParams.set("_s_r_a", "page");
-    return parseCNListResponse(await fetchText(url.toString(), maxResponseBytes));
-  });
+    return parseCNListResponse(await fetchText(url.toString(), maxResponseBytes, signal));
+  }, signal);
   const quotes = responses.flatMap((result) => result.ok ? result.value : []);
   const uniqueQuotes = [...new Map(quotes.map((quote) => [quote.code, quote])).values()];
   if (uniqueQuotes.length < count * .8) throw new Error(`A股全市场行情仅返回 ${uniqueQuotes.length}/${count} 只`);
-  return uniqueQuotes;
+  return { count, quotes: uniqueQuotes, requestedPageCount: pages.length, failedPageCount: responses.filter((result) => !result.ok).length };
 }
 
-async function fetchUSTopMovers(pageCount: number): Promise<{ count: number; quotes: USQuote[] }> {
+async function fetchUSTopMovers(pageCount: number, signal: AbortSignal): Promise<{ count: number; quotes: USQuote[]; requestedPageCount: number; failedPageCount: number }> {
   const pages = Array.from({ length: pageCount }, (_, index) => index + 1);
   const responses = await mapLimited(pages, 5, async (page) => {
     const url = new URL(usListEndpoint);
@@ -1051,28 +1103,30 @@ async function fetchUSTopMovers(pageCount: number): Promise<{ count: number; quo
     url.searchParams.set("asc", "0");
     url.searchParams.set("market", "");
     url.searchParams.set("id", "");
-    return parseUSListResponse(await fetchText(url.toString(), 512 * 1024));
-  });
+    return parseUSListResponse(await fetchText(url.toString(), 512 * 1024, signal));
+  }, signal);
   const successful = responses.flatMap((result) => result.ok ? [result.value] : []);
   if (!successful.length) throw new Error("美股行情列表暂不可用");
   return {
     count: Math.max(...successful.map((item) => item.count)),
+    requestedPageCount: pages.length,
+    failedPageCount: responses.filter((result) => !result.ok).length,
     quotes: [...new Map(successful.flatMap((item) => item.quotes).map((quote) => [quote.symbol, quote])).values()],
   };
 }
 
-async function fetchCNDailyRows(symbol: string): Promise<DailyRow[]> {
+async function fetchCNDailyRows(symbol: string, signal: AbortSignal): Promise<DailyRow[]> {
   const url = new URL(cnDailyEndpoint);
   url.searchParams.set("symbol", symbol);
   url.searchParams.set("scale", "240");
   url.searchParams.set("ma", "no");
   url.searchParams.set("datalen", "90");
-  const rows = parseCNDailyResponse(await fetchText(url.toString(), 512 * 1024));
+  const rows = parseCNDailyResponse(await fetchText(url.toString(), 512 * 1024, signal));
   if (rows.length < 20) throw new Error(`${symbol} 日线数据不足`);
   return rows;
 }
 
-async function fetchLimitPool(method: string, dateKey: string): Promise<LimitPool> {
+async function fetchLimitPool(method: string, dateKey: string, signal: AbortSignal): Promise<LimitPool> {
   const url = new URL(`${eastmoneyEndpoint}/${method}`);
   url.searchParams.set("cb", "trendsight");
   url.searchParams.set("ut", "7eea3edcaed734bea9cbfc24409ed989");
@@ -1082,7 +1136,7 @@ async function fetchLimitPool(method: string, dateKey: string): Promise<LimitPoo
   url.searchParams.set("sort", method === "getTopicZTPool" ? "fbt:asc" : "zdp:desc");
   url.searchParams.set("date", dateKey);
   url.searchParams.set("_", String(Date.now()));
-  const body = await fetchText(url.toString(), maxResponseBytes);
+  const body = await fetchText(url.toString(), maxResponseBytes, signal);
   const start = body.indexOf("{");
   const end = body.lastIndexOf("}");
   if (start < 0 || end <= start) throw new Error("涨跌停池无法解析");
@@ -1116,9 +1170,12 @@ async function fetchLimitPool(method: string, dateKey: string): Promise<LimitPoo
   };
 }
 
-function cnSeed(quote: CNQuote, current: LimitPoolItem | undefined, yesterday: LimitPoolItem | undefined): AnalysisSeed {
+function cnSeed(quote: CNQuote, current: LimitPoolItem | undefined, yesterday: LimitPoolItem | undefined, date: string, poolComplete: boolean): AnalysisSeed {
   const pool = current ?? yesterday;
   const strength = pool ? sealStrength(pool) : undefined;
+  const limitPrice = current?.limitPrice || current?.price || 0;
+  const isSealed = limitPrice > 0 && Math.abs(quote.price - limitPrice) <= 0.005;
+  const limitState = !date ? "unknown" : isSealed ? "sealed" : current ? "below-limit" : poolComplete ? "not-listed" : "unknown";
   return {
     market: "CN",
     symbol: quote.code,
@@ -1151,7 +1208,8 @@ function cnSeed(quote: CNQuote, current: LimitPoolItem | undefined, yesterday: L
     securityType: "股票",
     qualityTier: "standard",
     wasYesterdayLimit: Boolean(yesterday),
-    isCurrentLimit: Boolean(current),
+    isCurrentLimit: isSealed,
+    limitStatus: { state: limitState, date },
   };
 }
 
@@ -1360,7 +1418,9 @@ function buildReasons(seed: AnalysisSeed, state: { ma5: number; ma10: number; ma
   const values: string[] = [];
   if (seed.isCurrentLimit) values.push(`${seed.streak >= 2 ? `${seed.streak}连板` : "当日涨停"}${seed.firstLimit ? `，首次封板 ${seed.firstLimit}` : ""}`);
   else if (seed.wasYesterdayLimit) values.push(`上个交易日涨停，当前交易日涨幅 ${signed(seed.change)}%`);
-  if (state.closePosition >= 80) values.push(`价格位于日内区间上方 ${state.closePosition.toFixed(0)}%，收盘承接较强`);
+  if (seed.high > seed.low && state.closePosition >= 80 && state.closePosition <= 100) values.push(
+    `${seed.market === "US" ? "评分日 K 价" : "现价"}位于日内区间上方 ${state.closePosition.toFixed(0)}%`,
+  );
   if (state.volumeRatio >= 1.2) values.push(`成交量为前 5 日均量的 ${state.volumeRatio.toFixed(2)} 倍`);
   if (seed.price > state.ma5 && state.ma5 > state.ma10 && state.ma10 > state.ma20) values.push("MA5、MA10、MA20 呈多头排列");
   else if (seed.price > state.ma20) values.push("价格运行于 MA20 上方");
@@ -1520,12 +1580,11 @@ function cnQuoteStatus(now: Date, tradeDate: string): string {
   const today = zonedDate(now, "Asia/Shanghai");
   const clock = zonedTime(now, "Asia/Shanghai");
   if (tradeDate === today && ((clock >= "09:30" && clock <= "11:30") || (clock >= "13:00" && clock <= "15:00"))) return "盘中公开行情";
-  return tradeDate === today ? "当日收盘行情" : "最近交易日行情";
+  return tradeDate === today ? "当日公开报价 · 收盘待核验" : "公开报价 · 样本日期见详情";
 }
 
-function usQuoteStatus(indexes: GlobalIndexFeed | null): string {
-  const phase = indexes?.usQuotes.find((quote) => quote.id === "sp500")?.phase;
-  return phase ? `${phase}公开行情` : "最近交易日行情";
+function usQuoteStatus(): string {
+  return "美股涨幅榜抽样 · 常规盘日 K 评分";
 }
 
 function indexLabel(name: string, change: number | null | undefined): string {
@@ -1557,14 +1616,14 @@ function normalizeUSExchange(value: unknown): string {
 
 function emptyPool(): LimitPool { return { tradeDate: "", total: 0, items: [] }; }
 
-async function inferUSLatestDate(symbol: string | undefined): Promise<string> {
+async function inferUSLatestDate(symbol: string | undefined, signal: AbortSignal): Promise<string> {
   if (!symbol) throw new Error("没有美股候选代码");
-  const rows = await fetchUSDailyRows(symbol, 20);
+  const rows = await fetchUSDailyRows(symbol, 20, signal);
   return rows.at(-1)?.date ?? "";
 }
 
-function latestOpportunityDate(_items: ScreenerOpportunity[], now: Date, timezone: string): string {
-  return zonedDate(now, timezone);
+function latestOpportunityDate(items: ScreenerOpportunity[]): string {
+  return items.map((item) => item.audit.lastBarDate).sort().at(-1) ?? "";
 }
 
 function averageTrueRange(rows: DailyRow[]): number {
@@ -1573,38 +1632,45 @@ function averageTrueRange(rows: DailyRow[]): number {
   return average(ranges.slice(-14));
 }
 
-export async function fetchText(url: string, maxBytes: number): Promise<string> {
+export async function fetchText(url: string, maxBytes: number, signal?: AbortSignal): Promise<string> {
   const attempts = 2;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
-    let response: Response;
+    signal?.throwIfAborted();
+    const deadline = createRequestDeadline(signal, 9_000);
+    let retryable = true;
     try {
-      response = await fetch(url, {
-        cache: "no-store",
-        headers: {
-          Accept: "*/*",
-          "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-          Referer: url.includes("eastmoney") ? "https://quote.eastmoney.com/ztb/" : "https://finance.sina.com.cn/",
-          "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/128.0 Safari/537.36",
-        },
-        signal: AbortSignal.timeout(9_000),
+      return await deadline.run(async () => {
+        const response = await fetch(url, {
+          cache: "no-store",
+          headers: {
+            Accept: "*/*",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            Referer: url.includes("eastmoney") ? "https://quote.eastmoney.com/ztb/" : "https://finance.sina.com.cn/",
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/128.0 Safari/537.36",
+          },
+          signal: deadline.signal,
+        });
+        if (!response.ok) {
+          retryable = isTransientUpstreamStatus(response.status);
+          // Release an unread error response before retrying.
+          void response.body?.cancel().catch(() => {});
+          throw new Error(`上游行情请求失败：HTTP ${response.status}`);
+        }
+        const body = await response.text();
+        deadline.signal.throwIfAborted();
+        if (new TextEncoder().encode(body).byteLength > maxBytes) {
+          retryable = false;
+          throw new Error("上游行情响应超过安全上限");
+        }
+        return body;
       });
     } catch (reason) {
-      if (attempt === attempts - 1) {
-        throw new Error(`上游行情请求失败：${reason instanceof Error ? reason.message : "网络连接异常"}`);
-      }
-      await waitForRetry(url, attempt);
-      continue;
+      signal?.throwIfAborted();
+      if (!retryable || attempt === attempts - 1) throw reason;
+    } finally {
+      deadline.dispose();
     }
-    if (!response.ok) {
-      if (!isTransientUpstreamStatus(response.status) || attempt === attempts - 1) {
-        throw new Error(`上游行情请求失败：HTTP ${response.status}`);
-      }
-      await waitForRetry(url, attempt);
-      continue;
-    }
-    const body = await response.text();
-    if (new TextEncoder().encode(body).byteLength > maxBytes) throw new Error("上游行情响应超过安全上限");
-    return body;
+    await waitForRetry(url, attempt, signal);
   }
   throw new Error("上游行情请求失败：重试次数已用尽");
 }
@@ -1613,26 +1679,41 @@ export function isTransientUpstreamStatus(status: number): boolean {
   return status === 408 || status === 425 || status === 429 || status === 456 || status >= 500;
 }
 
-async function waitForRetry(url: string, attempt: number): Promise<void> {
+async function waitForRetry(url: string, attempt: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
   const stagger = [...url].reduce((sum, character) => (sum + character.charCodeAt(0)) % 60, 0);
-  await new Promise((resolve) => setTimeout(resolve, 120 * (attempt + 1) + stagger));
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => { clearTimeout(timer); reject(signal?.reason); };
+    const timer = setTimeout(() => { signal?.removeEventListener("abort", onAbort); resolve(); }, 120 * (attempt + 1) + stagger);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
-async function mapLimited<T, R>(items: T[], limit: number, worker: (item: T, index: number) => Promise<R>): Promise<Array<{ ok: true; value: R } | { ok: false; reason: unknown }>> {
+async function mapLimited<T, R>(items: T[], limit: number, worker: (item: T, index: number) => Promise<R>, signal: AbortSignal): Promise<Array<{ ok: true; value: R } | { ok: false; reason: unknown }>> {
   const results: Array<{ ok: true; value: R } | { ok: false; reason: unknown }> = new Array(items.length);
   let cursor = 0;
   const run = async () => {
     while (cursor < items.length) {
+      signal.throwIfAborted();
       const index = cursor++;
       try {
         results[index] = { ok: true, value: await worker(items[index], index) };
       } catch (reason) {
+        signal.throwIfAborted();
         results[index] = { ok: false, reason };
       }
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run));
+  signal.throwIfAborted();
   return results;
+}
+
+function coverageDiagnostics(pages: { requestedPageCount: number; failedPageCount: number }, failedHistoryCount: number) {
+  const warnings: string[] = [];
+  if (pages.failedPageCount) warnings.push(`行情分页 ${pages.failedPageCount}/${pages.requestedPageCount} 页获取失败`);
+  if (failedHistoryCount) warnings.push(`${failedHistoryCount} 只候选历史数据不足或获取失败，已排除`);
+  return { requestedPageCount: pages.requestedPageCount, failedPageCount: pages.failedPageCount, incomplete: warnings.length > 0, warnings };
 }
 
 function zonedDate(now: Date, timeZone: string): string {

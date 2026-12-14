@@ -1,6 +1,7 @@
 "use client";
 
 import { accountStorage } from "../lib/accountStorage";
+import { writeCachedText } from "../lib/browserCache";
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -11,19 +12,18 @@ import {
   formatNumber,
   parseMarketCsv,
   type Candle,
+  type GuidePoint,
 } from "../lib/market";
 import { parseNewsCsv, type NewsItem } from "../lib/news";
 import { buildNextDayPrediction } from "../lib/nextDayPrediction";
 import { emptyFinancialDataset } from "../lib/financials";
 import {
   exportHoldingsCsv,
-  parseHoldings,
   parseHoldingsCsv,
   type StockHolding,
-  type StockHoldings,
 } from "../lib/holdings";
 import type { GlobalIndexFeed } from "../lib/globalIndexes";
-import type { RealtimeSnapshot } from "../lib/realtimeMarket";
+import type { PortfolioRealtimeSnapshot } from "../lib/realtimeMarket";
 import { createPortfolioRealtimePoller } from "../lib/portfolioRealtimePoller";
 import { backtestGuideSignals, calculateRiskMetrics } from "../lib/research";
 import { buildStockScore } from "../lib/stockScore";
@@ -42,9 +42,23 @@ import {
   type PortfolioSortKey,
 } from "../lib/portfolioPresentation";
 import PortfolioStockList from "../features/portfolio/PortfolioStockList";
+import HoldingSignals from "../features/portfolio/HoldingSignals";
+import HoldingSyncReceipt from "../features/portfolio/HoldingSyncReceipt";
+import { useHoldingsSync } from "../hooks/useHoldingsSync";
+import { buildQuoteCoverage, buildSessionProfits, exchangeClock, preferIncomingQuote } from "../lib/quoteEvidence";
+import { confirmedSignals, inspectDailySignals } from "../lib/signalEvidence";
+import { applyPortfolioSnapshot } from "../features/portfolio/quoteSnapshot";
+import { readCachedPortfolioDailyHistory } from "../features/portfolio/cachedDailyHistory";
+import { describePortfolioFeeds } from "../features/portfolio/portfolioFeedStatus";
+import { buildHoldingRowEvidence, matchesHoldingFilter, type HoldingQuickFilter } from "../features/portfolio/holdingRowEvidence";
+import { buildSignalObservation } from "../lib/holdingSignalTimeline";
+import { useHoldingSignalTimeline } from "../features/portfolio/useHoldingSignalTimeline";
+import { buildHoldingDailyLevels, getHoldingDailySession, holdingLevelOptions, readHoldingDailyHistory,
+  verifyHoldingDailyClose, type HoldingDailyHistory } from "../lib/holdingDailyLevels";
 import type { PortfolioQuote } from "../features/portfolio/types";
 import { formatCurrency, signedCurrency, signedPercent, currencyName } from "../features/portfolio/formatting";
 import { useAppearance } from "./AppearanceProvider";
+import { useAuth } from "./AuthProvider";
 import SiteBanner from "./SiteBanner";
 import PortfolioWorkbenchSummary from "./PortfolioWorkbenchSummary";
 import PortfolioEarnings from "./PortfolioEarnings";
@@ -84,7 +98,6 @@ type GlobalFeedState = {
 };
 
 const watchlistStorageKey = "ticklens.watchlist.v1";
-const holdingsStorageKey = "ticklens.holdings.v1";
 const fxPreferenceStorageKey = "ticklens.fx-preference.v1";
 const portfolioBenchmarkRequests = new Map<StockMarket, { expiresAt: number; request: Promise<PortfolioBenchmark> }>();
 const dialogFocusableSelector = [
@@ -156,21 +169,66 @@ function loadPortfolioBenchmark(market: StockMarket): Promise<PortfolioBenchmark
 }
 
 const portfolioViews = ["watchlist", "holdings", "earnings", "review"] as const;
-const portfolioAnchors = { watchlist: "watchlist", "portfolio-overview": "holdings", "portfolio-decisions": "review" } as const;
+const portfolioAnchors = { watchlist: "watchlist", "portfolio-overview": "holdings", "holding-signals": "holdings", "portfolio-decisions": "review" } as const;
 
-export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: string, view?: "models") => void }) {
+function receiveRealtime(quote: PortfolioQuote, snapshot: PortfolioRealtimeSnapshot, market: StockMarket): PortfolioQuote {
+  const next = applyPortfolioSnapshot(quote, snapshot, market);
+  if (next === quote) return quote;
+  const now = new Date();
+  const history = next.dailyHistory;
+  const confirmedDay = !next.dailySignals?.closed && history && next.dailyFetch === "ready" && !next.dailyHistoryRetained
+    && verifyHoldingDailyClose(history, next, market, now);
+  return {
+    ...next,
+    ...(confirmedDay ? dailySignalState(next, next.candles, calculateIndicators(next.candles).guidePoints, market, history, now) : {}),
+    partial: !next.candles.length || next.minuteFetch?.status === "error" || next.realtimeFetch === "error",
+  };
+}
+
+function dailySignalState(quote: PortfolioQuote, candles: Candle[], guides: readonly (GuidePoint | null)[],
+  market: StockMarket, history: HoldingDailyHistory, now: Date) {
+  const dailySignals = inspectDailySignals(candles, guides, market, quote, history.source, quote.dailySignals,
+    now, verifyHoldingDailyClose(history, quote, market, now));
+  const latest = confirmedSignals(dailySignals)[0];
+  return {
+    dailySignals,
+    technicalSignal: latest && latest.price != null ? {
+      side: latest.side === "S" ? "S" as const : "B" as const,
+      date: latest.date, price: latest.price, score: latest.score, reasons: latest.reasons,
+    } : null,
+  };
+}
+
+function realtimeFailure(quote: PortfolioQuote, requestedAt: number, market: StockMarket): PortfolioQuote {
+  if (quote.fetchedAt && Date.parse(quote.fetchedAt) >= requestedAt) return quote;
+  const minuteFetch = market === "CN" && (!quote.minuteFetch || Date.parse(quote.minuteFetch.updatedAt) < requestedAt)
+    ? { status: "error" as const, updatedAt: new Date().toISOString(), source: quote.minuteFetch?.source ?? "" }
+    : quote.minuteFetch;
+  return { ...quote, status: quote.price ? "ready" : "error", partial: Boolean(quote.price),
+    realtimeFetch: "error", quoteRefreshFailed: true, minuteFetch, error: "实时行情暂不可用" };
+}
+
+export default function PortfolioHome({ onOpenStock, active = true }: {
+  onOpenStock: (code: string, view?: "models" | "market", order?: string[], minute?: boolean) => void;
+  active?: boolean;
+}) {
   const { appearance, toggleAppearance } = useAppearance();
+  const { user } = useAuth();
   const [watchlist, setWatchlist] = useState<WatchlistStock[]>([]);
-  const [holdings, setHoldings] = useState<StockHoldings>({});
+  const holdingsSync = useHoldingsSync(active);
+  const { holdings, commit: commitHoldings } = holdingsSync;
   const portfolioStocks = useMemo(() => buildPortfolioStocks(watchlist, holdings), [watchlist, holdings]);
   const [quotes, setQuotes] = useState<Record<string, PortfolioQuote>>({});
+  const latestQuotes = useRef(quotes);
   const [hydrated, setHydrated] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
+  const [pageRefreshAt, setPageRefreshAt] = useState("");
   const [editor, setEditor] = useState<PositionEditor | null>(null);
   const [removedStock, setRemovedStock] = useState<RemovedStock | null>(null);
   const [notice, setNotice] = useState("");
   const [sortBy, setSortBy] = useState<PortfolioSortKey>("custom");
-  const [lastRealtimeRefresh, setLastRealtimeRefresh] = useState("");
+  const [holdingFilter, setHoldingFilter] = useState<HoldingQuickFilter>("all");
+  const [expandedHoldings, setExpandedHoldings] = useState<Record<string, boolean>>({});
   const [globalFeed, setGlobalFeed] = useState<GlobalFeedState>({ status: "loading", data: null, error: "" });
   const [fxPreference, setFxPreference] = useState<FxPreference>({ enabled: true, usdCny: "7.20", updatedAt: "" });
   const [workspaceView, setWorkspaceView] = useWorkspaceView(portfolioViews, "watchlist", "view", portfolioAnchors);
@@ -183,19 +241,15 @@ export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: str
   const editorRestoreFocusRef = useRef<HTMLElement | null>(null);
   const editorOpen = editor !== null;
 
+  useEffect(() => { latestQuotes.current = quotes; }, [quotes]);
+
   useEffect(() => {
     let storedWatchlist: WatchlistStock[] = [];
-    let storedHoldings: StockHoldings = {};
     let storedFxPreference: FxPreference = { enabled: true, usdCny: "7.20", updatedAt: "" };
     try {
       storedWatchlist = parseWatchlist(JSON.parse(accountStorage.getItem(watchlistStorageKey) ?? "[]"));
     } catch {
       accountStorage.removeItem(watchlistStorageKey);
-    }
-    try {
-      storedHoldings = parseHoldings(JSON.parse(accountStorage.getItem(holdingsStorageKey) ?? "[]"));
-    } catch {
-      accountStorage.removeItem(holdingsStorageKey);
     }
     try {
       const parsed = JSON.parse(accountStorage.getItem(fxPreferenceStorageKey) ?? "null") as Partial<FxPreference> | null;
@@ -212,7 +266,6 @@ export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: str
     }
     const frame = window.requestAnimationFrame(() => {
       setWatchlist(storedWatchlist);
-      setHoldings(storedHoldings);
       setFxPreference(storedFxPreference);
       setHydrated(true);
     });
@@ -229,16 +282,7 @@ export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: str
   }, [hydrated, watchlist]);
 
   useEffect(() => {
-    if (!hydrated) return;
-    try {
-      accountStorage.setItem(holdingsStorageKey, JSON.stringify(Object.values(holdings)));
-    } catch {
-      // The in-memory holdings remain usable while database synchronization is pending.
-    }
-  }, [holdings, hydrated]);
-
-  useEffect(() => {
-    if (!hydrated) return;
+    if (!hydrated || !fxPreference.updatedAt) return;
     try {
       accountStorage.setItem(fxPreferenceStorageKey, JSON.stringify(fxPreference));
     } catch {
@@ -281,26 +325,36 @@ export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: str
     }
   }, []);
 
-  const loadQuote = useCallback(async (stock: WatchlistStock, signal: AbortSignal) => {
+  const loadQuote = useCallback(async (stock: WatchlistStock, signal: AbortSignal, dailyOnly = false) => {
     const key = stockStorageKey(stock);
     const market = marketOf(stock);
+    const requestedAt = Date.now();
     setQuotes((current) => ({
       ...current,
       [key]: {
         ...(current[key] ?? emptyQuote),
-        status: "loading",
-        error: "",
-        predictionStatus: "loading",
-        prediction: null,
-        newsStatus: "loading",
-        newsError: "",
+        dailyFetch: "loading",
+        dailyRequestedAt: requestedAt,
+        ...(!dailyOnly ? {
+          status: "loading",
+          realtimeFetch: current[key]?.fetchedAt ? current[key].realtimeFetch : "loading",
+          error: "",
+          score: null,
+          predictionStatus: "loading",
+          prediction: null,
+          newsStatus: "loading",
+          newsError: "",
+        } as const : {}),
       },
     }));
-    const marketRequest = fetch(market === "US" ? "/api/us-stock-data" : "/api/local-stock-data", {
+    const marketEndpoint = market === "US" ? "/api/us-stock-data" : "/api/local-stock-data";
+    const marketPayload = { code: stock.code, days: 180, ...(market === "CN" ? { kind: "stock" } : {}) };
+    const marketRequest = fetch(marketEndpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: stock.code, days: 180, ...(market === "CN" ? { kind: "stock" } : {}) }),
-      signal,
+      body: JSON.stringify(marketPayload),
+      cache: "no-store",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
     }).then(async (response) => {
       const body = await response.text();
       if (!response.ok) {
@@ -310,112 +364,115 @@ export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: str
       }
       const dataset = parseMarketCsv(body);
       const code = dataset.codes[0] ?? stock.code;
+      if (code !== stock.code) throw new Error("历史行情股票代码不匹配");
       const candles = aggregateCandles(dataset.rows, code, "1d");
-      if (!candles.length) throw new Error("历史行情没有可用 K 线");
       const indicators = calculateIndicators(candles);
       const latest = candles.at(-1);
       const intent = latest ? analyzeMarketIntent(dataset, code, latest.date) : null;
-      let technicalSignal: PortfolioQuote["technicalSignal"] = null;
-      for (let index = indicators.guidePoints.length - 1; index >= Math.max(0, indicators.guidePoints.length - 5); index -= 1) {
-        const guide = indicators.guidePoints[index];
-        const candle = candles[index];
-        if (!guide || guide.confidence === "watch" || !candle) continue;
-        technicalSignal = {
-          side: guide.type === "buy" ? "B" : "S",
-          date: candle.date,
-          price: candle.close,
-          score: guide.score,
-          reasons: guide.reasons,
-        };
-        break;
+      const source = `${market === "US" ? "新浪美股" : "新浪公开行情"} · ${dataset.dataLevel}`;
+      const now = new Date();
+      const history = readHoldingDailyHistory(dataset, code, market, source, now.toISOString(), body);
+      if (history.bars.size && history.priceBasis === "不复权" && history.observedAt) {
+        void writeCachedText(marketEndpoint, marketPayload, body);
       }
-      return { candles, indicators, intent, technicalSignal, dataQuality: dataset.quality };
+      const previousClose = candles.at(-2)?.close ?? null;
+      if (!signal.aborted) setQuotes((current) => {
+        const previous = current[key] ?? emptyQuote;
+        if (previous.dailyRequestedAt !== requestedAt) return current;
+        if (previous.dailyHistory?.dataAt && history.dataAt < previous.dailyHistory.dataAt) {
+          return { ...current, [key]: { ...previous, dailyFetch: "delayed", dailyHistoryRetained: true } };
+        }
+        const retained = previous.dailyHistory && (
+          previous.dailyHistory.observedAt > history.observedAt
+          || buildHoldingDailyLevels(previous.dailyHistory, previous, market, now).historyCount
+            > buildHoldingDailyLevels(history, previous, market, now).historyCount);
+        if (!candles.length) return { ...current, [key]: {
+          ...previous,
+          dailyFetch: "ready",
+          dailyHistory: retained ? previous.dailyHistory : history,
+          dailyHistoryRetained: Boolean(retained),
+          predictionStatus: dailyOnly ? previous.predictionStatus : "error",
+        } };
+        const fallback: PortfolioQuote = {
+          ...previous,
+          status: "ready",
+          partial: true,
+          price: latest?.close ?? null,
+          previousClose,
+          change: latest && previousClose != null ? latest.close - previousClose : null,
+          changePct: latest && previousClose ? (latest.close / previousClose - 1) * 100 : null,
+          open: latest?.open ?? null,
+          high: latest?.high ?? null,
+          low: latest?.low ?? null,
+          volume: latest?.volume ?? null,
+          amount: latest?.amount ?? null,
+          date: latest?.date ?? "",
+          time: "",
+          fetchedAt: undefined,
+          quoteKind: latest && latest.date < exchangeClock(market, now).date ? "daily-close" : "daily-bar",
+          marketStatus: "日 K 回退",
+          source,
+        };
+        const priced = preferIncomingQuote(previous, fallback) ? fallback : previous;
+        return { ...current, [key]: {
+          ...priced,
+          ...dailySignalState(priced, candles, indicators.guidePoints, market, history, now),
+          dailyFetch: "ready",
+          dailyHistory: retained ? previous.dailyHistory : history,
+          dailyHistoryRetained: Boolean(retained),
+          candles,
+          turnoverPct: latest?.turnoverPct ?? previous.turnoverPct,
+          intent,
+        } };
+      });
+      return { candles, indicators, intent, dataQuality: dataset.quality };
+    }).catch((error) => {
+      if (!signal.aborted) setQuotes((current) => current[key]?.dailyRequestedAt === requestedAt ? {
+        ...current, [key]: {
+          ...current[key], dailyFetch: "error",
+          predictionStatus: dailyOnly ? current[key].predictionStatus : "error",
+        },
+      } : current);
+      throw error;
     });
+    if (dailyOnly) {
+      await Promise.allSettled([marketRequest]);
+      return;
+    }
     const realtimeRequest = fetch(market === "US" ? "/api/us-stock-realtime" : "/api/realtime-market", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: stock.code }),
+      body: JSON.stringify({ code: stock.code, ...(market === "CN" ? { includeMinuteFallback: true } : {}) }),
       cache: "no-store",
-      signal,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
     }).then(async (response) => {
-      const body = await response.json() as RealtimeSnapshot | { error?: unknown };
+      const body = await response.json() as PortfolioRealtimeSnapshot | { error?: unknown };
       if (!response.ok) throw new Error(String((body as { error?: unknown }).error || "实时行情获取失败"));
-      return body as RealtimeSnapshot;
+      const snapshot = body as PortfolioRealtimeSnapshot;
+      if (snapshot.code !== stock.code) throw new Error("实时行情股票代码不匹配");
+      if (!signal.aborted) setQuotes((current) => ({
+        ...current, [key]: receiveRealtime(current[key] ?? emptyQuote, snapshot, market),
+      }));
+      return "quoteUnavailable" in snapshot ? null : snapshot;
+    }).catch((error) => {
+      if (!signal.aborted) setQuotes((current) => ({
+        ...current, [key]: realtimeFailure(current[key] ?? emptyQuote, requestedAt, market),
+      }));
+      throw error;
     });
     const newsRequest = loadNews(stock, signal);
     const benchmarkRequest = loadPortfolioBenchmark(market);
     const contextRequest = Promise.allSettled([newsRequest, benchmarkRequest] as const);
 
     const [marketResult, realtimeResult] = await Promise.allSettled([marketRequest, realtimeRequest]);
-    if (signal.aborted) return;
-    if (marketResult.status === "rejected" && realtimeResult.status === "rejected") {
-      const marketError = marketResult.reason instanceof Error ? marketResult.reason.message : "历史行情失败";
-      const realtimeError = realtimeResult.reason instanceof Error ? realtimeResult.reason.message : "实时行情失败";
-      setQuotes((current) => ({
-        ...current,
-        [key]: {
-          ...(current[key] ?? emptyQuote),
-          status: "error",
-          partial: false,
-          error: `${marketError}；${realtimeError}`,
-          predictionStatus: "error",
-          prediction: null,
-          technicalSignal: null,
-        },
-      }));
-      return;
-    }
-
-    const candles = marketResult.status === "fulfilled" ? marketResult.value.candles : [];
+    if (signal.aborted || marketResult.status === "rejected" || !marketResult.value.candles.length) return;
+    const { candles } = marketResult.value;
     const latest = candles.at(-1);
     const realtime = realtimeResult.status === "fulfilled" ? realtimeResult.value : null;
-    const price = realtime?.price ?? latest?.close ?? null;
-    const previousClose = realtime?.previousClose ?? (candles.length > 1 ? candles.at(-2)?.close ?? null : null);
-    const fallbackChange = price != null && previousClose != null ? price - previousClose : latest?.change ?? null;
-    const fallbackChangePct = price != null && previousClose ? ((price / previousClose) - 1) * 100 : latest?.changePct ?? null;
-    const quote: PortfolioQuote = {
-      status: "ready",
-      partial: marketResult.status === "rejected" || realtimeResult.status === "rejected",
-      candles,
-      price,
-      previousClose,
-      change: realtime?.change ?? fallbackChange,
-      changePct: realtime?.changePct ?? fallbackChangePct,
-      open: realtime?.open ?? latest?.open ?? null,
-      high: realtime?.high ?? latest?.high ?? null,
-      low: realtime?.low ?? latest?.low ?? null,
-      volume: realtime?.volume ?? latest?.volume ?? null,
-      amount: realtime?.amount ?? latest?.amount ?? null,
-      turnoverPct: latest?.turnoverPct ?? null,
-      date: realtime?.date ?? latest?.date ?? "",
-      time: realtime?.time ?? "收盘",
-      marketStatus: realtime?.marketStatus ?? "最近收盘",
-      source: realtime?.source ?? (market === "US" ? "新浪美股日K" : "新浪公开日K"),
-      error: marketResult.status === "rejected" || realtimeResult.status === "rejected" ? "部分数据源暂不可用" : "",
-      score: null,
-      intent: marketResult.status === "fulfilled" ? marketResult.value.intent : null,
-      predictionStatus: marketResult.status === "fulfilled" ? "loading" : "error",
-      prediction: null,
-      newsItems: [],
-      newsStatus: "loading",
-      newsError: "",
-      technicalSignal: marketResult.status === "fulfilled" ? marketResult.value.technicalSignal : null,
-    };
-    setQuotes((current) => ({
-      ...current,
-      [key]: {
-        ...quote,
-        newsItems: current[key]?.newsItems ?? [],
-        newsStatus: current[key]?.newsStatus ?? "loading",
-        newsError: current[key]?.newsError ?? "",
-      },
-    }));
-
     const [newsResult, benchmarkResult] = await contextRequest;
     if (signal.aborted) return;
     const newsItems: NewsItem[] = newsResult.status === "fulfilled" ? newsResult.value : [];
     const benchmark = benchmarkResult.status === "fulfilled" ? benchmarkResult.value : null;
-    if (marketResult.status !== "fulfilled") return;
     try {
       const score = buildStockScore({
         candles,
@@ -445,7 +502,7 @@ export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: str
         benchmarkName: benchmark?.name,
         newsItems,
       });
-      setQuotes((current) => current[key] ? ({
+      setQuotes((current) => current[key]?.dailyRequestedAt === requestedAt ? ({
         ...current,
         [key]: {
           ...current[key],
@@ -456,7 +513,7 @@ export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: str
         },
       }) : current);
     } catch {
-      setQuotes((current) => current[key] ? ({
+      setQuotes((current) => current[key]?.dailyRequestedAt === requestedAt ? ({
         ...current,
         [key]: { ...current[key], predictionStatus: "error", prediction: null },
       }) : current);
@@ -465,42 +522,21 @@ export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: str
 
   const refreshRealtimeQuotes = useCallback(async () => {
     if (!portfolioStocks.length || document.hidden) return;
+    const requestedAt = Date.now();
     await realtimePoller.refresh(portfolioStocks, {
       onQuote: (stock, realtime) => {
         const key = stockStorageKey(stock);
         setQuotes((current) => {
           const previous = current[key] ?? emptyQuote;
-          return {
-            ...current,
-            [key]: {
-              ...previous,
-              status: "ready",
-              partial: previous.candles.length === 0,
-              price: realtime.price,
-              previousClose: realtime.previousClose,
-              change: realtime.change,
-              changePct: realtime.changePct,
-              open: realtime.open,
-              high: realtime.high,
-              low: realtime.low,
-              volume: realtime.volume,
-              amount: realtime.amount,
-              date: realtime.date,
-              time: realtime.time,
-              marketStatus: realtime.marketStatus,
-              source: realtime.source || previous.source,
-              error: "",
-            },
-          };
+          const market = marketOf(stock);
+          const next = receiveRealtime(previous, realtime, market);
+          if (next === previous) return current;
+          return { ...current, [key]: next };
         });
-        setLastRealtimeRefresh(new Date().toISOString());
       },
       onError: (stock) => {
         const key = stockStorageKey(stock);
-        setQuotes((current) => current[key]?.status === "ready" ? {
-          ...current,
-          [key]: { ...current[key], error: "本次实时刷新暂不可用" },
-        } : current);
+        setQuotes((current) => ({ ...current, [key]: realtimeFailure(current[key] ?? emptyQuote, requestedAt, marketOf(stock)) }));
       },
     });
   }, [realtimePoller, portfolioStocks]);
@@ -526,10 +562,23 @@ export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: str
   useEffect(() => {
     if (!hydrated || portfolioStocks.length === 0) return;
     const controller = new AbortController();
+    void Promise.allSettled(portfolioStocks.map(async (stock) => {
+      const key = stockStorageKey(stock);
+      const history = await readCachedPortfolioDailyHistory(stock.code, marketOf(stock));
+      if (!history || controller.signal.aborted) return;
+      setQuotes((current) => {
+        const previous = current[key] ?? emptyQuote;
+        const market = marketOf(stock);
+        if (previous.dailyHistory && buildHoldingDailyLevels(previous.dailyHistory, previous, market).historyCount
+          >= buildHoldingDailyLevels(history, previous, market).historyCount) return current;
+        return { ...current, [key]: { ...previous, dailyHistory: history, dailyHistoryRetained: true } };
+      });
+    }));
     const loadInBatches = async () => {
       for (let index = 0; index < portfolioStocks.length && !controller.signal.aborted; index += 4) {
         await Promise.allSettled(portfolioStocks.slice(index, index + 4).map((stock) => loadQuote(stock, controller.signal)));
       }
+      if (!controller.signal.aborted) setPageRefreshAt(new Date().toISOString());
     };
     void loadInBatches();
     return () => controller.abort();
@@ -546,6 +595,40 @@ export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: str
       realtimePoller.abort();
     };
   }, [hydrated, realtimePoller, refreshRealtimeQuotes, portfolioStocks.length]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const controller = new AbortController();
+    let running = false;
+    const refreshDaily = async () => {
+      if (document.hidden || running) return;
+      const now = new Date();
+      const due = portfolioStocks.filter((stock) => {
+        if (!holdings[stockStorageKey(stock)]) return false;
+        const market = marketOf(stock);
+        const session = getHoldingDailySession(market, now);
+        const quote = latestQuotes.current[stockStorageKey(stock)];
+        if (!session || !quote?.dailyRequestedAt || quote.dailyFetch === "loading"
+          || session.localDate !== session.date || session.localTime < "09:30:00") return false;
+        const age = now.getTime() - quote.dailyRequestedAt;
+        if (session.localTime <= session.closeTime) return age >= 15 * 60_000;
+        return age >= 5 * 60_000 && !verifyHoldingDailyClose(quote.dailyHistory, quote, market, now);
+      });
+      running = true;
+      try {
+        for (let index = 0; index < due.length && !controller.signal.aborted; index += 4) {
+          await Promise.allSettled(due.slice(index, index + 4).map((stock) => loadQuote(stock, controller.signal, true)));
+        }
+      } finally {
+        running = false;
+      }
+    };
+    const timer = window.setInterval(() => void refreshDaily(), 60_000);
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
+  }, [hydrated, holdings, loadQuote, portfolioStocks]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -601,9 +684,7 @@ export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: str
     const key = stockStorageKey(stock);
     const index = watchlist.findIndex((item) => stockStorageKey(item) === key);
     setWatchlist((current) => current.filter((item) => stockStorageKey(item) !== key));
-    if (holdings[key]) {
-      setHoldings((current) => current[key] ? { ...current, [key]: { ...current[key], name: stock.name } } : current);
-    } else {
+    if (!holdings[key]) {
       setQuotes((current) => {
         const next = { ...current };
         delete next[key];
@@ -655,19 +736,15 @@ export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: str
       cost,
       updatedAt: new Date().toISOString(),
     };
-    setHoldings((current) => ({ ...current, [stockStorageKey(holding)]: holding }));
-    setNotice(`${editor.stock.name} 的持仓已更新。`);
+    commitHoldings({ [stockStorageKey(holding)]: holding });
+    setWorkspaceView("holdings");
     setEditor(null);
   };
 
   const clearPosition = () => {
     if (!editor) return;
     const key = stockStorageKey(editor.stock);
-    setHoldings((current) => {
-      const next = { ...current };
-      delete next[key];
-      return next;
-    });
+    commitHoldings({ [key]: null });
     if (!watchlist.some((stock) => stockStorageKey(stock) === key)) {
       setQuotes((current) => {
         const next = { ...current };
@@ -675,7 +752,7 @@ export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: str
         return next;
       });
     }
-    setNotice(`${editor.stock.name} 的持仓信息已清空。`);
+    setWorkspaceView("holdings");
     setEditor(null);
   };
 
@@ -693,15 +770,17 @@ export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: str
 
   const importPositions = async (file: File) => {
     try {
-      const imported = parseHoldingsCsv(await file.text());
-      setHoldings((current) => ({ ...current, ...imported.holdings }));
-      setWatchlist((current) => imported.stocks.reduceRight(
-        (next, stock) => upsertWatchlistStock(next, { ...stock, addedAt: new Date().toISOString() }),
-        current,
-      ));
-      setNotice(`已从 CSV 导入 ${imported.stocks.length} 条持仓，并提交到账户数据库。`);
+      const imported = parseHoldingsCsv(await file.text(), new Date().toISOString(), true);
+      const edits = commitHoldings(imported.holdings, imported.rejected);
+      if (edits.length) {
+        const inserted = new Set(edits.map((edit) => edit.key));
+        setWatchlist((current) => imported.stocks.filter((stock) => inserted.has(stockStorageKey(stock))).reduceRight(
+          (next, stock) => upsertWatchlistStock(next, { ...stock, addedAt: new Date().toISOString() }),
+          current,
+        ));
+      }
     } catch (reason) {
-      setNotice(reason instanceof Error ? reason.message : "持仓 CSV 导入失败");
+      commitHoldings({}, [reason instanceof Error ? reason.message : "持仓 CSV 导入失败"]);
     } finally {
       if (holdingsFileRef.current) holdingsFileRef.current.value = "";
     }
@@ -723,8 +802,28 @@ export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: str
   );
 
   const loadingCount = portfolioStocks.filter((stock) => quotes[stockStorageKey(stock)]?.status === "loading").length;
-  const readyCount = portfolioStocks.filter((stock) => quotes[stockStorageKey(stock)]?.status === "ready").length;
-  const latestUpdate = portfolioInsights.latestUpdate;
+  const holdingStocks = useMemo(() => portfolioStocks.filter((stock) => Object.hasOwn(holdings, stockStorageKey(stock))), [portfolioStocks, holdings]);
+  const observations = useMemo(() => holdingStocks.flatMap((stock) => {
+    const key = stockStorageKey(stock);
+    const quote = quotes[key];
+    const minute = marketOf(stock) === "CN" ? buildSignalObservation(key, "1m", quote?.minuteSignals) : undefined;
+    const daily = buildSignalObservation(key, "1d", quote?.dailySignals);
+    return [minute, daily].filter((entry) => entry !== undefined);
+  }), [holdingStocks, quotes]);
+  const timeline = useHoldingSignalTimeline(user?.id, observations);
+  const now = new Date();
+  const evidenceByKey = workspaceView === "holdings" ? Object.fromEntries(holdingStocks.map((stock) => {
+    const key = stockStorageKey(stock);
+    return [key, buildHoldingRowEvidence(quotes[key] ?? emptyQuote, marketOf(stock), timeline.overview?.highlights[key], now)];
+  })) : {};
+  const visibleStocks = workspaceView === "holdings" ? sortedWatchlist.filter((stock) =>
+    matchesHoldingFilter(evidenceByKey[stockStorageKey(stock)], holdingFilter)) : sortedWatchlist;
+  const quoteCoverage = useMemo(() => buildQuoteCoverage(portfolioStocks, quotes), [portfolioStocks, quotes]);
+  const holdingCoverage = useMemo(() => buildQuoteCoverage(holdingStocks, quotes), [holdingStocks, quotes]);
+  const sessionProfits = useMemo(() => buildSessionProfits(holdings, quotes, holdingCoverage.dates), [holdings, quotes, holdingCoverage.dates]);
+  const pricedCount = quoteCoverage.rows.filter((row) => row.kind !== "missing" && row.kind !== "pending").length;
+  const quotePending = quoteCoverage.rows.filter((row) => row.kind === "pending").length;
+  const quoteFailures = quoteCoverage.rows.filter(({ key }) => quotes[key]?.realtimeFetch === "error").length;
 
   return (
     <main className={styles.page}>
@@ -734,7 +833,7 @@ export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: str
         onToggleAppearance={toggleAppearance}
         onOpenStock={onOpenStock}
         onAddStock={addResolvedStock}
-        statusText={loadingCount ? `${loadingCount} 只更新中` : lastRealtimeRefresh ? `实时刷新 ${formatClock(lastRealtimeRefresh)}` : latestUpdate ? `行情 ${latestUpdate.slice(5, 16)}` : "等待行情"}
+        statusText={portfolioStocks.length ? `有价 ${pricedCount}/${portfolioStocks.length}${quotePending ? ` · 等待 ${quotePending}` : ""}${quoteFailures ? ` · 拉取失败 ${quoteFailures}` : ""}` : "等待行情"}
       />
 
       <div className={styles.content} id="portfolio-top">
@@ -774,14 +873,16 @@ export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: str
         </WorkspacePanel>
         <WorkspacePanel id="portfolio" panel="positions" view={workspaceView === "holdings" ? "holdings" : "watchlist"} active={workspaceView}>
           <div id="portfolio-overview" className={styles.holdingsOverview} hidden={workspaceView !== "holdings"} tabIndex={-1}>
-            <FxConversionPanel totals={totals} preference={fxPreference} latestUpdate={latestUpdate} readyCount={readyCount} onChange={setFxPreference} />
+            <FxConversionPanel totals={totals} preference={fxPreference} sessionProfits={sessionProfits} onChange={setFxPreference} />
           </div>
         <section className={`${styles.watchlistCard} ${styles.chapterAnchor}`} id="watchlist" tabIndex={-1}>
           <header className={styles.listHeader}>
             <div>
               <p>PORTFOLIO</p>
               <h2>{workspaceView === "holdings" ? "我的持仓" : "我的自选股"}</h2>
+              {workspaceView === "holdings" && holdingStocks.length ? <a className={styles.signalJump} href="#holding-signals">查看持仓信号与时间线</a> : null}
               <span>{sortedWatchlist.length ? `${sortedWatchlist.length} 只股票 · 价格每 5 秒刷新` : workspaceView === "holdings" ? "账户持仓独立保存，不受移除自选影响" : "搜索或添加股票，集中跟踪行情与研究结论"}</span>
+              {pageRefreshAt ? <span>页面刷新 <time dateTime={pageRefreshAt}>{new Date(pageRefreshAt).toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" })}</time> 北京时间</span> : null}
             </div>
             <div className={styles.listActions}>
               <label>排序
@@ -802,8 +903,29 @@ export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: str
             </div>
           </header>
 
+          {workspaceView === "holdings" ? <HoldingSyncReceipt sync={holdingsSync} /> : null}
+          {workspaceView === "holdings" && holdingStocks.length ? <div className={styles.holdingFilter}>
+            <label>快速筛选 <select value={holdingFilter} onChange={(event) => setHoldingFilter(event.target.value as HoldingQuickFilter)}>
+              <option value="all">全部持仓</option>
+              <option value="recent">刚反转 · 30 个交易分钟内</option>
+              {holdingLevelOptions.map(({ key, label }) => <option key={key} value={key}>距{label} ±2%</option>)}
+              <option value="data">数据异常</option>
+            </select></label>
+            {holdingFilter !== "all" ? <span>显示 {visibleStocks.length}/{holdingStocks.length} 只</span> : null}
+            {holdingLevelOptions.some(({ key }) => key === holdingFilter) ? <span>距离 =（现价 ÷ 关键位 − 1）× 100%，筛选使用已核验报价</span> : null}
+          </div> : null}
           {sortedWatchlist.length ? (
-            <PortfolioStockList view={workspaceView === "holdings" ? "holdings" : "watchlist"} stocks={sortedWatchlist} quotes={quotes} holdings={holdings} emptyQuote={emptyQuote} onOpen={(stock) => onOpenStock(stockRouteKey(stock))} onOpenPrediction={(stock) => onOpenStock(stockRouteKey(stock), "models")} onEdit={openEditor} onRemove={removeStock} onRetry={(stock) => void loadQuote(stock, new AbortController().signal)} />
+            <>
+              <QuoteCoverageSummary stocks={sortedWatchlist} quotes={quotes} />
+              {visibleStocks.length ? <PortfolioStockList view={workspaceView === "holdings" ? "holdings" : "watchlist"} stocks={visibleStocks} quotes={quotes} holdings={holdings} emptyQuote={emptyQuote}
+                referenceDates={(workspaceView === "holdings" ? holdingCoverage : quoteCoverage).dates}
+                evidenceByKey={evidenceByKey} expandedHoldings={expandedHoldings}
+                onToggleHolding={(key, open) => setExpandedHoldings((current) => !!current[key] === open ? current : { ...current, [key]: open })}
+                onOpen={(stock) => onOpenStock(stockRouteKey(stock), undefined, visibleStocks.map(stockRouteKey))}
+                onOpenPrediction={(stock) => onOpenStock(stockRouteKey(stock), "models", visibleStocks.map(stockRouteKey))}
+                onEdit={openEditor} onRemove={removeStock} onRetry={(stock) => void loadQuote(stock, new AbortController().signal)} />
+                : <p>没有持仓符合当前筛选。</p>}
+            </>
           ) : (
             <div className={styles.emptyState}>
               <div className={styles.emptyArtwork} aria-hidden="true"><i /><i /><i /><span>＋</span></div>
@@ -815,6 +937,9 @@ export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: str
             </div>
           )}
         </section>
+        <div hidden={workspaceView !== "holdings"}><HoldingSignals userId={user?.id} stocks={holdingStocks} quotes={quotes} sync={timeline}
+          active={active && workspaceView === "holdings"}
+          onOpen={(code, order, minute) => onOpenStock(code, "market", order, minute)} /></div>
         </WorkspacePanel>
 
         <footer className={styles.footer}>
@@ -886,20 +1011,33 @@ export default function PortfolioHome({ onOpenStock }: { onOpenStock: (code: str
   );
 }
 
+function QuoteCoverageSummary({ stocks, quotes }: { stocks: WatchlistStock[]; quotes: Record<string, PortfolioQuote> }) {
+  const { rows, dates } = buildQuoteCoverage(stocks, quotes);
+  const feeds = rows.map((row) => ({ ...row, feed: describePortfolioFeeds(quotes[row.key], marketOf(row.stock)).quote }));
+  const loading = feeds.filter(({ feed }) => feed.state === "loading");
+  const failed = feeds.filter(({ feed }) => feed.state === "failed");
+  const missing = feeds.filter(({ kind, feed }) => kind === "missing" && feed.state === "unavailable");
+  const older = rows.filter((row) => row.kind === "stale" || row.kind === "previous");
+  const unverified = rows.filter((row) => row.kind === "unverified");
+  return <details className={styles.quoteCoverage}>
+    <summary>报价 {feeds.filter(({ kind }) => kind !== "missing" && kind !== "pending").length}/{rows.length} · 旧价或此前交易日 {older.length}{loading.length ? ` · 加载中 ${loading.length}` : ""}{failed.length ? ` · 拉取失败 ${failed.length}` : ""}{missing.length ? ` · 缺价 ${missing.length}` : ""}{unverified.length ? ` · 时间待核验 ${unverified.length}` : ""}</summary>
+    <p>{[dates.CN ? `A 股最近报价日 ${dates.CN}` : "", dates.US ? `美股最近报价日 ${dates.US}` : ""].filter(Boolean).join(" · ") || "等待各市场有效报价"}</p>
+    {feeds.filter(({ feed, kind }) => ["failed", "loading", "unavailable", "delayed"].includes(feed.state) || kind === "previous").map(({ key, stock, feed }) => <p key={key}>{stock.name} {stock.code} · {feed.label}{feed.dataTime ? ` · ${feed.dataTime}` : ""}</p>)}
+  </details>;
+}
+
 function FxConversionPanel({
   totals,
   preference,
-  latestUpdate,
-  readyCount,
+  sessionProfits,
   onChange,
 }: {
   totals: ReturnType<typeof calculatePortfolioTotals>;
   preference: FxPreference;
-  latestUpdate: string;
-  readyCount: number;
+  sessionProfits: ReturnType<typeof buildSessionProfits>;
   onChange: (value: FxPreference) => void;
 }) {
-  const [returnMarket, setReturnMarket] = useState("TOTAL");
+  const [returnMarket, setReturnMarket] = useState("MARKETS");
   const rate = Number(preference.usdCny);
   const validRate = Number.isFinite(rate) && rate > 0 && rate < 20;
   const converted = convertPortfolioTotalsToCny(totals.byCurrency, rate);
@@ -909,12 +1047,20 @@ function FxConversionPanel({
   const usdReady = usd.costValue > 0 || usd.marketValue > 0;
   const aggregateReady = converted != null && (cnyReady || usdReady);
   const updateTime = preference.updatedAt && !Number.isNaN(Date.parse(preference.updatedAt))
-    ? new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(preference.updatedAt))
-    : "默认值";
-  const rateSource = preference.updatedAt ? "用户输入" : "默认设定";
+    ? `录入于 ${new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Shanghai" }).format(new Date(preference.updatedAt))} 北京时间`
+    : "汇率时点未知";
+  const rateSource = preference.updatedAt ? "手动参考汇率" : "默认参考汇率";
+  const activeSessions = [sessionProfits.CN, sessionProfits.US].filter((market) => market.positioned);
+  const combinedDayProfit = activeSessions.length && activeSessions.every((market) => market.priced === market.positioned) && validRate
+    ? (sessionProfits.CN.profit ?? 0) + (sessionProfits.US.profit ?? 0) * rate
+    : null;
+  const combinedDates = [
+    sessionProfits.CN.positioned ? `A 股 ${sessionProfits.CN.date || "待核验"}` : "",
+    sessionProfits.US.positioned ? `美股 ${sessionProfits.US.date || "待核验"}` : "",
+  ].filter(Boolean).join(" · ");
   const marketCards = [
-    { key: "CNY", title: "A 股", subtitle: "人民币资产", badge: "A", totals: cny, ready: cnyReady, currency: "CNY" as const },
-    { key: "USD", title: "美股", subtitle: "美元资产", badge: "US", totals: usd, ready: usdReady, currency: "USD" as const },
+    { key: "CNY", title: "A 股", subtitle: "人民币资产", badge: "A", totals: cny, ready: cnyReady, currency: "CNY" as const, session: sessionProfits.CN },
+    { key: "USD", title: "美股", subtitle: "美元资产", badge: "US", totals: usd, ready: usdReady, currency: "USD" as const, session: sessionProfits.US },
   ];
 
   return (
@@ -923,12 +1069,12 @@ function FxConversionPanel({
         <div>
           <p>PORTFOLIO RETURNS</p>
           <h2 id="portfolio-returns-title">收益汇总</h2>
-          <small>A 股与美股先按原币核算，再统一折算为人民币。</small>
+          <small>按各市场最近有报价的交易日计算持仓浮动盈亏。</small>
         </div>
         <div className={styles.returnsHeaderMeta}>
           <span>{totals.positioned} 只持仓</span>
           <span>{totals.tracked} 只跟踪</span>
-          <span>{readyCount} 只行情就绪</span>
+          <span>{sessionProfits.CN.priced + sessionProfits.US.priced}/{totals.positioned} 只有同交易日盈亏</span>
         </div>
         <label className={`${styles.fxRateField} ${validRate ? "" : styles.fxRateInvalid}`}>
           <span>美元兑人民币</span>
@@ -938,13 +1084,13 @@ function FxConversionPanel({
       </header>
 
       <nav className={styles.returnMarketSwitch} aria-label="收益汇总币种">
-        {[["TOTAL", "人民币总计"], ["CNY", "A 股"], ["USD", "美股"]].map(([key, label]) => (
+        {[["MARKETS", "分市场"], ["TOTAL", "人民币折算"]].map(([key, label]) => (
           <button key={key} type="button" aria-pressed={returnMarket === key} onClick={() => setReturnMarket(key)}>{label}</button>
         ))}
       </nav>
-      <div className={styles.returnsMarkets}>
-        {marketCards.map((market) => (
-          <article className={styles.marketReturnCard} key={market.key} data-active={returnMarket === market.key}>
+      <div className={styles.returnsMarkets} data-converted={returnMarket === "TOTAL"}>
+        {returnMarket === "MARKETS" && marketCards.map((market) => (
+          <article className={styles.marketReturnCard} key={market.key} data-active="true">
             <header>
               <span className={`${styles.marketBadge} ${market.currency === "USD" ? styles.marketBadgeUsd : styles.marketBadgeCny}`}>{market.badge}</span>
               <div><h3>{market.title}</h3><small>{market.subtitle}</small></div>
@@ -956,13 +1102,13 @@ function FxConversionPanel({
               <span>成本 {market.ready ? formatCurrency(market.totals.costValue, market.currency) : "—"}</span>
             </div>
             <dl className={styles.returnDetails}>
-              <div><dt>累计收益</dt><dd className={market.ready ? toneClass(market.totals.profit) : styles.neutral}>{market.ready ? signedCurrency(market.totals.profit, market.currency) : "—"}<small>{market.ready ? signedPercent(market.totals.profitPct) : "—"}</small></dd></div>
-              <div><dt>今日持仓盈亏</dt><dd className={market.ready ? toneClass(market.totals.dayProfit) : styles.neutral}>{market.ready ? signedCurrency(market.totals.dayProfit, market.currency) : "—"}</dd></div>
+              <div><dt>累计浮动盈亏</dt><dd className={market.ready ? toneClass(market.totals.profit) : styles.neutral}>{market.ready ? signedCurrency(market.totals.profit, market.currency) : "—"}<small>{market.ready ? signedPercent(market.totals.profitPct) : "—"}</small></dd></div>
+              <div><dt>交易日浮动盈亏</dt><dd className={toneClass(market.session.profit)}>{market.session.profit == null ? "—" : signedCurrency(market.session.profit, market.currency)}</dd><small>{market.session.date || "交易日待核验"} · {market.session.priced}/{market.session.positioned} 只</small></div>
             </dl>
           </article>
         ))}
 
-        <article className={`${styles.marketReturnCard} ${styles.totalReturnCard}`} data-active={returnMarket === "TOTAL"}>
+        {returnMarket === "TOTAL" && <article className={`${styles.marketReturnCard} ${styles.totalReturnCard}`} data-active="true">
           <header>
             <span className={`${styles.marketBadge} ${styles.totalBadge}`}>¥</span>
             <div><h3>人民币总计</h3><small>A 股 + 美股折算</small></div>
@@ -974,15 +1120,15 @@ function FxConversionPanel({
             <span>折算成本 {aggregateReady ? formatCurrency(converted!.costValue, "CNY") : "—"}</span>
           </div>
           <dl className={styles.returnDetails}>
-            <div><dt>累计收益</dt><dd className={aggregateReady ? toneClass(converted!.profit) : styles.neutral}>{aggregateReady ? signedCurrency(converted!.profit, "CNY") : "—"}<small>{aggregateReady ? signedPercent(converted!.profitPct) : "—"}</small></dd></div>
-            <div><dt>今日持仓盈亏</dt><dd className={aggregateReady ? toneClass(converted!.dayProfit) : styles.neutral}>{aggregateReady ? signedCurrency(converted!.dayProfit, "CNY") : "—"}</dd></div>
+            <div><dt>累计浮动盈亏折算</dt><dd className={aggregateReady ? toneClass(converted!.profit) : styles.neutral}>{aggregateReady ? signedCurrency(converted!.profit, "CNY") : "—"}<small>{aggregateReady ? signedPercent(converted!.profitPct) : "—"}</small></dd></div>
+            <div><dt>各市场交易日盈亏折算</dt><dd className={toneClass(combinedDayProfit)}>{combinedDayProfit == null ? "待完整报价与有效汇率" : signedCurrency(combinedDayProfit, "CNY")}</dd><small>{combinedDates} · {rateSource}</small></div>
           </dl>
-        </article>
+        </article>}
       </div>
 
       <footer className={styles.returnsFormula}>
         <div><b>换算</b><span>A 股人民币金额 + 美股美元金额 × {validRate ? preference.usdCny : "有效汇率"}</span></div>
-        <small>{latestUpdate ? `行情截至 ${latestUpdate.slice(0, 16)} · ` : ""}汇率来源：{rateSource} · 更新 {updateTime} · 仅影响展示，不改写原始持仓</small>
+        <small>{rateSource} · {updateTime} · 折算展示用</small>
       </footer>
     </section>
   );
@@ -992,7 +1138,7 @@ function PortfolioDecisionBrief({ summary }: { summary: PortfolioInsightSummary 
   const dataHeadline = summary.tracked ? `${summary.completionPct}% 行情可用` : "等待建立自选";
   const reviewCount = summary.validation.partial + summary.validation.warning;
   const dataDetail = summary.tracked
-    ? `${summary.ready}/${summary.tracked} 只可用${summary.failed ? ` · ${summary.failed} 只失败` : ""} · ${summary.validation.verified} 只通过 3 项一致性校验${reviewCount ? ` · ${reviewCount} 只待复核` : ""}${summary.latestUpdate ? ` · 最新 ${summary.latestUpdate.slice(5, 16)}` : ""}`
+    ? `${summary.ready}/${summary.tracked} 只可用${summary.failed ? ` · ${summary.failed} 只失败` : ""} · ${summary.validation.verified} 只通过 3 项一致性校验${reviewCount ? ` · ${reviewCount} 只待复核` : ""}`
     : "添加股票后会显示来源、时效与完整度";
   const performanceHeadline = summary.bestHolding
     ? `${summary.bestHolding.stockName} · 持仓累计 ${signedPercent(summary.bestHolding.valuePct)}`

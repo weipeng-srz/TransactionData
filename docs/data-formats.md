@@ -43,7 +43,7 @@ Web 页面通过同域 API 获取数据。历史行情、成交下载和新闻�
 
 文件先写入 `#META` 口径，再逐行输出交易日期、成交时间、文件内序号、成交价格、相邻明细价格变动、成交量（手/股）、成交笔数、成交金额、买卖性质、交易时段和数据级别。集合竞价期间成交笔数为 0 的行情快照会被排除，避免把未成交快照当成交易。东方财富主源不可用时会自动降级到腾讯分页明细；备用源不提供切片内成交笔数，因此该列留空，并在 `#META` 中标明口径。
 
-公开 Level-1 明细约按 3 秒切片，一行可能聚合多笔交易所真实成交；`成交笔数` 表示该切片内的聚合笔数。它不是 Level-2 原始逐笔订单，不包含交易所成交序号、买卖方订单号、逐笔委托或撤单。
+导出先准备同一份 CSV，并展示 `#META` 的来源、记录类型、聚合粒度、数据截止与上游成交笔数可用性。腾讯约 3 秒聚合切片，东方财富提供切片聚合笔数。两路公开源均使用「下载 L1 成交明细」。成交额档位和性质字段用于描述切片。
 
 ## 新闻 CSV
 
@@ -74,31 +74,55 @@ Web 页面通过同域 API 获取数据。历史行情、成交下载和新闻�
 | `/api/auth/register`、`/api/auth/login`、`/api/auth/logout`、`/api/auth/password` | POST | [authServer.ts](../web/app/lib/authServer.ts) | 中间件放行 auth 路由，handler 按操作校验身份/同源/限流 |
 | `/api/auth/me`；`/api/auth/profile` | GET；PATCH | 会话用户；资料修改；[authServer.ts](../web/app/lib/authServer.ts) | 由 handler 判断会话 |
 | `/api/account-data` | GET、PUT | [route.ts](../web/app/api/account-data/route.ts)、[AccountDataWrite](../web/app/lib/accountData.ts) | 会话用户隔离，PUT 同源检查 |
+| `/api/holding-signals` | GET、POST | [持仓信号路由](../web/app/api/holding-signals/route.ts)、[请求与响应类型](../web/app/lib/holdingSignalTimeline.ts) | 会话用户隔离，POST 同源检查 |
 | `/api/research-state` | GET、PUT | [旧研究状态接口](../web/app/api/research-state/route.ts) | 会话用户隔离；不是新个人数据存储入口 |
-| `/api/telemetry` | POST | `{ event, durationMs? }`；[白名单与聚合](../web/app/api/telemetry/route.ts) | 需要账户；通过中间件进入 handler 后，内部处理成败均返回 204 |
+| `/api/telemetry` | POST | `{ event, durationMs? }`；[白名单与聚合](../web/app/api/telemetry/route.ts) | 访客可用；仅白名单事件进入每日聚合，内部处理成败均返回 204 |
 
 股票数据接口通常对输入错误返回 400，上游失败返回 502；检索无匹配可能返回 404。不要将所有路由的错误码/限制泛化为同一个值，具体以路由为准。CSV 请求的规范化也分别位于 `remoteMarket.ts`、`usStockMarket.ts`、`remoteNews.ts`、`usStockNews.ts` 和 `dailyTrades.ts`。
 
+认证限流响应为 `429`，JSON 包含 `{ error, code: "RATE_LIMITED", retryAfterSeconds }`，并附 `Retry-After` 秒数。客户端明确显示安全限流与等待时间；登录凭据错误仍为 `401`，不会被解释为已登录会话失效。
+
+`ScreenerFeed.diagnostics` 新增 `requestedPageCount`、`failedPageCount`、`incomplete`、`warnings: string[]`；任一列表分页或候选历史失败都会标记数据不完整，`failedHistoryCount` 保留原含义。零候选与数据不完整是两个不同状态，不能把失败视为市场中没有机会。部分/旧快照响应使用 `Cache-Control: no-store`。选股整体超时返回 `504 / SCREENER_TIMEOUT`，客户端取消返回 `499 / REQUEST_ABORTED`，其他上游失败仍为 `502 / UPSTREAM_UNAVAILABLE`；错误响应均不缓存。
+
+实时快照的 `date/time` 表示对应市场的已核验报价时点，`fetchedAt` 是抓取时间。美股常规时段延时报价可带 `quoteKind: "delayed"`，来源缺时点时保留空日期和时间。日 K 备用价带 `"daily-close"` 或 `"daily-bar"`，只提供交易日。现有美股源的 `minuteCandles` 是空数组。
+
+A 股实时报价响应可带 `minuteStatus` 和 `minuteSource`。当报价可用时，`error` 表示分钟读取失败，`empty` 表示本次无对应报价日的分钟条目，`ready` 表示已取得条目。持仓的日 K 定稿由日 K 采集时点和独立收盘报价核验。
+
+选股候选可带 `riskEvidence: { raw, penalty, factors }`，三项分别为压缩前风险分、机会分扣减和带数值的风险贡献。A 股候选的 `limitStatus` 携带池日期和状态，状态为 `sealed`、`below-limit`、`not-listed` 或 `unknown`。
+
 ## 个人数据同步契约
 
-`GET /api/account-data` 返回 `{ userId, entries }`，每项为 `{ key, value, revision, mutationId }`。可带 `?userId=...` 检测切换账户；真实身份始终来自数据库会话，而不是这个查询参数。
+`GET /api/account-data` 返回 `{ userId, entries }`，每项为 `{ key, value, revision, mutationId, updatedAt }`。可带 `?userId=...` 检测切换账户，或带 `key` 仅读白名单中的指定键；真实身份始终来自数据库会话，而不是这个查询参数。
 
 `PUT /api/account-data` 接收 `{ userId, key, value, revision, mutationId }`：
 
 - `key` 必须通过 [accountData.ts](../web/app/lib/accountData.ts) 白名单；`value` 是序列化字符串或 `null`，不是任意对象。单个值上限为 2 MiB，请求总字节上限额外允许 4096 字节。
 - 初写用 `revision: 0`，更新使用已读版本，成功版本加一。数据库主键是 `(user_key, key)`；`null` 保留删除后的版本信息，不是绕过并发检查的硬删除。
 - `mutationId` 为 16–80 位字母、数字或连字符；相同 mutation 与相同 value 重试可返回已保存结果。
-- 成功返回 `{ userId, entry }`；版本冲突返回 `409 / ACCOUNT_DATA_CONFLICT`，不得自动把旧编辑覆盖新值。账户不匹配返回 `401 / ACCOUNT_CHANGED`，服务不可用返回 `503 / ACCOUNT_DATA_UNAVAILABLE`。
+- 成功返回 `{ userId, entry }`，其中 `entry.updatedAt` 是服务器保存时间，幂等重试沿用原值。版本冲突返回 `409 / ACCOUNT_DATA_CONFLICT`。账户不匹配返回 `401 / ACCOUNT_CHANGED`，服务不可用返回 `503 / ACCOUNT_DATA_UNAVAILABLE`。
 - 响应使用 `Cache-Control: private, no-store` 和 `Vary: Cookie`。客户端加载、排队保存和切换账户保护见 [accountStorage.ts](../web/app/lib/accountStorage.ts)，边界见 [领域约束](ai/domain-invariants.md)。
 
 `research-state` 是独立的旧契约：PUT 为 `{ state }`，响应为 `{ state, updatedAt }`；当前清洗为 version 4，移除旧 `holdings`，不具备 `account-data` 的逐键 revision 协议。新增个人状态应使用 `account-data`，不要把两套协议混用。
 
+### 持仓信号时间线
+
+- `POST /api/holding-signals` 接收 `{ userId, observations }`。空批次初始化账户覆盖起点 `startedAt`。每组观察带证券键、周期 `1m` 或 `1d`、观察时点、数据源以及实际评估过的 K 线。分钟 K 线按交易所本地日期和分钟标识，日 K 使用交易日。已评估而规则不再出现用 `signal: null` 表达，缺失的 K 线不提交。
+- `GET /api/holding-signals?userId=...` 返回账本状态、交易日覆盖和 `records`。每页最多 150 条，后续查询携带 `before=next` 和同一分页 `version`。记录包含 K 线时点、触发价、依据、状态历史、固定的 `firstConfirmedAt` 和独立的 `lastReviewedAt`。缺失触发价或无法核实的时间用 `null`。只有观察记录的实质变更影响未读条数。
+- `scope=today` 按各自市场交易日筛选，`overview=1` 返回状态和每只持仓的已存档摘要。覆盖由 [holdingSignalCoverage.ts](../web/app/lib/holdingSignalCoverage.ts) 根据已评估 K 线计算。CSV 沿同一游标读取匹配记录并列出覆盖间隔。
+- `POST` 另支持 `{ userId, readThrough }`，用于确认用户操作时看到的账本版本。这样在操作之后到达的新增信号和变化仍显示未读。读取、筛选或刷新不移动已读版本。
+- 所有请求均从会话解析账户，`userId` 用于检测账户切换，响应使用 `private, no-store`。联动证据及边界见 [F08](feature-research-map.md#f08-评分信号与隔日统计)。
+
+### 持仓辅助数据
+
+- `GET /api/holding-turnover?code=...` 返回 A 股同刻截点、当日累计成交额、20 日样本数、中位数和比率。金额单位为元，样本或成交额缺失时比率为 `null`。`scope=amount` 只取分时成交额。同行与行业指数的比较使用相同截点，优先使用三级行业名单。
+- `GET /api/holding-announcements?stock=...&date=YYYY-MM-DD` 返回查询范围及去重后的原始公告。可核对相同标的和明确交易份额时，保留各阶段原文、窗口内最早披露和最新阶段。只有日期时 `publishedAt` 为 `null`。既有回购股份注销独立标注。
+
 ## 币种与展示折算
 
-个人持仓与证券身份保留 CN/CNY、US/USD，组合基础统计分别核算。首页 [PortfolioHome.tsx](../web/app/components/PortfolioHome.tsx) 的人民币总计使用界面显示、可修改的参考汇率；其折算只影响展示，不改写原始持仓，也不是实时外汇报价。收益日历、复盘与风险约束见 [领域约束](ai/domain-invariants.md)。
+个人持仓与证券身份保留 CN/CNY、US/USD，组合基础统计分别核算。首页 [PortfolioHome.tsx](../web/app/components/PortfolioHome.tsx) 的交易日盈亏按市场及日期分组。人民币折算使用默认或手动参考汇率，完整持仓报价到齐后显示日期及折算盈亏。持仓 CSV 的旧表头及原币格式继续可读，界面按行回执。收益日历、复盘与风险约束见 [领域约束](ai/domain-invariants.md)。
 
 ## 缓存与兼容性
 
-历史行情和新闻响应成功后会写入浏览器 Cache API。`requestCsv` 在网络请求抛出异常时尝试最多七天内的只读缓存；HTTP 错误响应不会因此自动转为成功。实现见 [page.tsx](../web/app/page.tsx) 和 [browserCache.ts](../web/app/lib/browserCache.ts)。
+历史行情和新闻响应成功后会异步写入浏览器 Cache API，不阻塞显示。`requestCsv` 在网络请求异常且查询的 15 秒预算尚未结束时尝试最多七天内的只读缓存，缓存读取同样受该预算限制；HTTP 错误、主动取消和整体超时不会因此自动转为成功。实现见 [page.tsx](../web/app/page.tsx)、[requestDeadline.ts](../web/app/lib/requestDeadline.ts) 和 [browserCache.ts](../web/app/lib/browserCache.ts)。
 
-选股还有服务端内存缓存/请求合并与路由缓存头，与浏览器 CSV 回退不是同一层；账户私有数据不进入公共缓存。服务端返回格式发生变化时，应保持已有字段语义，并同时更新解析器和 [对应回归测试](code-map.md)。
+选股只复用已完成的服务端内存快照，不合并跨请求在途 Promise；请求隔离、25 秒服务端 / 30 秒浏览器时限与部分结果短缓存见 [架构](architecture.md)。这与浏览器 CSV 回退不是同一层；账户私有数据不进入公共缓存。服务端返回格式发生变化时，应保持已有字段语义，并同时更新解析器和 [对应回归测试](code-map.md)。

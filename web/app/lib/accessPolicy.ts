@@ -8,6 +8,7 @@ const publicStockApis = new Set([
 export function requiresAccount(pathname: string): boolean {
   const path = decodeURIComponent(pathname).replace(/\/+$/, "") || "/";
   if (path === "/api/auth" || path.startsWith("/api/auth/")) return false;
+  if (path === "/api/telemetry") return false;
   if (path.startsWith("/api/")) return !publicStockApis.has(path);
   return ["/account", "/screener", "/global-markets", "/review"].some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
 }

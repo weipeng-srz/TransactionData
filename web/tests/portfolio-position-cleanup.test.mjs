@@ -15,7 +15,7 @@ function visit(node) {
 }
 visit(source);
 const code = ts.transpileModule(`globalThis.clearPosition = ${variables.get("clearPosition").getText(source)};
-globalThis.counts = () => ({ loading: ${variables.get("loadingCount").getText(source)}, ready: ${variables.get("readyCount").getText(source)} });`, {
+globalThis.counts = () => ({ loading: ${variables.get("loadingCount").getText(source)}, ready: ${variables.get("pricedCount").getText(source)} });`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
 }).outputText;
 
@@ -28,9 +28,10 @@ function setup(watched) {
     holdings: { "000001": { ...stock, shares: 100, cost: 10, updatedAt: stock.addedAt } },
     quotes: { "000001": { status: "loading" }, "US:AAPL": { status: "ready" } },
     get portfolioStocks() { return buildPortfolioStocks(sandbox.watchlist, sandbox.holdings); },
-    setHoldings(update) { sandbox.holdings = update(sandbox.holdings); },
+    get quoteCoverage() { return { rows: sandbox.portfolioStocks.map((entry) => ({ kind: sandbox.quotes[stockStorageKey(entry)]?.status === "ready" ? "available" : "missing" })) }; },
+    commitHoldings(changes) { for (const key of Object.keys(changes)) delete sandbox.holdings[key]; },
     setQuotes(update) { sandbox.quotes = update(sandbox.quotes); },
-    setEditor(value) { sandbox.editor = value; }, setNotice() {},
+    setEditor(value) { sandbox.editor = value; }, setWorkspaceView() {},
   };
   vm.runInNewContext(code, sandbox);
   return sandbox;

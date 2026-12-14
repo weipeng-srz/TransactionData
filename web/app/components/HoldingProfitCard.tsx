@@ -8,6 +8,7 @@ type HoldingProfitCardProps = {
   code: string;
   name: string;
   currentPrice: number | null;
+  quoteStamp?: string;
   holding: StockHolding | null;
   currency?: StockCurrency;
   isDemo: boolean;
@@ -19,6 +20,7 @@ export default function HoldingProfitCard({
   code,
   name,
   currentPrice,
+  quoteStamp,
   holding,
   currency = "CNY",
   isDemo,
@@ -48,14 +50,14 @@ export default function HoldingProfitCard({
       return;
     }
     onSave(shares, cost);
-    setNotice("已保存，下次打开该股票会自动加载");
+    setNotice("");
   };
 
   const clear = () => {
     onClear();
     setSharesInput("");
     setCostInput("");
-    setNotice("已清除当前股票的持仓记录");
+    setNotice("");
   };
 
   return (
@@ -71,7 +73,7 @@ export default function HoldingProfitCard({
       <div className="holding-symbol">
         <span>{name || "当前股票"}</span>
         <b>{code}</b>
-        <small>现价 {currentPrice == null ? "—" : formatPrice(currentPrice)}</small>
+        <small>估值报价 {currentPrice == null ? "未取得" : formatPrice(currentPrice)}{quoteStamp ? ` · ${quoteStamp}` : ""}</small>
       </div>
 
       <div className="holding-input-grid">
@@ -87,7 +89,7 @@ export default function HoldingProfitCard({
 
       <div className="holding-results" aria-live="polite">
         <div className="holding-profit">
-          <span>目前盈亏</span>
+          <span>累计浮动盈亏</span>
           <strong className={toneClass}>{metrics ? formatSignedCurrency(metrics.profit, currencyFormatter) : "—"}</strong>
           <b className={toneClass}>{metrics ? `${metrics.profitPct >= 0 ? "+" : ""}${metrics.profitPct.toFixed(2)}%` : "—"}</b>
         </div>
@@ -100,7 +102,7 @@ export default function HoldingProfitCard({
       <div className="holding-actions">
         <button type="button" onClick={save}>保存持仓</button>
         {holding ? <button className="secondary" type="button" onClick={clear}>清除</button> : null}
-        <span role="status">{notice || (holding ? "持仓按账户同步至数据库" : isDemo ? "演示行情不可保存" : "按股票代码保存到个人账户")}</span>
+        <span role="status">{notice || (holding ? "查看下方服务器回执" : isDemo ? "演示行情不可保存" : "按股票代码保存到个人账户")}</span>
       </div>
     </section>
   );

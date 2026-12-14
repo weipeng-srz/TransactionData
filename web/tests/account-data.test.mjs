@@ -149,3 +149,63 @@ test("a synchronous transport failure does not prevent an explicit retry", async
   assert.equal(client.getStatus().phase, "ready");
   assert.equal(client.getStatus().pending, 0);
 });
+
+test("refreshes a confirmed holdings key in a second window and preserves pending edits", async (t) => {
+  const api = service(); t.after(() => api.sqlite.close());
+  const first = createAccountStorageClient(api.fetcher);
+  const second = createAccountStorageClient(api.fetcher);
+  await Promise.all([first.hydrate("alice"), second.hydrate("alice")]);
+  first.storage.setItem(holdings, '[{"code":"000001","shares":10}]');
+  await first.flush();
+  const savedAt = first.getConfirmedEntry(holdings).updatedAt;
+  assert.ok(Number.isFinite(Date.parse(savedAt)), "the save acknowledgement supplies the server timestamp immediately");
+  assert.equal(second.getConfirmedEntry(holdings), null);
+  await second.refreshKey(holdings);
+  assert.equal(second.getConfirmedEntry(holdings).revision, 1);
+  assert.equal(second.getConfirmedEntry(holdings).updatedAt, savedAt);
+  assert.equal(second.storage.getItem(holdings), first.storage.getItem(holdings));
+
+  first.storage.setItem(holdings, '[{"code":"000001","shares":20}]');
+  await first.flush();
+  second.storage.setItem(holdings, '[{"code":"000001","shares":30}]');
+  await assert.rejects(second.flush(), /其他窗口/);
+  assert.equal(await second.refreshKey(holdings), undefined);
+  assert.match(second.storage.getItem(holdings), /30/);
+  assert.equal(second.getConfirmedEntry(holdings).revision, 1);
+  assert.equal(second.isPending(holdings), true);
+});
+
+test("a one-key server refresh fills a missing acknowledgement timestamp at the same revision", async (t) => {
+  const api = service(); t.after(() => api.sqlite.close());
+  const client = createAccountStorageClient(async (url, init) => {
+    const response = await api.fetcher(url, init);
+    if (init?.method !== "PUT") return response;
+    const data = await response.json();
+    delete data.entry.updatedAt;
+    return Response.json(data);
+  });
+  await client.hydrate("alice");
+  client.storage.setItem(holdings, "[]");
+  await client.flush();
+  assert.equal(client.getConfirmedEntry(holdings).updatedAt, undefined);
+  await client.refreshKey(holdings);
+  assert.ok(Number.isFinite(Date.parse(client.getConfirmedEntry(holdings).updatedAt)));
+  assert.equal(client.getConfirmedEntry(holdings).revision, 1);
+});
+
+test("an unrelated tab conflict does not prevent a pending holding save from being confirmed", async (t) => {
+  const api = service(); t.after(() => api.sqlite.close());
+  const first = createAccountStorageClient(api.fetcher);
+  const second = createAccountStorageClient(api.fetcher);
+  await Promise.all([first.hydrate("alice"), second.hydrate("alice")]);
+  first.storage.setItem(watchlist, "first");
+  await first.flush();
+  second.storage.setItem(watchlist, "conflict");
+  second.storage.setItem(holdings, '[{"code":"000001","shares":20}]');
+  await assert.rejects(second.flush(), /其他窗口/);
+  assert.equal(second.isPending(watchlist), true);
+  assert.match(second.getKeyError(watchlist), /其他窗口/);
+  assert.equal(second.isPending(holdings), false);
+  assert.equal(second.getKeyError(holdings), null);
+  assert.match(second.getConfirmedEntry(holdings).value, /20/);
+});

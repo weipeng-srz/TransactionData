@@ -1,3 +1,4 @@
+import { createRequestDeadline } from "./requestDeadline.ts";
 import type { RealtimeSnapshot } from "./realtimeMarket.ts";
 import { isUSStockSymbol, normalizeUSSymbol } from "./security.ts";
 import { fetchUSDailyRows } from "./usStockMarket.ts";
@@ -22,16 +23,16 @@ export function parseUSQuoteResponse(body: string, code: string, now = new Date(
   const price = positiveNumber(fields[1]);
   const previousClose = positiveNumber(fields[26]) || price - finiteNumber(fields[4]);
   if (!price || !previousClose) throw new Error("美股报价暂未返回有效价格");
-  // 新浪该字段在不同出口曾返回北京时间，不能直接拿来判断美股交易阶段。
-  // 报价的交易语义统一以抓取时刻对应的纽约交易所时钟为准。
-  const { date, time } = newYorkExchangeClock(now);
+  // Fields 1–10 are regular-session quote data. Field 24 timestamps the separate extended-hours price.
+  const { date, time } = parseRegularQuoteClock(fields[25], now);
+  const phase = usMarketStatus(now);
   const volume = nonNegativeNumber(fields[10]);
   return {
     code: normalizeUSSymbol(code),
     name: String(fields[0] ?? "").trim() || normalizeUSSymbol(code),
     date,
     time,
-    marketStatus: usMarketStatus(now),
+    marketStatus: phase === "交易中" && date !== newYorkExchangeClock(now).date ? "常规时段报价待更新" : phase,
     price,
     previousClose,
     open: positiveNumber(fields[5]) || price,
@@ -44,13 +45,16 @@ export function parseUSQuoteResponse(body: string, code: string, now = new Date(
     bids: [],
     asks: [],
     minuteCandles: [],
-    source: "新浪美股延时报价（时间已换算为美东时间；不含五档与分钟线）",
+    source: "新浪美股常规时段延时报价（美东时间）",
+    quoteKind: "delayed",
     fetchedAt: now.toISOString(),
   };
 }
 
-export async function fetchUSRealtimeSnapshot(code: string): Promise<RealtimeSnapshot> {
+export async function fetchUSRealtimeSnapshot(code: string, signal?: AbortSignal): Promise<RealtimeSnapshot> {
   const normalized = normalizeUSRealtimeRequest({ code }).code;
+  signal?.throwIfAborted();
+  if (signal) return fetchUSRealtimeSnapshotInternal(normalized, signal);
   const pending = activeRequests.get(normalized);
   if (pending) return pending;
   const request = fetchUSRealtimeSnapshotInternal(normalized);
@@ -62,46 +66,56 @@ export async function fetchUSRealtimeSnapshot(code: string): Promise<RealtimeSna
   }
 }
 
-async function fetchUSRealtimeSnapshotInternal(code: string): Promise<RealtimeSnapshot> {
+async function fetchUSRealtimeSnapshotInternal(code: string, signal?: AbortSignal): Promise<RealtimeSnapshot> {
+  const deadline = createRequestDeadline(signal, 10_000);
   try {
-    const quoteSymbol = code.toLowerCase().replaceAll(".", "$");
-    const response = await fetch(`${quoteEndpoint}${quoteSymbol}`, {
-      cache: "no-store",
-      headers: {
-        Accept: "*/*",
-        Referer: "https://finance.sina.com.cn/stock/usstock/",
-        "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)",
-      },
-      signal: AbortSignal.timeout(10_000),
+    return await deadline.run(async () => {
+      const quoteSymbol = code.toLowerCase().replaceAll(".", "$");
+      const response = await fetch(`${quoteEndpoint}${quoteSymbol}`, {
+        cache: "no-store",
+        headers: {
+          Accept: "*/*",
+          Referer: "https://finance.sina.com.cn/stock/usstock/",
+          "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)",
+        },
+        signal: deadline.signal,
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const bytes = await response.arrayBuffer();
+      if (bytes.byteLength > maxResponseBytes) throw new Error("响应超过安全上限");
+      return parseUSQuoteResponse(decodeText(bytes, "gbk"), code);
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const bytes = await response.arrayBuffer();
-    if (bytes.byteLength > maxResponseBytes) throw new Error("响应超过安全上限");
-    return parseUSQuoteResponse(decodeText(bytes, "gbk"), code);
   } catch (quoteReason) {
+    signal?.throwIfAborted();
+    deadline.dispose();
     try {
-      return await fallbackFromDaily(code);
+      return await fallbackFromDaily(code, signal);
     } catch (dailyReason) {
+      signal?.throwIfAborted();
       throw new Error(`美股报价服务不可用：报价源 ${errorMessage(quoteReason)}；日线备用源 ${errorMessage(dailyReason)}`);
     }
+  } finally {
+    deadline.dispose();
   }
 }
 
-async function fallbackFromDaily(code: string): Promise<RealtimeSnapshot> {
+async function fallbackFromDaily(code: string, signal?: AbortSignal): Promise<RealtimeSnapshot> {
   const [rows, identity] = await Promise.all([
-    fetchUSDailyRows(code, 20),
-    lookupUSStock(code).catch(() => ({ code, name: code, market: "US" as const, currency: "USD" as const })),
+    fetchUSDailyRows(code, 20, signal),
+    lookupUSStock(code, signal).catch(() => ({ code, name: code, market: "US" as const, currency: "USD" as const })),
   ]);
+  signal?.throwIfAborted();
   const latest = rows.at(-1);
   const previous = rows.at(-2);
   if (!latest) throw new Error("没有最近交易日数据");
   const previousClose = previous?.close ?? latest.open;
+  const closed = latest.date < newYorkExchangeClock(new Date()).date;
   return {
     code,
     name: identity.name,
     date: latest.date,
-    time: "16:00:00",
-    marketStatus: usMarketStatus(),
+    time: "",
+    marketStatus: closed ? "最近收盘" : "日 K 备用",
     price: latest.close,
     previousClose,
     open: latest.open,
@@ -114,9 +128,33 @@ async function fallbackFromDaily(code: string): Promise<RealtimeSnapshot> {
     bids: [],
     asks: [],
     minuteCandles: [],
-    source: "新浪美股日K备用收盘价（不含五档与分钟线）",
+    source: "新浪美股日 K 备用价",
+    quoteKind: closed ? "daily-close" : "daily-bar",
     fetchedAt: new Date().toISOString(),
   };
+}
+
+function parseRegularQuoteClock(value: string, now: Date): { date: string; time: string } {
+  const unknown = { date: "", time: "" };
+  const match = /^([A-Z][a-z]{2}) (\d{1,2}) (\d{1,2}):(\d{2})\s*(AM|PM) (EST|EDT)$/.exec(value.trim());
+  if (!match) return unknown;
+  const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].indexOf(match[1]);
+  const day = Number(match[2]);
+  const hour = Number(match[3]);
+  const minute = Number(match[4]);
+  if (month < 0 || day < 1 || day > 31 || hour < 1 || hour > 12 || minute > 59) return unknown;
+  const clockHour = hour % 12 + (match[5] === "PM" ? 12 : 0);
+  const year = Number(newYorkExchangeClock(now).date.slice(0, 4));
+  const offset = match[6] === "EST" ? 5 : 4;
+  for (const candidate of [year, year - 1]) {
+    const instant = Date.UTC(candidate, month, day, clockHour + offset, minute);
+    if (instant > now.getTime() || now.getTime() - instant > 370 * 86_400_000) continue;
+    const clock = newYorkExchangeClock(new Date(instant));
+    const date = `${candidate}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    const time = `${String(clockHour).padStart(2, "0")}:${match[4]}:00`;
+    if (clock.date === date && clock.time === time) return clock;
+  }
+  return unknown;
 }
 
 export function usMarketStatus(now = new Date()): string {

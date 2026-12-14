@@ -53,3 +53,13 @@ test("rejects malformed or duplicate holdings CSV rows with an actionable line n
     /第 3 行股票代码 000001 重复/,
   );
 });
+
+test("batch CSV records invalid and duplicate lines while retaining valid positions", () => {
+  const csv = "code,name,shares,cost,market\n000001,平安银行,10,8,CN\nSOXL,SOXL,2,40,US\n000002,万科,invalid,8,CN\n000001,重复,50,9,CN";
+  const imported = parseHoldingsCsv(csv, "2026-12-04T06:00:00.000Z", true);
+  assert.deepEqual(Object.keys(imported.holdings), ["000001", "US:SOXL"]);
+  assert.equal(imported.rejected.length, 2);
+  assert.match(imported.rejected[0], /第 4 行 000002/);
+  assert.match(imported.rejected[1], /第 5 行.*重复/);
+  assert.throws(() => parseHoldingsCsv(csv), /第 4 行/);
+});

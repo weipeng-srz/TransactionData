@@ -108,12 +108,12 @@ test("adds same-market peer comparison without cross-currency amount comparisons
 
 test("separates A-share and US returns before presenting one CNY total", () => {
   assert.match(portfolioHomeSource, /ticklens\.fx-preference\.v1/);
-  assert.match(portfolioHomeSource, /A 股与美股先按原币核算，再统一折算为人民币/);
+  assert.match(portfolioHomeSource, /按各市场最近有报价的交易日计算持仓浮动盈亏/);
   assert.match(portfolioHomeSource, /title: "A 股"[\s\S]*?title: "美股"/);
   assert.match(portfolioHomeSource, /人民币总计/);
-  assert.match(portfolioHomeSource, /const rateSource = preference\.updatedAt \? "用户输入" : "默认设定"/);
-  assert.match(portfolioHomeSource, /汇率来源：\{rateSource\} · 更新/);
-  assert.match(portfolioHomeSource, /仅影响展示，不改写原始持仓/);
+  assert.match(portfolioHomeSource, /const rateSource = preference\.updatedAt \? "手动参考汇率" : "默认参考汇率"/);
+  assert.match(portfolioHomeSource, /const \[returnMarket, setReturnMarket\] = useState\("MARKETS"\)/);
+  assert.match(portfolioHomeSource, /\{combinedDates\} · \{rateSource\}/);
 });
 
 test("restores saved comparison benchmarks only within the selected market", () => {

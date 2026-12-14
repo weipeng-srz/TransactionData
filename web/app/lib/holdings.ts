@@ -38,9 +38,12 @@ export type HoldingImportStock = {
 export type HoldingsCsvImport = {
   holdings: StockHoldings;
   stocks: HoldingImportStock[];
+  rejected?: string[];
 };
 
-const maxHoldings = 200;
+export const holdingsStorageKey = "ticklens.holdings.v1";
+
+export const maxHoldings = 200;
 const maxShares = 1_000_000_000_000;
 const maxCost = 1_000_000_000;
 
@@ -106,11 +109,11 @@ export function exportHoldingsCsv(
   ].map((row) => row.map(escapeCsvField).join(",")).join("\r\n")}\r\n`;
 }
 
-export function parseHoldingsCsv(content: string, updatedAt = new Date().toISOString()): HoldingsCsvImport {
-  const records = parseCsvRecords(content).filter((record) => record.some((field) => field.trim()));
+export function parseHoldingsCsv(content: string, updatedAt = new Date().toISOString(), allowPartial = false): HoldingsCsvImport {
+  const records = parseCsvRecords(content).map((record, index) => ({ record, line: index + 1 })).filter(({ record }) => record.some((field) => field.trim()));
   if (!records.length) throw new Error("CSV 文件为空");
   if (records.length - 1 > maxHoldings) throw new Error(`CSV 最多支持 ${maxHoldings} 条持仓记录`);
-  const headers = records[0].map((field) => field.replace(/^\uFEFF/, "").trim());
+  const headers = records[0].record.map((field) => field.replace(/^\uFEFF/, "").trim());
   const indexes = {
     code: findHeader(headers, ["股票代码", "代码", "code"]),
     name: findHeader(headers, ["股票名称", "名称", "name"]),
@@ -125,8 +128,12 @@ export function parseHoldingsCsv(content: string, updatedAt = new Date().toISOSt
   const holdings: StockHoldings = {};
   const stocks: HoldingImportStock[] = [];
   const seen = new Set<string>();
-  records.slice(1).forEach((record, index) => {
-    const line = index + 2;
+  const rejected: string[] = [];
+  const fail = (message: string) => {
+    if (!allowPartial) throw new Error(message);
+    rejected.push(message);
+  };
+  records.slice(1).forEach(({ record, line }) => {
     const rawCode = String(record[indexes.code] ?? "").trim();
     const marketValue = indexes.market >= 0 ? String(record[indexes.market] ?? "").trim().toUpperCase() : "";
     const inferredUS = marketValue === "US" || marketValue === "美股" || (!/^\d{1,6}$/.test(rawCode) && isUSStockSymbol(rawCode));
@@ -136,18 +143,18 @@ export function parseHoldingsCsv(content: string, updatedAt = new Date().toISOSt
     const name = String(record[indexes.name] ?? "").trim();
     const shares = Number(String(record[indexes.shares] ?? "").replace(/,/g, "").trim());
     const cost = Number(String(record[indexes.cost] ?? "").replace(/[¥￥,]/g, "").trim());
-    if (!(market === "US" ? isUSStockSymbol(code) : /^\d{6}$/.test(code))) throw new Error(`第 ${line} 行股票代码与市场不匹配`);
-    if (!name || name.length > 40) throw new Error(`第 ${line} 行股票名称不能为空且不能超过 40 个字符`);
+    if (!(market === "US" ? isUSStockSymbol(code) : /^\d{6}$/.test(code))) return fail(`第 ${line} 行 ${rawCode || "空代码"}：股票代码与市场不匹配`);
+    if (!name || name.length > 40) return fail(`第 ${line} 行 ${code}：股票名称不能为空且不能超过 40 个字符`);
     const key = stockStorageKey({ code, market });
-    if (seen.has(key)) throw new Error(`第 ${line} 行股票代码 ${code} 重复`);
+    if (seen.has(key)) return fail(`第 ${line} 行股票代码 ${code} 重复`);
     const holding = normalizeHolding({ code, name, market, currency, shares, cost, updatedAt });
-    if (!holding) throw new Error(`第 ${line} 行的持股数量或平均成本价无效`);
+    if (!holding) return fail(`第 ${line} 行 ${code}：持股数量或平均成本价无效`);
     seen.add(key);
     holdings[key] = holding;
     stocks.push(market === "US" ? { code, name, market, currency } : { code, name });
   });
-  if (!stocks.length) throw new Error("CSV 中没有可导入的持仓记录");
-  return { holdings, stocks };
+  if (!stocks.length && !rejected.length) throw new Error("CSV 中没有可导入的持仓记录");
+  return { holdings, stocks, ...(rejected.length ? { rejected } : {}) };
 }
 
 export function calculateHoldingMetrics(
