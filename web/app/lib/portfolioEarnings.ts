@@ -10,6 +10,7 @@ export type EarningsQuote = {
   time: string;
   marketStatus?: string;
   candles?: Array<{ date: string }>;
+  quoteKind?: "delayed" | "daily-close" | "daily-bar";
 };
 
 export type EarningsDay = {
@@ -157,10 +158,11 @@ function isQuoteForDay(quote: EarningsQuote | undefined, currency: StockCurrency
   if (!quote || quote.date !== date) return false;
   if (currency === "CNY") return true;
   const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
-  // The US realtime provider uses its fetch clock as the quote date. A matching daily
-  // candle is therefore required to avoid assigning Friday's move to a holiday/Monday premarket.
-  return weekday !== 0 && weekday !== 6 && quote.marketStatus !== "盘前"
-    && quote.time >= "09:30:00" && Boolean(quote.candles?.some((candle) => candle.date === date));
+  if (weekday === 0 || weekday === 6) return false;
+  if (quote.quoteKind === "delayed") return quote.time >= "09:30:00" && quote.time <= "16:00:00";
+  if (quote.quoteKind === "daily-close" || quote.quoteKind === "daily-bar") return false;
+  return quote.marketStatus !== "盘前" && quote.time >= "09:30:00"
+    && Boolean(quote.candles?.some((candle) => candle.date === date));
 }
 function isDate(value: unknown): value is string {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;

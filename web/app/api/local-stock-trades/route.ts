@@ -7,7 +7,7 @@ export async function POST(request: Request) {
     if (new TextEncoder().encode(body).byteLength > 2048) throw new Error("请求内容过大");
     payload = normalizeDailyTradesRequest(JSON.parse(body));
   } catch (reason) {
-    return Response.json({ error: reason instanceof Error ? reason.message : "逐笔成交下载请求无效" }, { status: 400, headers: { "Cache-Control": "no-store" } });
+    return Response.json({ error: reason instanceof Error ? reason.message : "L1 成交明细下载请求无效" }, { status: 400, headers: { "Cache-Control": "no-store" } });
   }
 
   try {
@@ -21,7 +21,7 @@ export async function POST(request: Request) {
       },
     });
   } catch (reason) {
-    return Response.json({ error: reason instanceof Error ? reason.message : "逐笔成交下载失败" }, { status: 502, headers: { "Cache-Control": "no-store" } });
+    return Response.json({ error: reason instanceof Error ? reason.message : "L1 成交明细下载失败" }, { status: 502, headers: { "Cache-Control": "no-store" } });
   }
 }
 

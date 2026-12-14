@@ -1,0 +1,32 @@
+.disclosure {
+  min-width: 0;
+  margin-top: 0.375rem;
+  font-size: 0.875rem;
+}
+
+.disclosure summary {
+  cursor: pointer;
+}
+
+.disclosure p {
+  margin: 0.5rem 0;
+}
+
+.disclosure ul {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.disclosure li {
+  display: grid;
+  gap: 0.125rem;
+}
+
+.disclosure a {
+  color: inherit;
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+}

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { POST as realtimeRoute } from "../app/api/realtime-market/route.ts";
 
 import {
   fetchRealtimeSnapshot,
@@ -15,6 +16,30 @@ test("normalizes supported realtime stock codes", () => {
   assert.deepEqual(normalizeRealtimeRequest({ code: " sz000001 " }), { code: "000001" });
   assert.deepEqual(normalizeRealtimeRequest({ code: "600000.SH" }), { code: "600000" });
   assert.throws(() => normalizeRealtimeRequest({ code: "PingAn" }), /6 位/);
+});
+
+test("holdings may receive current minute K when both quote providers fail", async (t) => {
+  const now = new Date("2026-12-08T07:15:00.000Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const host = new URL(input).hostname;
+    if (host.includes("eastmoney")) {
+      return Response.json({ data: { klines: ["2026-12-08 14:58,9.19,9.24,9.25,9.17,18810,17340147"] } });
+    }
+    return new Response("", { status: 502 });
+  });
+  const post = (options) => realtimeRoute(new Request("https://example.test/api/realtime-market", {
+    method: "POST", body: JSON.stringify({ code: "600410", ...options }),
+  }));
+  assert.equal((await post({})).status, 502);
+  const response = await post({ includeMinuteFallback: true });
+  assert.equal(response.status, 200);
+  const minutes = await response.json();
+  assert.equal(minutes.quoteUnavailable, true);
+  assert.equal(Object.hasOwn(minutes, "price"), false);
+  assert.equal(minutes.date, "2026-12-08");
+  assert.equal(minutes.minuteCandles[0].time, "14:58");
+  assert.equal(minutes.minuteSource, "东方财富分钟 K");
 });
 
 test("parses realtime quote and five-level order book", () => {
@@ -142,12 +167,14 @@ test("falls back after Sina returns 403 and coalesces concurrent refreshes", asy
     35: "9.28/1109627/1031569486",
   });
   let requestCount = 0;
+  let minuteFailure = false;
   globalThis.fetch = async (input) => {
     requestCount += 1;
     const url = String(input);
     if (url.includes("sina.")) return new Response("", { status: 403 });
     if (url.includes("qt.gtimg.cn")) return new Response(`v_sh600000="${fields.join("~")}";`);
     if (url.includes("push2his.eastmoney.com")) {
+      if (minuteFailure) return new Response("", { status: 503 });
       return Response.json({ data: { klines: ["2026-07-29 14:30,9.27,9.28,9.29,9.27,100,92800.00"] } });
     }
     return new Response("", { status: 500 });
@@ -163,6 +190,11 @@ test("falls back after Sina returns 403 and coalesces concurrent refreshes", asy
     assert.match(first.source, /自动降级/);
     assert.deepEqual(second, first);
     assert.equal(requestCount, 4);
+    minuteFailure = true;
+    const partial = await fetchRealtimeSnapshot("600000");
+    assert.equal(partial.price, first.price);
+    assert.equal(partial.minuteStatus, "error");
+    assert.deepEqual(partial.minuteCandles, []);
   } finally {
     globalThis.fetch = originalFetch;
   }

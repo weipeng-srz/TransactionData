@@ -11,5 +11,5 @@ const keys = new Set([
 export function isAccountDataKey(key: unknown): key is string {
   return typeof key === "string" && (keys.has(key) || /^ticklens\.investment-memo\.v1:[A-Za-z0-9.^:_-]{1,32}$/.test(key));
 }
-export type AccountDataEntry = { key: string; value: string | null; revision: number; mutationId: string };
+export type AccountDataEntry = { key: string; value: string | null; revision: number; mutationId: string; updatedAt?: string };
 export type AccountDataWrite = { userId: string; key: string; value: string | null; revision: number; mutationId: string };

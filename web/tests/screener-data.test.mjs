@@ -41,12 +41,18 @@ test("screener scoring is derived from daily prices and exposes transparent fact
     close: 10.2 + index * .1,
     volume: 1_000_000 + index * 20_000,
   }))));
-  const opportunity = scoreScreenerOpportunity({
+  const seed = {
     market: "CN", symbol: "600000", name: "测试股份", exchange: "沪市", price: 13.3, change: 3.1,
     previousClose: 12.9, open: 13, high: 13.4, low: 12.95, volume: 2_000_000, amount: 26_600_000,
     marketCap: 10_000_000_000, turnover: 3.2, sector: "测试板块", themes: ["测试板块"], streak: 0,
     securityType: "股票", qualityTier: "standard", wasYesterdayLimit: false, isCurrentLimit: false,
-  }, rows, 2);
+  };
+  const opportunity = scoreScreenerOpportunity(seed, rows, 2);
+  const highRisk = scoreScreenerOpportunity({ ...seed, turnover: 80, streak: 9 }, rows, 2);
+  const higherRisk = scoreScreenerOpportunity({ ...seed, turnover: 130, streak: 13 }, rows, 2);
+  assert.ok(higherRisk.risk > highRisk.risk && higherRisk.risk < 100);
+  assert.ok(higherRisk.riskEvidence.penalty > highRisk.riskEvidence.penalty);
+  assert.ok(highRisk.riskEvidence.factors.some((factor) => factor.label === "换手率" && factor.points > 0));
   assert.ok(opportunity.score >= 0 && opportunity.score <= 100);
   assert.ok(opportunity.risk >= 0 && opportunity.risk <= 100);
   assert.ok(opportunity.confidence >= 35 && opportunity.confidence <= 82);
@@ -55,7 +61,7 @@ test("screener scoring is derived from daily prices and exposes transparent fact
   assert.ok(opportunity.plan.stopDistancePercent > 0);
   assert.ok(opportunity.plan.suggestedPositionPercent > 0 && opportunity.plan.suggestedPositionPercent <= 20);
   assert.equal(opportunity.chart.prices.length, 30);
-  assert.equal(opportunity.audit.modelVersion, "rules-2026.08.4");
+  assert.equal(opportunity.audit.modelVersion, "rules-2026.12.1");
   assert.equal(opportunity.securityType, "股票");
   assert.ok(opportunity.phaseAnalysis.mainUptrend.score >= 0 && opportunity.phaseAnalysis.mainUptrend.score <= 100);
   assert.ok(opportunity.phaseAnalysis.accumulation.score >= 0 && opportunity.phaseAnalysis.accumulation.score <= 100);

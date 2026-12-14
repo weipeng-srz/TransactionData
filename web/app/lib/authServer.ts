@@ -24,10 +24,12 @@ const scryptOptions = { N: 16384, r: 8, p: 5, maxmem: 32 * 1024 * 1024 };
 class AuthError extends Error {
   status: number;
   code: string;
-  constructor(message: string, status = 400, code = "INVALID_INPUT") {
+  retryAfterSeconds?: number;
+  constructor(message: string, status = 400, code = "INVALID_INPUT", retryAfterSeconds?: number) {
     super(message);
     this.status = status;
     this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -133,7 +135,10 @@ async function consumeRateLimit(db: AuthDatabase, action: string, subject: strin
   const key = await digest(`${action}:${subject}:${bucket}`);
   const [row] = await db.insert(authRateLimits).values({ key, count: 1, expiresAt: (bucket + 1) * windowMs })
     .onConflictDoUpdate({ target: authRateLimits.key, set: { count: sql`${authRateLimits.count} + 1` } }).returning({ count: authRateLimits.count });
-  if (row.count > limit) throw new AuthError("操作过于频繁，请稍后重试", 429, "RATE_LIMITED");
+  if (row.count > limit) {
+    const retryAfterSeconds = Math.max(1, Math.ceil(((bucket + 1) * windowMs - now) / 1000));
+    throw new AuthError("操作过于频繁，请等待限流解除后重试", 429, "RATE_LIMITED", retryAfterSeconds);
+  }
 }
 
 async function createSession(db: AuthDatabase, user: UserRow, now: number): Promise<string> {
@@ -151,7 +156,11 @@ export function createAuthHandlers(overrides: Partial<AuthDependencies> = {}) {
         if (mutation && !isSameOriginRequest(request)) throw new AuthError("请求来源无效，请刷新页面后重试", 403, "INVALID_ORIGIN");
         return await handler(request, await dependencies.getDatabase(), dependencies.now());
       } catch (reason) {
-        if (reason instanceof AuthError) return json({ error: reason.message, code: reason.code }, reason.status);
+        if (reason instanceof AuthError) {
+          const response = json({ error: reason.message, code: reason.code, ...(reason.retryAfterSeconds ? { retryAfterSeconds: reason.retryAfterSeconds } : {}) }, reason.status);
+          if (reason.retryAfterSeconds) response.headers.set("Retry-After", String(reason.retryAfterSeconds));
+          return response;
+        }
         dependencies.logServiceError(reason);
         return json({ error: "账户服务暂不可用，请稍后重试", code: "AUTH_UNAVAILABLE" }, 503);
       }

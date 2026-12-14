@@ -27,8 +27,14 @@ export async function authRequest<T>(path: string, init?: RequestInit): Promise<
     cache: "no-store",
     headers: { "Content-Type": "application/json", ...init?.headers },
   });
-  const data = await response.json().catch(() => null) as (T & { error?: string }) | null;
+  const data = await response.json().catch(() => null) as (T & { error?: string; retryAfterSeconds?: number }) | null;
   if (!response.ok) {
+    if (response.status === 429) {
+      const retryAfter = response.headers.get("Retry-After");
+      const seconds = retryAfter === null ? data?.retryAfterSeconds : /^\d+$/.test(retryAfter) ? Number(retryAfter) : (Date.parse(retryAfter) - Date.now()) / 1000;
+      const wait = typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? `请等待 ${Math.ceil(seconds)} 秒后重试。` : "请稍后重试。";
+      throw new Error(`${path === "/api/auth/login" ? "登录尝试" : "操作"}过于频繁，已触发安全限流，${wait}`);
+    }
     if (response.status === 401 && !/^\/api\/auth\/(login|register)$/.test(path)) {
       window.dispatchEvent(new Event("account-session-expired"));
     }

@@ -1,3 +1,4 @@
+import { createRequestDeadline } from "./requestDeadline.ts";
 import { isUSStockSymbol, normalizeUSSymbol, type StockIdentity } from "./security.ts";
 
 const lookupEndpoint = "https://suggest3.sinajs.cn/suggest/type=41";
@@ -24,33 +25,40 @@ export function parseUSStockSuggestions(body: string): StockIdentity[] {
   });
 }
 
-export async function lookupUSStock(query: string): Promise<StockIdentity> {
-  const normalizedQuery = normalizeUSStockLookupRequest({ query }).query;
-  const url = new URL(lookupEndpoint);
-  url.searchParams.set("key", normalizedQuery);
-  url.searchParams.set("name", "trendsight");
-  const response = await fetch(url, {
-    headers: {
-      Accept: "*/*",
-      Referer: "https://finance.sina.com.cn/stock/usstock/",
-      "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)",
-    },
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!response.ok) throw new Error(`美股检索服务请求失败：HTTP ${response.status}`);
-  const bytes = await response.arrayBuffer();
-  if (bytes.byteLength > maxResponseBytes) throw new Error("美股检索响应超过安全上限");
-  const body = decodeText(bytes, "gbk");
-  const candidates = parseUSStockSuggestions(body);
-  const querySymbol = normalizeUSSymbol(normalizedQuery);
-  const exact = candidates.find((item) => item.code === querySymbol)
-    ?? candidates.find((item) => item.name.toLowerCase() === normalizedQuery.toLowerCase());
-  if (exact) return exact;
-  if (candidates[0]) return candidates[0];
-  if (isUSStockSymbol(querySymbol)) {
-    return { code: querySymbol, name: querySymbol, market: "US", currency: "USD" };
+export async function lookupUSStock(query: string, signal?: AbortSignal): Promise<StockIdentity> {
+  const deadline = createRequestDeadline(signal, 10_000);
+  try {
+    return await deadline.run(async () => {
+      const normalizedQuery = normalizeUSStockLookupRequest({ query }).query;
+      const url = new URL(lookupEndpoint);
+      url.searchParams.set("key", normalizedQuery);
+      url.searchParams.set("name", "trendsight");
+      const response = await fetch(url, {
+        headers: {
+          Accept: "*/*",
+          Referer: "https://finance.sina.com.cn/stock/usstock/",
+          "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)",
+        },
+        signal: deadline.signal,
+      });
+      if (!response.ok) throw new Error(`美股检索服务请求失败：HTTP ${response.status}`);
+      const bytes = await response.arrayBuffer();
+      if (bytes.byteLength > maxResponseBytes) throw new Error("美股检索响应超过安全上限");
+      const body = decodeText(bytes, "gbk");
+      const candidates = parseUSStockSuggestions(body);
+      const querySymbol = normalizeUSSymbol(normalizedQuery);
+      const exact = candidates.find((item) => item.code === querySymbol)
+        ?? candidates.find((item) => item.name.toLowerCase() === normalizedQuery.toLowerCase());
+      if (exact) return exact;
+      if (candidates[0]) return candidates[0];
+      if (isUSStockSymbol(querySymbol)) {
+        return { code: querySymbol, name: querySymbol, market: "US", currency: "USD" };
+      }
+      throw new Error("没有找到匹配的美股代码或名称");
+    });
+  } finally {
+    deadline.dispose();
   }
-  throw new Error("没有找到匹配的美股代码或名称");
 }
 
 function decodeText(bytes: ArrayBuffer, encoding: "gbk" | "utf-8"): string {

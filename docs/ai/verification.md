@@ -35,12 +35,17 @@ pnpm test
 | 新闻 / 财务 / 成交下载 | `news-parser`、`financials`、`financial-analysis`、`daily-trades`、`daily-trades-fetch`、`api-route-contracts` | 按实际改动选取；检查 CSV 下载字段与错误响应 |
 | 指标 / 评分 / 预测 | `bs-signal-v2`、`research-tools`、`stock-score`、`next-day-prediction`、`stock-model-lifecycle` | 数据时间切片、无未来数据泄漏、空历史、模型降级；研究回测另行选择 |
 | 持仓 / 自选 / 组合 | `holdings`、`holdings-independence`、`watchlist`、`portfolio-workbench`、`portfolio-earnings`、`portfolio-prediction`、`portfolio-realtime-poller`、`portfolio-score-popover` | 持久化变化加 `account-data`；账户切换、币种分组、旧持仓清理 |
+| 持仓信号时间线 | `holding-signal-timeline`、`quote-signal-evidence`、`research-state-route` | 临时数据库验证覆盖起点、跨日保留、重复拉取、反转、确认后撤销及多窗口已读进度 |
+| 持仓日线关键位与行情状态 | `holding-daily-levels`、`portfolio-feed-status`、`realtime-market` | 用可控交易日、时钟和独立报价／日 K 夹具核对前序样本、跨日和定稿 |
+| 持仓同刻量能、同行与公告 | `holding-turnover`、`holding-announcements` | 核对同一截点、样本完整性、原文链接去重、日期精度和事件阶段 |
 | 认证 / 账户保存 | `auth`、`auth-client`、`account-access-policy`、`account-data`、`review-account-database` | 加构建后的 `rendered-html`；浏览器验证登录/退出、多窗口冲突和保存失败 |
 | 旧研究状态 / schema / 迁移 | `research-state-route`、`research-state-concurrency`、`account-data`、`review-account-database` | 临时新库应用全部迁移，保留旧数据升级场景 |
 | 交易复盘 | `trading-journal`、`review-workspace`、`review-editor`、`review-dialog`、`review-strategies`、`review-quotes`、`review-account-database` | 导入/导出、草稿恢复、持仓与复盘独立性、跨账户隔离 |
-| 选股 / 全球市场 | `screener-data`、`screener-page`、`screener-security-filter`、`screener-views`、`global-indexes`、`fear-gauges`、`robinson-projection` | 缓存/失败回退、市场口径和列表范围；地图投影变化时选最后一项 |
-| 图表 / 页面 / 样式 | `chart-interaction`、`kline-viewport`、`kline-interactions`、`workspace-navigation`、`mobile-layout`、`mobile-banner-behavior`、`ux-release-guardrails` | 按组件补充对应 `*layout` / `*presentation` 测试；浏览器桌面/移动布局、滚动、hover、键盘和减少动效检查 |
+| 选股 / 全球市场 | `request-deadline`、`screener-request-lifecycle`、`screener-data`、`screener-page`、`screener-security-filter`、`screener-views`、`global-indexes`、`fear-gauges`、`robinson-projection` | 缓存/失败回退、市场口径和列表范围；地图投影变化时选最后一项 |
+| 图表 / 页面 / 样式 | `stock-page-lifecycle`、`chart-interaction`、`kline-viewport`、`kline-interactions`、`workspace-navigation`、`mobile-layout`、`mobile-banner-behavior`、`ux-release-guardrails` | 按组件补充对应 `*layout` / `*presentation` 测试；浏览器桌面/移动布局、滚动、hover、键盘和减少动效检查 |
 | 仅文档 | 相对链接、路径、命令、术语和 `git diff --check` | 核对实际源码，不为文字变动运行全量网络回测或创建实现镜像测试 |
+
+持仓可信度回归先运行 `quote-signal-evidence`、`holding-signal-timeline`、`account-data`、`us-stocks`、`holdings` 和 `screener-data`。浏览器准备两个窗口和独立的临时 D1 账户，导入包含新增、更新、无效行的 CSV，检查第二窗口的数量、版本和冲突恢复。用可控行情检查不同市场交易日、缺价、尾盘改分与撤销、15:00 确认以及同方向信号折叠。刷新后检查未读数量，再手动标记已读。用真实上游采样单独核对报价字段、选股覆盖与回退。桌面和手机检查个股切换、展开明细与返回滚动位置。
 
 例如只调整账户保存逻辑：
 
@@ -58,6 +63,10 @@ node --experimental-strip-types --test tests/rendered-html.test.mjs
 手机 UI 的逐项操作和桌面隔离哨兵见 [手机测试方案](../mobile-ux-test-plan.md)。`mobile-banner-behavior` 用真实组件转译/事件与 hooks 模拟验证滚动阈值、搜索展开关闭、焦点归还、CN/US 路由和生命周期；它不模拟 iOS 虚拟键盘与真机安全区，不能代替浏览器/设备验收。
 
 移动表单样式需要在实际挂载页面检查 `getComputedStyle`，不能只确认子组件媒体规则存在。父组件的后加载样式可用同等优先级覆盖子组件：`PortfolioHome` 的 `.page input { font: inherit; }` 会重设收益月份输入字号，`ReviewWorkspace` 的 `.main textarea` 会重设复盘文本区最小高度。对应手机规则通过月份输入的 `type` 和复盘字段的 `data-field` 提高选择器优先级，并只在 ≤820px 生效；复验时同时检查月份字号 16px、复盘文本区最小高度 132px，以及 >820px 桌面原有样式。
+
+请求恢复回归使用 `request-deadline`、`stock-page-lifecycle`、`screener-request-lifecycle` 的受控异步/时钟测试，覆盖不响应 abort 的 Promise、响应体卡住、取消后重试与部分成功。浏览器另核对 CN/US 个股、普通/分享链接、选股刷新时切换或离开后重新进入；本地 dev 成功不等于已复验生产 Workerd。
+
+持仓和选股验收可使用临时 D1 账户配合固定行情。先令个股详情缓存有足够历史，再让持仓日 K 刷新失败，检查关键位的形成日期、保留时间和独立的当日定稿状态。检查两市场报价日期、关键位边界、无同刻成交额及 A 股午休。时间线用 226 条夹具验证游标、展开、刷新与 CSV，测试记录数来自夹具。重复提交相同 B/S，分别核对首次确认、最近复核和未读水位。导出界面先核对来源、截止、粒度和成交笔数，再保存 CSV。
 
 ## 数据库与构建验证
 

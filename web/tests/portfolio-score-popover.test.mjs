@@ -34,10 +34,15 @@ function mountBadge(mobile) {
     react: hooks,
     "react-dom": { createPortal: node => node },
     "../../lib/market": { formatNumber: value => String(value) },
-    "../../lib/holdings": {}, "../../lib/security": {}, "../../lib/portfolioPresentation": {},
+    "../../lib/holdings": {}, "../../lib/security": {}, "../../lib/portfolioPresentation": {}, "../../lib/quoteEvidence": {},
+    "../../lib/holdingDailyLevels": {},
     "../../lib/portfolioPrediction": { buildPortfolioPredictionConclusion: () => ({ tone: "hold", action: "持有观察", mark: "B" }) },
     "./formatting": { probabilityPercent: value => `${value * 100}%`, signedPercent: value => `${value}%` },
     "./PortfolioStockList.module.css": { __esModule: true, default: new Proxy({}, { get: (_, key) => key }) },
+    "./portfolioFeedStatus": { describePortfolioFeeds: () => ({ quote: { label: "有报价" } }) },
+    "./HoldingDailyLevels": { default: () => null, __esModule: true },
+    "./HoldingTurnoverMetric": { default: () => null, __esModule: true },
+    "./HoldingTurnoverComparison": { default: () => null, __esModule: true },
   };
   const sandbox = {
     exports: {}, require: name => modules[name] ?? require(name), document: { body: {} },

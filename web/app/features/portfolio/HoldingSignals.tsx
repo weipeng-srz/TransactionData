@@ -1,0 +1,201 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import SignalInspection from "../../components/SignalInspection";
+import { groupRepeatedSignals, type SignalTimelineFilters, type SignalTimelinePage, type TimelineRecord } from "../../lib/holdingSignalTimeline";
+import { describeQuote, exchangeClock } from "../../lib/quoteEvidence";
+import { currencyOf, marketOf, stockRouteKey, stockStorageKey, type StockMarket } from "../../lib/security";
+import type { WatchlistStock } from "../../lib/watchlist";
+import { formatCurrency } from "./formatting";
+import AnnouncementAlignment from "./AnnouncementAlignment";
+import { exportHoldingSignalCsv, signalCoverageLabels } from "./holdingSignalCsv";
+import type { PortfolioQuote } from "./types";
+import { readSignalPages, useSignalTimelinePages, type useHoldingSignalTimeline } from "./useHoldingSignalTimeline";
+import styles from "./HoldingSignals.module.css";
+
+const defaultFilters: SignalTimelineFilters = { scope: "today", market: "", stockKey: "", period: "", side: "", state: "", view: "all" };
+
+function historicalStock(stockKey: string): WatchlistStock {
+  const market = stockKey.startsWith("US:") ? "US" : "CN";
+  const code = market === "US" ? stockKey.slice(3) : stockKey;
+  return { code, name: code, market, addedAt: "" };
+}
+
+function marketTime(market: StockMarket, stamp: string) {
+  const { date, time } = exchangeClock(market, new Date(stamp));
+  return `${date} ${time} ${market === "US" ? "美东时间" : "北京时间"}`;
+}
+
+export default function HoldingSignals({ userId, stocks, quotes, sync, active, onOpen }: {
+  userId?: string;
+  stocks: WatchlistStock[];
+  quotes: Record<string, PortfolioQuote>;
+  sync: ReturnType<typeof useHoldingSignalTimeline>;
+  active: boolean;
+  onOpen: (code: string, order: string[], minute: boolean) => void;
+}) {
+  const { overview, syncError, busy, act } = sync;
+  const [filters, setFilters] = useState(defaultFilters);
+  const [timelineOpen, setTimelineOpen] = useState(false);
+  const [expandAll, setExpandAll] = useState(false);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [exportState, setExportState] = useState<"idle" | "loading" | "error">("idle");
+  const exportRequest = useRef<AbortController | null>(null);
+  const { page, loading, failed, older, retry } = useSignalTimelinePages(userId, filters, timelineOpen && active, overview);
+
+  useEffect(() => () => exportRequest.current?.abort(), []);
+
+  const byKey = new Map(stocks.map((stock) => [stockStorageKey(stock), stock]));
+  const catalog = [...new Set([...byKey.keys(), ...(page?.stockKeys ?? [])])].sort();
+  const order = stocks.map(stockRouteKey);
+  const groups = groupRepeatedSignals(page?.records ?? []);
+  const dates = page?.tradeDates ?? overview?.tradeDates;
+
+  function filter<K extends keyof SignalTimelineFilters>(key: K, value: SignalTimelineFilters[K]) {
+    setFilters((previous) => ({ ...previous, [key]: value }));
+  }
+
+  async function download() {
+    if (!userId || exportRequest.current) return;
+    const controller = new AbortController();
+    exportRequest.current = controller;
+    setExportState("loading");
+    try {
+      const { page: entireSelection } = await readSignalPages(userId, filters, controller.signal, Infinity);
+      controller.signal.throwIfAborted();
+      const url = URL.createObjectURL(new Blob([exportHoldingSignalCsv(entireSelection, filters)], { type: "text/csv;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `持仓信号-${filters.scope === "today" ? entireSelection.tradeDates.CN || entireSelection.tradeDates.US : "全部日期"}.csv`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setExportState("idle");
+    } catch {
+      if (!controller.signal.aborted) setExportState("error");
+    } finally {
+      exportRequest.current = null;
+    }
+  }
+
+  function renderEntry({ stockKey, record, source, reversal, sameDirection, atClose, revision }: TimelineRecord) {
+    const stock = byKey.get(stockKey) ?? historicalStock(stockKey);
+    const key = stockRouteKey(stock);
+    const quote = quotes[stockKey];
+    const latestQuote = describeQuote(quote, marketOf(stock));
+    const annotation = [
+      revision > (page?.readThrough ?? 0) ? "未读" : "", reversal, sameDirection ? "同方向续发" : "",
+      atClose ? (record.period === "1d" ? "日 K 收盘确认" : "分钟末根确认") : "",
+    ].filter(Boolean).join(" · ");
+    return <div className={styles.timelineEntry}>
+      <button type="button" className={styles.ticker} onClick={() => onOpen(key, order.includes(key) ? order : [...order, key], record.period === "1m")}>
+        {stock.name}{stock.name !== stock.code ? ` ${stock.code}` : ""}
+      </button>
+      <div className={styles.evidence}>
+        <SignalInspection signal={record} currency={currencyOf(stock)} source={source} annotation={annotation} />
+        <small>最新报价 {quote?.price != null && quote.price > 0
+          ? `${formatCurrency(quote.price, currencyOf(stock))} · ${latestQuote.label} · ${latestQuote.stamp} · ${latestQuote.source || "来源未知"}` : "暂未取得"}</small>
+        <AnnouncementAlignment stockKey={stockKey} date={record.date} time={record.time} />
+      </div>
+    </div>;
+  }
+
+  return <section className={styles.panel} aria-label="持仓信号时间线" id="holding-signals">
+    <details className={styles.timeline} open={timelineOpen} onToggle={(event) => setTimelineOpen(event.currentTarget.open)}>
+      <summary>持仓信号时间线{overview?.unread ? `（${overview.unread} 条未读）` : ""}</summary>
+      <div className={styles.controls} aria-label="时间线范围">
+        <button type="button" aria-pressed={filters.scope === "today" && filters.view === "all"} onClick={() => setFilters((current) => ({ ...current, scope: "today", view: "all" }))}>今日全部</button>
+        <button type="button" aria-pressed={filters.scope === "all"} onClick={() => filter("scope", filters.scope === "all" ? "today" : "all")}>含历史交易日</button>
+        <button type="button" aria-pressed={filters.view === "unread"} onClick={() => filter("view", filters.view === "unread" ? "all" : "unread")}>只看未读</button>
+        <button type="button" aria-pressed={filters.view === "important"} onClick={() => filter("view", filters.view === "important" ? "all" : "important")}>只看反转／收盘确认</button>
+      </div>
+      <div className={styles.controls} aria-label="筛选信号">
+        <label>市场<select value={filters.market} onChange={(event) => setFilters((current) => ({ ...current, market: event.target.value as SignalTimelineFilters["market"], stockKey: "" }))}>
+          <option value="">全部市场</option><option value="CN">A 股</option><option value="US">美股</option>
+        </select></label>
+        <label>股票<select value={filters.stockKey} onChange={(event) => filter("stockKey", event.target.value)}>
+          <option value="">全部股票</option>
+          {catalog.filter((key) => !filters.market || marketOf(historicalStock(key)) === filters.market).map((key) =>
+            <option key={key} value={key}>{byKey.get(key)?.name ?? ""} {key}</option>)}
+        </select></label>
+        <label>方向<select value={filters.side} onChange={(event) => filter("side", event.target.value as SignalTimelineFilters["side"])}>
+          <option value="">全部方向</option><option value="B">B 买入信号</option><option value="S">S 卖出信号</option><option value="b">b 观察</option>
+        </select></label>
+        <label>周期<select value={filters.period} onChange={(event) => filter("period", event.target.value as SignalTimelineFilters["period"])}>
+          <option value="">全部周期</option><option value="1m">分钟 K</option><option value="1d">日 K</option>
+        </select></label>
+        <label>确认状态<select value={filters.state} onChange={(event) => filter("state", event.target.value as SignalTimelineFilters["state"])}>
+          <option value="">全部状态</option><option value="confirmed">已确认</option><option value="forming">形成中</option><option value="watch">观察</option><option value="withdrawn">已撤销</option>
+        </select></label>
+      </div>
+      <p>{dates ? [filters.market !== "US" && `A 股 ${dates.CN || "交易日待核验"}`,
+        filters.market !== "CN" && `美股 ${dates.US || "交易日待核验"}`].filter(Boolean).join(" · ") : "正在确认市场交易日"}
+        {page ? ` · 已加载 ${page.records.length}/${page.total} 条${page.next ? " · 还有历史未加载" : ""}` : ""}
+      </p>
+      {page && filters.scope === "today" ? <TimelineCoverage page={page} keys={catalog} stocks={byKey} filters={filters} /> : null}
+      {filters.scope === "all" ? <p>历史记录来自账号留存。早期时段缺少逐段采集证据时，覆盖未知。</p> : null}
+      {syncError ? <p role="status">采集同步失败。<button type="button" className={styles.more} disabled={busy} onClick={() => void act("retry")}>重试同步</button></p> : null}
+      {failed ? <p role="status">时间线读取失败。<button type="button" className={styles.more} onClick={retry}>重试读取</button></p> : null}
+      <div className={styles.controls}>
+        <button type="button" aria-pressed={expandAll} onClick={() => { setExpandAll((open) => !open); setExpanded({}); }}>{expandAll ? "折叠同方向续发" : "展开全部"}</button>
+        <button type="button" disabled={!page || exportState === "loading"} onClick={() => void download()}>{exportState === "loading" ? "正在导出…" : "导出筛选结果 CSV"}</button>
+        <button type="button" disabled={!overview?.unread || busy} onClick={() => void act("mark")}>全部标记已读</button>
+      </div>
+      {exportState === "error" ? <p role="status">CSV 导出失败，请重试。</p> : null}
+      {timelineOpen && groups.length ? <ol className={styles.groups}>
+        {groups.map(({ first, repeats }) => <li key={first.timelineKey} data-reversal={first.reversal || undefined}>
+          {renderEntry(first)}
+          {repeats.length ? <details className={styles.repeated} open={expanded[first.timelineKey] ?? expandAll}
+            onToggle={(event) => {
+              const open = event.currentTarget.open;
+              if (open !== (expanded[first.timelineKey] ?? expandAll)) setExpanded((current) => ({ ...current, [first.timelineKey]: open }));
+            }}>
+            <summary>{repeats.length} 条同方向续发</summary>
+            {repeats.map((entry) => <div key={entry.timelineKey}>{renderEntry(entry)}</div>)}
+          </details> : null}
+        </li>)}
+      </ol> : page && timelineOpen ? <p>所选条件下没有已保存的信号记录。</p> : null}
+      {loading && timelineOpen ? <p role="status">{page ? "正在加载更早记录…" : "正在读取已保存记录…"}</p> : null}
+      {page?.next && timelineOpen ? <button className={styles.more} type="button" disabled={loading || failed} onClick={older}>加载更早记录</button> : null}
+    </details>
+  </section>;
+}
+
+function TimelineCoverage({ page, keys, stocks, filters }: {
+  page: SignalTimelinePage;
+  keys: string[];
+  stocks: Map<string, WatchlistStock>;
+  filters: SignalTimelineFilters;
+}) {
+  const coverage = new Map(page.coverage.map((entry) => [`${entry.stockKey}:${entry.period}`, entry]));
+  const periods = filters.period ? [filters.period] : ["1m", "1d"];
+  const selectedKeys = filters.stockKey ? [filters.stockKey] : keys;
+  const subjects = selectedKeys.filter((key) => !filters.market || marketOf(historicalStock(key)) === filters.market);
+  const newest = page.coverage.reduce((latest, entry) => entry.updatedAt > latest ? entry.updatedAt : latest, "");
+  const counts = page.coverage.flatMap((entry) => entry.spans);
+  const hasGap = counts.some((span) => span.state === "missing");
+  const supportedSeries = subjects.reduce((count, key) =>
+    count + periods.filter((period) => period !== "1m" || !key.startsWith("US:")).length, 0);
+  const hasUnknown = page.coverage.length < supportedSeries || counts.some((span) => span.state === "unknown");
+  return <details className={styles.coverage}>
+    <summary>采集覆盖{newest ? ` · 最近更新 ${marketTime("CN", newest)}` : ""}
+      {hasGap ? " · 有未采集时段" : ""}{hasUnknown ? " · 存在覆盖未知" : ""}
+      {!supportedSeries && subjects.length ? " · 分钟 K 未覆盖" : ""}</summary>
+    <p>按证券和周期核验。交易时段中的缺口和未核验部分见下方。</p>
+    {subjects.length ? <ul>{subjects.flatMap((key) => {
+      const stock = stocks.get(key) ?? historicalStock(key);
+      const market = marketOf(stock);
+      return periods.map((period) => {
+        const series = coverage.get(`${key}:${period}`);
+        return <li key={`${key}:${period}`}>
+          <strong>{stock.name} {stock.code} · {period === "1m" ? "分钟 K" : "日 K"}</strong>
+          {series ? <>
+            <small>{series.date} · {series.from ? `已评估 ${series.from}–${series.through}` : "覆盖未知"} · 更新 {marketTime(market, series.updatedAt)}</small>
+            {series.spans.length ? <ul className={styles.coverageSpans}>{series.spans.map((span) => <li key={span.from} data-state={span.state}>
+              {span.from}{span.from !== span.through ? `–${span.through}` : ""} · {signalCoverageLabels[span.state]}
+            </li>)}</ul> : null}
+          </> : <small>{market === "US" && period === "1m" ? "分钟 K 未覆盖" : "覆盖未知"}</small>}
+        </li>;
+      });
+    })}</ul> : <p>暂无可核验的证券采集记录。</p>}
+  </details>;
+}

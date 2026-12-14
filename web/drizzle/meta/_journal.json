@@ -29,6 +29,27 @@
       "when": 1791884398908,
       "tag": "0003_auth",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796629884046,
+      "tag": "0004_holding_signal_timeline",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1796716389464,
+      "tag": "0005_holding_signal_daily_coverage",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1796983485737,
+      "tag": "0006_holding_signal_review_times",
+      "breakpoints": true
     }
   ]
 }

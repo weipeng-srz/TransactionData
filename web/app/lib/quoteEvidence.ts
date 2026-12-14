@@ -1,0 +1,121 @@
+import { cnTradingMinutePhase, clockMinuteOfDay } from "./cnTradingSession.ts";
+import { currencyOf, marketOf, stockStorageKey, type StockMarket } from "./security.ts";
+import type { StockHoldings } from "./holdings.ts";
+
+export type QuoteEvidence = {
+  date: string;
+  time: string;
+  price: number | null;
+  previousClose: number | null;
+  source: string;
+  quoteKind?: "delayed" | "daily-close" | "daily-bar";
+  quoteRefreshFailed?: boolean;
+  fetchedAt?: string;
+  status?: string;
+};
+
+const clocks = {
+  CN: new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "medium", hourCycle: "h23" }),
+  US: new Intl.DateTimeFormat("sv-SE", { timeZone: "America/New_York", dateStyle: "short", timeStyle: "medium", hourCycle: "h23" }),
+};
+
+export function exchangeClock(market: StockMarket, now = new Date()) {
+  const [date, time] = clocks[market].format(now).split(" ");
+  return { date, time };
+}
+
+export function hasQuotePrice(quote: QuoteEvidence | undefined): quote is QuoteEvidence & { price: number } {
+  return Boolean(quote && quote.price != null && Number.isFinite(quote.price) && quote.price > 0);
+}
+
+export function wasQuoteObserved(quote: QuoteEvidence, market: StockMarket): boolean {
+  if (!hasQuotePrice(quote) || !quote.date || !/^\d{2}:\d{2}(?::[0-5]\d)?$/.test(quote.time)
+    || clockMinuteOfDay(quote.time) == null || !quote.fetchedAt
+    || quote.quoteKind === "daily-bar" || quote.quoteKind === "daily-close") return false;
+  const fetched = new Date(quote.fetchedAt);
+  if (!Number.isFinite(fetched.valueOf())) return false;
+  const clock = exchangeClock(market, fetched);
+  return `${clock.date} ${clock.time}` >= `${quote.date} ${quote.time.length === 5 ? quote.time + ":00" : quote.time}`;
+}
+
+export function describeQuote(quote: QuoteEvidence | undefined, market: StockMarket, newestDate = "", now = new Date()) {
+  const zone = market === "CN" ? "北京时间" : "美东时间";
+  if (!hasQuotePrice(quote)) {
+    const loading = !quote || quote.status === "idle" || quote.status === "loading";
+    return { kind: loading ? "pending" : "missing", label: loading ? "报价加载中" : "未取得报价", stamp: "", source: quote?.source || "" } as const;
+  }
+  const stamp = quote.date ? `${quote.date} ${quote.time || (quote.quoteKind === "daily-close" ? "收盘" : quote.quoteKind === "daily-bar" ? "日 K" : "时间未提供")} · ${zone}` : "报价时间未核验";
+  const source = quote.source;
+  if (!quote.date) return { kind: "unverified", label: "报价时间未核验", stamp, source } as const;
+  const clock = exchangeClock(market, now);
+  const quoteMinute = clockMinuteOfDay(quote.time);
+  const currentMinute = clockMinuteOfDay(clock.time);
+  const phase = cnTradingMinutePhase(clock.time);
+  // Do not age a close during lunch or across the opening gap.
+  const lateCN = market === "CN" && quote.date === clock.date && quoteMinute !== null && currentMinute !== null
+    && currentMinute - quoteMinute > 2
+    && ((phase === "morning" && currentMinute >= 9 * 60 + 33)
+      || ((phase === "afternoon" || phase === "closing-auction") && currentMinute >= 13 * 60 + 3)
+      || (currentMinute > 15 * 60 && quoteMinute < 15 * 60 && quote.quoteKind !== "daily-close"));
+  if (quote.date < newestDate || lateCN || quote.quoteRefreshFailed) {
+    return { kind: "stale", label: "旧价待更新", stamp, source } as const;
+  }
+  if (quote.date < clock.date) return { kind: "previous", label: "此前交易日", stamp, source } as const;
+  if (quote.quoteKind === "daily-close" || (market === "CN" && quote.time.slice(0, 5) === "15:00"
+    && clock.time >= "15:00:00" && wasQuoteObserved(quote, market))) {
+    return { kind: "close", label: "收盘价", stamp, source } as const;
+  }
+  if (quote.quoteKind === "daily-bar") return { kind: "delayed", label: "日 K 报价", stamp, source } as const;
+  if (quote.quoteKind === "delayed" || market === "US") return { kind: "delayed", label: "延时报价", stamp, source } as const;
+  return { kind: "available", label: "有报价", stamp, source } as const;
+}
+
+export function buildQuoteCoverage<T extends { code: string; market?: StockMarket }>(
+  stocks: readonly T[],
+  quotes: Record<string, QuoteEvidence | undefined>,
+  now = new Date(),
+) {
+  const dates: Record<StockMarket, string> = { CN: "", US: "" };
+  for (const stock of stocks) {
+    const market = marketOf(stock);
+    const quote = quotes[stockStorageKey(stock)];
+    if (hasQuotePrice(quote) && quote.date > dates[market]) dates[market] = quote.date;
+  }
+  return { dates, rows: stocks.map((stock) => {
+    const key = stockStorageKey(stock);
+    return { key, stock, ...describeQuote(quotes[key], marketOf(stock), dates[marketOf(stock)], now) };
+  }) };
+}
+
+export function sessionHoldingProfit(holding: { shares: number }, quote: QuoteEvidence | undefined) {
+  if (!hasQuotePrice(quote) || !quote.date || quote.previousClose == null
+    || !Number.isFinite(quote.previousClose) || quote.previousClose <= 0) return null;
+  return holding.shares * (quote.price - quote.previousClose);
+}
+
+export function buildSessionProfits(holdings: StockHoldings, quotes: Record<string, QuoteEvidence | undefined>, dates: Record<StockMarket, string>) {
+  const byMarket = {
+    CN: { date: dates.CN, positioned: 0, priced: 0, profit: null as number | null },
+    US: { date: dates.US, positioned: 0, priced: 0, profit: null as number | null },
+  };
+  for (const [key, holding] of Object.entries(holdings)) {
+    const bucket = byMarket[currencyOf(holding) === "USD" ? "US" : "CN"];
+    bucket.positioned++;
+    const quote = quotes[key];
+    if (quote?.date !== bucket.date) continue;
+    const profit = sessionHoldingProfit(holding, quote);
+    if (profit == null) continue;
+    bucket.priced++;
+    bucket.profit = (bucket.profit ?? 0) + profit;
+  }
+  return byMarket;
+}
+
+export function preferIncomingQuote(current: QuoteEvidence | undefined, incoming: QuoteEvidence) {
+  if (!hasQuotePrice(incoming)) return false;
+  if (!hasQuotePrice(current)) return true;
+  if (incoming.date !== current.date) return incoming.date > current.date;
+  if (Boolean(incoming.time) !== Boolean(current.time)) return Boolean(incoming.time);
+  if (incoming.time && current.time && incoming.time !== current.time) return incoming.time > current.time;
+  return !current.fetchedAt || Boolean(incoming.fetchedAt && incoming.fetchedAt >= current.fetchedAt);
+}

@@ -1,0 +1,181 @@
+import { getHoldingDailySession } from "./equitySessions.ts";
+import { compareHoldingTurnover, parseTurnoverBar, sameClockReturn, type HoldingTurnoverReading, type HoldingTurnoverReport, type IndustryReturn, type TurnoverBar } from "./holdingTurnover.ts";
+import { createRequestDeadline } from "./requestDeadline.ts";
+
+const sinaKline = "https://quotes.sina.cn/cn/api/jsonp_v2.php/ticklens=/CN_MarketDataService.getKLineData";
+const eastmoneyDirectory = "https://datacenter-web.eastmoney.com/api/data/v1/get";
+const eastmoneyTrends = "/api/qt/stock/trends2/get";
+const eastmoneyTrendsHosts = ["https://push2his.eastmoney.com", "https://7.push2his.eastmoney.com"];
+const profileTtl = 6 * 60 * 60_000;
+const historyTtl = 60_000;
+const maximumCacheEntries = 192;
+
+type Security = { code: string; name: string };
+type Industry = { board: Security; peers: Security[]; peerBasis: string };
+type CacheEntry<T> = { expiresAt: number; value: T };
+const histories = new Map<string, CacheEntry<HoldingTurnoverReport>>();
+const stockTurnovers = new Map<string, CacheEntry<HoldingTurnoverReading>>();
+const industries = new Map<string, CacheEntry<Industry | null>>();
+const indexHistories = new Map<string, CacheEntry<TurnoverBar[]>>();
+
+async function sourceText(endpoint: string, params: Record<string, string>, referer: string): Promise<string> {
+  const deadline = createRequestDeadline(undefined, 6_000);
+  const url = new URL(endpoint);
+  url.search = new URLSearchParams(params).toString();
+  try {
+    return await deadline.run(async () => {
+      const response = await fetch(url, {
+        headers: { Referer: referer, Accept: "*/*", "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)" },
+        signal: deadline.signal,
+      });
+      if (!response.ok) throw new Error(`行情源请求失败（HTTP ${response.status}）`);
+      const text = await response.text();
+      if (text.length > 768 * 1024) throw new Error("行情源响应过大");
+      return text;
+    });
+  } finally {
+    deadline.dispose();
+  }
+}
+
+async function cacheRequest<T>(cache: Map<string, CacheEntry<T>>, key: string, ttl: number, run: () => Promise<T>): Promise<T> {
+  const cached = cache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+  const value = await run();
+  if (cache.size >= maximumCacheEntries && !cache.has(key)) {
+    const first = cache.keys().next().value;
+    if (first != null) cache.delete(first);
+  }
+  cache.set(key, { expiresAt: Date.now() + ttl, value });
+  return value;
+}
+
+function parseBars(values: readonly unknown[], fields: (value: unknown) => [unknown, unknown, unknown]): TurnoverBar[] {
+  return values.flatMap((value) => {
+    const bar = parseTurnoverBar(...fields(value));
+    return bar ? [bar] : [];
+  });
+}
+
+async function fetchStockBars(code: string, limit: number): Promise<TurnoverBar[]> {
+  const symbol = `${code.startsWith("6") ? "sh" : "sz"}${code}`;
+  const text = await sourceText(sinaKline, { symbol, scale: "5", ma: "no", datalen: String(limit) }, "https://finance.sina.com.cn/");
+  const start = text.indexOf("[");
+  const end = text.lastIndexOf("]");
+  if (start < 0 || end <= start) throw new Error("新浪未返回五分钟行情");
+  const payload = JSON.parse(text.slice(start, end + 1));
+  if (!Array.isArray(payload)) throw new Error("新浪五分钟行情格式异常");
+  return parseBars(payload, (raw) => {
+    const row = raw as Record<string, unknown> | null;
+    return [row?.day, row?.close, row?.amount];
+  });
+}
+
+function fetchIndexBars(security: Security): Promise<TurnoverBar[]> {
+  return Promise.any(eastmoneyTrendsHosts.map(async (host) => {
+    const text = await sourceText(host + eastmoneyTrends, {
+      secid: `90.${security.code}`,
+      fields1: "f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13", fields2: "f51,f52,f53,f54,f55,f56,f57,f58",
+      ut: "bd1d9ddb04089700cf9c27f6f7426281", ndays: "2", iscr: "0", iscca: "0",
+    }, "https://quote.eastmoney.com/");
+    const data = (JSON.parse(text) as { data?: { code?: unknown; trends?: unknown } }).data;
+    if (data?.code !== security.code || !Array.isArray(data.trends) || !data.trends.length) throw new Error("东方财富未返回对应行业指数");
+    return parseBars(data.trends, (raw) => {
+      const fields = String(raw).split(",");
+      return [fields[0], fields[2], fields[6]];
+    });
+  }));
+}
+
+async function directoryRows(filter: string, columns: string, size: number): Promise<Record<string, unknown>[]> {
+  const text = await sourceText(eastmoneyDirectory, {
+    reportName: "RPT_F10_ORG_BASICINFO", filter, columns, pageNumber: "1", pageSize: String(size),
+  }, "https://data.eastmoney.com/");
+  const payload = JSON.parse(text) as { success?: boolean; result?: { data?: Record<string, unknown>[] } };
+  if (!payload.success || !Array.isArray(payload.result?.data)) throw new Error("东方财富行业目录不可用");
+  return payload.result.data;
+}
+
+async function fetchIndustry(code: string): Promise<Industry | null> {
+  const exchange = code.startsWith("6") ? "SH" : "SZ";
+  const securityCode = `${code}.${exchange}`;
+  const [profile] = await directoryRows(
+    `(SECUCODE="${securityCode}")`,
+    "SECUCODE,BOARD_CODE_BK_2LEVEL,BOARD_NAME_2LEVEL,BOARD_CODE_BK_3LEVEL,BOARD_NAME_3LEVEL",
+    1,
+  );
+  if (profile?.SECUCODE !== securityCode) return null;
+  const boardCode = String(profile.BOARD_CODE_BK_2LEVEL ?? "");
+  const boardName = String(profile.BOARD_NAME_2LEVEL ?? "").trim();
+  if (!/^BK\d{4}$/.test(boardCode) || !boardName) return null;
+  const narrowerCode = String(profile.BOARD_CODE_BK_3LEVEL ?? "");
+  const field = /^BK\d{4}$/.test(narrowerCode) ? "BOARD_CODE_BK_3LEVEL" : "BOARD_CODE_BK_2LEVEL";
+  const peerBoard = field === "BOARD_CODE_BK_3LEVEL" ? narrowerCode : boardCode;
+  const rows = await directoryRows(
+    `(${field}="${peerBoard}")`,
+    `SECURITY_CODE,SECURITY_NAME_ABBR,${field}`,
+    12,
+  );
+  const peers = new Map<string, Security>();
+  for (const row of rows) {
+    const peerCode = String(row.SECURITY_CODE ?? "");
+    const peerName = String(row.SECURITY_NAME_ABBR ?? "").trim();
+    if (row[field] === peerBoard && peerCode !== code && /^[036]\d{5}$/.test(peerCode) && peerName && !/^\*?ST/i.test(peerName)) {
+      peers.set(peerCode, { code: peerCode, name: peerName });
+    }
+  }
+  const peerBasis = field === "BOARD_CODE_BK_3LEVEL" ? String(profile.BOARD_NAME_3LEVEL || narrowerCode) + "（三级行业）" : boardName + "（二级行业）";
+  return { board: { code: boardCode, name: boardName }, peers: [...peers.values()].slice(0, 4), peerBasis };
+}
+
+export function fetchHoldingTurnover(code: string, now = new Date()): Promise<HoldingTurnoverReading> {
+  const session = getHoldingDailySession("CN", now);
+  const date = session?.date ?? "";
+  const latest = session && session.date === session.localDate ? session.localTime.slice(0, 5) : "15:00";
+  const key = `${code}:${date}:${Math.floor(now.valueOf() / historyTtl)}`;
+  return cacheRequest(stockTurnovers, key, historyTtl, async () => {
+    const base = { turnover: compareHoldingTurnover([], date, latest), turnoverFailed: false, updatedAt: now.toISOString(), source: "新浪 5 分钟 K 成交额" };
+    if (!session || latest < "09:35") return base;
+    try {
+      return { ...base, turnover: compareHoldingTurnover(await fetchStockBars(code, 1023), date, latest) };
+    } catch {
+      return { ...base, turnoverFailed: true };
+    }
+  });
+}
+
+async function gatherTurnoverReport(code: string, now: Date): Promise<HoldingTurnoverReport> {
+  const [reading, directory] = await Promise.all([
+    fetchHoldingTurnover(code, now),
+    cacheRequest(industries, code, profileTtl, () => fetchIndustry(code)).then(
+      (industry) => ({ industry, failed: false }),
+      () => ({ industry: null, failed: true }),
+    ),
+  ]);
+  const { turnover } = reading;
+  const { industry } = directory;
+  const result: HoldingTurnoverReport = {
+    ...reading, industryFailed: directory.failed, industryName: industry?.board.name ?? "", peerBasis: industry?.peerBasis,
+    industry: null, peers: [],
+  };
+  if (!industry || !turnover.time) return result;
+  const toReturn = (security: Security, bars: TurnoverBar[]): IndustryReturn | null => {
+    const changePct = sameClockReturn(bars, turnover.date, turnover.time);
+    return changePct == null ? null : { ...security, changePct };
+  };
+  const [index, ...peers] = await Promise.allSettled([
+    cacheRequest(indexHistories, industry.board.code, historyTtl, () => fetchIndexBars(industry.board))
+      .then((bars) => toReturn(industry.board, bars)),
+    ...industry.peers.map((peer) => fetchStockBars(peer.code, 100).then((bars) => toReturn(peer, bars))),
+  ]);
+  result.industry = index.status === "fulfilled" ? index.value : null;
+  result.industryFailed = index.status === "rejected";
+  result.peers = peers.flatMap((peer) => peer.status === "fulfilled" && peer.value ? [peer.value] : []).slice(0, 3);
+  return result;
+}
+
+export function fetchHoldingTurnoverReport(code: string, now = new Date()): Promise<HoldingTurnoverReport> {
+  const session = getHoldingDailySession("CN", now);
+  const timeBucket = Math.floor(now.valueOf() / historyTtl);
+  return cacheRequest(histories, `${code}:${session?.date ?? ""}:${timeBucket}`, historyTtl, () => gatherTurnoverReport(code, now));
+}

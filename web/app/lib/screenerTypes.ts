@@ -50,8 +50,15 @@ export type ScreenerOpportunity = {
   price: number;
   currency: "CNY" | "USD";
   change: number;
+  quoteEvidence?: { source: string; tradeDate: string; time: string; session: string; finality: string };
   score: number;
   risk: number;
+  riskEvidence?: {
+    raw: number;
+    penalty: number;
+    factors: Array<{ label: string; value: string; points: number }>;
+  };
+  limitStatus?: { state: "sealed" | "below-limit" | "not-listed" | "unknown"; date: string };
   confidence: number;
   recommendation: ScreenerRecommendation;
   researchScore?: ScreenerResearchScore;
@@ -118,6 +125,8 @@ export type ScreenerOpportunity = {
     barCount: number;
     modelVersion: string;
     completeness: number;
+    source?: string;
+    finality?: string;
   };
 };
 
@@ -160,6 +169,8 @@ export type ScreenerFeed = {
   tradeDate: string;
   fetchedAt: string;
   quoteStatus: string;
+  session?: string;
+  delivery?: "fallback";
   source: string;
   sourceLinks: Array<{ label: string; url: string }>;
   snapshot: ScreenerSnapshot;
@@ -176,6 +187,10 @@ export type ScreenerFeed = {
     prefilterCount: number;
     analyzedCount: number;
     failedHistoryCount: number;
+    requestedPageCount: number;
+    failedPageCount: number;
+    incomplete: boolean;
+    warnings: string[];
     historyWindowDays: number;
     modelVersion: string;
     delayed: boolean;

@@ -17,7 +17,8 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
   let pending = new Map<string, Pending>();
   let active: Promise<void> | null = null;
   let scheduled = false;
-  let unresolved: { key: string; change: Pending; input: AccountDataWrite } | null = null;
+  const unresolved = new Map<string, { change: Pending; input: AccountDataWrite }>();
+  const keyErrors = new Map<string, string>();
   const listeners = new Set<() => void>();
   const changeListeners = new Set<(key: string) => void>();
   function publish(phase: AccountStorageStatus["phase"], error: string | null = null) {
@@ -26,7 +27,8 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
   }
   function clear() {
     generation += 1;
-    entries = new Map(); pending = new Map(); active = null; scheduled = false; unresolved = null;
+    entries = new Map(); pending = new Map(); active = null; scheduled = false;
+    unresolved.clear(); keyErrors.clear();
     status = { userId: null, phase: "idle", pending: 0, error: null };
     for (const listener of listeners) listener();
   }
@@ -59,6 +61,30 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
       throw reason;
     }
   }
+  async function refreshKey(key: string) {
+    const { userId, phase } = status;
+    if (!userId || phase === "loading" || pending.has(key)) return;
+    if (!isAccountDataKey(key)) throw new Error("不支持的账户数据类型");
+    const epoch = generation;
+    const params = new URLSearchParams({ userId, key });
+    const body = await responseBody(await fetcher(`/api/account-data?${params}`, {
+      credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(10_000),
+    }), epoch);
+    if (epoch !== generation || pending.has(key)) return;
+    if (body.userId !== userId || !Array.isArray(body.entries) || body.entries.length > 1) throw new Error("无法核验账户数据");
+    const entry = body.entries[0];
+    if (!entry) return true;
+    if (entry.key !== key || (entry.value !== null && typeof entry.value !== "string")
+      || !Number.isSafeInteger(entry.revision) || entry.revision < 1) throw new Error("账户数据格式异常，请重试");
+    const previous = entries.get(key);
+    if (!previous || entry.revision > previous.revision
+      || (entry.revision === previous.revision && entry.mutationId === previous.mutationId && !previous.updatedAt && entry.updatedAt)) {
+      entries.set(key, entry);
+      publish(status.phase, status.error);
+      for (const listener of changeListeners) listener(key);
+    }
+    return true;
+  }
   function write(key: string, value: string | null) {
     // Guests can query stocks, but never create personal persistent data.
     if (!status.userId) return;
@@ -82,25 +108,39 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
     const userId = status.userId;
     publish("saving");
     const task = (async () => {
-      try {
-        while (pending.size && epoch === generation) {
-          if (!unresolved) {
-            const [key, change] = pending.entries().next().value!;
-            unresolved = { key, change, input: { userId, key, ...change, revision: entries.get(key)?.revision ?? 0 } };
-          }
-          const { key, change, input } = unresolved;
+      const failed = new Set<string>();
+      let firstError: Error | null = null;
+      while (pending.size && epoch === generation) {
+        const key = [...pending.keys()].find((candidate) => !failed.has(candidate));
+        if (!key) break;
+        let write = unresolved.get(key);
+        if (!write) {
+          const change = pending.get(key)!;
+          write = { change, input: { userId, key, ...change, revision: entries.get(key)?.revision ?? 0 } };
+          unresolved.set(key, write);
+        }
+        const { change, input } = write;
+        try {
           const body = await responseBody(await fetcher("/api/account-data", { method: "PUT", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) }), epoch);
           if (epoch !== generation) return;
           if (body.userId !== userId || !body.entry || body.entry.key !== key || body.entry.mutationId !== change.mutationId || body.entry.value !== change.value || !Number.isSafeInteger(body.entry.revision) || body.entry.revision <= input.revision) throw new Error("账户保存结果无效，请重试");
-          unresolved = null;
+          unresolved.delete(key);
+          keyErrors.delete(key);
           entries.set(key, body.entry);
           if (pending.get(key) === change) pending.delete(key);
           publish(pending.size ? "saving" : "ready");
+        } catch (reason) {
+          if (epoch !== generation) return;
+          const failure = reason instanceof Error ? reason : new Error("账户数据保存失败，请重试");
+          firstError ??= failure;
+          failed.add(key);
+          keyErrors.set(key, failure.message);
         }
-      } catch (reason) {
-        if (epoch !== generation) return;
-        publish("error", reason instanceof Error ? reason.message : "账户数据保存失败，请重试");
-        throw reason;
+      }
+      if (epoch !== generation) return;
+      if (firstError) {
+        publish("error", firstError.message);
+        throw firstError;
       }
     })();
     active = task;
@@ -114,7 +154,10 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
       setItem(key: string, value: string) { write(key, value); },
       removeItem(key: string) { write(key, null); },
     },
-    hydrate, clear, flush,
+    hydrate, clear, flush, refreshKey,
+    getConfirmedEntry: (key: string) => entries.get(key) ?? null,
+    isPending: (key: string) => pending.has(key),
+    getKeyError: (key: string) => keyErrors.get(key) ?? null,
     getStatus: () => status,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     subscribeChanges(listener: (key: string) => void) { changeListeners.add(listener); return () => { changeListeners.delete(listener); }; },
@@ -125,6 +168,10 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
 const client = createAccountStorageClient();
 export const accountStorage = client.storage;
 export const hydrateAccountStorage = client.hydrate;
+export const refreshAccountStorageKey = client.refreshKey;
+export const getConfirmedAccountEntry = client.getConfirmedEntry;
+export const isAccountStorageKeyPending = client.isPending;
+export const getAccountStorageKeyError = client.getKeyError;
 export const clearAccountStorage = client.clear;
 export const flushAccountStorage = client.flush;
 export const retryAccountStorage = client.flush;

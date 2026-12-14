@@ -64,3 +64,15 @@
   .technicalGrid { grid-template-columns: minmax(0, 1fr); }
   .technicalGrid > :global(.intent-card) { grid-column: auto; }
 }
+
+.positionNavigation {
+  padding: .35rem 0; display: flex; align-items: center; justify-content: flex-end; gap: .5rem;
+  font-size: .875rem;
+}
+.positionNavigation button {
+  min-height: 2.5rem; padding: .3rem .8rem; border-radius: .5rem;
+  color: inherit; background: var(--platform-card-surface, transparent); border: 1px solid var(--platform-border-color);
+}
+.positionNavigation button:disabled { opacity: .5; }
+.holdingSyncBlock { min-width: 0; }
+.holdingSyncBlock > section { width: 100%; }

@@ -11,6 +11,12 @@ import type { StockScoreReport } from "../../lib/stockScore";
 import { buildPortfolioPredictionConclusion } from "../../lib/portfolioPrediction";
 import { formatCapitalAmount } from "../../lib/portfolioPresentation";
 import type { PortfolioQuote, QuoteStatus } from "./types";
+import { describeQuote, sessionHoldingProfit } from "../../lib/quoteEvidence";
+import { describePortfolioFeeds } from "./portfolioFeedStatus";
+import type { HoldingRowEvidence } from "./holdingRowEvidence";
+import HoldingDailyLevels from "./HoldingDailyLevels";
+import HoldingTurnoverComparison from "./HoldingTurnoverComparison";
+import HoldingTurnoverMetric from "./HoldingTurnoverMetric";
 import { formatCurrency, signedCurrency, signedPercent, probabilityPercent, formatShares, currencyName } from "./formatting";
 import styles from "./PortfolioStockList.module.css";
 
@@ -20,6 +26,10 @@ type PortfolioStockListProps = {
   quotes: Record<string, PortfolioQuote>;
   holdings: StockHoldings;
   emptyQuote: PortfolioQuote;
+  referenceDates?: { CN: string; US: string };
+  evidenceByKey?: Record<string, HoldingRowEvidence>;
+  expandedHoldings?: Record<string, boolean>;
+  onToggleHolding?: (key: string, open: boolean) => void;
   onOpen: (stock: WatchlistStock) => void;
   onOpenPrediction: (stock: WatchlistStock) => void;
   onEdit: (stock: WatchlistStock) => void;
@@ -27,11 +37,12 @@ type PortfolioStockListProps = {
   onRetry: (stock: WatchlistStock) => void;
 };
 
-export default function PortfolioStockList({ view, stocks, quotes, holdings, emptyQuote, onOpen, onOpenPrediction, onEdit, onRemove, onRetry }: PortfolioStockListProps) {
+export default function PortfolioStockList({ view, stocks, quotes, holdings, emptyQuote, referenceDates, evidenceByKey,
+  expandedHoldings, onToggleHolding, onOpen, onOpenPrediction, onEdit, onRemove, onRetry }: PortfolioStockListProps) {
   return <div className={styles.stockList} data-view={view}>
     <div className={styles.columnHeader} aria-hidden="true">
       <span>股票</span><span>最新价 / 涨跌</span>
-      {view === "watchlist" ? <><span>明日预测结论</span><span>近 60 日趋势</span><span>资金净流（本币）</span></> : <><span>持仓 / 市值</span><span>累计收益</span><span>今日持仓盈亏</span></>}
+      {view === "watchlist" ? <><span>明日预测结论</span><span>近 60 日趋势</span><span>资金净流（本币）</span></> : <><span>持仓 / 市值</span><span>累计收益</span><span>交易日浮动盈亏</span></>}
       <span>操作</span>
     </div>
     {stocks.map((stock) => <PortfolioRow
@@ -39,6 +50,10 @@ export default function PortfolioStockList({ view, stocks, quotes, holdings, emp
       stock={stock}
       quote={quotes[stockStorageKey(stock)] ?? emptyQuote}
       holding={holdings[stockStorageKey(stock)] ?? null}
+      newestDate={referenceDates?.[marketOf(stock)]}
+      holdingEvidence={evidenceByKey?.[stockStorageKey(stock)]}
+      expanded={view === "holdings" && expandedHoldings ? !!expandedHoldings[stockStorageKey(stock)] : undefined}
+      onToggle={view === "holdings" && onToggleHolding ? (open: boolean) => onToggleHolding(stockStorageKey(stock), open) : undefined}
       view={view}
       onOpen={() => onOpen(stock)}
       onOpenPrediction={() => onOpenPrediction(stock)}
@@ -49,13 +64,19 @@ export default function PortfolioStockList({ view, stocks, quotes, holdings, emp
   </div>;
 }
 
-function PortfolioRow({ stock, quote, holding, view, onOpen, onOpenPrediction, onEdit, onRemove, onRetry }: {
-  stock: WatchlistStock; quote: PortfolioQuote; holding: StockHolding | null; view: "watchlist" | "holdings";
+function PortfolioRow({ stock, quote, holding, newestDate, view, holdingEvidence, expanded, onToggle,
+  onOpen, onOpenPrediction, onEdit, onRemove, onRetry }: {
+  stock: WatchlistStock; quote: PortfolioQuote; holding: StockHolding | null; newestDate?: string; view: "watchlist" | "holdings";
+  holdingEvidence?: HoldingRowEvidence; expanded?: boolean; onToggle?: (open: boolean) => void;
   onOpen: () => void; onOpenPrediction: () => void; onEdit: () => void; onRemove?: () => void; onRetry: () => void;
 }) {
   const currency = currencyOf(stock);
   const metrics = holding ? calculateHoldingMetrics(holding.shares, holding.cost, quote.price) : null;
-  const dayProfit = holding && quote.change != null ? holding.shares * quote.change : null;
+  const dayProfit = holding ? sessionHoldingProfit(holding, quote) : null;
+  const evidence = describeQuote(quote, marketOf(stock), newestDate);
+  const feeds = holdingEvidence?.feeds ?? describePortfolioFeeds(quote, marketOf(stock));
+  const latest = holdingEvidence?.latest;
+  const reversal = holdingEvidence?.reversal;
   const tone = toneClass(quote.changePct);
   const predictionCell = (
     <WatchlistScoreBadge
@@ -79,7 +100,7 @@ function PortfolioRow({ stock, quote, holding, view, onOpen, onOpenPrediction, o
   );
   const profitCell = (
     <div className={styles.profitCell}>
-        <span className={styles.cellLabel}>累计收益</span>
+        <span className={styles.cellLabel}>累计浮动盈亏</span>
         <strong className={toneClass(metrics?.profit)}>{metrics ? signedCurrency(metrics.profit, currency) : "—"}</strong>
         <span className={toneClass(metrics?.profitPct)}>{metrics ? signedPercent(metrics.profitPct) : "暂无持仓"}</span>
       </div>
@@ -87,46 +108,78 @@ function PortfolioRow({ stock, quote, holding, view, onOpen, onOpenPrediction, o
   const chartCell = (
     <div className={styles.klineCell}>
         {quote.status === "loading" && !quote.candles.length ? <div className={styles.chartSkeleton} /> : quote.candles.length ? <MiniKline candles={quote.candles.slice(-60)} /> : <span className={styles.noChart}>K 线待更新</span>}
-        <small>{quote.date ? `${quote.date.slice(5)} · ${quote.source}` : "近 60 日"}</small>
+        <small>近 60 日</small>
       </div>
   );
   return <article className={styles.stockRow} data-view={view}>
     <div className={styles.primaryRow}>
       <button className={styles.stockIdentity} type="button" aria-label={`打开 ${stock.name} ${stock.code} 的股票分析`} onClick={onOpen}>
         <span className={styles.stockAvatar}>{stock.name.slice(0, 1)}</span>
-        <span className={styles.stockIdentityText}><strong>{stock.name}</strong><small>{stock.code} · {marketOf(stock) === "US" ? "美股" : "A股"}</small><em className={quote.marketStatus === "交易中" ? styles.live : ""}>{quote.marketStatus}</em></span>
+        <span className={styles.stockIdentityText}><strong>{stock.name}</strong><small>{stock.code} · {marketOf(stock) === "US" ? "美股" : "A股"}</small><em className={styles.quoteStatus} data-kind={evidence.kind}>{feeds.quote.label}</em></span>
       </button>
       <div className={styles.priceCell}>
-        {quote.status === "error" ? <button className={styles.retryLink} type="button" onClick={onRetry}>重试行情</button> : <strong>{quote.price == null ? "—" : formatNumber(quote.price, quote.price >= 100 ? 2 : 3)}</strong>}
+        {quote.price != null ? <strong>{formatNumber(quote.price, quote.price >= 100 ? 2 : 3)}</strong>
+          : quote.status === "error" ? <button className={styles.retryLink} type="button" onClick={onRetry}>重试行情</button> : <strong>—</strong>}
         <span className={tone}>{quote.change == null || quote.changePct == null ? "—" : `${quote.change >= 0 ? "+" : ""}${formatNumber(quote.change, 3)}  ${signedPercent(quote.changePct)}`}</span>
+        {feeds.quote.dataTime ? <small className={styles.quoteEvidence}>{feeds.quote.dataTime}{feeds.quote.source ? ` · ${feeds.quote.source}` : ""}</small> : null}
         {quote.error ? <small title={quote.error}>{quote.error}</small> : null}
       </div>
-      {view === "watchlist" ? <>{predictionCell}{chartCell}{capitalCell}</> : <>{holdingCell}{profitCell}<div className={styles.dayProfitCell}><span className={styles.cellLabel}>今日持仓盈亏</span><strong className={toneClass(dayProfit)}>{dayProfit == null ? "—" : signedCurrency(dayProfit, currency)}</strong><small>当日持仓估算</small></div></>}
+      {view === "watchlist" ? <>{predictionCell}{chartCell}{capitalCell}</> : <>{holdingCell}{profitCell}<div className={styles.dayProfitCell}><span className={styles.cellLabel}>交易日浮动盈亏</span><strong className={toneClass(dayProfit)}>{dayProfit == null ? "—" : signedCurrency(dayProfit, currency)}</strong><small>{quote.date || "交易日待核验"}</small></div></>}
       <div className={styles.rowActions}>
         <button type="button" onClick={onEdit} aria-label={`编辑 ${stock.name} 的持仓`} title="编辑持仓"><EditIcon /></button>
         {onRemove ? <button type="button" onClick={onRemove} aria-label={`移除 ${stock.name}`} title="移除自选"><TrashIcon /></button> : null}
         <span aria-hidden="true">›</span>
       </div>
     </div>
-    <details className={styles.rowDetails}>
-      <summary>{view === "watchlist" ? "持仓与今日行情" : "预测、趋势与今日行情"}</summary>
+    {view === "holdings" ? <>
+      {holdingEvidence ? <div className={styles.holdingEvidence}>
+        <section className={styles.signalEvidence} aria-label="分钟 B/S">
+          <div>
+            <span>最近方向反转</span>
+            {reversal ? <strong className={styles.reversal}>{reversal.reversal} · {reversal.record.side}{reversal.record.score}</strong>
+              : <strong>{feeds.minute.state === "not-covered" ? "分钟 K 未覆盖" : "暂无已存档反转"}</strong>}
+            {reversal ? <small>{reversal.record.date} {reversal.record.time} 北京时间</small> : null}
+          </div>
+          <div>
+            <span>最新已确认分钟 B/S</span>
+            {latest ? <small>{latest.side}{latest.score} · {latest.date} {latest.time} 北京时间</small>
+              : <small>{feeds.minute.state === "ready" || feeds.minute.state === "close" ? "暂无已保存的确认信号" : feeds.minute.label}</small>}
+          </div>
+        </section>
+        <HoldingDailyLevels levels={holdingEvidence.levels} market={marketOf(stock)} history={quote.dailyHistory} daily={feeds.daily} retained={quote.dailyHistoryRetained}
+          turnover={<HoldingTurnoverMetric code={stock.code} market={marketOf(stock)} date={holdingEvidence.levels.session?.date ?? ""} />} />
+      </div> : null}
+      <dl className={styles.feedStatus} aria-label={`${stock.name} 行情状态`}>
+        {([["报价", feeds.quote], ["分钟 K", feeds.minute], ["日 K", feeds.daily]] as const).map(([label, feed]) => (
+          <div key={label} data-state={feed.state}>
+            <dt>{label}</dt><dd>{feed.label}</dd>
+            <dd>数据时间 {feed.dataTime || "未知"} · 交易日 {feed.tradeDate || "未知"}</dd>
+            <dd>{feed.session} · {feed.finality}</dd>
+            <dd>来源 {feed.source || "未知"}{feed.updatedAt ? ` · 取得 ${new Date(feed.updatedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })} 北京时间` : ""}</dd>
+          </div>
+        ))}
+      </dl>
+    </> : null}
+    <details className={styles.rowDetails} open={expanded} onToggle={onToggle ? (event) => onToggle(event.currentTarget.open) : undefined}>
+      <summary>{view === "watchlist" ? "持仓与今日行情" : "预测、趋势、今日行情与同行"}</summary>
       <div className={styles.detailGrid}>
         {view === "watchlist" ? <>
           <section className={styles.detailItem}><h3>持仓 / 市值</h3>{holdingCell}</section>
-          <section className={styles.detailItem}><h3>累计收益</h3>{profitCell}</section>
+          <section className={styles.detailItem}><h3>累计浮动盈亏</h3>{profitCell}</section>
         </> : <>
           <section className={styles.detailItem}><h3>明日预测结论</h3>{predictionCell}</section>
           <section className={styles.detailItem}><h3>近 60 日趋势</h3>{chartCell}</section>
           <section className={styles.detailItem}><h3>资金净流（本币）</h3>{capitalCell}</section>
         </>}
-        <section className={styles.detailItem}><h3>今日行情</h3>
+        <section className={styles.detailItem}><h3>报价明细</h3>
       <div className={styles.marketCell}>
         <div><span>高 / 低</span><strong>{quote.high == null || quote.low == null ? "—" : `${formatNumber(quote.high, 2)} / ${formatNumber(quote.low, 2)}`}</strong></div>
         <div><span>量 / 换手</span><strong>{quote.volume == null ? "—" : `${compactNumber(quote.volume)} / ${quote.turnoverPct == null ? "—" : `${formatNumber(quote.turnoverPct, 2)}%`}`}</strong></div>
-        {dayProfit != null ? <small className={toneClass(dayProfit)}>今日持仓 {signedCurrency(dayProfit, currency)}</small> : null}
+        {dayProfit != null ? <small className={toneClass(dayProfit)}>{quote.date} 浮动盈亏 {signedCurrency(dayProfit, currency)}</small> : null}
       </div>
         </section>
       </div>
+      {view === "holdings" ? <HoldingTurnoverComparison code={stock.code} market={marketOf(stock)} quoteDate={quote.date} /> : null}
     </details>
   </article>;
 }

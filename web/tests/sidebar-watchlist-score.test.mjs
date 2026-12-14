@@ -17,9 +17,8 @@ test("shows one stock quote header and retains global market summary coverage", 
   assert.match(stockHeader, /aria-label="个股实时汇总"/);
   assert.match(stockHeader, /aria-label="个股日内行情摘要"/);
   assert.match(stockSource, /研究评分/);
-  assert.match(stockSource, /近期规则证据/);
-  assert.match(stockSource, /正向规则/);
-  assert.match(stockSource, /风险规则/);
+  assert.match(stockSource, /近日技术信号/);
+  assert.match(stockSource, /<SignalInspection signal=\{dailySignalSeries\.records\[0\]\}/);
   assert.doesNotMatch(stockSource, /买入信号|卖出信号/);
   for (const label of ["开盘", "最高", "最低", "成交量", "成交额", "换手率"]) {
     assert.match(stockSource, new RegExp(`label: "${label}"`));

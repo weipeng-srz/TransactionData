@@ -1,3 +1,4 @@
+import { createRequestDeadline } from "./requestDeadline.ts";
 import { isUSStockSymbol, normalizeUSSymbol } from "./security.ts";
 import { lookupUSStock } from "./usStockLookup.ts";
 
@@ -47,25 +48,32 @@ export function parseUSDailyResponse(body: string): USDailyRow[] {
   });
 }
 
-export async function fetchUSDailyRows(code: string, days = 180): Promise<USDailyRow[]> {
-  const request = normalizeUSMarketRequest({ code, days });
-  const url = new URL(dailyEndpoint);
-  url.searchParams.set("symbol", request.code);
-  url.searchParams.set("___qn", "3");
-  const response = await fetch(url, {
-    headers: {
-      Accept: "*/*",
-      Referer: "https://finance.sina.com.cn/stock/usstock/",
-      "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)",
-    },
-    signal: AbortSignal.timeout(18_000),
-  });
-  if (!response.ok) throw new Error(`美股日线服务请求失败：HTTP ${response.status}`);
-  const body = await response.text();
-  if (new TextEncoder().encode(body).byteLength > maxResponseBytes) throw new Error("美股日线响应超过安全上限");
-  const rows = parseUSDailyResponse(body).slice(-request.days);
-  if (!rows.length) throw new Error("美股日线服务未返回可用数据");
-  return rows;
+export async function fetchUSDailyRows(code: string, days = 180, signal?: AbortSignal): Promise<USDailyRow[]> {
+  const deadline = createRequestDeadline(signal, 18_000);
+  try {
+    return await deadline.run(async () => {
+      const request = normalizeUSMarketRequest({ code, days });
+      const url = new URL(dailyEndpoint);
+      url.searchParams.set("symbol", request.code);
+      url.searchParams.set("___qn", "3");
+      const response = await fetch(url, {
+        headers: {
+          Accept: "*/*",
+          Referer: "https://finance.sina.com.cn/stock/usstock/",
+          "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)",
+        },
+        signal: deadline.signal,
+      });
+      if (!response.ok) throw new Error(`美股日线服务请求失败：HTTP ${response.status}`);
+      const body = await response.text();
+      if (new TextEncoder().encode(body).byteLength > maxResponseBytes) throw new Error("美股日线响应超过安全上限");
+      const rows = parseUSDailyResponse(body).slice(-request.days);
+      if (!rows.length) throw new Error("美股日线服务未返回可用数据");
+      return rows;
+    });
+  } finally {
+    deadline.dispose();
+  }
 }
 
 export async function fetchUSMarketCsv(input: unknown): Promise<string> {
