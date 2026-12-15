@@ -16,7 +16,7 @@ const quotes = { "000001": { status: "ready", partial: false, price: 12, previou
 
 // Run the actual recorder with controlled React hooks and browser I/O. No calendar
 // component is mounted: observations must belong to the workspace lifecycle.
-function recorder({ initialHistory = null, hydrated = true, blockedStorage = false } = {}) {
+function recorder({ initialHistory = null, hydrated = true, blockedStorage = false, storage = {}, navigator = {} } = {}) {
   const slots = [];
   const frames = new Map();
   const timers = new Map();
@@ -28,7 +28,10 @@ function recorder({ initialHistory = null, hydrated = true, blockedStorage = fal
   let args = [holdings, quotes, hydrated];
   let state;
   const sandbox = {
-    earningsStorageKey, parseEarningsHistory, recordPortfolioEarnings,
+    earningsStorageKey, holdingsStorageKey: "holdings", parseEarningsHistory, recordPortfolioEarnings,
+    navigator, getAccountStorageStatus: () => ({ userId: "test-user" }),
+    isAccountStorageKeyPending: () => false, flushAccountStorageKey: async () => {},
+    refreshAccountStorageKey: async () => true, ...storage,
     Date: class extends Date { constructor(...values) { super(...(values.length ? values : ["2026-10-09T07:00:00Z"])); } },
     useState(initial) {
       const index = cursor++;
@@ -63,7 +66,7 @@ function recorder({ initialHistory = null, hydrated = true, blockedStorage = fal
     state = sandbox.record(...args);
     for (const effect of effects) effect();
   };
-  const flush = () => {
+  const flush = async () => {
     for (let cycle = 0; frames.size; cycle++) {
       assert.ok(cycle < 10, "recorder must settle without a render loop");
       const pending = [...frames.values()];
@@ -71,55 +74,108 @@ function recorder({ initialHistory = null, hydrated = true, blockedStorage = fal
       for (const callback of pending) callback();
       render();
     }
+    await new Promise((resolve) => setImmediate(resolve));
+    render();
   };
   render();
   return {
     stored, writes, timers,
     get state() { return state; },
     flush,
-    update(nextHoldings, nextQuotes, nextHydrated = true) { args = [nextHoldings, nextQuotes, nextHydrated]; render(); flush(); },
-    tick() { for (const timer of timers.values()) timer.callback(); render(); flush(); },
+    update(nextHoldings, nextQuotes, nextHydrated = true) { args = [nextHoldings, nextQuotes, nextHydrated]; render(); return flush(); },
+    tick() { for (const timer of timers.values()) timer.callback(); render(); return flush(); },
     unmount() { for (const slot of slots) slot?.cleanup?.(); },
   };
 }
 
-test("records and updates observations without mounting the earnings calendar", () => {
+test("records and updates observations without mounting the earnings calendar", async () => {
   const client = recorder();
   assert.equal(client.writes.length, 0, "wait for stored history before writing");
-  client.flush();
+  await client.flush();
   assert.equal(client.state.history.days[0].profit, 200);
   assert.equal(JSON.parse(client.stored.get(earningsStorageKey)).days[0].profit, 200);
-  client.update(holdings, { "000001": { ...quotes["000001"], price: 13 } });
+  await client.update(holdings, { "000001": { ...quotes["000001"], price: 13 } });
   assert.equal(JSON.parse(client.stored.get(earningsStorageKey)).days[0].profit, 300);
   assert.equal(client.timers.size, 1, "rerenders must not duplicate the clock");
   assert.equal([...client.timers.values()][0].delay, 60_000);
   const count = client.writes.length;
-  client.tick();
+  await client.tick();
   assert.equal(client.writes.length, count, "identical observations do not rewrite history");
   client.unmount();
   assert.equal(client.timers.size, 0);
 });
 
-test("loads prior history before recording and waits for workspace holdings hydration", () => {
+test("loads prior history before recording and waits for workspace holdings hydration", async () => {
   const previousQuotes = { "000001": { ...quotes["000001"], date: "2026-10-08" } };
   const initialHistory = recordPortfolioEarnings({ version: 1, days: [] }, holdings, previousQuotes, new Date("2026-10-08T07:00:00Z"));
   const client = recorder({ initialHistory, hydrated: false });
-  client.flush();
+  await client.flush();
   assert.equal(client.state.history.days.length, 1);
   assert.equal(client.writes.length, 0);
-  client.update(holdings, quotes);
+  await client.update(holdings, quotes);
   assert.deepEqual(client.state.history.days.map((day) => day.date), ["2026-10-08", "2026-10-09"]);
-  client.update({}, {});
+  await client.update({}, {});
   assert.equal(client.state.history.days[0].profit, 200, "clearing positions preserves previous days");
   assert.equal(client.state.history.days[1].status, "holdings_changed");
   client.unmount();
 });
 
-test("keeps the in-memory estimate and reports a storage failure", () => {
+test("keeps the in-memory estimate and reports a storage failure", async () => {
   const client = recorder({ blockedStorage: true });
-  client.flush();
+  await client.flush();
   assert.equal(client.state.history.days[0].profit, 200);
   assert.equal(client.state.storageError, true);
   assert.equal(client.writes.length, 0);
+  client.unmount();
+});
+
+
+test("locks account recording until the earnings write is confirmed and refreshes before saving", async () => {
+  const sequence = [];
+  const client = recorder({
+    navigator: { locks: { async request(name, task) {
+      sequence.push(name);
+      await task();
+      sequence.push("released");
+    } } },
+    storage: {
+      async refreshAccountStorageKey(key) { sequence.push(key); return true; },
+      async flushAccountStorageKey(key) { await Promise.resolve(); sequence.push("confirmed " + key); },
+    },
+  });
+  await client.flush();
+  assert.deepEqual(sequence, [earningsStorageKey + ":test-user", "holdings", earningsStorageKey, "confirmed " + earningsStorageKey, "released"]);
+  assert.equal(client.writes.length, 1);
+  client.unmount();
+});
+
+test("without Web Locks, a remote holdings change or pending revision prevents a stale earnings write", async () => {
+  const client = recorder({ storage: {
+    async refreshAccountStorageKey(key) {
+      if (key === "holdings") client.stored.set("holdings", "updated in another window");
+      return true;
+    },
+  } });
+  await client.flush();
+  assert.equal(client.writes.length, 0);
+  client.unmount();
+  const pending = recorder({ storage: { isAccountStorageKeyPending: (key) => key === earningsStorageKey } });
+  await pending.flush();
+  assert.equal(pending.writes.length, 0);
+  pending.unmount();
+});
+
+test("a newer server observation is preserved when a slower window reloads", async () => {
+  const newer = recordPortfolioEarnings({ version: 1, days: [] }, holdings, quotes, new Date("2026-10-09T07:00:00Z"));
+  const client = recorder({ storage: {
+    async refreshAccountStorageKey(key) {
+      if (key === earningsStorageKey) client.stored.set(key, JSON.stringify(newer));
+      return true;
+    },
+  } });
+  await client.flush();
+  await client.update(holdings, { "000001": { ...quotes["000001"], time: "14:58:00", price: 11 } });
+  assert.equal(client.writes.length, 0);
+  assert.equal(client.state.history.days[0].profit, 200);
   client.unmount();
 });

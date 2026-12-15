@@ -41,6 +41,7 @@ flowchart LR
 4. 实时报价独立轮询；[realtimeDailyCandle.ts](../web/app/lib/realtimeDailyCandle.ts)、[closedMarketDay.ts](../web/app/lib/closedMarketDay.ts) 处理实时日 K 合并和完整交易日边界。
 5. 一次查询共用 15 秒整体预算，覆盖证券识别、行情/新闻/财务 fetch、响应体和缓存读取；`requestDeadline.ts` 即使遇到忽略取消的 Promise 也会结束等待。超时显示可重试错误，已经成功的数据区域保留。切换标的或卸载时使用 `AbortController` 与请求版本判断，避免旧响应覆盖新标的；初始加载 effect 支持开发模式重放。
 6. `signalEvidence.ts` 从分钟与日 K 生成信号明细，持仓与个股共用 `SignalInspection`。列表来源的上下只切换和返回位置由 `Home` 维护。
+7. [dailyFinality.ts](../web/app/lib/dailyFinality.ts) 在个股、组合评分与选股研究评分入口标注未定稿日 K。个股收到常规收盘报价后刷新基准。V3 仅在个股日线手动启用，使用所选指数或 ETF 作为同步基准。持仓时间线、实时分钟图及选股继续使用默认规则。概率实验在离线脚本内运行，不生成应用模型。
 7. 最近查询记录的状态更新函数只计算新列表，持久化在账户数据就绪后的 effect 中执行，避免渲染阶段通知 `AuthProvider`。
 
 相关契约：`market.ts` 的 `TickRow` / `Candle` / `ParsedDataset`，`news.ts` 的 `ParsedNewsDataset`，`financials.ts` 的 `FinancialDataset`，`realtimeMarket.ts` 的 `RealtimeSnapshot`。字段含义见 [数据格式](data-formats.md)，上游限制见 [数据来源](data-sources.md)。
@@ -116,3 +117,10 @@ flowchart LR
 - `app/page.tsx`、`market.ts`、`screenerData.ts` 是大型编排/领域入口；修改符号前按 `AGENTS.md` 做影响分析，再读取具体调用链。
 - UI 样式同时来自全局层和 CSS Modules；静态源码测试不能证明真实布局效果，界面改动还需浏览器验证。
 - 每次功能、API、持久化、运行命令或研究口径改动，同步 [相关文档](ai/documentation-maintenance.md) 和 [验证选择](ai/verification.md)，保持上下文可追踪。
+
+## 跨页面核对与状态隔离
+
+- 搜索使用原有两个查询端点的多候选分支。单条检索仍服务行情、新闻与财务。美股交易所目录只缓存公开代码与场所。多个候选按市场和代码选择，UI 失焦或更换输入后取消旧请求。
+- [研究参数](../web/app/lib/studyView.ts)以同一份参数生成命名视图和公开链接。叠图源与计算基准相同时复用数据。账户中的自定义名称、持仓和复盘不进入链接。公开链接打开后按接收侧行情重新计算。
+- [收益录制器](../web/app/hooks/usePortfolioEarningsRecorder.ts)以同源浏览器锁串行处理自动写入。跨设备仍以 D1 的版本校验为准。复盘重新激活时只读核对。远端版本前进时，本地无编辑可刷新，有未提交变化则保留待对照项。见[复盘和账户](investor-journal-implementation.md)。
+- 本轮沿用原账户键和版本协议，不需要新增 D1 表或迁移。备份和冲突预览来自当前会话，研究池转复盘按当前账户读取假设。

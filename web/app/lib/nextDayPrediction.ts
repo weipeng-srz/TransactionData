@@ -1,3 +1,5 @@
+import { equitySessionClose } from "./equitySessions.ts";
+import { nextTradingDate, newsAgeDays } from "./researchWindows.ts";
 import type { Candle } from "./market.ts";
 import type { NewsItem } from "./news.ts";
 import panelArtifactData from "./nextDayPanelArtifact.json" with { type: "json" };
@@ -702,32 +704,41 @@ export function buildNextDayPrediction(
   };
 }
 
-function preparePredictionInput(sourceCandles: Candle[], options: NextDayPredictionOptions): PreparedPredictionInput {
+export function preparePredictionInput(sourceCandles: Candle[], options: NextDayPredictionOptions): PreparedPredictionInput {
   const mode = options.mode ?? "tomorrow";
-  const ordered = [...sourceCandles]
-    .filter((candle) => /^\d{4}-\d{2}-\d{2}$/.test(candle.date) && [candle.open, candle.high, candle.low, candle.close].every((value) => Number.isFinite(value) && value > 0))
+  const ordered = sourceCandles
+    .filter((candle) => !candle.provisional && /^\d{4}-\d{2}-\d{2}$/.test(candle.date) && [candle.open, candle.high, candle.low, candle.close].every((value) => Number.isFinite(value) && value > 0))
     .sort((left, right) => left.date.localeCompare(right.date));
   const snapshot = isUsableSnapshot(options.realtimeSnapshot) ? options.realtimeSnapshot : null;
   const market = options.market ?? "CN";
   const latestCompleted = ordered.at(-1);
+  const closingTime = (date?: string) => {
+    const close = date && equitySessionClose(market, date);
+    return close ? close.slice(0, 5) + (market === "US" ? " 美东收盘" : " 北京收盘") : "收盘时点待核验";
+  };
+  const excluded = sourceCandles.at(-1)?.provisional
+    ? ` · ${sourceCandles.at(-1)?.date} 未定稿，收盘时刻或价格待核验` : "";
   const snapshotIsLiveSession = snapshot ? representsLiveTradingSession(snapshot, market) : false;
+  const futureTarget = (source?: string) => {
+    const targetDate = nextTradingDate(market, source);
+    return { targetDate, targetLabel: `预测 ${targetDate ?? "下一交易日（待核验）"}` };
+  };
 
   if (mode === "today") {
-    if (snapshot) {
-      const canObserveCurrentSession = snapshotIsLiveSession && snapshot.date > (latestCompleted?.date ?? "");
+    if (snapshot && snapshotIsLiveSession && snapshot.date > (latestCompleted?.date ?? "")) {
       return {
-        candles: ordered.filter((candle) => candle.date < snapshot.date),
+        candles: ordered,
         mode,
         targetDate: snapshot.date,
-        targetLabel: "今日 / 本交易日",
+        targetLabel: `检验 ${snapshot.date}`,
         basis: `严格使用 ${snapshot.date} 之前的完整日 K；今日行情仅用于检验预测与风控，不进入模型特征`,
         usesCurrentSession: false,
         isPartialSession: false,
-        sessionProgress: canObserveCurrentSession ? estimateSessionProgress(snapshot.time, market, snapshot.marketStatus) : 1,
-        asOfTime: "15:00 前一交易日收盘",
-        observedCurrentReturn: canObserveCurrentSession && snapshot.previousClose > 0 ? snapshot.price / snapshot.previousClose - 1 : null,
-        observedVolume: canObserveCurrentSession ? snapshot.volume : null,
-        decisionReferencePrice: canObserveCurrentSession ? snapshot.price : latestCompleted?.close ?? null,
+        sessionProgress: estimateSessionProgress(snapshot.time, market, snapshot.marketStatus, snapshot.date),
+        asOfTime: closingTime(latestCompleted?.date),
+        observedCurrentReturn: snapshot.price / snapshot.previousClose - 1,
+        observedVolume: snapshot.volume,
+        decisionReferencePrice: snapshot.price,
       };
     }
     const target = ordered.at(-1);
@@ -736,12 +747,12 @@ function preparePredictionInput(sourceCandles: Candle[], options: NextDayPredict
       candles: ordered.slice(0, -1),
       mode,
       targetDate: target?.date ?? null,
-      targetLabel: "最近交易日（回看）",
-      basis: "实时快照未就绪，暂以最后一根完整日 K 作为检验目标，并从模型输入中剔除",
+      targetLabel: `回看 ${target?.date ?? "待核验"}`,
+      basis: "回看最后一根完整日 K，目标日不进入模型特征" + excluded,
       usesCurrentSession: false,
       isPartialSession: false,
       sessionProgress: 1,
-      asOfTime: "收盘",
+      asOfTime: closingTime(previous?.date),
       observedCurrentReturn: target && previous?.close ? target.close / previous.close - 1 : null,
       observedVolume: target?.volume ?? null,
       decisionReferencePrice: target?.close ?? null,
@@ -753,20 +764,19 @@ function preparePredictionInput(sourceCandles: Candle[], options: NextDayPredict
     const previous = completed.at(-1);
     const existing = ordered.find((candle) => candle.date === snapshot.date);
     const partial = isPartialMarketSession(snapshot.marketStatus);
-    const sessionProgress = estimateSessionProgress(snapshot.time, market, snapshot.marketStatus);
+    const sessionProgress = estimateSessionProgress(snapshot.time, market, snapshot.marketStatus, snapshot.date);
     const liveCandle = buildLiveSessionCandle(snapshot, previous, existing, partial ? sessionProgress : 1);
     return {
       candles: liveCandle ? [...completed, liveCandle] : ordered,
       mode,
-      targetDate: null,
-      targetLabel: "明日 / 下一交易日",
+      ...futureTarget(liveCandle ? snapshot.date : latestCompleted?.date),
       basis: liveCandle
         ? `使用今日截至 ${snapshot.time || "当前"} 的 OHLCV；盘中成交量按 ${Math.round(sessionProgress * 100)}% 进度投影后进入特征`
         : "使用最近完整日 K 预测下一交易日",
       usesCurrentSession: Boolean(liveCandle),
       isPartialSession: Boolean(liveCandle && partial),
       sessionProgress,
-      asOfTime: snapshot.time,
+      asOfTime: liveCandle ? snapshot.time : closingTime(latestCompleted?.date),
       observedCurrentReturn: snapshot.previousClose > 0 ? snapshot.price / snapshot.previousClose - 1 : null,
       observedVolume: snapshot.volume,
       decisionReferencePrice: snapshot.price,
@@ -776,15 +786,14 @@ function preparePredictionInput(sourceCandles: Candle[], options: NextDayPredict
   return {
     candles: ordered,
     mode,
-    targetDate: null,
-    targetLabel: "明日 / 下一交易日",
-    basis: snapshot && market === "US" && /盘前|盘后/.test(snapshot.marketStatus)
+    ...futureTarget(latestCompleted?.date),
+    basis: (snapshot && market === "US" && /盘前|盘后/.test(snapshot.marketStatus)
       ? `当前为美股${snapshot.marketStatus}，不把延长时段报价伪装成完整日 K；使用最近完整日 K 预测下一交易日`
-      : "使用最近完整日 K 预测下一交易日；实时快照不可用时不伪造盘中特征",
+      : "使用最近完整日 K 预测下一交易日；实时快照不可用时不伪造盘中特征") + excluded,
     usesCurrentSession: false,
     isPartialSession: false,
     sessionProgress: 1,
-    asOfTime: "收盘",
+    asOfTime: closingTime(latestCompleted?.date),
     observedCurrentReturn: ordered.length > 1 ? ordered.at(-1)!.close / ordered.at(-2)!.close - 1 : null,
     observedVolume: ordered.at(-1)?.volume ?? null,
     decisionReferencePrice: ordered.at(-1)?.close ?? null,
@@ -794,7 +803,7 @@ function preparePredictionInput(sourceCandles: Candle[], options: NextDayPredict
 function isUsableSnapshot(snapshot: RealtimeSnapshot | null | undefined): snapshot is RealtimeSnapshot {
   return Boolean(snapshot
     && /^\d{4}-\d{2}-\d{2}$/.test(snapshot.date)
-    && snapshot.previousClose > 0
+    && snapshot.previousClose > 0 && Number.isFinite(snapshot.amount) && Number.isFinite(snapshot.volume)
     && [snapshot.open, snapshot.high, snapshot.low, snapshot.price].every((value) => Number.isFinite(value) && value > 0));
 }
 
@@ -803,16 +812,22 @@ function isPartialMarketSession(status: string): boolean {
 }
 
 function representsLiveTradingSession(snapshot: RealtimeSnapshot, market: StockMarket): boolean {
-  if (market === "US") return /交易中|盘中/.test(snapshot.marketStatus);
+  const close = equitySessionClose(market, snapshot.date);
+  const time = snapshot.time?.length === 5 ? snapshot.time + ":00" : snapshot.time;
+  if (!close || !/^\d{2}:[0-5]\d:[0-5]\d$/.test(time) || time < "09:30:00" || time > close) return false;
+  if (market === "US") return /交易中|盘中/.test(snapshot.marketStatus) && !/盘前|盘后|休市/.test(snapshot.marketStatus);
   return /交易中|午间休市|盘中/.test(snapshot.marketStatus);
 }
 
-function estimateSessionProgress(time: string, market: StockMarket, status: string): number {
+function estimateSessionProgress(time: string, market: StockMarket, status: string, date: string): number {
   if (!isPartialMarketSession(status)) return 1;
   const [hour, minute] = time.split(":").map(Number);
   if (!Number.isFinite(hour) || !Number.isFinite(minute)) return 0.5;
   const clock = hour * 60 + minute;
-  if (market === "US") return clamp((clock - 570) / 390, 0.08, 1);
+  if (market === "US") {
+    const duration = equitySessionClose(market, date) === "13:00:00" ? 210 : 390;
+    return clamp((clock - 570) / duration, 0.08, 1);
+  }
   const elapsed = clock <= 690
     ? clock - 570
     : clock < 780
@@ -857,7 +872,7 @@ function buildLiveSessionCandle(
 }
 
 function buildBenchmarkLookup(candles: Candle[]): BenchmarkLookup {
-  const ordered = [...candles].sort((left, right) => left.date.localeCompare(right.date));
+  const ordered = candles.filter((bar) => !bar.provisional).sort((left, right) => left.date.localeCompare(right.date));
   const byDate = new Map<string, BenchmarkFeature>();
   for (let index = 20; index < ordered.length; index += 1) {
     const previous = ordered[index - 1];
@@ -886,13 +901,9 @@ function resolveBenchmarkFeature(lookup: BenchmarkLookup, date: string): Benchma
 }
 
 function buildNewsContext(items: NewsItem[], cutoff: string) {
-  const cutoffTime = dateNumber(cutoff);
   const eligible = items.flatMap((item) => {
-    const publishedDate = item.publishedAt.match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? "";
-    const publishedTime = dateNumber(publishedDate);
-    if (!publishedTime || !cutoffTime || publishedTime > cutoffTime) return [];
-    const ageDays = Math.max(0, (cutoffTime - publishedTime) / 86_400_000);
-    if (ageDays > 14) return [];
+    const ageDays = newsAgeDays(item.publishedAt, cutoff);
+    if (ageDays == null) return [];
     const recency = Math.exp(-ageDays / 4.5);
     const relevance = clamp(item.relevance, 0, 1);
     const sourceQuality = clamp(item.sourceQualityScore ?? (item.media || item.portal ? 0.7 : 0.4), 0.3, 1);
@@ -919,11 +930,6 @@ function buildNewsContext(items: NewsItem[], cutoff: string) {
     probabilityAdjustment,
     tone: (weightedScore >= 0.15 ? "正面" : weightedScore <= -0.15 ? "负面" : "中性") as "正面" | "中性" | "负面",
   };
-}
-
-function dateNumber(value: string): number {
-  const parsed = Date.parse(`${value}T00:00:00Z`);
-  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 function buildMarketContext(

@@ -31,6 +31,8 @@
 
 表格中的裸文件名均位于 `web/app/lib/`，页面目录相对 `web/app/`；不确定时以代码地图的完整链接为准。
 
+按 IR01–IR50 查投资者场景时，先读[需求](../investor-requirements.md)与[验收矩阵](../investor-acceptance.md)，再按[代码地图](../code-map.md)核对当前实现。
+
 ## 获取证据的顺序
 
 1. 从用户问题选一条功能链，用 GitNexus `query` 查流程、`context` 查符号；工具方法见根指南。

@@ -5,7 +5,7 @@ import {
   accountStorage, getAccountStorageStatus, getAccountStorageKeyError, getConfirmedAccountEntry, isAccountStorageKeyPending,
   refreshAccountStorageKey, retryAccountStorage, subscribeAccountStorage,
 } from "../lib/accountStorage";
-import { holdingsStorageKey, maxHoldings, normalizeHolding, parseHoldings, type StockHolding, type StockHoldings } from "../lib/holdings";
+import { compareHoldingRemoval, holdingsStorageKey, maxHoldings, normalizeHolding, parseHoldings, type StockHolding, type StockHoldings } from "../lib/holdings";
 import { stockStorageKey } from "../lib/security";
 
 type Edit = { key: string; name: string; action: "新增" | "更新" | "删除"; acknowledged?: boolean; value: StockHolding | null };
@@ -39,6 +39,12 @@ export function useHoldingsSync(active: boolean) {
   const [operation, setOperation] = useState<Operation | null>(null);
   const [verifyMessage, setVerifyMessage] = useState("");
   const checking = useRef(false);
+  const [removal, setRemoval] = useState<{
+    stock: StockHolding; after: StockHoldings; revision: number; reviewed?: number; userId: string;
+  } | null>(null);
+  const [undoMessage, setUndoMessage] = useState("");
+  const [undoPending, setUndoPending] = useState(false);
+  const undoing = useRef(false);
 
   const verify = useCallback(async (manual = false) => {
     if (checking.current) return;
@@ -84,7 +90,9 @@ export function useHoldingsSync(active: boolean) {
   }, []);
 
   const commit = useCallback((updates: Record<string, StockHolding | null>, invalidRows: string[] = []) => {
-    if (!getAccountStorageStatus().userId) throw new Error("请先登录账户");
+    const { userId } = getAccountStorageStatus();
+    if (!userId) throw new Error("请先登录账户");
+    let removed: StockHolding | null = null;
     const next = readHoldings(getStoredValue());
     const edits: Edit[] = [];
     const rejected = [...invalidRows];
@@ -94,6 +102,7 @@ export function useHoldingsSync(active: boolean) {
       if (value === null) {
         if (existing) {
           edits.push({ key, name: existing.name || existing.code, action: "删除", value });
+          removed = existing;
           delete next[key];
           count--;
         }
@@ -115,6 +124,10 @@ export function useHoldingsSync(active: boolean) {
     setVerifyMessage("");
     try {
       if (edits.length) accountStorage.setItem(holdingsStorageKey, JSON.stringify(Object.values(next)));
+      if (removed) {
+        setRemoval({ stock: removed, after: next, revision: (getConfirmed()?.revision ?? 0) + 1, userId });
+        setUndoMessage("");
+      }
       setOperation({ edits, rejected });
     } catch (reason) {
       setOperation({ edits: [], rejected: [...rejected, ...edits.map(({ name, key }) => `${name} ${key}：${reason instanceof Error ? reason.message : "无法提交"}`)] });
@@ -123,12 +136,49 @@ export function useHoldingsSync(active: boolean) {
     return edits;
   }, []);
 
+  async function undoRemoval() {
+    if (!removal || undoing.current || getAccountStorageStatus().userId !== removal.userId) return;
+    undoing.current = true;
+    setUndoPending(true);
+    try {
+      const checked = await refreshAccountStorageKey(holdingsStorageKey);
+      if (!checked || isPending() || getAccountStorageStatus().userId !== removal.userId) {
+        setUndoMessage("请等待持仓同步完成后再撤销。");
+        return;
+      }
+      const latest = getConfirmed();
+      const revision = latest?.revision ?? 0;
+      const current = readHoldings(latest?.value ?? null);
+      const { blocked, message } = compareHoldingRemoval(removal.stock, removal.after, current);
+      if (blocked) {
+        setUndoMessage(message);
+        return;
+      }
+      const key = stockStorageKey(removal.stock);
+      if ((revision !== removal.revision || message) && removal.reviewed !== revision) {
+        setRemoval({ ...removal, reviewed: revision });
+        setUndoMessage(`服务器版本 ${removal.revision} → ${revision}。已变更记录 · ${message || "当前股数和成本无变化"}。再次撤销只恢复 ${key}。`);
+        return;
+      }
+      if (commit({ [key]: removal.stock }).length) {
+        setRemoval(null);
+        setUndoMessage("");
+      }
+    } catch (reason) {
+      setUndoMessage(reason instanceof Error ? reason.message : "无法核对服务器，请稍后重试。");
+    } finally {
+      undoing.current = false;
+      setUndoPending(false);
+    }
+  }
+
   const rows = operation?.edits.map((edit) => {
     const saved = edit.acknowledged || editMatchesServer(edit, confirmed);
     return { key: edit.key, name: edit.name, action: edit.action, status: saved ? "confirmed" : pending && !error ? "saving" : "failed" } as const;
   }) ?? [];
   return {
     holdings, commit, verify, verifyMessage, pending, rows,
+    removed: removal?.stock ?? null, undoRemoval, undoMessage, undoPending,
     rejected: operation?.rejected ?? [],
     confirmedCount: Object.keys(confirmed).length,
     syncedAt: entry?.updatedAt ?? "",

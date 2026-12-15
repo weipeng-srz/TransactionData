@@ -1,9 +1,11 @@
 "use client";
 
-import { accountStorage } from "../lib/accountStorage";
+import {
+  accountStorage, flushAccountStorageKey, getAccountStorageStatus, isAccountStorageKeyPending, refreshAccountStorageKey,
+} from "../lib/accountStorage";
 
 import { useEffect, useMemo, useState } from "react";
-import type { StockHoldings } from "../lib/holdings";
+import { holdingsStorageKey, type StockHoldings } from "../lib/holdings";
 import {
   earningsStorageKey, parseEarningsHistory, recordPortfolioEarnings,
   type EarningsHistory, type EarningsQuote,
@@ -45,13 +47,41 @@ export function usePortfolioEarningsRecorder(
   [history, holdings, hydrated, now, quotes, ready]);
 
   useEffect(() => {
-    if (!ready || !hydrated || observed === history) return;
-    let failed = false;
-    try { accountStorage.setItem(earningsStorageKey, JSON.stringify(observed)); }
-    catch { failed = true; }
-    const frame = requestAnimationFrame(() => { setHistory(observed); setStorageError(failed); });
-    return () => cancelAnimationFrame(frame);
-  }, [history, hydrated, observed, ready]);
+    if (!ready || !hydrated || !now || observed === history) return;
+    const { userId } = getAccountStorageStatus();
+    if (!userId) return;
+    let cancelled = false;
+    const obsolete = () => cancelled || getAccountStorageStatus().userId !== userId;
+    const save = async () => {
+      if (obsolete()) return;
+      const initialHoldings = accountStorage.getItem(holdingsStorageKey);
+      // Never replace a pending edit, including an unresolved server conflict.
+      if (isAccountStorageKeyPending(holdingsStorageKey)) await flushAccountStorageKey(holdingsStorageKey);
+      if (obsolete()) return;
+      const [positionsReady, historyReady] = await Promise.all([
+        refreshAccountStorageKey(holdingsStorageKey), refreshAccountStorageKey(earningsStorageKey),
+      ]);
+      if (obsolete() || !positionsReady || !historyReady || isAccountStorageKeyPending(holdingsStorageKey)
+        || isAccountStorageKeyPending(earningsStorageKey)) return;
+      // useHoldingsSync will provide the newer positions on the next render.
+      if (accountStorage.getItem(holdingsStorageKey) !== initialHoldings) return;
+      const latest = parseEarningsHistory(JSON.parse(accountStorage.getItem(earningsStorageKey) ?? "null"));
+      const updated = recordPortfolioEarnings(latest, holdings, quotes, now);
+      if (updated !== latest) {
+        accountStorage.setItem(earningsStorageKey, JSON.stringify(updated));
+        await flushAccountStorageKey(earningsStorageKey);
+      }
+      if (!obsolete()) {
+        setHistory(updated);
+        setStorageError(false);
+      }
+    };
+    // Serialize the complete read/recompute/write sequence. Without Web Locks
+    // the server revision check still protects simultaneous or cross-device writes.
+    const operation = navigator.locks ? navigator.locks.request(`${earningsStorageKey}:${userId}`, save) : save();
+    void operation.catch(() => { if (!obsolete()) setStorageError(true); });
+    return () => { cancelled = true; };
+  }, [history, holdings, hydrated, now, observed, quotes, ready]);
 
   return { history: observed, now, storageError };
 }

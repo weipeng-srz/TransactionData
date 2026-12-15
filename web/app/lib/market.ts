@@ -1,4 +1,5 @@
 import { parseCsvRecords } from "./csv.ts";
+import { calculateV3Guides, type GuideSetup } from "./signalGuideV3.ts";
 
 export type Timeframe = "1d" | "60m" | "30m" | "15m" | "5m" | "1m";
 export type LowerIndicator = "VOL" | "MACD" | "KDJ" | "RSI";
@@ -31,6 +32,7 @@ export type TickRow = {
 };
 
 export type Candle = {
+  provisional?: boolean;
   key: string;
   label: string;
   date: string;
@@ -84,11 +86,23 @@ export type GuidePoint = {
   score: number;
   reasons: string[];
   confidence?: "watch" | "standard" | "confirmed" | "risk";
+  setup?: GuideSetup;
 };
 
+export function guideSymbol(guide: GuidePoint) {
+  if (guide.confidence === "watch") return guide.type === "buy" ? "b" : "s";
+  if (guide.setup === "放量破位") return "强S";
+  return guide.type === "buy" ? "B" : "S";
+}
+
+export function formatGuide(guide: GuidePoint) {
+  return guideSymbol(guide) + guide.score;
+}
+
 export type SignalGuidePolicy = {
-  /** Default stable keeps v1 weights with independent cooldown; v2 is opt-in research. */
-  version?: "v1" | "stable" | "v2";
+  /** V3 is a separate daily study. Legacy thresholds apply to v1, stable and v2. */
+  version?: "v1" | "stable" | "v2" | "v3";
+  benchmark?: readonly Candle[];
   minimumBuyScore?: number;
   volumeConfirmationCanQualify?: boolean;
 };
@@ -853,11 +867,10 @@ export function calculateIndicators(candles: Candle[], guidePolicy: SignalGuideP
   const atr14 = atr(candles, 14);
   const volumeMa5 = sma(candles.map((candle) => candle.volume), 5);
   const volumeMa10 = sma(candles.map((candle) => candle.volume), 10);
-  const guidePoints = calculateGuidePoints(
-    candles,
-    { ma5, bollUpper, bollLower, macdHist, rsi: rsi14, k, d, nineTurn, volumeMa5 },
-    guidePolicy,
-  );
+  const values = { ma5, bollUpper, bollLower, macdHist, rsi: rsi14, k, d, nineTurn, volumeMa5 };
+  const guidePoints = guidePolicy.version === "v3"
+    ? calculateV3Guides(candles, { ...values, ma20, atr14 }, guidePolicy.benchmark)
+    : calculateGuidePoints(candles, values, guidePolicy);
 
   return {
     ma5,
@@ -940,14 +953,14 @@ export function analyzeKlineConclusion(
     }
   }
   const nineTurn = indicators.nineTurn[index];
-  const guideScore = latestGuide?.confidence === "watch" ? 0.25 : latestGuide?.type === "buy" ? 1 : latestGuide?.type === "sell" ? -1 : 0;
+  const guideScore = latestGuide?.confidence === "watch" ? 0 : latestGuide?.type === "buy" ? 1 : latestGuide?.type === "sell" ? -1 : 0;
   const totalScore = trendScore + momentumScore + guideScore;
   const tone: KlineConclusion["tone"] = totalScore >= 2 ? "up" : totalScore <= -2 ? "down" : "neutral";
   const label = tone === "up" ? "结构偏强" : tone === "down" ? "结构偏弱" : "震荡 / 信号分歧";
 
   const points = [trend, momentum, volatility];
   if (nineTurn) points.push(`神奇九转处于${nineTurn.direction === "buy" ? "下跌序列" : "上涨序列"}第 ${nineTurn.count} 阶段${nineTurn.completed ? "，已完成九转" : ""}`);
-  if (latestGuide) points.push(`${latestGuide.confidence === "watch" ? "b观察" : latestGuide.type === "buy" ? "B买入" : "S卖出"}指引评分 ${latestGuide.score}：${latestGuide.reasons.join("、")}`);
+  if (latestGuide) points.push(`${formatGuide(latestGuide)}${latestGuide.confidence === "watch" ? " 观察" : ""} · ${latestGuide.reasons.join("、")}`);
   points.push(`近20期观察区间：支撑 ${formatNumber(support, 3)}，压力 ${formatNumber(resistance, 3)}`);
 
   return {

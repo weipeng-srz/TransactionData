@@ -13,7 +13,7 @@ function SignalBacktestCard({ backtest, benchmarkName = "沪深300", market = "C
       <div className="rail-heading">
         <div className={styles.headingControls}>
           <p className="eyebrow">HISTORICAL VALIDATION</p>
-          <h3>B 收益 / S 风险验证</h3>
+          <h3>B 收益 / S 风险验证 · {benchmarkName}</h3>
           <span className={`${styles.regimeBadge} ${styles[backtest.recent?.status ?? "insufficient"]}`}>{backtest.recent?.label ?? "近期样本不足"}</span>
         </div>
         <div>
@@ -24,6 +24,11 @@ function SignalBacktestCard({ backtest, benchmarkName = "沪深300", market = "C
           <span className="calc-badge">{backtest.totalSignals} SIGNALS</span>
         </div>
       </div>
+      <p className="method-note">
+        {backtest.ruleVersion === "v3" ? "V3 分类研究版" : backtest.ruleVersion === "v2" ? "九转降权研究版" : "标准版"}
+        {" · "}{backtest.throughDate ? `回测截至 ${backtest.throughDate}` : "暂无定稿数据"}
+        {backtest.excludedDate ? ` · ${backtest.excludedDate} 未定稿，已排除` : ""}
+      </p>
       <div className={styles.directionGrid}>
         <DirectionHero label="B 点 · 可交易方向" primary={primary} count={backtest.buySignals} />
         <DirectionHero label="S 点 · 仅风险提示" primary={sellPrimary} count={backtest.sellSignals} warning />
@@ -37,6 +42,7 @@ function SignalBacktestCard({ backtest, benchmarkName = "沪深300", market = "C
           </tbody>
         </table>
       </div>
+      {backtest.ruleVersion === "v3" ? <SetupStudy horizon={backtest.horizons.find(item => item.periods === 10)} /> : null}
       {primary ? (
         <div className="backtest-risk-grid" aria-label={`${primary.periods}期回测风险指标`}>
           <Metric label="期望收益" value={formatPercent(primary.expectancy)} tone={primary.expectancy} />
@@ -53,6 +59,25 @@ function SignalBacktestCard({ backtest, benchmarkName = "沪深300", market = "C
 }
 
 export default memo(SignalBacktestCard);
+
+function SetupStudy({ horizon }: { horizon?: SignalBacktest["horizons"][number] }) {
+  return <section className={styles.study} aria-label="V3 十日分类表现">
+    <h4>V3 · 10 日分类表现</h4>
+    {horizon?.setups?.length ? <>
+      <div className="backtest-table-wrap">
+        <table className="backtest-table">
+          <thead><tr><th>类型</th><th>样本</th><th>盈利率 / 下跌率</th><th>平均表现</th><th>平均最低</th><th>平均最高</th><th>触及 −5%</th></tr></thead>
+          <tbody>{horizon.setups.map(row => <tr key={row.name} className={row.direction === "sell" ? styles.warningRow : ""}>
+            <th scope="row">{row.direction === "buy" ? "B" : "S"} · {row.name}</th>
+            <td data-label="样本">{row.samples}</td><td data-label={row.direction === "buy" ? "盈利率" : "下跌率"}>{row.hitRate.toFixed(1)}%</td><td data-label="平均表现">{formatPercent(row.meanMove)}</td>
+            <td data-label="平均最低">{formatPercent(row.averageLow)}</td><td data-label="平均最高">{formatPercent(row.averageHigh)}</td><td data-label="触及 −5%">{row.lossRisk.toFixed(1)}%</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+      <p className="method-note">以次日开盘为起点。B 统计扣费后盈利率与净收益，S 统计股价下跌率与实际涨跌幅。最高、最低和触及 −5% 均按区间价格相对起点计算。仅统计已完成样本，少量样本不宜外推。</p>
+    </> : <p className="method-note">暂无已完成的分类样本。</p>}
+  </section>;
+}
 
 function DirectionHero({ label, primary, count, warning = false }: { label: string; primary: SignalBacktest["horizons"][number] | undefined; count: number; warning?: boolean }) {
   return (

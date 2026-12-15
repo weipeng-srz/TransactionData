@@ -47,3 +47,10 @@
 .coverageSpans { list-style: none; padding: .25rem 0 0; display: flex; flex-wrap: wrap; gap: .25rem .75rem; }
 .coverageSpans [data-state="missing"], .coverageSpans [data-state="unknown"] { font-weight: 650; }
 @media (max-width: 600px) { .groups .timelineEntry { grid-template-columns: minmax(0, 1fr); } }
+.undo { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; flex-basis: 100%; }
+.undo .more { margin: 0; }
+.receipt, .receipt li { overflow-wrap: anywhere; min-width: 0; }
+.importRows { max-height: 40vh; overflow: auto; overflow-wrap: anywhere; font-size: .9rem; }
+.importRows > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .4rem; padding: .5rem 0; border-bottom: 1px solid var(--portfolio-border); }
+.importRows p { white-space: pre-wrap; }
+.alsoWatch { display: flex; gap: .5rem; align-items: center; min-height: 44px; }

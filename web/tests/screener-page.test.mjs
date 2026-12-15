@@ -39,7 +39,8 @@ test("screener exposes a calibrated eight-dimension high-score reference list", 
 });
 
 test("screener exposes professional evidence, coverage, sizing, filters, chart and research pool", () => {
-  for (const label of ["策略历史表现", "数据覆盖与模型审计", "最高风险", "最低成交额", "最低盈亏比", "建议仓位上限", "相对强弱与交易参数", "研究观察池", "价格结构", "涨停质量"]) {
+  assert.doesNotMatch(pageSource, /建议仓位上限/);
+  for (const label of ["策略历史表现", "数据覆盖与模型审计", "最高风险", "最低成交额", "最低盈亏比", "示例仓位上限", "相对强弱与交易参数", "研究观察池", "价格结构", "涨停质量"]) {
     assert.match(pageSource, new RegExp(label));
   }
   assert.match(pageSource, /qualityTier === "standard"/);

@@ -80,7 +80,7 @@ function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead =
   });
   const render = () => {
     dirty = false; index = 0; rendering = true;
-    try { output = exports.StockAnalysisPage({ initialStockCode: "US:AAPL", onBackHome() {}, onOpenStock() {} }); }
+    try { output = exports.StockAnalysisPage({ initialStockCode: "US:AAPL", layers: null, setLayers() {}, onBackHome() {}, onOpenStock() {} }); }
     finally { rendering = false; }
     while (queuedEffects.length) { const effect = queuedEffects.shift(); effect.cleanup?.(); effect.cleanup = effect.callback(); }
   };

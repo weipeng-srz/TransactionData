@@ -21,7 +21,7 @@ function stockReviews(initialEntries = [], quotes = {}) {
     require(name) {
       if (name === "react/jsx-runtime") return jsxRuntime;
       if (name === "react") return { useMemo: (calculate) => calculate(), useSyncExternalStore: (_subscribe, snapshot) => snapshot() };
-      if (name === "../../components/AuthProvider") return { useAuth: () => ({ syncStatus: "ready" }) };
+      if (name === "./useJournalCheck") return { useJournalCheck: () => ({ saveStatus: "已保存 2026/12/01", checkStatus: "最后核对 2026/12/02", retryCheck() {} }) };
       if (name === "../../lib/accountStorage") return { accountStorage: { getItem: (key) => data.get(key) ?? null }, subscribeAccountStorage: () => () => {} };
       if (name === "../../lib/tradingJournal") return journal;
       if (name === "./useReviewQuotes") return { useReviewQuotes: (entries) => { quoteEntries = entries; return { quotes, loading: false, error: "", refresh() {} }; } };
@@ -77,7 +77,8 @@ test("new and edit links preserve stock identity, prefill names, and use the sha
   assert.equal(compose.searchParams.get("compose"), "1");
   assert.ok(links.some((node) => node.props.href === "/review?entry=review-specific"));
   assert.ok(links.some((node) => node.props.href === "/review"));
-  assert.match(text(tree), /已同步至个人数据库/);
+  assert.match(text(tree), /已保存 2026\/12\/01 · 最后核对 2026\/12\/02/);
+  assert.doesNotMatch(text(tree), /已同步至个人数据库/);
 });
 
 test("operation changes show price movement with quote time and suppress future operations", () => {

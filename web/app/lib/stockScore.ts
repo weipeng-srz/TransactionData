@@ -1,3 +1,4 @@
+import { newsAgeDays } from "./researchWindows.ts";
 import type { FinancialDataset } from "./financials.ts";
 import type { Candle, DataQuality, IndicatorSet, IntentAnalysis } from "./market.ts";
 import type { NewsItem } from "./news.ts";
@@ -93,13 +94,13 @@ export function buildStockScore(input: StockScoreInput): StockScoreReport {
   const macdDea = finite(input.indicators.macdDea[latestIndex]);
   const k = finite(input.indicators.k[latestIndex]);
   const d = finite(input.indicators.d[latestIndex]);
-  const recentGuide = latestGuide(input.indicators, latestIndex);
+  const recentGuide = latestGuide(input.indicators, latest?.provisional ? latestIndex - 1 : latestIndex);
   const latestFinancial = input.financials.analysis.periods[0];
   const ttm = latestFinancial?.ttm;
   const ttmYoY = latestFinancial?.ttmYoY;
   const snapshot = input.financials.snapshot;
   const holder = input.financials.holderStructure;
-  const newsSummary = summarizeNews(input.newsItems);
+  const newsSummary = summarizeNews(input.newsItems.filter((item) => newsAgeDays(item.publishedAt, latest?.date ?? "") != null));
   const buyBacktestHorizons = input.backtest.directions?.buy.horizons ?? input.backtest.horizons;
   const backtestHorizon = buyBacktestHorizons.find((item) => item.periods === 20)
     ?? buyBacktestHorizons.at(-1);

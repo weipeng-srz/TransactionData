@@ -1,4 +1,5 @@
 import { clockMinuteOfDay, cnTradingMinuteOffset } from "./cnTradingSession.ts";
+import { dailySignalBars } from "./dailyFinality.ts";
 import { exchangeClock, type QuoteEvidence } from "./quoteEvidence.ts";
 import { analyzeRealtimeSignals, type RealtimeSignalAnalysis } from "./realtimeSignals.ts";
 import type { Candle, GuidePoint } from "./market.ts";
@@ -8,6 +9,7 @@ import type { StockMarket } from "./security.ts";
 export type SignalState = "forming" | "confirmed" | "withdrawn" | "watch";
 export type SignalPeriod = "1m" | "1d";
 export type SignalRecord = {
+  setup?: GuidePoint["setup"];
   key: string;
   period: SignalPeriod;
   date: string;
@@ -46,8 +48,9 @@ export const signalStateLabels: Record<SignalState, string> = {
   watch: "观察",
 };
 
-export function signalLabel(record: SignalRecord) {
-  return `${record.side}${record.score}`;
+export function signalLabel(record: Pick<SignalRecord, "setup" | "side" | "score">) {
+  const symbol = record.setup === "过热观察" ? "s" : record.setup === "放量破位" ? "强S" : record.side;
+  return symbol + record.score;
 }
 
 function labelWithState(record: SignalRecord) {
@@ -63,7 +66,8 @@ function updateSignals(bars: SignalBar[], period: SignalPeriod, observedAt: stri
     if (!guide && !prior) return [];
     const next: SignalRecord = guide ? {
       key, period, date: bar.date, time: bar.time, price: bar.close, score: guide.score, reasons: guide.reasons,
-      side: guide.confidence === "watch" ? "b" : guide.type === "buy" ? "B" : "S",
+      ...(guide.setup ? { setup: guide.setup } : {}),
+      side: guide.type === "sell" ? "S" : guide.confidence === "watch" ? "b" : "B",
       state: bar.provisional ? "forming" : guide.confidence === "watch" ? "watch" : "confirmed",
       observedAt, changes: prior?.changes ?? [],
     } : { ...prior!, state: "withdrawn" };
@@ -117,14 +121,11 @@ export function inspectDailySignals(
 ): SignalSeries {
   const clock = exchangeClock(market, now);
   const date = candles.at(-1)?.date ?? "";
-  const end = market === "CN" ? "15:00:00" : "16:00:00";
-  const hasCloseEvidence = date && quote?.date === date && quote.time >= end && clock.time > end && quote.price != null
-    && Math.abs(quote.price - (candles.at(-1)?.close ?? 0)) <= 0.001;
-  const closed = verifiedLatestClose ?? Boolean(date && (date < clock.date || hasCloseEvidence));
+  const closed = verifiedLatestClose ?? Boolean(date && !dailySignalBars(candles, market, quote, now).at(-1)?.provisional);
   const bars = candles.slice(-5).map((bar, offset, tail) => ({
     date: bar.date, time: "", close: bar.close,
     guide: guides[candles.length - tail.length + offset],
-    provisional: bar.date >= clock.date && !(bar.date === date && closed),
+    provisional: Boolean(bar.provisional) || (bar.date >= clock.date && !(bar.date === date && closed)),
   }));
   return {
     date, lastTime: "", count: candles.length, closed, source,

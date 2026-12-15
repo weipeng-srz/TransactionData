@@ -27,6 +27,14 @@ export type RuleCheck = {
   note: string;
 };
 
+export type FollowUp = {
+  plannedDate: string;
+  reviewedDate: string;
+  action: "done" | "postpone" | "observe";
+  result: string;
+  nextDate: string;
+};
+
 export type ReviewEntry = {
   id: string;
   date: string;
@@ -38,6 +46,7 @@ export type ReviewEntry = {
   kind: "trade" | "observation";
   operation: ReviewOperation;
   operationPrice: number | null;
+  quoteTime?: string;
   marketContext: string;
   setup: string;
   strategyId: string;
@@ -59,6 +68,7 @@ export type ReviewEntry = {
   lesson: string;
   nextAction: string;
   reviewDate: string;
+  followUps?: FollowUp[];
   ruleChecks: RuleCheck[];
   createdAt: string;
   updatedAt: string;
@@ -293,11 +303,40 @@ function parseCheck(value: unknown): RuleCheck {
   return { ...check } as RuleCheck;
 }
 
+function parseFollowUps(value: unknown, date: string): FollowUp[] {
+  list(value, "复核历史", 1000);
+  let planned = date;
+  return value.map((row) => {
+    const item = object(row, ["plannedDate", "reviewedDate", "action", "result", "nextDate"], "复核");
+    oneOf(item.action, ["done", "postpone", "observe"], "复核操作");
+    string(item.result, "复核结果", 2000, true);
+    for (const key of ["plannedDate", "reviewedDate", "nextDate"]) string(item[key], "复核日期", 10);
+    const check = item as FollowUp;
+    if (!validDate(check.plannedDate) || check.plannedDate !== planned || !validDate(check.reviewedDate)
+      || check.reviewedDate > todayInChina() || check.reviewedDate < planned) throw new Error("复核日期与计划不符");
+    if (check.action === "done" ? check.nextDate !== "" : !validDate(check.nextDate) || check.nextDate <= check.reviewedDate) {
+      throw new Error("请为延期或再次观察选择晚于复核日的日期");
+    }
+    planned = check.nextDate;
+    return { ...check };
+  });
+}
+
+export function nextReviewDate(entry: ReviewEntry): string {
+  return entry.followUps?.at(-1)?.nextDate ?? entry.reviewDate;
+}
+
+export function followUpReview(entry: ReviewEntry, action: FollowUp["action"], result: string, nextDate: string): ReviewEntry {
+  const check = { plannedDate: nextReviewDate(entry), reviewedDate: todayInChina(), action, result: result.trim(), nextDate: action === "done" ? "" : nextDate };
+  return { ...entry, followUps: parseFollowUps([...(entry.followUps ?? []), check], entry.reviewDate), updatedAt: new Date().toISOString() };
+}
+
 function parseEntry(value: unknown, validate = true): ReviewEntry {
   // Version 1 predates strategy assignment. Add only that missing field, never normalize existing values.
   const compatible = value && typeof value === "object" && !Array.isArray(value) && !Object.prototype.hasOwnProperty.call(value, "strategyId")
     ? { ...value, strategyId: "" } : value;
-  const entry = object(compatible, entryKeys, "复盘记录");
+  const optional = ["followUps", "quoteTime"].filter((key) => compatible && Object.hasOwn(compatible, key));
+  const entry = object(compatible, optional.length ? [...entryKeys, ...optional] : entryKeys, "复盘记录");
   string(entry.id, "复盘 ID", 200, true);
   string(entry.strategyId, "策略 ID", 200);
   for (const key of ["date", "entryDate", "exitDate", "reviewDate"]) string(entry[key], "日期", 10);
@@ -324,6 +363,8 @@ function parseEntry(value: unknown, validate = true): ReviewEntry {
   timestamp(entry.createdAt, "创建时间");
   timestamp(entry.updatedAt, "更新时间");
   const result = { ...entry, tags: [...entry.tags as string[]], mistakes: [...entry.mistakes as string[]], ruleChecks } as ReviewEntry;
+  if ("followUps" in entry) result.followUps = parseFollowUps(entry.followUps, result.reviewDate);
+  if ("quoteTime" in entry) string(entry.quoteTime, "行情时点", 120, true);
   const errors = validate ? validateReviewEntry(result) : [];
   if (errors.length) throw new Error(`复盘「${result.title || result.id}」：${errors.join("；")}`);
   return result;
@@ -455,8 +496,29 @@ export function journalStats(entries: ReviewEntry[], market?: JournalMarket): Jo
   };
 }
 
-export function ruleStats(ruleId: string, entries: ReviewEntry[]): { followed: number; broken: number; sampleCount: number; executionRate: number | null } {
-  const checks = entries.filter((entry) => entry.status === "complete").flatMap((entry) => entry.ruleChecks).filter((check) => check.ruleId === ruleId);
+export const tradeGroupLabels = {
+  closed: "完整平仓", open: "未平仓", quantity: "缺数量", fees: "待补费用", draft: "待完成草稿", incomplete: "待补成交信息",
+};
+export type TradeGroup = keyof typeof tradeGroupLabels;
+
+export function tradeGroup(entry: ReviewEntry): TradeGroup | null {
+  if (entry.kind !== "trade") return null;
+  if (!positive(entry.quantity)) return "quantity";
+  if (entry.exitPrice === null && !entry.exitDate) return "open";
+  if (!entry.entryPrice || !entry.exitPrice || !entry.entryDate || !entry.exitDate) return "incomplete";
+  if (entry.fees === null) return "fees";
+  if (entry.status === "draft") return "draft";
+  return tradeMetrics(entry).netPnl !== null ? "closed" : "incomplete";
+}
+
+export function evaluatedCheck(check: RuleCheck, ruleId?: string, version?: number): boolean {
+  return (check.result === "followed" || check.result === "broken")
+    && (ruleId === undefined || ruleId === check.ruleId)
+    && (version === undefined || version === check.ruleVersion);
+}
+
+export function ruleStats(ruleId: string, entries: ReviewEntry[], version?: number): { followed: number; broken: number; sampleCount: number; executionRate: number | null } {
+  const checks = entries.filter((entry) => entry.status === "complete").flatMap((entry) => entry.ruleChecks).filter((check) => evaluatedCheck(check, ruleId, version));
   const followed = checks.filter((check) => check.result === "followed").length;
   const broken = checks.filter((check) => check.result === "broken").length;
   const sampleCount = followed + broken;

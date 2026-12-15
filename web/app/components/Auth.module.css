@@ -126,3 +126,14 @@
   .syncNotice > span { flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; }
   .syncNotice button { min-width: 44px; min-height: 44px; }
 }
+
+.syncNotice:has(.conflict) { max-height: 70dvh; overflow: auto; flex-wrap: wrap; max-width: min(780px, calc(100% - 32px)); }
+.syncRow, .conflict { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-block: 10px; font-size: 12px; line-height: 1.8; min-width: 0; overflow-wrap: anywhere; }
+.syncRow { justify-content: space-between; border-top: 1px solid var(--apple-border); }
+.syncRow button { max-width: 100%; text-align: start; }
+.conflict, .comparison { flex: 1 1 100%; min-width: 0; }
+.conflict strong { flex: 1 1 100%; }
+.comparison details { padding-block: 8px; border-top: 1px solid var(--apple-border); }
+.comparison summary { cursor: pointer; font-weight: 600; }
+.diffColumns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 10px; }
+.diffColumns pre { max-height: 220px; padding: 10px; overflow: auto; background: var(--apple-fill); white-space: pre-wrap; overflow-wrap: anywhere; }

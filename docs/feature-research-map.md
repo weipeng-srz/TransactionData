@@ -19,11 +19,13 @@
 - **证据**：比较请求市场、规范化代码、API 返回身份和最终路由；运行 `stock-lookup-route.test.mjs`、`us-stocks.test.mjs`、`workspace-navigation.test.mjs`。
 - **边界**：未知代码、接口失败、旧 A 股记录分别处理；不要用美股检索结果填充 A 股缓存。
 - **加载恢复**：证券识别、三路数据、响应体与只读缓存读取共用 15 秒预算；超时进入可重试错误态，成功区域保留，切换或卸载取消旧请求。初始加载需兼容 React 开发模式 effect 重放，不能用一次性 ref 阻止取消后的重启。
-- **手机导航**：≤820px 的搜索由放大镜展开原表单，关闭/遮罩/Escape 后归还焦点；搜索结果与 CN/US 解析仍用原链路。页面滚动超过 96px 显示头像、页面链接与搜索的精简栏，回到 24px 内恢复完整栏，中间区间保持状态。正文占位不随收缩改变，`WorkspaceTabs` 的 sticky 偏移按 banner 状态切换。首次搜索引导通过 `trendsight:open-search` 展开面板，不能直接聚焦隐藏输入框。参见 [50项手机优化](mobile-ux-product-spec.md)、[测试方案](mobile-ux-test-plan.md) 与 [验收记录](mobile-ux-acceptance.md)。
+- **手机导航**：≤820px 的搜索由放大镜展开原表单，关闭/遮罩/Escape 后归还焦点；候选检索传 `multiple: true`。按市场和代码合并候选，简称有歧义时需选定证券。页签实际溢出时出现“更多”。页面滚动超过 96px 显示头像、页面链接与搜索的精简栏，回到 24px 内恢复完整栏，中间区间保持状态。正文占位不随收缩改变，`WorkspaceTabs` 的 sticky 偏移按 banner 状态切换。首次搜索引导通过 `trendsight:open-search` 展开面板，不能直接聚焦隐藏输入框。参见 [50项手机优化](mobile-ux-product-spec.md)、[测试方案](mobile-ux-test-plan.md) 与 [验收记录](mobile-ux-acceptance.md)。
 
 - **持仓内切换**：`Home` 保存打开个股时的可见列表顺序和滚动位置。上一只/下一只保留技术页签、可用周期与分时入口。返回时复用账户工作台的筛选、排序和展开状态。
 
 ## F02 历史行情与 K 线
+
+小屏初始日线根数为 32（≤480）、60（≤820），宽屏 120。价格、信号、持仓和综合预设在工作台内切股保留。仅叠图可以与计算基准不同，正式信号日期差集按回测同方向间隔及观察信号过滤规则计算。
 
 - **研究问题**：价格/成交量/换手率为何不同、当天 K 线何时出现、缩放和悬浮位置为何错位？
 - **读取顺序**：[数据格式](data-formats.md) → `remoteMarket.ts` / `usStockMarket.ts` → [market.ts](../web/app/lib/market.ts) → `realtimeDailyCandle.ts` / `closedMarketDay.ts` → `MarketChart.tsx`。
@@ -35,6 +37,8 @@
 
 ## F03 实时行情与成交下载
 
+分时、五档快照、L1 文件各有独立截止。准备后从 CSV 读取盘后记录，记录数与交易笔数分列。分钟源缺口不推断为无成交。
+
 - **研究问题**：为何盘口为空、行情刷新停顿、午休状态不对、成交下载缺行或降级？
 - **读取顺序**：[realtimeMarket.ts](../web/app/lib/realtimeMarket.ts) / `usStockRealtime.ts` → `cnTradingSession.ts` → `dailyTrades.ts` → `RealtimeTradingPanel.tsx`；组合轮询另读 `portfolioRealtimePoller.ts`。
 - **数据流与口径**：服务端快照/分钟线 → 市场时段归一化 → 轮询展示；单日明细独立走 `/api/local-stock-trades`，主源失败可降级备用源。
@@ -45,6 +49,8 @@
 
 ## F04 财务诊断
 
+同业按期末日精确匹配，缺共同期不补值。最新期显示天数差与披露日期。整列无数据时禁用切换或明细趋势，扣非不可用时改看归母。流通股东仅按来源机构标识分类。
+
 - **研究问题**：累计值与单季值为何不同、TTM/同比为何为空、银行现金流或美股财政年度为何特殊？
 - **读取顺序**：[financials.ts](../web/app/lib/financials.ts) / `usStockFinancials.ts` → [financialAnalysis.ts](../web/app/lib/financialAnalysis.ts) → `FinancialDashboard.tsx`；既有校验背景见[财务校验记录](financial-validation-2026-08-19.md)。
 - **数据流与口径**：原始报表按报告期对齐 → 流量指标拆单季/合并 TTM → 期末资产负债指标 → 诊断；估值快照、报告期、公告/申报日分别保留。
@@ -54,6 +60,8 @@
 
 ## F05 新闻与情绪
 
+新闻列表保留原记录，八维与隔日按各自截止日取日龄 0 至 14 天的有效项。未来、日期不可解析及过期内容不影响本期舆情。截取按日期，未实现分钟级新闻时点回放。
+
 - **研究问题**：新闻是否属于当前股票、为何缺失/重复、情绪如何得出、缓存或备用结果来自哪里？
 - **读取顺序**：[remoteNews.ts](../web/app/lib/remoteNews.ts) / `usStockNews.ts` → `stockNewsFallback.ts` → `news.ts` → `app/page.tsx` 新闻加载任务。
 - **数据流与口径**：公开检索 → 相关性/去重/规则情绪 → CSV → 新闻模型；保留发布时间、采集时间、链接和来源，预测侧另按截止日筛选。
@@ -61,6 +69,8 @@
 - **边界**：关键词情绪不是事件理解或收益预测；过期缓存与实时结果必须可区分，第三方失败不能拖垮其他数据区。
 
 ## F06 自选与持仓组合
+
+多证券导入分开预览持仓、自选、拒绝行与剩余容量，默认不动自选。缺价时保留全仓成本，市值和浮动收益仅基于同一批已估值证券。自选优先呈现持仓风险、数据缺口或信心不足。
 
 - **研究问题**：删除自选为何仍应保留持仓、导入后少了证券、跨市场人民币合计如何形成？
 - **读取顺序**：[holdings.ts](../web/app/lib/holdings.ts) → [watchlist.ts](../web/app/lib/watchlist.ts) → `portfolioPresentation.ts` → `PortfolioHome.tsx` → F13 同步链路。
@@ -71,6 +81,8 @@
 - **录入回执**：`useHoldingsSync` 对比已确认的服务器持仓键。CSV 的有效行按新增或更新提交，错误行列为未保存。旧窗口在重新激活、前台每 30 秒或手动核对时读服务器；同步过程保留待保存编辑。
 
 ## F07 持仓收益与风控
+
+收益录制按账户申请同源 Web Lock，刷新持仓及收益版本后复算并去重。若不支持锁，仍核对服务端版本。关键位筛选单列不可判。持仓风险只用完整日线，切换距离起点不改变参考价。
 
 - **研究问题**：收益日历为何空白/失效、刷新为何不应补历史、盘中价格为何不能移动止损参考线？
 - **读取顺序**：[portfolioEarnings.ts](../web/app/lib/portfolioEarnings.ts) → `usePortfolioEarningsRecorder.ts` → [holdingRisk.ts](../web/app/lib/holdingRisk.ts) → `PortfolioEarnings.tsx` / `HoldingRiskSummary.tsx`。
@@ -84,6 +96,8 @@
 
 ## F08 评分、信号与隔日统计
 
+个股与组合对齐日线终态，预测回看排除目标日，正常交易时段可另作盘中样本。交易日历给出下一有效目标日期和提前收盘时间。基础偏好只对阅读内容排序。回测卡和报告列出计算基准。
+
 - **研究问题**：B/S 信号何时确认、回测为何跳过/延期退出、今日与明日模式是否混入目标日数据？
 - **读取顺序**：[market.ts](../web/app/lib/market.ts) → `research.ts` / `stockScore.ts` → [nextDayPrediction.ts](../web/app/lib/nextDayPrediction.ts) → `nextDayPanelModel.ts` → 对应卡片与 `web/scripts/` 回测/训练脚本。
 - **数据流与口径**：已知历史窗口 → 技术特征/信号 → 下一根成交模拟或滚动训练；面板模型与校准各自受训练截止日限制，新闻受预测截止日限制。
@@ -92,6 +106,9 @@
 - **布局排障**：`StockModelContent` 直接返回子组件，预测、B/S 回测和高级研究卡是 `StockWorkspace.module.css` 中 `.models` 的直接网格项。面板使用单列并统一重置子项 `grid-area`，间距由 `gap` 管理；不能沿用回测卡在旧页面中的 `1 / 13` 列、第四行定位。基础视图隐藏回测卡，验证必须覆盖专业视图三卡展示、切换标签后恢复、桌面与手机宽度。
 
 - **信号明细和时间线**：`SignalInspection` 区分 K 线触发价、当前报价、固定的首次确认和最近复核。缺触发价显示未取得。反转比较同市场交易日、证券、周期内相邻的有效确认记录。覆盖有独立的实际评估证据；分页和 CSV 可读取该范围的全部已保存记录。未读水位由用户操作推进。
+- **日线回测**：个股当日日 K 需要市场收盘之后、同日常规收盘时刻且价格吻合的报价，组合评分沿用持仓日线核验。选股缺当日独立报价时保留盘中展示、排除该日回测。基准按发起请求的市场时刻标记是否定稿。回测按 5/10/20 根计算，最近指引忽略未定稿日线，通用风险指标仍可使用实时价。
+- **V3 研究版**：在个股日 K 的「K线研判 → BS 规则」选择。[分类实现](../web/app/lib/signalGuideV3.ts) 优先检查跌破前 10 日低点且量能达到前 5 日均量 1.5 倍的强 S，其次为跌破 MA5 且 MACD 柱回落或 KDJ 死叉的 S。单独上涨九转或 RSI 上穿 75 为观察 s。
+- **V3 买点**：超跌反弹需 RSI 从不高于 35 回升或触及布林下轨收阳，另需双条件同时出现、收复 MA5 或动能改善之一。量能低于前 5 日均量、同期基准不全、基准近 20 期下跌且个股未跑赢时降为 b。正式 B 从 3 分起，跑赢基准、量比达到 1.5 各加 1 分。趋势回踩和放量突破优先识别但仅观察。同向正式信号间隔至少 3 根。见[实验结果和限制](../web/reports/bs-daily-validation-2026-12-14.md)。
 - **公告对齐**：信号记录可查询巨潮资讯网在信号日期附近的原始公告。按公告编号与原文地址去重。阶段依据公告标题识别，进展和修订单独标示。源只提供日期时不判断分钟先后，公告与信号同时出现不构成因果证据。
 
 ## F09 研究记录、历史标注与导出
@@ -103,9 +120,11 @@
 - **证据**：运行 `stock-review-entry.test.mjs` 检查市场/证券隔离、历史备忘录读取及 `page.tsx → StockReviewEntry` 挂载约束；编辑检查 `review-editor.test.mjs`；导出/打印和同步检查 `research-print.test.mjs`、`research-cloud-sync.test.mjs`、`research-state-concurrency.test.mjs`。浏览器展开实际历史工具区，并检查真实复盘 textarea 的计算样式；不能只检测 CSS 文本。
 - **移动样式排障**：当前长文编辑规则在 `ReviewEditor.module.css`，工具区规则在 `StockReviewEntry.module.css`。父工作区 CSS Module 的后注入规则可能覆盖同权重声明；使用语义字段选择器限定手机修复，并在浏览器测量最终字号/高度。2026-10-13 修复证据见 [手机验收记录](mobile-ux-acceptance.md) 的 BUG-MOBILE-07/08。
 - **兼容边界**：旧 `research_states` 是兼容链路，不能替代当前个人数据入口；旧持仓清理不能覆盖同时发生的新写入，也不能从共享浏览器状态复活删除项。
-- **分享恢复**：仅含 `stock/tab` 的普通个股链接不提示恢复；至少含一个有效的 `tf/lower/ov/from+to/mode/benchmark` 视图参数才应用并提示。行情成功后即可恢复，不等待财务/新闻；非法参数忽略。`stock-page-lifecycle.test.mjs` 覆盖普通链接、非法参数、真实分享、首屏重试与开发模式 effect 重放。
+- **分享恢复**：仅含 `stock/tab` 的普通个股链接不提示恢复；兼容 `tf/lower/ov/from+to/mode/benchmark`。新链接通过 `first/last` 匹配实际 K 线，缺失时提示并使用默认区间。规则、交易摩擦和叠图见 [studyView.ts](../web/app/lib/studyView.ts)。行情成功后即可恢复，不等待财务/新闻；非法参数忽略。`stock-page-lifecycle.test.mjs` 覆盖普通链接、非法参数、真实分享、首屏重试与开发模式 effect 重放。
 
 ## F10 智能选股
+
+从成交条件到假设试算再进入观察池。查 [市场验收](investor-markets-implementation.md)核对单条件放宽、三股对比、评分贡献、代理降级、样本分母与跨页转复盘。策略回看限当前候选。
 
 - **研究问题**：候选为何被过滤、A/美股扫描覆盖是否一致、研究池与策略证据为何不同？
 - **读取顺序**：[screenerTypes.ts](../web/app/lib/screenerTypes.ts) → [screenerData.ts](../web/app/lib/screenerData.ts) → `app/screener/page.tsx` → `ResearchPoolView.tsx` / `StrategyEvidenceView.tsx`。
@@ -118,6 +137,8 @@
 
 ## F11 全球市场
 
+概览对交易场所去重，涨跌分母包含平盘，缺价单列。地图区域键盘联动。收盘、报价、采集时点和精度分开呈现。
+
 - **研究问题**：全球状态是否按当地时间、美股盘后为何显示 ETF/期货、两市成交额/恐慌指数为何不同口径？
 - **读取顺序**：[globalIndexes.ts](../web/app/lib/globalIndexes.ts) → `usMarketIndexes.ts` → `app/features/global-markets/` → `/api/global-indexes`。
 - **数据流与口径**：指数目录和公开报价 → 各市场时区/交易阶段 → 地图与概览；沪深成交额只按共同交易日求和，扩展时段代理与现货收盘分列。
@@ -126,6 +147,8 @@
 
 ## F12 交易复盘
 
+快速观察与交易登记共用记录 ID。费用待补可钻取，复核历史保留原计划。策略规则分当前版本与全部版本，样本分母链接至实际记录。
+
 - **研究问题**：草稿为何不能完成、操作后涨跌为何不同于实际收益、改策略后历史规则是否改变、导入冲突如何保留？
 - **读取顺序**：[交易复盘说明](trading-review.md) → [tradingJournal.ts](../web/app/lib/tradingJournal.ts) → `reviewValidation.ts` / `useReviewQuotes.ts` → `ReviewEditor.tsx` / `ReviewWorkspace.tsx` → F13。
 - **数据流与口径**：编辑草稿 → 业务校验 → 复盘/规则/策略快照 → 逐键保存；标的涨跌与手填成交净盈亏独立计算。
@@ -133,6 +156,8 @@
 - **边界**：费用未知不是零，未平仓不是已实现收益；合并导入不清空历史，同 ID 冲突保留现有数据；完成保存要等数据库确认。
 
 ## F13 账户与状态同步
+
+登录注册保留站内去向。窗口激活核对复盘，区分最后保存与最后核对。出现 409 时按键查看两端差异和导出，保留编辑内容。合并独立复盘仍检查服务端版本。
 
 - **研究问题**：为何 401/409、换号后旧数据闪回、响应丢失后重试是否重复写、编辑是否真正落库？
 - **读取顺序**：[AuthProvider.tsx](../web/app/components/AuthProvider.tsx) → `authServer.ts` / `serverIdentity.ts` → [accountStorage.ts](../web/app/lib/accountStorage.ts) → `api/account-data/route.ts` → `db/accountSchema.ts`。

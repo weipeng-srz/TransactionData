@@ -160,7 +160,7 @@ export function buildPortfolioInsights(
     const currency = currencyOf(stock);
     positionedByCurrency[currency] += 1;
     const quote = quotes[key];
-    const metrics = calculateHoldingMetrics(holding.shares, holding.cost, quote?.price);
+    const metrics = calculateHoldingMetrics(holding.shares, holding.cost, quote?.price && quote.price > 0 ? quote.price : null);
     if (!metrics) continue;
     currencyPositions[currency].push({
       stockName: stock.name,
@@ -192,7 +192,7 @@ export function buildPortfolioInsights(
         priced: positions.length,
         marketValue,
         topStockName: top?.stockName ?? "",
-        topWeightPct: top && marketValue > 0 ? (top.marketValue / marketValue) * 100 : null,
+        topWeightPct: top && positions.length === positionedByCurrency[currency] && marketValue > 0 ? (top.marketValue / marketValue) * 100 : null,
       };
     });
   const highestConcentration = exposures

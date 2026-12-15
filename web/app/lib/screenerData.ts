@@ -1,4 +1,6 @@
+import { usIndexEvidence } from "./usMarketIndexes.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
+import { dailySignalBars } from "./dailyFinality.ts";
 import { equitySessionLabel } from "./equitySessions.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import { fetchGlobalIndexFeed, type GlobalIndexFeed } from "./globalIndexes.ts";
@@ -320,7 +322,14 @@ export function scoreScreenerOpportunity(seed: AnalysisSeed, rows: DailyRow[], b
   const excess = Math.max(0, rawRisk - 70);
   const risk = Math.round(Math.min(rawRisk, 70) + 29 * excess / (31 + excess));
   const riskPenalty = Math.max(0, risk - 55) * .18;
-  const score = Math.round(clamp(strengthScore * .2 + trendScore * .25 + volumeScore * .18 + momentumScore * .22 + contextScore * .15 - riskPenalty, 0, 100));
+  const contributions = [
+    { label: "强度", points: strengthScore * .2 },
+    { label: "趋势", points: trendScore * .25 },
+    { label: "量价", points: volumeScore * .18 },
+    { label: "动量", points: momentumScore * .22 },
+    { label: "事件背景", points: contextScore * .15 },
+  ];
+  const score = Math.round(clamp(contributions.reduce((sum, item) => sum + item.points, 0) - riskPenalty, 0, 100));
   const confidence = Math.round(clamp(38 + score * .46 - risk * .13, 35, 82));
   const recommendation = recommendationFor(score, risk);
 
@@ -384,6 +393,7 @@ export function scoreScreenerOpportunity(seed: AnalysisSeed, rows: DailyRow[], b
     limitDetail: seed.limitDetail,
     reasons,
     risks,
+    scoreContributions: contributions.map(({ label, points }) => ({ label, points: round(points, 1) })),
     factorScores: [
       { label: "强度", value: Math.round(strengthScore) },
       { label: "趋势", value: Math.round(trendScore) },
@@ -674,7 +684,7 @@ async function enrichResearchScores(
     .slice(0, market === "CN" ? items.length : 16);
   const benchmark = researchCandles(benchmarkRows);
   await mapLimited(candidates, market === "CN" ? 6 : 4, async ({ opportunity, rows }) => {
-    const candles = researchCandles(rows);
+    const candles = dailySignalBars(researchCandles(rows), market, null);
     if (candles.length < 20) return;
     const financials = market === "CN"
       ? await fetchCNResearchFinancials(opportunity.symbol, opportunity.price, signal)
@@ -899,6 +909,12 @@ function priceRangePercent(rows: DailyRow[]): number {
   return percentChange(Math.max(...rows.map((row) => row.high)), low);
 }
 
+function alignedBenchmarkWindow(rows: DailyRow[], benchmark: DailyRow[]) {
+  const from = benchmark.at(-21)?.date;
+  const to = benchmark.at(-1)?.date;
+  return from && to && rows.at(-21)?.date === from && rows.at(-1)?.date === to ? { from, to } : undefined;
+}
+
 async function buildCNFeed(signal: AbortSignal): Promise<ScreenerFeed> {
   const now = new Date();
   const dateKey = zonedDate(now, "Asia/Shanghai").replaceAll("-", "");
@@ -936,6 +952,7 @@ async function buildCNFeed(signal: AbortSignal): Promise<ScreenerFeed> {
     const seed = cnSeed(quote, isRelevantPool ? currentLimit : undefined, yesterdayLimit,
       isRelevantPool ? poolDate : "", limitPool.items.length >= limitPool.total);
     const opportunity = scoreScreenerOpportunity(seed, rows, benchmarkReturn20);
+    opportunity.audit.benchmarkWindow = alignedBenchmarkWindow(rows, benchmarkRows);
     opportunity.quoteEvidence = {
       source: "新浪财经沪深京报价列表", tradeDate: "", time: quote.tickTime,
       session: "待核验", finality: "收盘报价待核验",
@@ -1020,6 +1037,7 @@ async function buildUSFeed(signal: AbortSignal): Promise<ScreenerFeed> {
       amount: latest.amount || latest.close * latest.volume,
     } : quote;
     const opportunity = scoreScreenerOpportunity(usSeed(effective, standardSymbols.has(quote.symbol) ? "standard" : "expanded"), rows, benchmarkReturn20);
+    opportunity.audit.benchmarkWindow = alignedBenchmarkWindow(rows, benchmarkRows);
     opportunity.quoteEvidence = {
       source: "新浪美股日 K（评分参考价）", tradeDate: latest?.date || "", time: "",
       session: "常规会话（日 K）", finality: "日 K 定稿待核验",
@@ -1274,15 +1292,19 @@ function buildCNSnapshot(quotes: CNQuote[], limitUp: number, limitDown: number, 
 function buildUSSnapshot(scanned: USQuote[], qualityCount: number, opportunities: ScreenerOpportunity[], indexes: GlobalIndexFeed | null): ScreenerSnapshot {
   const sp500 = indexes?.usQuotes.find((quote) => quote.id === "sp500");
   const nasdaq = indexes?.usQuotes.find((quote) => quote.id === "nasdaq");
-  const phaseChanges = [sp500?.phaseChangePct, nasdaq?.phaseChangePct].filter((value): value is number => value != null);
-  const averageIndexChange = average(phaseChanges);
+  const indexRows = [usIndexEvidence(sp500, "标普 500"), usIndexEvidence(nasdaq, "纳综")];
+  // Require a pair of valid observations in the same session. Never mix cash with a proxy.
+  const useIndexes = sp500?.phase === nasdaq?.phase && indexRows.every((row) => row.input != null);
+  const averageIndexChange = useIndexes ? average(indexRows.map((row) => row.input!)) : 0;
   const moodScore = Math.round(clamp(50 + averageIndexChange * 13 + opportunities.filter((item) => item.score >= 75).length * 1.2, 8, 94));
   const breakoutCount = opportunities.filter((item) => item.strategies.includes("突破新高")).length;
   return {
     mood: moodFor(moodScore),
     moodScore,
-    primary: indexLabel("S&P 500", sp500?.phaseChangePct),
-    secondary: indexLabel("NASDAQ", nasdaq?.phaseChangePct),
+    primary: indexRows[0].cash,
+    secondary: indexRows[1].cash,
+    indexEvidence: indexRows.map((row) => row.detail),
+    moodInputs: `情绪分取 50 + 机会分 ≥75 的候选数 × 1.2${useIndexes ? ` + ${indexRows.map((row) => row.inputLabel).join("、")} 的平均涨跌幅（百分点）× 13` : "。两条同一时段行情未通过核验，仅用候选计数"}，限制在 8–94 分。`,
     breadthLabel: "涨幅榜样本漏斗",
     breadthValue: `${scanned.length} / ${qualityCount}`,
     breadthCaption: "涨幅榜扫描 / 质量通过",
@@ -1446,11 +1468,16 @@ function buildRisks(seed: AnalysisSeed, state: { ma5Distance: number; return5: n
 }
 
 export function buildStrategyEvidence(market: ScreenerMarket, histories: DailyRow[][]): ScreenerStrategyEvidence[] {
-  type Sample = { return1: number; return3: number; mfe3: number; mae3: number };
+  type Sample = { security: number; date: string; return1: number; return3: number; mfe3: number; mae3: number };
   const samples = new Map<string, Sample[]>();
-  const push = (strategy: string, sample: Sample) => samples.set(strategy, [...(samples.get(strategy) ?? []), sample]);
+  const push = (strategy: string, sample: Sample) => {
+    const group = samples.get(strategy);
+    if (group) group.push(sample);
+    else samples.set(strategy, [sample]);
+  };
 
-  for (const rows of histories) {
+  // Both feeds pass one history for each distinct candidate in this market.
+  for (const [security, rows] of histories.entries()) {
     for (let index = 20; index < rows.length - 3; index += 1) {
       const current = rows[index];
       const previous = rows[index - 1];
@@ -1471,6 +1498,7 @@ export function buildStrategyEvidence(market: ScreenerMarket, histories: DailyRo
         ? [breakout20 ? "趋势突破" : "", volumeRatio >= 1.3 && change > 0 ? "放量上涨" : ""]
         : [change >= 3 ? "强势股" : "", gap >= 3 ? "Gap Up" : "", breakout60 ? "突破新高" : "", volumeRatio >= 1.3 && change > 0 ? "放量上涨" : "", return20 > 4 && current.close > ma20 ? "Momentum" : ""];
       const sample = {
+        security, date: current.date,
         return1: clamp(percentChange(next.close, current.close), -50, 50),
         return3: clamp(percentChange(forward.at(-1)?.close ?? next.close, current.close), -50, 50),
         mfe3: clamp(Math.max(0, percentChange(Math.max(...forward.map((row) => row.high)), current.close)), 0, 50),
@@ -1487,6 +1515,9 @@ export function buildStrategyEvidence(market: ScreenerMarket, histories: DailyRo
     return [{
       strategy,
       sampleSize: values.length,
+      securityCount: new Set(values.map((item) => item.security)).size,
+      firstEvent: values.reduce((earliest, item) => item.date < earliest ? item.date : earliest, values[0].date),
+      lastEvent: values.reduce((latest, item) => item.date > latest ? item.date : latest, values[0].date),
       winRate1D: round(values.filter((item) => item.return1 > 0).length / values.length * 100, 1),
       medianReturn1D: round(median(values.map((item) => item.return1)), 2),
       averageReturn3D: round(average(values.map((item) => item.return3)), 2),

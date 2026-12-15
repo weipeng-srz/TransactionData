@@ -109,8 +109,19 @@ export function exportHoldingsCsv(
   ].map((row) => row.map(escapeCsvField).join(",")).join("\r\n")}\r\n`;
 }
 
+function csvHoldingNumber(value: string) {
+  return /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(value) ? Number(value.replaceAll(",", "")) : NaN;
+}
+
 export function parseHoldingsCsv(content: string, updatedAt = new Date().toISOString(), allowPartial = false): HoldingsCsvImport {
-  const records = parseCsvRecords(content).map((record, index) => ({ record, line: index + 1 })).filter(({ record }) => record.some((field) => field.trim()));
+  // Quoted names can contain newlines. Track physical lines so an error points to the original CSV.
+  const lines = content.split(/\r?\n/);
+  let offset = 0;
+  const records = parseCsvRecords(content).map((record) => {
+    const start = offset;
+    offset += 1 + record.reduce((count, field) => count + field.split("\n").length - 1, 0);
+    return { record, line: start + 1, original: lines.slice(start, offset).join("\n") };
+  }).filter(({ record }) => record.some((field) => field.trim()));
   if (!records.length) throw new Error("CSV 文件为空");
   if (records.length - 1 > maxHoldings) throw new Error(`CSV 最多支持 ${maxHoldings} 条持仓记录`);
   const headers = records[0].record.map((field) => field.replace(/^\uFEFF/, "").trim());
@@ -129,20 +140,30 @@ export function parseHoldingsCsv(content: string, updatedAt = new Date().toISOSt
   const stocks: HoldingImportStock[] = [];
   const seen = new Set<string>();
   const rejected: string[] = [];
-  const fail = (message: string) => {
-    if (!allowPartial) throw new Error(message);
-    rejected.push(message);
-  };
-  records.slice(1).forEach(({ record, line }) => {
+  records.slice(1).forEach(({ record, line, original }) => {
+    const fail = (message: string) => {
+      const details = `${message} · 原文 ${original}`;
+      if (!allowPartial) throw new Error(details);
+      rejected.push(details);
+    };
     const rawCode = String(record[indexes.code] ?? "").trim();
-    const marketValue = indexes.market >= 0 ? String(record[indexes.market] ?? "").trim().toUpperCase() : "";
-    const inferredUS = marketValue === "US" || marketValue === "美股" || (!/^\d{1,6}$/.test(rawCode) && isUSStockSymbol(rawCode));
-    const market: StockMarket = inferredUS ? "US" : "CN";
+    const marketValue = record[indexes.market]?.trim().toUpperCase() ?? "";
+    const currencyValue = record[indexes.currency]?.trim().toUpperCase() ?? "";
+    const costValue = record[indexes.cost]?.trim() ?? "";
+    const market: StockMarket = isUSStockSymbol(rawCode) ? "US" : "CN";
     const currency: StockCurrency = market === "US" ? "USD" : "CNY";
     const code = market === "US" ? normalizeUSSymbol(rawCode) : /^\d{1,6}$/.test(rawCode) ? rawCode.padStart(6, "0") : rawCode;
+    const marketAliases = market === "US" ? ["US", "美股"] : ["CN", "A股", "A 股", "沪深A股"];
+    const currencyAliases = market === "US" ? ["USD", "美元", "$"] : ["CNY", "RMB", "人民币", "¥", "￥"];
+    if (record.length > headers.length) return fail(`第 ${line} 行 ${code}：多余列，含逗号的值需用双引号括起`);
+    if (marketValue && !marketAliases.includes(marketValue)) return fail(`第 ${line} 行 ${code}：市场 ${marketValue} 与股票代码不匹配`);
+    if (currencyValue && !currencyAliases.includes(currencyValue)) return fail(`第 ${line} 行 ${code}：币种 ${currencyValue} 与 ${currency} 不匹配`);
+    if (/^[¥￥$]/.test(costValue) && !currencyAliases.includes(costValue[0])) {
+      return fail(`第 ${line} 行 ${code}：成本符号与 ${currency} 不匹配`);
+    }
     const name = String(record[indexes.name] ?? "").trim();
-    const shares = Number(String(record[indexes.shares] ?? "").replace(/,/g, "").trim());
-    const cost = Number(String(record[indexes.cost] ?? "").replace(/[¥￥,]/g, "").trim());
+    const shares = csvHoldingNumber(record[indexes.shares]?.trim() ?? "");
+    const cost = csvHoldingNumber(costValue.replace(/^[¥￥$]\s*/, ""));
     if (!(market === "US" ? isUSStockSymbol(code) : /^\d{6}$/.test(code))) return fail(`第 ${line} 行 ${rawCode || "空代码"}：股票代码与市场不匹配`);
     if (!name || name.length > 40) return fail(`第 ${line} 行 ${code}：股票名称不能为空且不能超过 40 个字符`);
     const key = stockStorageKey({ code, market });
@@ -189,4 +210,23 @@ function findHeader(headers: string[], candidates: string[]): number {
 
 function escapeCsvField(value: string): string {
   return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+}
+
+// Restoring a cleared position must never replace a more recent edit of that security.
+export function compareHoldingRemoval(removed: StockHolding, afterRemoval: StockHoldings, current: StockHoldings) {
+  const key = stockStorageKey(removed);
+  const latest = current[key];
+  if (latest) return {
+    blocked: true,
+    message: `${key} 已重新录入 ${latest.shares} 股，均价 ${latest.cost} ${currencyOf(latest)}。原记录为 ${removed.shares} 股，均价 ${removed.cost} ${currencyOf(removed)}。请在编辑持仓中核对，未覆盖。`,
+  };
+  if (Object.keys(current).length >= maxHoldings) return { blocked: true, message: "持仓名额已满，无法恢复。" };
+  const changes: string[] = [];
+  const describe = (item?: StockHolding) => item ? `${item.shares} 股 × ${item.cost} ${currencyOf(item)}` : "无持仓";
+  for (const code of new Set([...Object.keys(afterRemoval), ...Object.keys(current)])) {
+    const before = afterRemoval[code];
+    const after = current[code];
+    if (JSON.stringify(before) !== JSON.stringify(after)) changes.push(`${code} ${describe(before)} → ${describe(after)}`);
+  }
+  return { blocked: false, message: changes.join("，") };
 }

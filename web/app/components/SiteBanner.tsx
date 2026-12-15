@@ -4,12 +4,14 @@ import Link from "next/link";
 import { useAuth } from "./AuthProvider";
 import { accountStorage } from "../lib/accountStorage";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { parseWatchlist, upsertWatchlistStock, type WatchlistStock } from "../lib/watchlist";
+import { maxWatchlistSize, parseWatchlist, upsertWatchlistStock, type WatchlistStock } from "../lib/watchlist";
 import { isUSStockSymbol, marketLabel, marketOf, normalizeUSSymbol, stockRouteKey, stockStorageKey, type StockIdentity, type StockMarket } from "../lib/security";
 import { publicStockLookupError } from "../lib/stockLookupError";
 import { mobileBannerCompact } from "../lib/mobileNavigation";
 import styles from "./SiteBanner.module.css";
 
+type Match = StockIdentity & { exchange?: string };
+type MarketChoice = StockMarket | "all";
 type BannerPage = "portfolio" | "stock" | "global" | "screener" | "review" | "account";
 type Appearance = "light" | "dark";
 type SearchPhase = "idle" | "opening" | "adding";
@@ -39,7 +41,12 @@ export default function SiteBanner({
 }) {
   const { user, syncStatus } = useAuth();
   const [query, setQuery] = useState("");
-  const [suggestion, setSuggestion] = useState<WatchlistStock | null>(null);
+  const [matches, setMatches] = useState<Match[]>([]);
+  const [marketFilter, setMarketFilter] = useState<MarketChoice>("all");
+  const [cursor, setCursor] = useState(-1);
+  const exactIndex = matches.findIndex((item) => item.code === query.trim() || item.code === normalizeUSSymbol(query));
+  const selectedIndex = cursor >= 0 ? cursor : matches.length === 1 ? 0 : exactIndex;
+  const suggestion = matches[Math.max(0, selectedIndex)];
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
   const [phase, setPhase] = useState<SearchPhase>("idle");
@@ -47,7 +54,6 @@ export default function SiteBanner({
   const [messageIsError, setMessageIsError] = useState(false);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
-  const resultButtonRef = useRef<HTMLButtonElement | null>(null);
   const suggestionControllerRef = useRef<AbortController | null>(null);
   const operationRef = useRef<AbortController | null>(null);
   const composingRef = useRef(false);
@@ -85,7 +91,7 @@ export default function SiteBanner({
   const dismissSuggestions = useCallback(() => {
     suggestionControllerRef.current?.abort();
     setSuggestionsOpen(false);
-    setSuggestion(null);
+    setMatches([]); setCursor(-1);
     setIsSearching(false);
   }, []);
 
@@ -140,13 +146,13 @@ export default function SiteBanner({
       if (controller.signal.aborted) return;
       setIsSearching(true);
       try {
-        const stock = await lookupStock(input, controller.signal);
+        const candidates = await lookupStock(input, marketFilter, controller.signal);
         if (controller.signal.aborted) return;
-        setSuggestion({ ...stock, addedAt: new Date().toISOString() });
+        setMatches(candidates);
         setMessage("");
       } catch (reason) {
         if (controller.signal.aborted) return;
-        setSuggestion(null);
+        setMatches([]); setCursor(-1);
         setMessage(reason instanceof Error ? reason.message : "没有找到匹配的 A 股或美股");
         setMessageIsError(true);
       } finally {
@@ -157,14 +163,20 @@ export default function SiteBanner({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [phase, query, suggestionsOpen]);
+  }, [phase, query, suggestionsOpen, marketFilter]);
 
   const resolveStock = async (value = query, signal?: AbortSignal) => {
     const input = value.trim();
     if (!input) throw new Error("请输入股票名称或代码");
-    if (suggestion && (stockRouteKey(suggestion) === input || suggestion.code === normalizeUSSymbol(input) || suggestion.code === input || suggestion.name === input)) return suggestion;
-    const stock = await lookupStock(input, signal);
-    return { ...stock, addedAt: new Date().toISOString() };
+    const candidates = matches.length ? matches : await lookupStock(input, marketFilter, signal);
+    const exact = candidates.find((item) => stockRouteKey(item) === input || item.code === normalizeUSSymbol(input) || item.code === input);
+    const stock = (input === query.trim() && cursor >= 0 ? candidates[cursor] : exact) ?? (candidates.length === 1 ? candidates[0] : null);
+    if (!stock) {
+      setMatches(candidates);
+      setSuggestionsOpen(true);
+      throw new Error("匹配多只证券，请先选择代码，或用上下键选定。");
+    }
+    return { code: stock.code, name: stock.name, market: stock.market, currency: stock.currency, addedAt: new Date().toISOString() };
   };
 
   const openStock = async (value = query) => {
@@ -217,6 +229,7 @@ export default function SiteBanner({
         accountStorage.removeItem(watchlistStorageKey);
       }
       const existed = current.some((item) => stockStorageKey(item) === stockStorageKey(stock));
+      if (!existed && current.length >= maxWatchlistSize) throw new Error("自选已满，请移出一只后再添加。");
       accountStorage.setItem(watchlistStorageKey, JSON.stringify(upsertWatchlistStock(current, stock)));
       window.dispatchEvent(new CustomEvent("ticklens:watchlist-change", { detail: stock }));
       onAddStock?.(stock, existed);
@@ -289,7 +302,15 @@ export default function SiteBanner({
       >
         <div className={styles.mobileSearchHeading}><strong>搜索股票</strong><button type="button" onClick={closeSearch} aria-label="关闭股票搜索">关闭</button></div>
         <div className={styles.searchField}>
-          <span className={styles.searchIcon} aria-hidden="true">⌕</span>
+          <select className={styles.marketChoice} aria-label="搜索市场" value={marketFilter} onChange={(event) => {
+            dismissSuggestions();
+            setMarketFilter(event.target.value as MarketChoice);
+            setSuggestionsOpen(true);
+            setMessage("");
+            searchRef.current?.focus();
+          }}>
+            <option value="all">全部</option><option value="CN">A 股</option><option value="US">美股</option>
+          </select>
           <label className={styles.srOnly} htmlFor={`site-stock-search-${activePage}`}>输入股票名称或代码</label>
           <input
             ref={searchRef}
@@ -307,7 +328,7 @@ export default function SiteBanner({
               suggestionControllerRef.current?.abort();
               setQuery(event.target.value);
               setSuggestionsOpen(true);
-              setSuggestion(null);
+              setMatches([]); setCursor(-1);
               setIsSearching(false);
               setMessage("");
               setMessageIsError(false);
@@ -318,9 +339,11 @@ export default function SiteBanner({
               if (event.key === "Enter" && (composingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) {
                 event.preventDefault();
               }
-              if (event.key === "ArrowDown" && showSuggestion && !event.nativeEvent.isComposing) {
+              if ((event.key === "ArrowDown" || event.key === "ArrowUp") && showSuggestion && !event.nativeEvent.isComposing) {
                 event.preventDefault();
-                resultButtonRef.current?.focus();
+                const next = event.key === "ArrowDown" ? (cursor + 1) % matches.length : (cursor <= 0 ? matches.length : cursor) - 1;
+                setCursor(next);
+                document.getElementById(resultsId + "-" + next)?.scrollIntoView({ block: "nearest" });
               }
             }}
             placeholder="搜索名称 / 代码"
@@ -333,13 +356,20 @@ export default function SiteBanner({
           />
           {showSuggestion && suggestion ? (
             <div id={resultsId} className={styles.suggestion} role="dialog" aria-label="股票搜索结果与操作">
-              <div className={styles.suggestionIdentity}>
-                <span className={styles.stockAvatar} aria-hidden="true">{suggestion.name.slice(0, 1)}</span>
-                <span><strong>{suggestion.name}</strong><small>{suggestion.code} · {marketLabel(marketOf(suggestion))}</small></span>
+              <div className={styles.candidates} aria-label="候选证券">
+                {matches.map((item, index) => <button key={stockStorageKey(item)} id={resultsId + "-" + index}
+                  type="button" aria-pressed={index === selectedIndex}
+                  onClick={() => { setCursor(index); setMessage(""); }}>
+                  <strong>{item.code} · {item.name}</strong>
+                  <small>{marketLabel(marketOf(item))} · {item.market === "CN"
+                    ? (item.code.startsWith("6") ? "上交所 · 股票" : "深交所 · 股票")
+                    : `${item.exchange || "交易所未提供"} · ${/ETF/i.test(item.name) ? "ETF" : "证券类型待核验"}`} · {item.currency}</small>
+                </button>)}
               </div>
+              <span role="status">{selectedIndex < 0 ? "请选择证券 · 可用上下键" : "已选 " + suggestion.code}</span>
               <div className={styles.suggestionActions}>
-                <button ref={resultButtonRef} type="button" disabled={busy} onClick={() => void openStock(stockRouteKey(suggestion))}>查看个股</button>
-                {user && <button type="button" disabled={busy} onClick={() => void addStock(stockRouteKey(suggestion))}>＋ 添加自选</button>}
+                <button type="button" disabled={busy || selectedIndex < 0} onClick={() => void openStock(stockRouteKey(suggestion))}>查看个股</button>
+                {user && <button type="button" disabled={busy || selectedIndex < 0} onClick={() => void addStock(stockRouteKey(suggestion))}>＋ 添加自选</button>}
               </div>
             </div>
           ) : null}
@@ -373,37 +403,34 @@ export default function SiteBanner({
   );
 }
 
-async function lookupStock(query: string, signal?: AbortSignal): Promise<StockIdentity> {
+async function lookupStock(query: string, filter: MarketChoice, signal?: AbortSignal): Promise<Match[]> {
   const normalized = query.trim();
   const queryLooksUS = /^US:/i.test(normalized) || /^[A-Za-z][A-Za-z0-9.-]{0,9}$/.test(normalized);
-  const request = async (endpoint: string): Promise<StockIdentity> => {
+  const request = async (endpoint: string): Promise<Match[]> => {
     const response = await fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query: normalized.replace(/^US:/i, "") }),
-    signal,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: normalized.replace(/^US:/i, ""), multiple: true }),
+      signal,
     });
-    const body = await response.json() as { code?: unknown; name?: unknown; market?: unknown; error?: unknown };
+    const body = await response.json();
     if (!response.ok) throw new Error(String(body.error || "股票查询失败"));
-    const market = body.market === "US" || endpoint.includes("us-stock") ? "US" : "CN";
-    const code = market === "US" ? normalizeUSSymbol(body.code) : String(body.code ?? "");
-    const name = String(body.name ?? "");
-    if (!(market === "US" ? isUSStockSymbol(code) : /^\d{6}$/.test(code)) || !name) throw new Error("股票查询返回了无效结果");
-    return { code, name, market, currency: market === "US" ? "USD" : "CNY" };
+    const market = endpoint.includes("us-stock") ? "US" : "CN";
+    return (Array.isArray(body) ? body : [body]).flatMap((item): Match[] => {
+      const code = market === "US" ? normalizeUSSymbol(item.code) : String(item.code ?? "");
+      const name = String(item.name ?? "");
+      if (!(market === "US" ? isUSStockSymbol(code) : /^\d{6}$/.test(code)) || !name) return [];
+      return [{ code, name, market, currency: market === "US" ? "USD" : "CNY", exchange: item.exchange }];
+    });
   };
-  if (queryLooksUS) {
-    try { return await request("/api/us-stock-lookup"); } catch (reason) {
-      if (signal?.aborted) throw reason;
-      throw publicStockLookupError([reason]);
-    }
-  }
-  try {
-    return await request("/api/local-stock-lookup");
-  } catch (cnReason) {
-    if (signal?.aborted) throw cnReason;
-    try { return await request("/api/us-stock-lookup"); } catch (usReason) {
-      if (signal?.aborted) throw usReason;
-      throw publicStockLookupError([cnReason, usReason]);
-    }
-  }
+  const cn = "/api/local-stock-lookup";
+  const us = "/api/us-stock-lookup";
+  const endpoints = filter === "US" ? [us] : filter === "CN" ? [cn] :
+    queryLooksUS ? [us] : /^\d{6}$/.test(normalized) ? [cn] : [cn, us];
+  const errors: unknown[] = [];
+  const results = await Promise.all(endpoints.map((url) => request(url).catch((error) => { errors.push(error); return []; })));
+  if (signal?.aborted) throw signal.reason;
+  const candidates = results.flat();
+  if (!candidates.length) throw publicStockLookupError(errors);
+  return candidates;
 }

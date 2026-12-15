@@ -27,6 +27,7 @@ export type USIndexSessionQuote = {
   phaseUpdatedAt: string;
   phaseInstrument: string;
   phaseIsProxy: boolean;
+  phaseIssue?: string;
   closePrice: number | null;
   closeLabel: "上一交易日收盘" | "最近现货收盘";
   cashPrice: number | null;
@@ -99,6 +100,7 @@ export function parseUSMarketResponse(body: string, now = new Date()): USIndexSe
       phaseUpdatedAt,
       phaseInstrument,
       phaseIsProxy,
+      phaseIssue: checkPhaseQuote(phase, phaseIsProxy, phaseUpdatedAt, phaseChangePct, now),
       closePrice,
       closeLabel,
       cashPrice: cash.price,
@@ -107,6 +109,39 @@ export function parseUSMarketResponse(body: string, now = new Date()): USIndexSe
       map: definition.map,
     }];
   });
+}
+
+// Quality guard for the mood calculation. Keep an available raw quote visible with its warning.
+function checkPhaseQuote(phase: USMarketPhase, proxy: boolean, updatedAt: string, change: number | null, now: Date) {
+  if (phase === "周末休市") return "休市";
+  if (phase !== "盘中" && !proxy) return "代理缺失或日期过期";
+  if (change == null) return "涨跌幅缺失";
+  if (proxy && Math.abs(change) >= 5) return "代理波动异常（绝对涨跌幅 ≥5%）";
+  // Sina futures use a Beijing timestamp. US instruments give a local date and EST/EDT.
+  const us = updatedAt.match(/^([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{1,2}):(\d{2})\s*(AM|PM)\s+(EST|EDT)$/);
+  let epoch = NaN;
+  if (phase === "夜盘" && /^\d{4}-\d\d-\d\d \d\d:\d\d(:\d\d)?$/.test(updatedAt)) {
+    epoch = Date.parse(updatedAt.replace(" ", "T") + "+08:00");
+  } else if (us) {
+    const hour = Number(us[3]) % 12 + (us[5] === "PM" ? 12 : 0);
+    const year = new Intl.DateTimeFormat("en-US", { timeZone: usTimezone, year: "numeric" }).format(now);
+    epoch = Date.parse(`${us[2]} ${us[1]} ${year} ${String(hour).padStart(2, "0")}:${us[4]} ${us[6] === "EST" ? "-0500" : "-0400"}`);
+  }
+  const age = (now.getTime() - epoch) / 60_000;
+  if (!Number.isFinite(age) || age < -5) return "时间待核验";
+  if (age > 30 || resolveUSMarketPhase(new Date(epoch)) !== phase) return "报价超时或跨时段";
+  return undefined;
+}
+
+export function usIndexEvidence(quote: USIndexSessionQuote | undefined, name: string) {
+  const signed = (value: number | null) => value == null ? "—" : `${value > 0 ? "+" : ""}${value.toFixed(2)}%`;
+  if (!quote) return { cash: `${name} 现货 —`, detail: `${name} · 新浪财经暂无行情`, input: null };
+  const cash = `${name} ${quote.phase === "盘中" ? "现货" : "最近现货收盘"} ${signed(quote.cashChangePct)}`;
+  const proxy = quote.phaseIsProxy ? `${quote.phaseInstrument.split(" ")[0]} ${quote.phase}代理` : "";
+  const phase = proxy ? `${proxy} ${signed(quote.phaseChangePct)} · ${quote.phaseUpdatedAt}${quote.phase === "夜盘" ? " 北京时间" : ""}` : quote.phase;
+  const detail = `${cash} · ${quote.cashUpdatedAt || "时刻未知"} ｜ ${phase}${quote.phaseIssue ? ` · ${quote.phaseIssue}` : ""} · 新浪财经`;
+  const usable = !quote.phaseIssue && (quote.phase === "盘中" || quote.phaseIsProxy);
+  return { cash, detail, inputLabel: proxy || `${name}现货`, input: usable ? quote.phaseChangePct : null };
 }
 
 export function resolveUSMarketPhase(now: Date): USMarketPhase {
@@ -142,7 +177,7 @@ function parseCashQuote(payload: string | undefined) {
   const price = finiteNumber(fields[1]);
   const changePct = finiteNumber(fields[2]);
   const previousClose = finiteNumber(fields[26]);
-  if (price == null || price <= 0 || changePct == null) return null;
+  if (!fields[2] || price == null || price <= 0 || changePct == null) return null;
   return { price, changePct, previousClose: previousClose && previousClose > 0 ? previousClose : price, updatedAt: fields[25] || fields[3] || "" };
 }
 
@@ -152,7 +187,7 @@ function parseExtendedQuote(payload: string | undefined, now: Date) {
   const price = finiteNumber(fields[21]);
   const changePct = finiteNumber(fields[22]);
   const updatedAt = fields[24] || "";
-  if (price == null || price <= 0 || changePct == null || !isCurrentUSDate(updatedAt, now)) return null;
+  if (!fields[22] || price == null || price <= 0 || changePct == null || !isCurrentUSDate(updatedAt, now)) return null;
   return { price, changePct, updatedAt };
 }
 

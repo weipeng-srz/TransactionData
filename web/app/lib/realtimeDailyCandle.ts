@@ -45,7 +45,9 @@ export function mergeCnRealtimeDailyCandle(
   const withoutCurrentDay = candles.filter((candle) => candle.date !== snapshot.date);
   const previousClose = withoutCurrentDay.at(-1)?.close ?? open;
   const change = close - previousClose;
+  const snapshotTime = normalizeClock(snapshot.time);
   const candle: Candle = {
+    provisional: snapshotTime < sessionCloseTime,
     key: snapshot.date,
     label: snapshot.date.slice(5),
     date: snapshot.date,
@@ -64,8 +66,6 @@ export function mergeCnRealtimeDailyCandle(
     changePct: previousClose ? (change / previousClose) * 100 : 0,
   };
   const merged = [...withoutCurrentDay, candle].sort((left, right) => left.date.localeCompare(right.date));
-  const snapshotTime = normalizeClock(snapshot.time);
-
   return {
     candles: merged,
     included: true,

@@ -33,7 +33,7 @@ pnpm test
 | A 股行情 / CSV / 交易时段 | `market-parser`、`remote-market`、`realtime-market`、`realtime-daily-candle`、`cn-trading-session`、`closed-market-day` | 触及路由加 `api-route-contracts`；真实行情与合成日 K 口径分开检查 |
 | 证券查找 / 美股 | `stock-lookup-route`、`us-stocks`、`us-stock-news`、`api-route-contracts` | CN / US 键隔离、空数据与上游失败 |
 | 新闻 / 财务 / 成交下载 | `news-parser`、`financials`、`financial-analysis`、`daily-trades`、`daily-trades-fetch`、`api-route-contracts` | 按实际改动选取；检查 CSV 下载字段与错误响应 |
-| 指标 / 评分 / 预测 | `bs-signal-v2`、`research-tools`、`stock-score`、`next-day-prediction`、`stock-model-lifecycle` | 数据时间切片、无未来数据泄漏、空历史、模型降级；研究回测另行选择 |
+| 指标 / 评分 / 预测 | `bs-signal-v2`、`bs-signal-v3`、`research-tools`、`stock-score`、`next-day-prediction`、`stock-model-lifecycle` | 日 K 定稿、B/b/S/s 分级、退出与回测时间切片、无未来数据泄漏、空历史、模型降级 |
 | 持仓 / 自选 / 组合 | `holdings`、`holdings-independence`、`watchlist`、`portfolio-workbench`、`portfolio-earnings`、`portfolio-prediction`、`portfolio-realtime-poller`、`portfolio-score-popover` | 持久化变化加 `account-data`；账户切换、币种分组、旧持仓清理 |
 | 持仓信号时间线 | `holding-signal-timeline`、`quote-signal-evidence`、`research-state-route` | 临时数据库验证覆盖起点、跨日保留、重复拉取、反转、确认后撤销及多窗口已读进度 |
 | 持仓日线关键位与行情状态 | `holding-daily-levels`、`portfolio-feed-status`、`realtime-market` | 用可控交易日、时钟和独立报价／日 K 夹具核对前序样本、跨日和定稿 |
@@ -94,9 +94,14 @@ TRENDSIGHT_D1_PERSIST_PATH="$trendsight_migration_dir" pnpm db:migrate:local
 | `backtest-main-force-intent.mjs` | 读取已有样本报告和 `.cache/phase-backtest` 历史缓存，运行本地计算并写 JSON / Markdown；默认输入报告可能不存在 |
 | `backtest-bs-portfolio.mjs` | 抓取股票池/日 K/复权因子，默认 1,000 只；默认缓存写系统临时目录，指定 `--output` 才写结果 JSON |
 | `validate-bs-holdout.mjs` | 必需 `--input` JSON 或 gzip 样本，排除前 120 只探索股票后验证；本地计算，可用 `--output` 写结果 |
+| [validate-bs-daily.mjs](../../web/scripts/validate-bs-daily.mjs) | 可选两个位置参数，默认清单 `outputs/phase-backtest-1000-20260827.json` 和缓存目录 `.cache/phase-backtest`。需对应的 `<symbol>-2x640.json` 与 `sh000300-1500.json`。仅本地读取并输出 JSON，缺失或样本不匹配时失败。含留股、按年向前的校准实验。 |
 | `train-next-day-panel-model.mjs` | 必需 `--input`、`--output`、`--train-end`、`--validation-end`；本地训练并写模型 JSON，不自动替换应用模型产物 |
 
 回测失败先分辨代码错误、缺少本地样本、上游限流与数据不足。不要通过缩小样本或更换时间区间把失败包装成原计划通过；明确报告实际参数和验证范围。历史 `reports/` 是当时的研究证据，不代替当前测试。
+
+## 投资者工作流复验
+
+在 `web/` 运行 `node --experimental-strip-types --test tests/investor-stock.test.mjs tests/investor-markets.test.mjs tests/portfolio-investor.test.mjs tests/review-account-database.test.mjs`。需要交互验收时用全新临时 D1 与测试账户，保留真实路由和版本协议，分别核对断价、双窗口、手机首屏、两主题、导出重算和公开链接。测试结果和样本边界见[产品验收](../investor-acceptance.md)。
 
 ## 完成记录
 

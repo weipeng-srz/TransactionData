@@ -1,4 +1,4 @@
-import { calculateHoldingMetrics, type StockHoldings } from "./holdings.ts";
+import { calculateHoldingMetrics, maxHoldings, type HoldingsCsvImport, type StockHoldings } from "./holdings.ts";
 import {
   currencyOf,
   isUSStockSymbol,
@@ -17,20 +17,49 @@ export type WatchlistStock = {
   addedAt: string;
 };
 
-export type CurrencyPortfolioTotals = Omit<PortfolioTotals, "tracked" | "positioned" | "byCurrency">;
-
-export type PortfolioTotals = {
-  tracked: number;
-  positioned: number;
+type PortfolioAmounts = {
   costValue: number;
   marketValue: number;
   profit: number;
   profitPct: number;
   dayProfit: number;
+};
+
+export type CurrencyPortfolioTotals = PortfolioAmounts & {
+  pricedCost: number;
+  priced: number;
+  missing: string[];
+};
+
+export type PortfolioTotals = PortfolioAmounts & {
+  tracked: number;
+  positioned: number;
   byCurrency: Record<StockCurrency, CurrencyPortfolioTotals>;
 };
 
-const maxWatchlistSize = 50;
+export const maxWatchlistSize = 50;
+
+export function planHoldingImport(csv: HoldingsCsvImport, holdings: StockHoldings, watchlist: WatchlistStock[]) {
+  const rejected = [...(csv.rejected ?? [])];
+  const watched = new Set(watchlist.map(stockStorageKey));
+  const available = Math.max(0, maxWatchlistSize - watched.size);
+  let slots = Math.max(0, maxHoldings - Object.keys(holdings).length);
+  const rows = csv.stocks.flatMap((stock) => {
+    const key = stockStorageKey(stock);
+    const previous = holdings[key];
+    if (!previous && !slots) {
+      rejected.push(`${key}：已达到 ${maxHoldings} 只持仓上限`);
+      return [];
+    }
+    if (!previous) slots--;
+    return [{ key, stock, previous, holding: csv.holdings[key] }];
+  });
+  const candidates = rows.filter(({ key }) => !watched.has(key));
+  return {
+    rows, rejected, available, additions: rows.filter(({ previous }) => !previous).length,
+    watch: candidates.slice(0, available), skipped: candidates.slice(available),
+  };
+}
 
 export function parseWatchlist(value: unknown): WatchlistStock[] {
   if (!Array.isArray(value)) return [];
@@ -91,14 +120,10 @@ export function calculatePortfolioTotals(
   holdings: StockHoldings,
   quotes: Record<string, { price?: number | null; change?: number | null }>,
 ): PortfolioTotals {
-  let costValue = 0;
-  let marketValue = 0;
-  let profit = 0;
-  let dayProfit = 0;
   let positioned = 0;
   const byCurrency: Record<StockCurrency, CurrencyPortfolioTotals> = {
-    CNY: { costValue: 0, marketValue: 0, profit: 0, profitPct: 0, dayProfit: 0 },
-    USD: { costValue: 0, marketValue: 0, profit: 0, profitPct: 0, dayProfit: 0 },
+    CNY: { costValue: 0, marketValue: 0, profit: 0, profitPct: 0, dayProfit: 0, pricedCost: 0, priced: 0, missing: [] },
+    USD: { costValue: 0, marketValue: 0, profit: 0, profitPct: 0, dayProfit: 0, pricedCost: 0, priced: 0, missing: [] },
   };
 
   const portfolioStocks = buildPortfolioStocks(watchlist, holdings);
@@ -110,43 +135,35 @@ export function calculatePortfolioTotals(
     const quote = quotes[key];
     const currency = currencyOf(stock);
     const currencyTotals = byCurrency[currency];
-    const metrics = calculateHoldingMetrics(holding.shares, holding.cost, quote?.price);
-    if (metrics) {
-      currencyTotals.costValue += metrics.costValue;
-      currencyTotals.marketValue += metrics.marketValue;
-      currencyTotals.profit += metrics.profit;
+    currencyTotals.costValue += holding.shares * holding.cost;
+    const metrics = calculateHoldingMetrics(holding.shares, holding.cost, quote?.price && quote.price > 0 ? quote.price : null);
+    if (!metrics) {
+      currencyTotals.missing.push(stock.code);
+      continue;
     }
+    currencyTotals.priced++;
+    currencyTotals.pricedCost += metrics.costValue;
+    currencyTotals.marketValue += metrics.marketValue;
+    currencyTotals.profit += metrics.profit;
     if (quote?.change != null && Number.isFinite(quote.change)) {
       currencyTotals.dayProfit += holding.shares * quote.change;
     }
   }
 
   for (const totals of Object.values(byCurrency)) {
-    totals.profitPct = totals.costValue > 0 ? (totals.profit / totals.costValue) * 100 : 0;
+    totals.profitPct = totals.pricedCost > 0 ? (totals.profit / totals.pricedCost) * 100 : 0;
   }
-  costValue = byCurrency.CNY.costValue;
-  marketValue = byCurrency.CNY.marketValue;
-  profit = byCurrency.CNY.profit;
-  dayProfit = byCurrency.CNY.dayProfit;
-
-  return {
-    tracked: portfolioStocks.length,
-    positioned,
-    costValue,
-    marketValue,
-    profit,
-    profitPct: costValue > 0 ? (profit / costValue) * 100 : 0,
-    dayProfit,
-    byCurrency,
-  };
+  const { costValue, marketValue, profit, profitPct, dayProfit } = byCurrency.CNY;
+  return { tracked: portfolioStocks.length, positioned, costValue, marketValue, profit, profitPct, dayProfit, byCurrency };
 }
 
 export function convertPortfolioTotalsToCny(
-  totals: PortfolioTotals["byCurrency"],
+  totals: Record<StockCurrency, PortfolioAmounts & { pricedCost?: number }>,
   usdCny: number,
-): CurrencyPortfolioTotals | null {
+): PortfolioAmounts | null {
   if (!Number.isFinite(usdCny) || usdCny <= 0 || usdCny >= 20) return null;
   const costValue = totals.CNY.costValue + totals.USD.costValue * usdCny;
+  const pricedCost = (totals.CNY.pricedCost ?? totals.CNY.costValue) + (totals.USD.pricedCost ?? totals.USD.costValue) * usdCny;
   const marketValue = totals.CNY.marketValue + totals.USD.marketValue * usdCny;
   const profit = totals.CNY.profit + totals.USD.profit * usdCny;
   const dayProfit = totals.CNY.dayProfit + totals.USD.dayProfit * usdCny;
@@ -154,7 +171,7 @@ export function convertPortfolioTotalsToCny(
     costValue,
     marketValue,
     profit,
-    profitPct: costValue > 0 ? (profit / costValue) * 100 : 0,
+    profitPct: pricedCost > 0 ? (profit / pricedCost) * 100 : 0,
     dayProfit,
   };
 }

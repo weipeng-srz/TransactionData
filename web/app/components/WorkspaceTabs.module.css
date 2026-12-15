@@ -63,3 +63,9 @@
 @media (forced-colors: active) { .indicator { border: 2px solid Highlight; } .navigation .tabs button[aria-selected="true"] { color: Highlight; border-color: Highlight; } }
 @media print { .navigation { display: none; } .panel { padding-top: 12px; } }
 @media (max-width: 820px) and (prefers-reduced-motion: reduce) { .navigation { transition: none; } }
+
+.navigation { display: flex; align-items: center; }
+.navigation .tabs { flex: 1; min-width: 0; }
+.more { position: relative; padding: 12px 8px; color: var(--tab-active-text); font-size: 13px; font-weight: 600; white-space: nowrap; box-shadow: -10px 0 10px -6px var(--tab-tray); }
+.more select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.more:focus-within { outline: 2px solid var(--apple-accent, #2463d4); border-radius: 10px; }

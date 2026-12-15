@@ -17,8 +17,10 @@ import {
 } from "../lib/klineViewport";
 import type { RealtimeMinuteCandle, RealtimeSnapshot } from "../lib/realtimeMarket";
 import type { RealtimeGuidePoint } from "../lib/realtimeSignals";
+import { formatGuide, guideSymbol } from "../lib/market";
 import { inspectMinuteSignals, type MinuteSignalSeries } from "../lib/signalEvidence";
 import { describeQuote } from "../lib/quoteEvidence";
+import { parseCsvRecords } from "../lib/csv";
 import { readDailyTradesMetadata } from "../lib/dailyTrades";
 import SignalInspection from "./SignalInspection";
 import type { StockMarket } from "../lib/security";
@@ -79,19 +81,26 @@ export default function RealtimeTradingPanel({
   const snapshotKey = snapshot ? `${snapshot.code}:${snapshot.date}` : "";
   const sameExport = download.requestKey === snapshotKey;
   const exportLoading = sameExport && download.phase === "loading";
-  const exportMetadata = sameExport && download.csv ? readDailyTradesMetadata(download.csv) : null;
+  const exportMetadata = useMemo(() => {
+    if (!sameExport || !download.csv) return null;
+    const rows = parseCsvRecords(download.csv).slice(2).filter((row) => row.length >= 15);
+    return {
+      ...readDailyTradesMetadata(download.csv), count: rows.length,
+      afterHours: rows.filter((row) => row[1] > "15:00:00"),
+    };
+  }, [sameExport, download.csv]);
 
   const downloadDailyTrades = async () => {
     if (!snapshot || market !== "CN" || exportLoading) return;
     const requestKey = `${snapshot.code}:${snapshot.date}`;
-    if (sameExport && download.phase === "ready" && download.csv) {
+    if (sameExport && (download.phase === "ready" || download.phase === "success") && download.csv) {
       const url = URL.createObjectURL(new Blob([download.csv], { type: "text/csv;charset=utf-8" }));
       const anchor = document.createElement("a");
       anchor.href = url;
       anchor.download = `${snapshot.code}-${snapshot.date}-level1-trades.csv`;
       anchor.click();
       URL.revokeObjectURL(url);
-      setDownload({ phase: "success", detail: `已下载 ${snapshot.date} 成交明细`, requestKey });
+      setDownload({ csv: download.csv, phase: "success", detail: `已下载 ${snapshot.date} 成交明细`, requestKey });
       return;
     }
     setDownload({ phase: "loading", detail: "正在准备 L1 成交明细…", requestKey });
@@ -145,10 +154,18 @@ export default function RealtimeTradingPanel({
           {download.detail && sameExport ? <span role="status">{download.detail}</span> : null}
         </div>
       </header>
+      {snapshot && market === "CN" && <p className="realtime-export-info">
+        {snapshot.date} 北京时间 · 分钟 K 截至 {series?.candles.at(-1)?.time || "未覆盖"} · 报价快照 {snapshot.time || "未知"}（五档为挂单量） · L1 {exportMetadata?.cutoff || "准备后显示截止时刻"}
+      </p>}
       {exportMetadata ? <p className="realtime-export-info">
-        来源 {exportMetadata.source} · 粒度 {exportMetadata.granularity} · 截止 {exportMetadata.cutoff} · 上游提供成交笔数 {exportMetadata.tradeCount}
+        {exportMetadata.count} 条记录 · 来源 {exportMetadata.source} · 粒度 {exportMetadata.granularity} · 截止 {exportMetadata.cutoff} · 上游提供成交笔数 {exportMetadata.tradeCount}
       </p> : null}
 
+      {exportMetadata && <details id="level1-after-close" className="study-note">
+        <summary>盘后 L1 记录 {exportMetadata.afterHours.length} 条 · 记录数与成交笔数分列</summary>
+        <div className="study-scroll"><table><thead><tr>{["成交时间","价格（元）","股数","笔数"].map((label) => <th key={label}>{label}</th>)}</tr></thead>
+          <tbody>{exportMetadata.afterHours.map((row) => <tr key={row[2]}><td>{row[1]}</td><td>{row[5]}</td><td>{row[9]}</td><td>{row[10] || "未提供"}</td></tr>)}</tbody></table></div>
+      </details>}
       {snapshot ? (
         <div className="realtime-layout">
           <section className="realtime-chart-card">
@@ -499,7 +516,7 @@ function MinuteCandlestickChart({
       context.fillStyle = "#fff";
       context.textAlign = "center";
       context.font = "800 8px ui-monospace, Menlo, monospace";
-      context.fillText(weakBuy ? "b" : guide.type === "buy" ? "B" : "S", markerX, markerY + 3);
+      context.fillText(guideSymbol(guide), markerX, markerY + 3);
     });
 
     context.fillStyle = text;
@@ -741,7 +758,7 @@ function MinuteCandlestickChart({
             <header><strong>{hoveredCandle.time}</strong><span className={hoveredChange >= 0 ? "is-up" : "is-down"}>{hoveredChange >= 0 ? "+" : ""}{hoveredChange.toFixed(3)} · {hoveredChangePct >= 0 ? "+" : ""}{hoveredChangePct.toFixed(2)}%</span></header>
             <div><span>开 <b>{hoveredCandle.open.toFixed(3)}</b></span><span>高 <b>{hoveredCandle.high.toFixed(3)}</b></span><span>低 <b>{hoveredCandle.low.toFixed(3)}</b></span><span>收 <b>{hoveredCandle.close.toFixed(3)}</b></span></div>
             <footer><span>量 {compact(hoveredCandle.volume)}</span><span>额 {compact(hoveredCandle.amount)}</span></footer>
-            {hoveredGuide ? <p className={hoveredGuide.confidence === "watch" ? "" : hoveredGuide.type === "buy" ? "is-up" : "is-down"} style={hoveredGuide.confidence === "watch" ? { color: "var(--apple-warning)" } : undefined}><b>{hoveredGuide.confidence === "watch" ? "b" : hoveredGuide.type === "buy" ? "B" : "S"}{hoveredGuide.score}</b> {hoveredGuide.reasons.join(" · ")}{hoveredGuide.provisional ? " · 形成中" : hoveredGuide.confidence === "watch" ? " · 观察" : " · 已确认"}</p> : null}
+            {hoveredGuide ? <p className={hoveredGuide.confidence === "watch" ? "" : hoveredGuide.type === "buy" ? "is-up" : "is-down"} style={hoveredGuide.confidence === "watch" ? { color: "var(--apple-warning)" } : undefined}><b>{formatGuide(hoveredGuide)}</b> {hoveredGuide.reasons.join(" · ")}{hoveredGuide.provisional ? " · 形成中" : hoveredGuide.confidence === "watch" ? " · 观察" : " · 已确认"}</p> : null}
           </div>
         ) : null}
       </div>
@@ -763,7 +780,12 @@ function MinuteCandlestickChart({
             </article>
             <article className="is-post-market">
               <span>盘后观察 · 15:00–16:00</span>
-              <strong>{postMarket.last ? postMarket.last.close.toFixed(3) : "暂无逐分钟成交"}</strong>
+              <strong>{postMarket.last ? postMarket.last.close.toFixed(3) : "分钟源未覆盖该段"}</strong>
+              <button type="button" onClick={() => {
+                const records = document.querySelector<HTMLDetailsElement>("#level1-after-close");
+                if (records) records.open = true;
+                (records ?? document.getElementById("realtime-trading"))?.scrollIntoView({ block: "center" });
+              }}>查看盘后记录 · 请先准备 L1</button>
               <small>{postMarket.count ? `${postMarket.count} 根真实分钟 K · 量 ${compact(postMarket.volume)}` : "不补齐虚拟 K 线；仅展示数据源实际返回成交"}</small>
             </article>
           </div>

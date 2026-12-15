@@ -63,10 +63,10 @@ test("uses the full prediction row for the analog distribution on desktop", () =
 test("returns a unified cross-market search error without hiding upstream outages", () => {
   assert.equal(publicStockLookupError([new Error("没有找到沪深 A 股")]).message, stockNotFoundMessage);
   assert.equal(publicStockLookupError([new Error("Failed to fetch")]).message, stockLookupUnavailableMessage);
-  assert.match(bannerSource, /publicStockLookupError\(\[cnReason, usReason\]\)/);
-  assert.match(bannerSource, /if \(signal\?\.aborted\) throw cnReason;/);
-  const activeRequestSource = bannerSource.replace(/if \(signal\?\.aborted\) throw cnReason;/g, "");
-  assert.doesNotMatch(activeRequestSource, /throw cnReason/, "only canceled requests may bypass public error mapping");
+  assert.match(bannerSource, /errors\.push\(error\)/);
+  assert.match(bannerSource, /if \(signal\?\.aborted\) throw signal\.reason;/);
+  assert.match(bannerSource, /if \(!candidates\.length\) throw publicStockLookupError\(errors\)/);
+  assert.equal(publicStockLookupError([new Error("没有找到沪深 A 股"), new Error("HTTP 503")]).message, stockLookupUnavailableMessage);
 });
 
 test("keeps a single page heading on loaded stock and global routes", () => {
@@ -113,7 +113,10 @@ test("separates A-share and US returns before presenting one CNY total", () => {
   assert.match(portfolioHomeSource, /人民币总计/);
   assert.match(portfolioHomeSource, /const rateSource = preference\.updatedAt \? "手动参考汇率" : "默认参考汇率"/);
   assert.match(portfolioHomeSource, /const \[returnMarket, setReturnMarket\] = useState\("MARKETS"\)/);
-  assert.match(portfolioHomeSource, /\{combinedDates\} · \{rateSource\}/);
+  assert.match(portfolioHomeSource, /crossDate \? "跨交易日估算"/);
+  assert.match(portfolioHomeSource, /\{title\} \{session\.date \|\| "日期待核验"\} · .*signedCurrency\(session\.profit, currency\)/);
+  assert.match(portfolioHomeSource, /\{rateSource\} · \{updateTime\} · 折算展示用/);
+  assert.match(portfolioHomeSource, /missing\.length \? "人民币估值小计" : "人民币总计"/);
 });
 
 test("restores saved comparison benchmarks only within the selected market", () => {

@@ -37,7 +37,7 @@ function isValidBar(bar: DailyBar): boolean {
     && bar.high >= Math.max(bar.open, bar.close);
 }
 
-function csvObservedAt(csv: string, market: StockMarket): string {
+export function csvObservedAt(csv: string, market: StockMarket): string {
   const [metadata] = parseCsvRecords(csv.split(/\r?\n/, 1)[0] ?? "");
   const stamp = metadata?.find((cell) => cell.startsWith("采集时间="))?.slice("采集时间=".length) ?? "";
   if (market === "US") {

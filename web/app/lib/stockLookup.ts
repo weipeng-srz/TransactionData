@@ -17,7 +17,7 @@ export function normalizeStockLookupRequest(value: unknown): { query: string } {
   return { query };
 }
 
-export function pickStockLookupResult(value: unknown, query: string): StockLookupResult {
+export function stockCandidates(value: unknown, query: string): StockLookupResult[] {
   const table = (value as {
     QuotationCodeTable?: {
       Data?: Array<{
@@ -37,26 +37,72 @@ export function pickStockLookupResult(value: unknown, query: string): StockLooku
     return [{ code, name }];
   });
   const normalizedQuery = normalizeStockName(query);
-  const result = candidates.find((item) => normalizeStockName(item.name) === normalizedQuery) ?? candidates[0];
+  const exact = (item: StockLookupResult) => item.code === query || normalizeStockName(item.name) === normalizedQuery;
+  return Array.from(new Map(candidates.map((item) => [item.code, item])).values())
+    .sort((a, b) => Number(exact(b)) - Number(exact(a))).slice(0, 10);
+}
+
+export function pickStockLookupResult(value: unknown, query: string): StockLookupResult {
+  const [result] = stockCandidates(value, query);
   if (!result) throw new Error(`没有找到与“${query}”匹配的沪深 A 股`);
   return result;
 }
 
-export function parseStockLookupResponse(body: string, query: string): StockLookupResult {
+function parseLookupPayload(body: string): unknown {
   const value = body.trim();
   if (!value) throw new Error("股票名称查询返回了空响应");
   let payloadText = value;
   const jsonp = value.match(/^[\w$.]+\(([\s\S]*)\)\s*;?$/);
   if (jsonp) payloadText = jsonp[1];
   try {
-    return pickStockLookupResult(JSON.parse(payloadText), query);
+    return JSON.parse(payloadText);
   } catch (reason) {
     if (reason instanceof SyntaxError) throw new Error("股票名称服务返回了异常页面，请稍后重试");
     throw reason;
   }
 }
 
+export function parseStockLookupResponse(body: string, query: string): StockLookupResult {
+  return pickStockLookupResult(parseLookupPayload(body), query);
+}
+
 export async function lookupStock(query: string): Promise<StockLookupResult> {
+  return parseStockLookupResponse(await requestLookup(query), query);
+}
+
+export async function lookupStockCandidates(query: string) {
+  const feeds = [requestLookup(query).then((body) => stockCandidates(parseLookupPayload(body), query))];
+  if (!/^\d{6}$/.test(query)) feeds.push(sinaStockMatches(query));
+  const results = await Promise.allSettled(feeds);
+  const candidates = results.flatMap((result) => result.status === "fulfilled" ? result.value : []);
+  if (!candidates.length) {
+    const error = results.find((result) => result.status === "rejected");
+    if (error) throw error.reason;
+  }
+  return [...new Map(candidates.map((item) => [item.code, item])).values()].slice(0, 10);
+}
+
+async function sinaStockMatches(query: string): Promise<StockLookupResult[]> {
+  const url = new URL("https://suggest3.sinajs.cn/suggest/type=11");
+  url.searchParams.set("key", query);
+  url.searchParams.set("name", "trendsight");
+  const response = await fetch(url, {
+    headers: { Referer: "https://finance.sina.com.cn/" },
+    signal: AbortSignal.timeout(3000),
+  });
+  if (!response.ok) throw new Error(`股票检索服务请求失败 HTTP ${response.status}`);
+  const bytes = await response.arrayBuffer();
+  if (bytes.byteLength > maxLookupResponseBytes) throw new Error("股票名称查询响应过大");
+  const body = new TextDecoder("gbk").decode(bytes);
+  const records = body.match(/="([^"]*)";?\s*$/)?.[1] ?? "";
+  return records.split(";").flatMap((row) => {
+    const [, type, code, identifier, name] = row.split(",");
+    if (type !== "11" || !name || !/^\d{6}$/.test(code) || !["sh" + code, "sz" + code].includes(identifier)) return [];
+    return [{ code, name }];
+  });
+}
+
+async function requestLookup(query: string) {
   const endpoint = new URL(stockSearchEndpoint);
   endpoint.searchParams.set("input", query);
   endpoint.searchParams.set("type", "14");
@@ -78,7 +124,7 @@ export async function lookupStock(query: string): Promise<StockLookupResult> {
   if (!response.ok) throw new Error(`股票名称查询失败：HTTP ${response.status}`);
   const body = await response.text();
   if (body.length > maxLookupResponseBytes) throw new Error("股票名称查询响应过大");
-  return parseStockLookupResponse(body, query);
+  return body;
 }
 
 function normalizeStockName(value: string): string {

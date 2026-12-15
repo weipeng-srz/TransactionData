@@ -1630,3 +1630,12 @@
   background: var(--portfolio-surface-solid);
   font: inherit;
 }
+.returnsHeaderMeta, .returnDetails small, .toast, .holdingFilter details { overflow-wrap: anywhere; min-width: 0; }
+.returnsHeaderMeta span { white-space: normal; }
+.holdingFilter summary { cursor: pointer; color: var(--portfolio-blue); }
+.holdingFilter label, .holdingFilter select { max-width: 100%; min-width: 0; }
+.holdingFilter select { max-width: calc(100% - 6px); }
+@media (max-width: 480px) {
+  .returnDetails { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+  .holdingFilter select { margin-block-start: .35rem; margin-inline-start: 0; }
+}

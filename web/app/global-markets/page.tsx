@@ -5,7 +5,7 @@ import { useAppearance } from "../components/AppearanceProvider";
 import KlineViewportControls from "../components/KlineViewportControls";
 import SiteBanner from "../components/SiteBanner";
 import { plotIndexFromPointer } from "../lib/chartInteraction";
-import { analyzeShanghaiIndexHistory, GLOBAL_INDEXES, type FearGaugeCandle, type FearGaugeQuote, type GlobalIndexFeed, type GlobalIndexQuote, type GlobalRegion, type ShanghaiIndexCandle } from "../lib/globalIndexes";
+import { analyzeShanghaiIndexHistory, summarizeIndexBreadth, GLOBAL_INDEXES, type FearGaugeCandle, type FearGaugeQuote, type GlobalIndexFeed, type GlobalIndexQuote, type GlobalRegion, type ShanghaiIndexCandle } from "../lib/globalIndexes";
 import {
   getKlineWheelIntent,
   normalizeWheelDelta,
@@ -17,12 +17,12 @@ import {
   type KlineDragIntent,
   type KlineRange,
 } from "../lib/klineViewport";
-import { US_INDEXES, type USIndexSessionQuote, type USMarketPhase } from "../lib/usMarketIndexes";
+import { usIndexEvidence, US_INDEXES, type USIndexSessionQuote, type USMarketPhase } from "../lib/usMarketIndexes";
 import { WorkspacePanel, WorkspaceTabs } from "../components/WorkspaceTabs";
 import { useWorkspaceView } from "../hooks/useWorkspaceView";
 import MarketMap from "../features/global-markets/MarketMap";
 import MarketOverview from "../features/global-markets/MarketOverview";
-import { fearTone, formatPrice, signedPercent, tone } from "../features/global-markets/format";
+import { fearTone, formatPrice, localCollectionTime, quoteClock, shanghaiHistorySource, shanghaiSource, signedPercent, tone } from "../features/global-markets/format";
 import styles from "../features/global-markets/GlobalWorkspace.module.css";
 import "./global-markets.css";
 
@@ -30,6 +30,7 @@ const globalViews = ["overview", "regions", "trend", "map"] as const;
 const globalAnchors = {
   "global-overview": "overview", "global-regions": "regions", "a-share-indexes": "regions",
   "us-indexes": "regions", "americas-indexes": "regions", "europe-indexes": "regions", "asia-indexes": "regions",
+  "quote-shanghai": "regions", "quote-asx": "regions", "quote-ftse": "regions", "quote-dow": "regions", "quote-bovespa": "regions",
   "shanghai-index": "trend", "global-map": "map",
 } as const;
 const globalTabs = [
@@ -109,39 +110,24 @@ export default function GlobalMarketsPage() {
     ...quotes.map((quote) => ({ name: quote.name, changePct: quote.changePct })),
     ...usQuotes.flatMap((quote) => quote.cashChangePct == null ? [] : [{ name: quote.name, changePct: quote.cashChangePct }]),
   ];
-  const openMarketMoves = [
-    ...quotes.filter((quote) => quote.marketStatus === "交易中").map((quote) => ({ name: quote.name, changePct: quote.changePct })),
-    ...usQuotes.flatMap((quote) => quote.phase === "盘中" && quote.phaseChangePct != null ? [{ name: quote.name, changePct: quote.phaseChangePct }] : []),
-  ];
-  const openRising = openMarketMoves.filter((quote) => quote.changePct > 0).length;
-  const openFalling = openMarketMoves.filter((quote) => quote.changePct < 0).length;
-  const snapshotRising = marketMoves.filter((quote) => quote.changePct > 0).length;
-  const snapshotFalling = marketMoves.filter((quote) => quote.changePct < 0).length;
-  const openMarkets = quotes.filter((quote) => quote.marketStatus === "交易中").length + (usQuotes[0]?.phase === "盘中" ? 1 : 0);
+  const { open: openMarketMoves, snapshot, venues } = summarizeIndexBreadth(
+    quotes, usQuotes, fetchedAt && Number.isFinite(Date.parse(fetchedAt)) ? new Date(fetchedAt) : null,
+  );
   const leader = [...marketMoves].sort((left, right) => Math.abs(right.changePct) - Math.abs(left.changePct))[0];
   const shanghaiQuote = quoteById.get("shanghai");
   const usFearGauge = fearGaugeByMarket.get("美股");
-  const openBreadthTotal = openRising + openFalling;
-  const openBreadthPct = openBreadthTotal ? Math.round((openRising / openBreadthTotal) * 100) : 0;
-  const snapshotBreadthTotal = snapshotRising + snapshotFalling;
-  const snapshotBreadthPct = snapshotBreadthTotal ? Math.round((snapshotRising / snapshotBreadthTotal) * 100) : 0;
-  const coveredIndexes = quotes.length + usQuotes.length || GLOBAL_INDEXES.length + US_INDEXES.length;
   const mappedMarkets = [
-    ...GLOBAL_INDEXES.filter((item) => item.map).map((definition) => ({
-      id: definition.id,
-      city: definition.city,
-      name: definition.name,
-      longitude: definition.map!.longitude,
-      latitude: definition.map!.latitude,
-      changePct: quoteById.get(definition.id)?.changePct,
-    })),
+    ...GLOBAL_INDEXES.filter((item) => item.map && ["bovespa", "ftse", "shanghai", "asx"].includes(item.id)).map((definition) => {
+      const quote = quoteById.get(definition.id);
+      return {
+        id: definition.id, city: definition.city, name: definition.name, ...definition.map!,
+        changePct: quote?.changePct, status: quote?.marketStatus ?? "缺失", time: localCollectionTime(fetchedAt, definition.timezone),
+      };
+    }),
     ...US_INDEXES.filter((item) => item.map).map((definition) => ({
-      id: definition.id,
-      city: "纽约",
-      name: definition.name,
-      longitude: definition.map!.longitude,
-      latitude: definition.map!.latitude,
+      id: definition.id, city: "纽约", name: definition.name, ...definition.map!,
       changePct: usQuoteById.get(definition.id)?.cashChangePct ?? undefined,
+      status: usQuoteById.get(definition.id)?.phase ?? "缺失", time: localCollectionTime(fetchedAt, "America/New_York"),
     })),
   ];
   const hasMarketData = quotes.length + usQuotes.length > 0;
@@ -179,27 +165,25 @@ export default function GlobalMarketsPage() {
         {error ? <div className="global-error" role="status"><strong>{hasMarketData ? "本次刷新未成功" : "暂时无法获取行情"}</strong><span>{error}。{hasMarketData ? "已保留上一份有效行情，" : ""}页面将在下一个刷新周期自动重试，也可点击“刷新行情”。</span></div> : null}
 
         <WorkspacePanel id="global" view="overview" active={globalView}>
-          <MarketOverview loading={loading} hasMarketData={hasMarketData} coveredIndexes={coveredIndexes}
-            openRising={openRising} openFalling={openFalling} openBreadthTotal={openBreadthTotal} openBreadthPct={openBreadthPct}
-            snapshotRising={snapshotRising} snapshotFalling={snapshotFalling} snapshotBreadthPct={snapshotBreadthPct}
-            openMarkets={openMarkets} leader={leader} shanghaiQuote={shanghaiQuote} usFearGauge={usFearGauge} />
+          <MarketOverview loading={loading} hasMarketData={hasMarketData} open={openMarketMoves} snapshot={snapshot}
+            venues={venues} leader={leader} shanghaiQuote={shanghaiQuote} usFearGauge={usFearGauge} />
         </WorkspacePanel>
 
         <WorkspacePanel id="global" view="regions" active={globalView}>
         <section id="global-regions" className={`global-region-board ${styles.regions}`} aria-label="全球指数行情列表" tabIndex={-1}>
           <nav className="global-region-jumps" aria-label="选择市场区域"><span>按区域查看</span><a href="#a-share-indexes">A 股</a><a href="#us-indexes">美股核心</a><a href="#americas-indexes">美洲</a><a href="#europe-indexes">欧洲</a><a href="#asia-indexes">亚太</a></nav>
           <section id="a-share-indexes" className="global-a-share-board" aria-label="A股核心指数行情" tabIndex={-1}>
-            <RegionPanel region="A股" definitions={GLOBAL_INDEXES.filter((item) => item.region === "A股")} quoteById={quoteById} fearGauge={fearGaugeByMarket.get("A股")} feedState={feedState} onRetry={() => void refresh()} />
+            <RegionPanel fetchedAt={fetchedAt} region="A股" definitions={GLOBAL_INDEXES.filter((item) => item.region === "A股")} quoteById={quoteById} fearGauge={fearGaugeByMarket.get("A股")} feedState={feedState} onRetry={() => void refresh()} />
           </section>
-          <USMarketPanel quotes={usQuotes} fearGauge={fearGaugeByMarket.get("美股")} feedState={feedState} onRetry={() => void refresh()} />
+          <USMarketPanel fetchedAt={fetchedAt} quotes={usQuotes} fearGauge={fearGaugeByMarket.get("美股")} feedState={feedState} onRetry={() => void refresh()} />
           {(["美洲", "欧洲", "亚太"] as GlobalRegion[]).map((region) => (
-            <RegionPanel key={region} region={region} definitions={GLOBAL_INDEXES.filter((item) => item.region === region)} quoteById={quoteById} feedState={feedState} onRetry={() => void refresh()} />
+            <RegionPanel fetchedAt={fetchedAt} key={region} region={region} definitions={GLOBAL_INDEXES.filter((item) => item.region === region)} quoteById={quoteById} feedState={feedState} onRetry={() => void refresh()} />
           ))}
         </section>
         </WorkspacePanel>
 
         <WorkspacePanel id="global" view="trend" active={globalView}>
-          <ShanghaiIndexPanel key={`shanghai-${shanghaiHistory.length}`} candles={shanghaiHistory} feedState={feedState} onRetry={() => void refresh()} />
+          <ShanghaiIndexPanel quote={shanghaiQuote} key={`shanghai-${shanghaiHistory.length}`} candles={shanghaiHistory} feedState={feedState} onRetry={() => void refresh()} />
         </WorkspacePanel>
 
         <WorkspacePanel id="global" view="map" active={globalView}>
@@ -213,7 +197,7 @@ export default function GlobalMarketsPage() {
   );
 }
 
-function ShanghaiIndexPanel({ candles, feedState, onRetry }: { candles: ShanghaiIndexCandle[]; feedState: FeedState; onRetry: () => void }) {
+function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: GlobalIndexQuote; candles: ShanghaiIndexCandle[]; feedState: FeedState; onRetry: () => void }) {
   const [range, setRange] = useState<KlineRange>(() => rangeForLatest(candles.length, 60));
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -281,6 +265,10 @@ function ShanghaiIndexPanel({ candles, feedState, onRetry }: { candles: Shanghai
         </div>
       </header>
 
+      <p className={styles.note}>
+        {shanghaiHistorySource(latest)}。快照 {quote ? formatPrice(quote.price) : "—"} · {shanghaiSource(quote)}。<br />
+        不同来源或采样时点可能存在差异，统一保留两位小数。沪深成交额只合并共同交易日。
+      </p>
       <div className="global-shanghai-analysis" aria-label="上证指数量价分析">
         <article>
           <span>最新量能</span>
@@ -503,7 +491,7 @@ function ShanghaiIndexPanel({ candles, feedState, onRetry }: { candles: Shanghai
   );
 }
 
-function USMarketPanel({ quotes, fearGauge, feedState, onRetry }: { quotes: USIndexSessionQuote[]; fearGauge?: FearGaugeQuote; feedState: FeedState; onRetry: () => void }) {
+function USMarketPanel({ quotes, fearGauge, feedState, onRetry, fetchedAt }: { fetchedAt: string; quotes: USIndexSessionQuote[]; fearGauge?: FearGaugeQuote; feedState: FeedState; onRetry: () => void }) {
   const quoteById = new Map(quotes.map((quote) => [quote.id, quote]));
   const phase = quotes[0]?.phase;
   return (
@@ -525,7 +513,7 @@ function USMarketPanel({ quotes, fearGauge, feedState, onRetry }: { quotes: USIn
           const spotChangePct = usesProxy ? quote?.cashChangePct : quote?.phaseChangePct;
           const spotLabel = usesProxy ? quote?.closeLabel : quote?.phase === "盘中" ? "现货指数" : quote?.closeLabel;
           return (
-            <article key={definition.id}>
+            <article id={`quote-${definition.id}`} tabIndex={-1} key={definition.id}>
               <div className="global-us-index-head">
                 <div><span className="global-country-code">{definition.code}</span><strong>{definition.name}</strong></div>
                 <span className={`global-us-phase ${phaseTone(quote?.phase)}`}>{quote?.phase ?? (feedState === "loading" || feedState === "refreshing" ? "连接中" : "暂无行情")}</span>
@@ -542,7 +530,7 @@ function USMarketPanel({ quotes, fearGauge, feedState, onRetry }: { quotes: USIn
                 <span>{quote.closeLabel}</span>
                 <strong>{quote.closePrice == null ? "—" : formatPrice(quote.closePrice)}</strong>
               </div> : null}
-              <small className="global-us-quote-time">{quote?.phaseUpdatedAt ? `行情时间 ${quote.phaseUpdatedAt}` : "行情时间 —"}</small>
+              <small className="global-us-quote-time">{usIndexEvidence(quote, definition.name).detail} · 纽约采集 {localCollectionTime(fetchedAt, "America/New_York")}</small>
             </article>
           );
         })}
@@ -551,7 +539,7 @@ function USMarketPanel({ quotes, fearGauge, feedState, onRetry }: { quotes: USIn
   );
 }
 
-function RegionPanel({ region, definitions, quoteById, fearGauge, feedState, onRetry }: { region: GlobalRegion; definitions: typeof GLOBAL_INDEXES; quoteById: Map<string, GlobalIndexQuote>; fearGauge?: FearGaugeQuote; feedState: FeedState; onRetry: () => void }) {
+function RegionPanel({ region, definitions, quoteById, fearGauge, feedState, onRetry, fetchedAt }: { fetchedAt: string; region: GlobalRegion; definitions: typeof GLOBAL_INDEXES; quoteById: Map<string, GlobalIndexQuote>; fearGauge?: FearGaugeQuote; feedState: FeedState; onRetry: () => void }) {
   const open = definitions.filter((definition) => quoteById.get(definition.id)?.marketStatus === "交易中").length;
   const available = definitions.filter((definition) => quoteById.has(definition.id)).length;
   const waiting = feedState === "loading" || feedState === "refreshing";
@@ -564,8 +552,8 @@ function RegionPanel({ region, definitions, quoteById, fearGauge, feedState, onR
         {definitions.map((definition) => {
           const quote = quoteById.get(definition.id);
           return (
-            <article key={definition.id}>
-              <div><span className="global-country-code">{definition.code}</span><strong>{definition.name}</strong><small>{definition.city} · {quote?.marketStatus ?? (waiting ? "等待行情" : "暂无行情")}</small></div>
+            <article id={`quote-${definition.id}`} tabIndex={-1} key={definition.id}>
+              <div><span className="global-country-code">{definition.code}</span><strong>{definition.name}</strong><small>{definition.city} · {quote?.marketStatus ?? (waiting ? "等待行情" : "暂无行情")} · 现货</small>{quote ? <small>新浪财经 · {quoteClock(quote)}{quote.timestampKind === "quote" ? ` · 当地采集 ${localCollectionTime(fetchedAt, quote.timezone)}` : ""}</small> : null}</div>
               <div className="global-index-value"><strong>{quote ? formatPrice(quote.price) : "—"}</strong><span className={tone(quote?.changePct)}>{quote ? signedPercent(quote.changePct) : "—"}</span></div>
             </article>
           );

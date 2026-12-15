@@ -33,11 +33,13 @@ export default function BeginnerGuideCard({
   stockName,
   dataWarnings,
   newsCount,
+  drawdown,
 }: {
   report: StockScoreReport;
   stockName: string;
   dataWarnings: number;
   newsCount: number;
+  drawdown?: number | null;
 }) {
   const riskProfile = useSyncExternalStore(subscribeRiskProfile, readRiskProfile, () => "balanced");
   const strongest = useMemo(() => [...report.dimensions].sort((left, right) => right.score - left.score)[0], [report.dimensions]);
@@ -48,6 +50,26 @@ export default function BeginnerGuideCard({
     window.dispatchEvent(new Event(riskProfileEvent));
   };
 
+  const growth = report.dimensions.find((item) => item.key === "growth");
+  const topics = {
+    risk: {
+      label: "回撤与证据缺口",
+      value: `区间最大回撤 ${drawdown == null ? "待核验" : drawdown.toFixed(2) + "%"} · 最弱项 ${weakest?.label ?? "待核验"}`,
+      detail: `评分证据覆盖 ${report.coverage}% · ${dataWarnings} 条质量提示 · 本期可用新闻 ${newsCount} 条`,
+    },
+    growth: {
+      label: "增长与失效条件", value: growth?.summary || "增长证据待补",
+      detail: `若增长放缓或${weakest?.label || "主要指标"}进一步走弱，当前判断可能失效。`,
+    },
+    evidence: {
+      label: "证据与最大短板",
+      value: `${strongest?.label ?? "综合证据"}相对较强 · ${weakest?.label ?? "风险数据"}需要核验`,
+      detail: report.signal.headline,
+    },
+  };
+  const ordered = riskProfile === "growth" ? [topics.growth, topics.risk, topics.evidence]
+    : riskProfile === "conservative" ? [topics.risk, topics.evidence, topics.growth]
+      : [topics.evidence, topics.growth, topics.risk];
   const profileHint = riskProfile === "conservative"
     ? "先看回撤、数据缺口和仓位上限，再看潜在收益。"
     : riskProfile === "growth"
@@ -62,27 +84,20 @@ export default function BeginnerGuideCard({
       </header>
 
       <div className={styles.grid}>
-        <article className={styles.item}>
-          <span>01 · 数据是否可用</span>
-          <strong>评分证据覆盖 {report.coverage}% · {dataWarnings ? `${dataWarnings} 条质量提示` : "暂无质量警告"}</strong>
-          <p>已纳入 {newsCount} 条经过实体匹配的新闻。任何缺失项都按中性处理，不应把分数当作确定结论。</p>
-        </article>
-        <article className={styles.item}>
-          <span>02 · 证据与最大短板</span>
-          <strong>{strongest?.label ?? "综合证据"}相对较强；{weakest?.label ?? "风险数据"}最需要核验</strong>
-          <p>{report.signal.headline}</p>
-          <small>如果“{weakest?.summary ?? "主要短板"}”相关的新数据改变，当前判断可能失效。</small>
-        </article>
-        <article className={styles.item}>
-          <span>03 · 先匹配自己的风险</span>
-          <strong>选择阅读侧重点</strong>
+        {ordered.map((topic, index) => <article key={topic.label} className={styles.item}>
+          <span>0{index + 1} · {topic.label}</span>
+          <strong>{topic.value}</strong>
+          <p>{topic.detail}</p>
+        </article>)}
+      </div>
+      <div className={styles.item}>
+          <strong>阅读偏好仅影响排序，不改变评分或预测</strong>
           <div className={styles.profile} role="group" aria-label="风险承受能力">
             <button type="button" aria-pressed={riskProfile === "conservative"} onClick={() => updateRiskProfile("conservative")}>保守</button>
             <button type="button" aria-pressed={riskProfile === "balanced"} onClick={() => updateRiskProfile("balanced")}>稳健</button>
             <button type="button" aria-pressed={riskProfile === "growth"} onClick={() => updateRiskProfile("growth")}>进取</button>
           </div>
           <p>{profileHint}</p>
-        </article>
       </div>
 
       <p className={styles.guardrail}><strong>{stockName || "当前股票"}</strong> 的评分和概率只用于整理证据。下一步应核对原始公告、新闻上下文、数据时间与自己能承受的损失，而不是直接据此买卖。</p>

@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useSyncExternalStore, type ReactNode } from "react";
-import { useAuth } from "../../components/AuthProvider";
+import { useJournalCheck } from "./useJournalCheck";
 import { accountStorage, subscribeAccountStorage } from "../../lib/accountStorage";
 import { JOURNAL_STORAGE_KEY, priceChange, readJournal, type JournalMarket, type ReviewEntry } from "../../lib/tradingJournal";
 import { useReviewQuotes } from "./useReviewQuotes";
@@ -30,7 +30,7 @@ type Props = {
 };
 
 export default function StockReviewEntry({ code, name, market, active, researchTools, legacyAnnotations = [] }: Props) {
-  const { syncStatus } = useAuth();
+  const { saveStatus, checkStatus, retryCheck } = useJournalCheck(active, `${market}:${code}`);
   const stored = useSyncExternalStore(subscribeAccountStorage, snapshot, serverSnapshot);
   const storedMemo = useSyncExternalStore(subscribeAccountStorage, () => accountStorage.getItem(`ticklens.investment-memo.v1:${code}`), serverSnapshot);
   const memo = useMemo(() => {
@@ -65,7 +65,7 @@ export default function StockReviewEntry({ code, name, market, active, researchT
     </header>
     <div className={styles.summary}>
       <span>共 <strong>{entries.length}</strong> 篇</span><span>已完成 <strong>{completed}</strong></span><span>草稿 <strong>{entries.length - completed}</strong></span>
-      <span role="status">{syncStatus === "ready" ? "已同步至个人数据库" : syncStatus === "error" ? "有更改尚未同步，请查看页面提示" : "正在同步个人数据…"}</span>
+      <span role="status">{saveStatus} · {checkStatus}</span><button type="button" onClick={retryCheck}>核对版本</button>
     </div>
     {error ? <p className={styles.notice} role="alert">{error}<a href="/review">前往复盘中心处理</a></p> : entries.length ? <>
       <div className={styles.listHeading}><p>按操作日期排列 · 点击记录继续编辑</p><button type="button" onClick={refresh} disabled={loading}>{loading ? "更新行情中…" : "刷新行情"}</button></div>

@@ -161,3 +161,21 @@ ul.error { display: block; padding-left: 32px; }
   .insightNumbers strong { font-size: 19px; }
 }
 @media (prefers-reduced-motion: reduce) { .main *, .main *::before, .main *::after { transition: none !important; scroll-behavior: auto !important; } }
+
+.followUp { margin-block: 12px; padding: 12px; border-radius: 10px; background: var(--apple-fill); overflow-wrap: anywhere; line-height: 1.65; }
+.followUp form { display: grid; gap: 10px; margin-top: 12px; }
+.followUp p { margin-block: 6px; white-space: pre-wrap; }
+.followUp summary { cursor: pointer; color: var(--apple-accent); }
+.followUp button[aria-pressed="true"] { color: var(--apple-accent); border-color: currentColor; }
+.ruleScore { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr)); }
+.ruleScore > div, .insightNumbers > div { display: grid; gap: 6px; align-content: start; min-width: 0; }
+.ruleScore button, .insightNumbers button { padding-inline: 6px; color: var(--apple-accent); font-variant-numeric: tabular-nums; }
+.ruleScore p { margin: 0; }
+.syncStatus { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; font-size: 12px; color: var(--apple-secondary); }
+.syncStatus button { padding: 4px 10px; }
+@media(max-width: 560px) {
+  .insightNumbers { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .insightNumbers > div:first-child { grid-column: 1/-1; }
+  .insightNumbers button, .actions button { min-height: 44px; }
+}
+.followUp pre { max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

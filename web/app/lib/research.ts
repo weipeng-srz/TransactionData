@@ -13,6 +13,16 @@ export type ChartEvent = {
 };
 
 export type BacktestHorizon = {
+  setups?: Array<{
+    name: string;
+    direction: GuidePoint["type"];
+    samples: number;
+    hitRate: number;
+    meanMove: number;
+    averageLow: number;
+    averageHigh: number;
+    lossRisk: number;
+  }>;
   periods: number;
   samples: number;
   wins: number;
@@ -50,6 +60,9 @@ export type BacktestRecentAssessment = {
 };
 
 export type SignalBacktest = {
+  throughDate?: string;
+  excludedDate?: string;
+  ruleVersion?: string;
   totalSignals: number;
   buySignals: number;
   sellSignals: number;
@@ -66,6 +79,7 @@ export type SignalBacktest = {
 };
 
 export type SignalBacktestOptions = {
+  ruleVersion?: string;
   benchmark?: Candle[];
   roundTripCostPct?: number;
   limitUpDownPct?: number | null;
@@ -96,7 +110,7 @@ function previousSessionClose(candles: Candle[], index: number): number | null {
 
 export function isGuideEntryTradable(candles: Candle[], index: number, direction: "buy" | "sell", options: SignalBacktestOptions = {}): boolean {
   const entry = candles[index];
-  if (!entry || !Number.isFinite(entry.open) || entry.open <= 0 || !(entry.volume > 0)) return false;
+  if (!entry || entry.provisional || candles[index - 1]?.provisional || !Number.isFinite(entry.open) || entry.open <= 0 || !(entry.volume > 0)) return false;
   const previousClose = previousSessionClose(candles, index);
   const limit = resolveBacktestPriceLimitPct(options, entry.date);
   if (limit == null || previousClose == null || previousClose <= 0) return true;
@@ -111,12 +125,12 @@ export function resolveGuideExit(
   options: SignalBacktestOptions = {}, guidePoints: Array<GuidePoint | null> = [],
 ): { index: number; price: number; execution: "open" | "close"; plannedIndex: number; delayed: boolean } | null {
   const entry = candles[signalIndex + 1];
-  if (!entry) return null;
+  if (!entry || entry.provisional || candles[signalIndex]?.provisional) return null;
   let plannedIndex = signalIndex + horizon;
   let execution: "open" | "close" = "close";
   if (options.exitRule === "sell-signal" && direction === "buy") {
     for (let index = signalIndex + 1; index < Math.min(plannedIndex, candles.length - 1); index += 1) {
-      if (guidePoints[index]?.type === "sell") {
+      if (guidePoints[index]?.type === "sell" && guidePoints[index]?.confidence !== "watch") {
         plannedIndex = index + 1;
         execution = "open";
         break;
@@ -125,6 +139,7 @@ export function resolveGuideExit(
   }
   for (let index = plannedIndex; index < candles.length; index += 1) {
     const candle = candles[index];
+    if (candle.provisional) return null;
     if (options.market !== "US" && candle.date <= entry.date) continue;
     const price = candle[execution];
     if (!(candle.volume > 0) || !Number.isFinite(price) || price <= 0) continue;
@@ -185,14 +200,19 @@ export function backtestGuideSignals(
   periods: number[] = [5, 10, 20],
   options: SignalBacktestOptions = {},
 ): SignalBacktest {
+  // Only use a finalized prefix. Removing individual bars would shift signal/entry indices.
+  const boundary = candles.findIndex(candle => candle.provisional);
+  const excludedDate = boundary < 0 ? undefined : candles[boundary].date;
+  if (boundary >= 0) candles = candles.slice(0, boundary);
+  const guidePoints = indicators.guidePoints.slice(0, candles.length);
   const roundTripCostPct = Number.isFinite(options.roundTripCostPct) ? Math.max(0, options.roundTripCostPct ?? 0) : 0.25;
   const costModel = options.costModel ?? "flat";
   const positionValue = Number.isFinite(options.positionValue) ? Math.max(0, options.positionValue ?? 0) : 80_000;
-  const benchmarkByDate = new Map((options.benchmark ?? []).map((candle) => [candle.date, candle]));
+  const benchmarkByDate = new Map((options.benchmark ?? []).filter(candle => !candle.provisional).map((candle) => [candle.date, candle]));
   const normalizedPeriods = [...new Set(periods)]
     .filter((value) => Number.isInteger(value) && value > 0)
     .sort((left, right) => left - right);
-  const signals = collectGuideSignals(indicators.guidePoints).map(({ index, guide }) => ({ index, direction: guide.type }));
+  const signals = collectGuideSignals(guidePoints).map(({ index, guide }) => ({ index, direction: guide.type }));
 
   const skippedSignalIndexes = new Set<number>();
   const calculateHorizons = (
@@ -209,7 +229,7 @@ export function backtestGuideSignals(
           skippedSignalIndexes.add(signal.index);
           return [];
         }
-        const exit = resolveGuideExit(candles, signal.index, horizon, signal.direction, options, indicators.guidePoints);
+        const exit = resolveGuideExit(candles, signal.index, horizon, signal.direction, options, guidePoints);
         if (!exit) {
           pendingExits += 1;
           return [];
@@ -236,14 +256,35 @@ export function backtestGuideSignals(
         const benchmarkReturn = benchmarkEntry && benchmarkTarget && benchmarkEntry.open > 0
           ? ((benchmarkTarget[exit.execution] / benchmarkEntry.open) - 1) * 100 * direction
           : null;
-        return [{ strategyReturn, tradeCostPct, worstAdverseMove, bestFavorableMove, excessReturn: benchmarkReturn == null ? null : strategyReturn - benchmarkReturn }];
+        const setup = guidePoints[signal.index]?.setup;
+        const study = setup ? {
+          setup, direction: signal.direction,
+          move: signal.direction === "buy" ? strategyReturn : -grossReturn,
+          low: Math.min(0, ...path.map(row => (row.low / entry.open - 1) * 100)),
+          high: Math.max(0, ...path.map(row => (row.high / entry.open - 1) * 100)),
+        } : null;
+        return [{ study, strategyReturn, tradeCostPct, worstAdverseMove, bestFavorableMove, excessReturn: benchmarkReturn == null ? null : strategyReturn - benchmarkReturn }];
       });
       const returns = outcomes.map((item) => item.strategyReturn);
       const wins = returns.filter((value) => value > 0).length;
       const positive = returns.filter((value) => value > 0);
       const negative = returns.filter((value) => value < 0);
       const winInterval = wilsonInterval(wins, outcomes.length);
+      const studies = outcomes.flatMap(row => row.study ? [row.study] : []);
+      const setups = [...new Set(studies.map(row => row.setup))].map(name => {
+        const group = studies.filter(row => row.setup === name);
+        const direction = group[0].direction;
+        return {
+          name, direction, samples: group.length,
+          hitRate: 100 * group.filter(row => direction === "buy" ? row.move > 0 : row.move < 0).length / group.length,
+          meanMove: average(group.map(row => row.move)),
+          averageLow: average(group.map(row => row.low)),
+          averageHigh: average(group.map(row => row.high)),
+          lossRisk: 100 * group.filter(row => row.low <= -5).length / group.length,
+        };
+      });
       return {
+        ...(setups.length ? { setups } : {}),
         periods: horizon,
         pendingExits,
         delayedExits,
@@ -283,6 +324,9 @@ export function backtestGuideSignals(
   const recentStatus = assessRecentBuyStatus(recentPrimary);
 
   return {
+    throughDate: candles.at(-1)?.date,
+    excludedDate,
+    ruleVersion: options.ruleVersion,
     totalSignals: signals.length,
     buySignals: buySignals.length,
     sellSignals: sellSignals.length,
@@ -440,6 +484,7 @@ export function buildChartEvents(
 }
 
 export function buildResearchReport({
+  benchmarkName,
   code,
   name,
   timeframe,
@@ -459,6 +504,7 @@ export function buildResearchReport({
   financialDataset: FinancialDataset;
   newsDataset: ParsedNewsDataset;
   generatedAt: string;
+  benchmarkName?: string;
 }): string {
   const latest = candles.at(-1);
   const snapshot = financialDataset.code === code ? financialDataset.snapshot : null;
@@ -467,8 +513,9 @@ export function buildResearchReport({
     "",
     `- 生成时间：${generatedAt}`,
     `- K线周期：${timeframe}`,
+    `- 计算基准 ${benchmarkName || "未提供"} · 规则 ${backtest.ruleVersion || "stable"} · 往返摩擦基础值 ${backtest.roundTripCostPct}% · 信号 ${backtest.totalSignals} 次`,
     `- 数据区间：${candles.at(0)?.key ?? "—"} 至 ${latest?.key ?? "—"}`,
-    `- 最新收盘：${latest ? latest.close.toFixed(3) : "—"}`,
+    `- ${latest?.provisional ? "未定稿价格" : "最新收盘"}：${latest ? latest.close.toFixed(3) : "—"}`,
     `- 最新涨跌幅：${latest ? `${latest.changePct >= 0 ? "+" : ""}${latest.changePct.toFixed(2)}%` : "—"}`,
     "",
     "## K线研判",
@@ -478,6 +525,7 @@ export function buildResearchReport({
     "",
     "## B/S 信号历史验证",
     "",
+    `- 规则 ${backtest.ruleVersion ?? "未指定"}，回测截至 ${backtest.throughDate ?? "暂无定稿数据"}${backtest.excludedDate ? `，未计入 ${backtest.excludedDate} 未定稿 K 线` : ""}`,
     `共识别 ${backtest.totalSignals} 个去重信号（B ${backtest.buySignals} / S ${backtest.sellSignals}）。`,
     `- 近期状态：${backtest.recent?.label ?? "样本不足"}${backtest.recent?.fromDate ? `（${backtest.recent.fromDate} 起）` : ""}`,
     "- B 点（可交易方向验证）：",

@@ -13,7 +13,7 @@ import {
   type KlineDragIntent,
 } from "../lib/klineViewport";
 import type { Candle, IndicatorSet, LowerIndicator } from "../lib/market";
-import { compactNumber, formatNumber } from "../lib/market";
+import { compactNumber, formatGuide, formatNumber, guideSymbol } from "../lib/market";
 import type { ChartAnnotation, ChartEvent } from "../lib/research";
 import type { HoldingRiskPlan } from "../lib/holdingRisk";
 
@@ -451,8 +451,8 @@ function MarketChart({
         const candle = candles[index];
         const x = xFor(globalToLocal(index));
         const anchor = guide.type === "buy" ? yForPrice(candle.low) + 23 : yForPrice(candle.high) - 23;
-        const weakBuy = guide.confidence === "watch";
-        context.fillStyle = weakBuy ? colors.warning : guide.type === "buy" ? colors.up : colors.down;
+        context.globalAlpha = candle.provisional ? 0.58 : 1;
+        context.fillStyle = guide.confidence === "watch" ? colors.warning : guide.type === "buy" ? colors.up : colors.down;
         context.beginPath();
         if (guide.type === "buy") {
           context.moveTo(x, anchor - 8);
@@ -467,7 +467,8 @@ function MarketChart({
         context.fill();
         context.textAlign = "center";
         context.font = "800 8px ui-monospace, SFMono-Regular, Menlo, monospace";
-        context.fillText(weakBuy ? "b" : guide.type === "buy" ? "B" : "S", x, guide.type === "buy" ? anchor + 10 : anchor - 4);
+        context.fillText(guideSymbol(guide), x, guide.type === "buy" ? anchor + 10 : anchor - 4);
+        context.globalAlpha = 1;
       }
     }
 
@@ -827,7 +828,7 @@ function MarketChart({
             ) : null}
             {hoveredGuide || hoveredEvent ? (
               <footer className="chart-day-meta">
-                {hoveredGuide ? <span className="chart-day-guide" style={hoveredGuide.confidence === "watch" ? { color: "var(--apple-warning)" } : undefined}>信号 {hoveredGuide.confidence === "watch" ? "b" : hoveredGuide.type === "buy" ? "B" : "S"}{hoveredGuide.score}</span> : null}
+                {hoveredGuide ? <span className="chart-day-guide" style={hoveredGuide.confidence === "watch" ? { color: "var(--apple-warning)" } : undefined}>信号 {formatGuide(hoveredGuide)} {hoveredGuide.setup}{candles[hover.index]?.provisional ? " · 形成中" : ""}</span> : null}
                 {hoveredEvent ? <small className="chart-event-detail">{hoveredEvent.label}</small> : null}
               </footer>
             ) : null}

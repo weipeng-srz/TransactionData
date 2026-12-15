@@ -1,3 +1,4 @@
+import { equitySessionClose } from "./equitySessions.ts";
 import type { StockHolding } from "./holdings.ts";
 import { analyzeKlineConclusion, calculateIndicators, type Candle } from "./market.ts";
 import { marketOf, stockStorageKey, type StockMarket } from "./security.ts";
@@ -57,8 +58,9 @@ export function buildHoldingRiskPlan({
   const timezone = market === "US" ? "America/New_York" : "Asia/Shanghai";
   const today = now.toLocaleDateString("sv-SE", { timeZone: timezone });
   const localTime = now.toLocaleTimeString("sv-SE", { timeZone: timezone, hour12: false, hourCycle: "h23" });
-  const beforeClose = localTime < (market === "US" ? "16:00:00" : "15:00:00");
-  const completed = candles.filter((candle) => candle.date <= today
+  const close = equitySessionClose(market, today);
+  const beforeClose = !close || localTime <= close;
+  const completed = candles.filter((candle) => !candle.provisional && candle.date <= today
     && (!beforeClose || candle.date < today)
     && (!provisionalDate || candle.date < provisionalDate));
   const base: HoldingRiskPlan = {

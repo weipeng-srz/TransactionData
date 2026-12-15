@@ -1,9 +1,10 @@
-import { lookupStock, normalizeStockLookupRequest } from "../../lib/stockLookup.ts";
+import { lookupStock, lookupStockCandidates, normalizeStockLookupRequest } from "../../lib/stockLookup.ts";
 
 const maxBodyBytes = 4096;
 
 export async function POST(request: Request) {
   let query: string;
+  let multiple = false;
   try {
     const body = await request.text();
     if (new TextEncoder().encode(body).byteLength > maxBodyBytes) throw new Error("请求内容过大");
@@ -14,6 +15,7 @@ export async function POST(request: Request) {
       throw new Error("请求内容不是有效的 JSON");
     }
     ({ query } = normalizeStockLookupRequest(input));
+    multiple = (input as { multiple?: boolean }).multiple === true;
   } catch (reason) {
     return Response.json({
       error: reason instanceof Error ? reason.message : "股票检索请求无效",
@@ -24,7 +26,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    return Response.json(await lookupStock(query), {
+    return Response.json(multiple ? await lookupStockCandidates(query) : await lookupStock(query), {
       headers: { "Cache-Control": "no-store" },
     });
   } catch (reason) {

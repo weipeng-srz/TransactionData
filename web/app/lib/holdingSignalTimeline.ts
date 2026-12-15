@@ -1,3 +1,4 @@
+import { exchangeClock } from "./quoteEvidence.ts";
 import type { StockMarket } from "./security.ts";
 import type { SignalPeriod, SignalRecord, SignalSeries, SignalState } from "./signalEvidence.ts";
 
@@ -133,4 +134,41 @@ export function groupRepeatedSignals(records: readonly TimelineRecord[]): Timeli
     }
   }
   return groups.sort((a, b) => b.first.timelineKey.localeCompare(a.first.timelineKey));
+}
+
+
+export const timelineCategories = { new: "新增", reversal: "反转", close: "收盘确认", withdrawn: "已撤销" } as const;
+export type TimelineCategory = keyof typeof timelineCategories | "";
+
+export function signalArrival({ stockKey, record }: TimelineRecord) {
+  // Only the initial transition from an empty state proves the first observation.
+  const initial = record.changes[0];
+  if (initial?.from !== "" || !Number.isFinite(Date.parse(initial.at))) return { firstSeen: "", historical: null };
+  const clock = exchangeClock(stockKey.startsWith("US:") ? "US" : "CN", new Date(initial.at));
+  const barTime = record.time.length === 5 ? record.time + ":00" : record.time;
+  const elapsed = Date.parse(`${clock.date}T${clock.time}Z`) - Date.parse(`${record.date}T${barTime}Z`);
+  return { firstSeen: initial.at, historical: Number.isFinite(elapsed) ? elapsed > 120_000 : null };
+}
+
+export function selectTimelineCategory(records: TimelineRecord[], category: TimelineCategory) {
+  const counts = { new: 0, reversal: 0, close: 0, withdrawn: 0 };
+  const recent: TimelineRecord[] = [];
+  const historical: TimelineRecord[] = [];
+  const selected: TimelineRecord[] = [];
+  for (const entry of records) {
+    const arrival = signalArrival(entry);
+    const withdrawn = entry.record.state === "withdrawn";
+    const matches = {
+      new: arrival.historical === false && !withdrawn,
+      reversal: Boolean(entry.reversal),
+      close: entry.atClose,
+      withdrawn,
+    };
+    for (const key of Object.keys(matches) as (keyof typeof counts)[]) if (matches[key]) counts[key]++;
+    if (category && !matches[category]) continue;
+    selected.push(entry);
+    if (arrival.historical) historical.push(entry);
+    else recent.push(entry);
+  }
+  return { counts, recent, historical, selected };
 }

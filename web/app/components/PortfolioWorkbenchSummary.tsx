@@ -2,13 +2,11 @@
 
 import Link from "next/link";
 import { useEffect, useId, useMemo, useState } from "react";
-import type { StockHoldings } from "../lib/holdings";
 import {
   buildPortfolioSignalAvailability,
-  buildPortfolioWorkbenchDigest,
   selectPortfolioDiscoveryIdeas,
   type PortfolioWorkbenchActionName,
-  type PortfolioWorkbenchQuote,
+  type PortfolioWorkbenchDigest,
 } from "../lib/portfolioWorkbench";
 import { stockRouteKey, stockStorageKey, type StockMarket } from "../lib/security";
 import type { ScreenerFeed } from "../lib/screenerTypes";
@@ -30,15 +28,15 @@ const holdingPageSize = 8;
 
 export default function PortfolioWorkbenchSummary({
   watchlist,
-  holdings,
-  quotes,
+  digest,
+  usdCny,
   onOpenStock,
   onAddStock,
   onRetryNews,
 }: {
   watchlist: WatchlistStock[];
-  holdings: StockHoldings;
-  quotes: Record<string, PortfolioWorkbenchQuote>;
+  digest: PortfolioWorkbenchDigest;
+  usdCny?: number;
   onOpenStock: (code: string) => void;
   onAddStock: (stock: WatchlistStock) => void;
   onRetryNews: (stock: WatchlistStock) => Promise<void>;
@@ -56,10 +54,6 @@ export default function PortfolioWorkbenchSummary({
   const [showAllNews, setShowAllNews] = useState(false);
   const [mobileChapter, setMobileChapter] = useState<"priority" | "evidence" | "discovery">("priority");
   const workbenchId = useId();
-  const digest = useMemo(
-    () => buildPortfolioWorkbenchDigest(watchlist, holdings, quotes),
-    [holdings, quotes, watchlist],
-  );
   const ideas = useMemo(
     () => selectPortfolioDiscoveryIdeas(discovery.feeds, watchlist),
     [discovery.feeds, watchlist],
@@ -278,7 +272,11 @@ export default function PortfolioWorkbenchSummary({
             {visibleHoldings.length ? visibleHoldings.map((position) => (
               <button key={position.key} className={styles.positionRow} type="button" onClick={() => onOpenStock(stockRouteKey({ code: position.code, market: position.market }))}>
                 <span className={styles.stockIdentity}><b>{position.stockName}</b><small>{position.code} · {position.currency}</small></span>
-                <span><small>市值 / 同币种权重</small><b>{money(position.marketValue, position.currency)} · {percent(position.weightPct)}</b></span>
+                <span>
+                  <small>{position.currency === "USD" ? "美元" : "人民币"}仓内 {percent(position.weightPct)}</small>
+                  <b>{money(position.marketValue, position.currency)}</b>
+                  {position.portfolioWeightPct != null ? <small>全仓 {percent(position.portfolioWeightPct)} · USD/CNY {usdCny}</small> : null}
+                </span>
                 <span><small>累计 / 当日</small><b className={toneClass(position.profitPct)}>{signedPercent(position.profitPct)} / {signedPercent(position.dayChangePct)}</b></span>
                 <ActionBadge action={position.action.action} />
               </button>
@@ -381,7 +379,7 @@ function ListToggle({ controls, expanded, onClick, expandLabel, collapseLabel }:
 }
 
 function ActionBadge({ action }: { action: PortfolioWorkbenchActionName }) {
-  const actionStyle = action === "集中度复核" || action === "数据待核验" ? styles.dataReview
+  const actionStyle = action === "集中度复核" || action === "模型信心不足" || action === "数据待核验" ? styles.dataReview
     : action === "止损候选" ? styles.stopLoss
       : action === "止盈候选" ? styles.takeProfit
         : action === "减仓候选" || action === "风险证据复核" ? styles.reduce
@@ -390,13 +388,17 @@ function ActionBadge({ action }: { action: PortfolioWorkbenchActionName }) {
   return <span className={`${styles.actionBadge} ${actionStyle}`}>{action}</span>;
 }
 
-function currencyTotalsText(byCurrency: ReturnType<typeof buildPortfolioWorkbenchDigest>["totals"]["byCurrency"]): string {
-  const values = (["CNY", "USD"] as const).flatMap((currency) => byCurrency[currency].marketValue > 0 ? [`${currency} ${money(byCurrency[currency].marketValue, currency)}`] : []);
+function currencyTotalsText(byCurrency: PortfolioWorkbenchDigest["totals"]["byCurrency"]): string {
+  const values = (["CNY", "USD"] as const).flatMap((currency) => {
+    const { priced, missing, marketValue } = byCurrency[currency];
+    if (!priced && !missing.length) return [];
+    return [`${currency} ${missing.length ? `已估值 ${priced}/${priced + missing.length} · ` : ""}${priced ? money(marketValue, currency) : "待报价"}`];
+  });
   return values.length ? `${values.join(" · ")} · 不隐式折算` : "记录成本与股数后显示分币种市值";
 }
 
 function newsKpiValue(
-  coverage: ReturnType<typeof buildPortfolioWorkbenchDigest>["newsCoverage"],
+  coverage: PortfolioWorkbenchDigest["newsCoverage"],
   attentionCount: number,
   negativeCount: number,
 ): { value: string; detail: string } {
@@ -409,7 +411,7 @@ function newsKpiValue(
     : { value: "0 条重点", detail: coverage.totalItems ? `${coverage.totalItems} 条已扫描，近 14 日无重点` : "扫描完成，未发现可用新闻" };
 }
 
-function newsEmptyText(coverage: ReturnType<typeof buildPortfolioWorkbenchDigest>["newsCoverage"]): string {
+function newsEmptyText(coverage: PortfolioWorkbenchDigest["newsCoverage"]): string {
   if (!coverage.tracked) return "添加自选股后会按股票汇总相关新闻。";
   if (coverage.failed) return "新闻覆盖不完整；请先重试失败股票，当前不能得出“无新闻风险”结论。";
   if (coverage.loading) return "新闻仍在加载，暂不形成风险结论。";

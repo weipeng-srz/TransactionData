@@ -541,3 +541,7 @@
   .holdingEvidence { grid-template-columns: minmax(0, 1fr); margin-inline: 12px; }
   .signalEvidence { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+.dayProfitCell details, .reviewEvidence { font-size: .85rem; line-height: 1.5; overflow-wrap: anywhere; }
+.dayProfitCell summary, .reviewEvidence summary { color: var(--portfolio-blue); cursor: pointer; }
+.dayProfitCell details small, .reviewEvidence small { display: block; color: var(--portfolio-secondary); font-size: .8rem; }
+.reviewEvidence summary { font-weight: 650; }

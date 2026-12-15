@@ -300,3 +300,52 @@ test("strategy import adds new IDs, reports conflicts and never rewrites local s
   assert.equal(mergeJournal(merged.state, incoming).addedStrategies, 0);
   assert.equal(local.strategies.length, 1);
 });
+
+test("follow-ups keep original plans, actual check dates and completion across backup and restore", async () => {
+  const { followUpReview, nextReviewDate } = await import("../app/lib/tradingJournal.ts");
+  const item = completedTrade({ reviewDate: "2026-10-14" });
+  const completed = followUpReview(item, "done", "按计划执行", "");
+  assert.equal(completed.reviewDate, item.reviewDate);
+  assert.equal(item.followUps, undefined);
+  assert.equal(nextReviewDate(completed), "");
+  const restored = parseJournal({ ...emptyJournal(), entries: [completed] }).entries[0];
+  assert.equal(restored.followUps[0].result, "按计划执行");
+  assert.equal(restored.followUps[0].reviewedDate, new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(new Date()));
+  for (const action of ["postpone", "observe"]) {
+    const follow = followUpReview(item, action, "等公司披露", "2099-03-15");
+    assert.equal(nextReviewDate(follow), "2099-03-15");
+    assert.equal(follow.reviewDate, "2026-10-14");
+    assert.throws(() => followUpReview(item, action, "等公告", "2026-10-14"), /日期/);
+  }
+  assert.throws(() => followUpReview(item, "done", " ", ""), /复核结果/);
+  assert.throws(() => followUpReview(completed, "done", "重复提交", ""), /日期/);
+  restored.followUps[0].plannedDate = "2026-10-15";
+  assert.throws(() => parseJournal({ ...emptyJournal(), entries: [restored] }), /复核日期/);
+});
+
+test("exclusions are mutually exclusive and repaired fees move a trade into the denominator", async () => {
+  const { tradeGroup } = await import("../app/lib/tradingJournal.ts");
+  const closed = completedTrade({ entryPrice: 100, exitPrice: 101, quantity: 100, fees: null });
+  assert.equal(tradeGroup(closed), "fees");
+  assert.equal(tradeGroup({ ...closed, exitPrice: null, exitDate: "" }), "open");
+  assert.equal(tradeGroup({ ...closed, status: "draft", quantity: null }), "quantity");
+  assert.equal(tradeGroup({ ...closed, kind: "observation" }), null);
+  assert.equal(journalStats([closed]).closedTrades, 0);
+  const fixed = { ...closed, fees: 5 };
+  assert.equal(tradeGroup(fixed), "closed");
+  assert.equal(journalStats([fixed]).netPnl, 95);
+  assert.equal(journalStats([fixed]).wins, 1);
+});
+
+test("execution denominators count only reviewed checks at the requested rule version", () => {
+  const rule = validRule();
+  const check = { ...snapshotTradingRule(rule), result: "followed" };
+  const entries = [
+    completedTrade({ ruleChecks: [check] }),
+    completedTrade({ ruleChecks: [{ ...check, ruleVersion: 2, result: "na" }] }),
+    completedTrade({ ruleChecks: [{ ...check, ruleVersion: 2 }], status: "draft" }),
+  ];
+  assert.equal(ruleStats(rule.id, entries).sampleCount, 1);
+  assert.equal(ruleStats(rule.id, entries, 2).executionRate, null);
+  assert.equal(ruleStats(rule.id, entries, 1).executionRate, 100);
+});

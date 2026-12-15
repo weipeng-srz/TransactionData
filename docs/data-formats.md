@@ -66,7 +66,7 @@ Web 页面通过同域 API 获取数据。历史行情、成交下载和新闻�
 
 | 接口 | 方法 | 契约/实现入口 | 访问边界 |
 | --- | --- | --- | --- |
-| `/api/local-stock-lookup`、`/api/us-stock-lookup` | POST | `{ query }` → 证券身份；[stockLookup.ts](../web/app/lib/stockLookup.ts)、[usStockLookup.ts](../web/app/lib/usStockLookup.ts) | 访客可用 |
+| `/api/local-stock-lookup`、`/api/us-stock-lookup` | POST | `{ query }` → 证券身份，`{ query, multiple: true }` → 同市场候选数组；[stockLookup.ts](../web/app/lib/stockLookup.ts)、[usStockLookup.ts](../web/app/lib/usStockLookup.ts) | 访客可用 |
 | `/api/local-stock-financials`、`/api/us-stock-financials` | POST | 报告期指标、估值和报表；[financials.ts](../web/app/lib/financials.ts)、[usStockFinancials.ts](../web/app/lib/usStockFinancials.ts) | 访客可用 |
 | `/api/realtime-market`、`/api/us-stock-realtime` | POST | `{ code }` → 快照；[realtimeMarket.ts](../web/app/lib/realtimeMarket.ts)、[usStockRealtime.ts](../web/app/lib/usStockRealtime.ts) | 访客可用 |
 | `/api/screener?market=CN\|US` | GET | [ScreenerFeed](../web/app/lib/screenerTypes.ts)，规范化见 [screenerData.ts](../web/app/lib/screenerData.ts) | 需要账户 |
@@ -117,6 +117,12 @@ A 股实时报价响应可带 `minuteStatus` 和 `minuteSource`。当报价可�
 - `GET /api/holding-turnover?code=...` 返回 A 股同刻截点、当日累计成交额、20 日样本数、中位数和比率。金额单位为元，样本或成交额缺失时比率为 `null`。`scope=amount` 只取分时成交额。同行与行业指数的比较使用相同截点，优先使用三级行业名单。
 - `GET /api/holding-announcements?stock=...&date=YYYY-MM-DD` 返回查询范围及去重后的原始公告。可核对相同标的和明确交易份额时，保留各阶段原文、窗口内最早披露和最新阶段。只有日期时 `publishedAt` 为 `null`。既有回购股份注销独立标注。
 
+## 个股 B/S 研究输出
+
+- 本地 `Candle.provisional` 标记未定稿，`GuidePoint.setup` 记录 V3 形态。个股明细用 `s` 和 `强S` 区分过热观察、放量破位，未扩展持仓 API 的方向枚举。导出 Markdown 保留规则版本、已纳入的最后日期和首个排除日期。
+- 10 期分类行 `setups` 只含已完成样本。B 的 `hitRate` 与 `meanMove` 为盈利率和平均净收益，S 为下跌率和平均标的涨跌幅。`averageLow`、`averageHigh`、`lossRisk` 分别为持有期间相对入场开盘价的平均下探、平均上探与触及 −5% 的比例，单位均为百分数。
+- 离线 JSON 的 `meanPct` 按事件等权，`equalDatePct` 按信号日期等权。`matchedExcessPp` 为同日起止、逐日比较的 B 组减其余股票组的平均差，单位为百分点。样本为空时收益与比率为 null。`probabilityStudy` 只记录各年验证结果。
+
 ## 币种与展示折算
 
 个人持仓与证券身份保留 CN/CNY、US/USD，组合基础统计分别核算。首页 [PortfolioHome.tsx](../web/app/components/PortfolioHome.tsx) 的交易日盈亏按市场及日期分组。人民币折算使用默认或手动参考汇率，完整持仓报价到齐后显示日期及折算盈亏。持仓 CSV 的旧表头及原币格式继续可读，界面按行回执。收益日历、复盘与风险约束见 [领域约束](ai/domain-invariants.md)。
@@ -126,3 +132,12 @@ A 股实时报价响应可带 `minuteStatus` 和 `minuteSource`。当报价可�
 历史行情和新闻响应成功后会异步写入浏览器 Cache API，不阻塞显示。`requestCsv` 在网络请求异常且查询的 15 秒预算尚未结束时尝试最多七天内的只读缓存，缓存读取同样受该预算限制；HTTP 错误、主动取消和整体超时不会因此自动转为成功。实现见 [page.tsx](../web/app/page.tsx)、[requestDeadline.ts](../web/app/lib/requestDeadline.ts) 和 [browserCache.ts](../web/app/lib/browserCache.ts)。
 
 选股只复用已完成的服务端内存快照，不合并跨请求在途 Promise；请求隔离、25 秒服务端 / 30 秒浏览器时限与部分结果短缓存见 [架构](architecture.md)。这与浏览器 CSV 回退不是同一层；账户私有数据不进入公共缓存。服务端返回格式发生变化时，应保持已有字段语义，并同时更新解析器和 [对应回归测试](code-map.md)。
+
+## 研究参数与投资者导出
+
+- 两个 lookup 接口默认返回格式不变。多候选每个市场最多 10 项。沪深返回 `code/name`，美股另有 `market/currency` 及可选 `exchange`。查无候选可为空数组，缺交易所时保留未核验状态。
+- `ticklens.saved-workspace.v1` 兼容单份旧视图。顶层为最新视图，新增 `views[]` 存储命名项。`firstKey/lastKey` 表示实际时间边界，原 `range` 索引供旧版使用。公开参数见 [studyUrl](../web/app/lib/studyView.ts)，计算基准和叠图分别为 `benchmark/overlay`，`rule` 为 stable、v2、v3，`fee` 为往返百分数基础值（0 到 5）。公开参数不含视图名称。
+- 日 K 导出含币种、市场、行情口径、采集时间和逐行状态。历史行使用来源元数据，实时拼接行使用对应快照。美东与北京本地时间分别标在列名中。默认排除未定稿，可选“含暂态”。
+- 财务所见表格采用当前区间和显示模式。原值 CSV 每行包含指标、数值、币种、单位、报告期末日、披露日、财政年度、财季、口径和字段。金额无缩写，比例按表内百分值，零保留，缺失留空。
+- 持仓导入显式市场、币种、货币符号冲突会拒绝对应行。信号 CSV 附带日期、市场、证券、方向、周期、状态、未读等筛选、时间与条数。首见时间缺失保留未知。
+- `ticklens.screener-research-pool.v1` 条目兼容可选 `renewedAt/hypothesis/invalidation/reviewDate/outcome`。交易复盘兼容可选 `quoteTime/followUps`。复盘恢复仍需通过领域校验。

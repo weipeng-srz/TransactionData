@@ -14,6 +14,7 @@ type HoldingProfitCardProps = {
   isDemo: boolean;
   onSave: (shares: number, cost: number) => void;
   onClear: () => void;
+  pending?: boolean;
 };
 
 export default function HoldingProfitCard({
@@ -26,6 +27,7 @@ export default function HoldingProfitCard({
   isDemo,
   onSave,
   onClear,
+  pending,
 }: HoldingProfitCardProps) {
   const currencyFormatter = useMemo(() => new Intl.NumberFormat("zh-CN", { style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }), [currency]);
   const [sharesInput, setSharesInput] = useState(() => holding ? String(holding.shares) : "");
@@ -54,6 +56,7 @@ export default function HoldingProfitCard({
   };
 
   const clear = () => {
+    if (!holding || pending || !window.confirm(`清空 ${name} ${code} 的持仓？\n${holding.shares} 股 · 每股成本 ${currencyFormatter.format(holding.cost)}。不会移除自选。`)) return;
     onClear();
     setSharesInput("");
     setCostInput("");
@@ -101,7 +104,7 @@ export default function HoldingProfitCard({
 
       <div className="holding-actions">
         <button type="button" onClick={save}>保存持仓</button>
-        {holding ? <button className="secondary" type="button" onClick={clear}>清除</button> : null}
+        {holding ? <button className="secondary" type="button" onClick={clear} disabled={pending}>清除</button> : null}
         <span role="status">{notice || (holding ? "查看下方服务器回执" : isDemo ? "演示行情不可保存" : "按股票代码保存到个人账户")}</span>
       </div>
     </section>

@@ -150,7 +150,7 @@ test("keeps today mode leakage-free and lets tomorrow mode use the current parti
   const snapshot = {
     code: "600000",
     name: "测试股票",
-    date: "2025-12-13",
+    date: "2025-12-15",
     time: "10:30:00",
     marketStatus: "交易中",
     price: previousClose * 1.024,
@@ -166,7 +166,7 @@ test("keeps today mode leakage-free and lets tomorrow mode use the current parti
     asks: [],
     minuteCandles: [],
     source: "test",
-    fetchedAt: "2025-12-13T02:30:00.000Z",
+    fetchedAt: "2025-12-15T02:30:00.000Z",
   };
   const changedSnapshot = { ...snapshot, price: previousClose * 0.94, low: previousClose * 0.92, changePct: -6 };
   const today = buildNextDayPrediction(candles, { mode: "today", realtimeSnapshot: snapshot, market: "CN" });
@@ -190,8 +190,10 @@ test("keeps today mode leakage-free and lets tomorrow mode use the current parti
 
 test("integrates same-market history and only news available at the prediction cutoff", () => {
   const candles = syntheticCandles();
-  const benchmarkCandles = syntheticCandles(321).map((candle) => ({
+  const benchmarkCandles = syntheticCandles(321).map((candle, index) => ({
     ...candle,
+    // The synthetic sequence ends on Friday. The next live session is Monday.
+    date: index === 320 ? "2025-12-15" : candle.date,
     open: candle.open * 90,
     high: candle.high * 90,
     low: candle.low * 90,
@@ -199,15 +201,15 @@ test("integrates same-market history and only news available at the prediction c
   }));
   const previousClose = candles.at(-1).close;
   const realtimeSnapshot = {
-    code: "600000", name: "测试股票", date: "2025-12-13", time: "14:00:00", marketStatus: "交易中",
+    code: "600000", name: "测试股票", date: "2025-12-15", time: "14:00:00", marketStatus: "交易中",
     price: previousClose * 1.01, previousClose, open: previousClose, high: previousClose * 1.02, low: previousClose * 0.99,
     change: previousClose * 0.01, changePct: 1, volume: 7_000_000, amount: 7_000_000 * previousClose,
-    bids: [], asks: [], minuteCandles: [], source: "test", fetchedAt: "2025-12-13T06:00:00.000Z",
+    bids: [], asks: [], minuteCandles: [], source: "test", fetchedAt: "2025-12-15T06:00:00.000Z",
   };
   const newsItems = [{
     code: "600000", stockName: "测试股票", portal: "财经", channel: "股票", media: "测试媒体",
-    publishedAt: "2025-12-13 09:00:00", relevance: 0.95, sentiment: "正面", sentimentScore: 0.9,
-    positiveTerms: ["增长"], negativeTerms: [], title: "测试利好", summary: "", url: "https://example.com/a", fetchedAt: "2025-12-13T09:10:00Z",
+    publishedAt: "2025-12-15 09:00:00", relevance: 0.95, sentiment: "正面", sentimentScore: 0.9,
+    positiveTerms: ["增长"], negativeTerms: [], title: "测试利好", summary: "", url: "https://example.com/a", fetchedAt: "2025-12-15T09:10:00Z",
   }];
   const today = buildNextDayPrediction(candles, { mode: "today", realtimeSnapshot, benchmarkCandles, benchmarkName: "沪深300", newsItems });
   const tomorrow = buildNextDayPrediction(candles, { mode: "tomorrow", realtimeSnapshot, benchmarkCandles, benchmarkName: "沪深300", newsItems });
@@ -235,10 +237,10 @@ test("does not append a duplicated US premarket quote as a new daily candle", ()
   const latest = candles.at(-1);
   const previous = candles.at(-2);
   const realtimeSnapshot = {
-    code: "AAPL", name: "Apple", date: "2025-12-14", time: "06:33:00", marketStatus: "盘前",
+    code: "AAPL", name: "Apple", date: "2025-12-15", time: "06:33:00", marketStatus: "盘前",
     price: latest.close, previousClose: previous.close, open: latest.open, high: latest.high, low: latest.low,
     change: latest.close - previous.close, changePct: (latest.close / previous.close - 1) * 100,
-    volume: latest.volume, amount: latest.amount, bids: [], asks: [], minuteCandles: [], source: "test", fetchedAt: "2025-12-14T11:33:00.000Z",
+    volume: latest.volume, amount: latest.amount, bids: [], asks: [], minuteCandles: [], source: "test", fetchedAt: "2025-12-15T11:33:00.000Z",
   };
   const report = buildNextDayPrediction(candles, { mode: "tomorrow", realtimeSnapshot, market: "US" });
   assert.ok(report);
@@ -255,10 +257,10 @@ test("uses the raw realtime price as the decision anchor during a valid US sessi
   const latest = candles.at(-1);
   const price = latest.close * 1.01;
   const realtimeSnapshot = {
-    code: "AAPL", name: "Apple", date: "2025-12-14", time: "10:30:00", marketStatus: "交易中",
+    code: "AAPL", name: "Apple", date: "2025-12-15", time: "10:30:00", marketStatus: "交易中",
     price, previousClose: latest.close, open: latest.close * 1.002, high: price * 1.005, low: latest.close * 0.997,
     change: price - latest.close, changePct: 1, volume: latest.volume / 2, amount: latest.amount / 2,
-    bids: [], asks: [], minuteCandles: [], source: "test", fetchedAt: "2025-12-14T15:30:00.000Z",
+    bids: [], asks: [], minuteCandles: [], source: "test", fetchedAt: "2025-12-15T15:30:00.000Z",
   };
   const report = buildNextDayPrediction(candles, { mode: "tomorrow", realtimeSnapshot, market: "US" });
   assert.ok(report);

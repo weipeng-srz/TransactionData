@@ -11,8 +11,15 @@ import AdvancedResearchPanel from "./components/AdvancedResearchPanel";
 import HoldingProfitCard from "./components/HoldingProfitCard";
 import HoldingSyncReceipt from "./features/portfolio/HoldingSyncReceipt";
 import SignalInspection from "./components/SignalInspection";
+import "./components/research-tools.css";
+import { guideSample, sampleChange, studyUrl, locateStudyRange, type StudyLibrary, type StudyView, type LayerPreset } from "./lib/studyView";
+import { StudyShare } from "./components/StudyShare";
+import { isCurrentRiskQuote, newsAgeDays } from "./lib/researchWindows";
+import { benchmarkSignalBars, dailySignalBars } from "./lib/dailyFinality";
+import { isObservedRegularClose } from "./lib/equitySessions";
 import { useHoldingsSync } from "./hooks/useHoldingsSync";
-import { describeQuote, preferIncomingQuote } from "./lib/quoteEvidence";
+import { csvObservedAt } from "./lib/holdingDailyLevels";
+import { describeQuote, exchangeClock, preferIncomingQuote } from "./lib/quoteEvidence";
 import { inspectDailySignals, inspectMinuteSignals, type MinuteSignalSeries } from "./lib/signalEvidence";
 import HoldingRiskSummary from "./components/HoldingRiskSummary";
 import StockScoreCard from "./components/StockScoreCard";
@@ -35,6 +42,7 @@ import {
   calculateIndicators,
   compactNumber,
   createDemoDataset,
+  formatGuide,
   formatNumber,
   parseMarketCsv,
   type LowerIndicator,
@@ -60,7 +68,6 @@ import {
   buildResearchReport,
   calculateRiskMetrics,
   type ChartAnnotation,
-  type SavedWorkspace,
 } from "./lib/research";
 import { buildEventStudies, buildFactorProfile } from "./lib/advancedResearch";
 import { readCachedText, writeCachedText } from "./lib/browserCache";
@@ -149,7 +156,8 @@ const stockAnchors = {
 } as const;
 
 function defaultRange(length: number, timeframe: Timeframe) {
-  const visibleCount = timeframe === "1d" ? Math.min(length, 120) : Math.min(length, 140);
+  const width = typeof window === "undefined" ? 1200 : window.innerWidth;
+  const visibleCount = timeframe === "1d" ? Math.min(length, width <= 480 ? 32 : width <= 820 ? 60 : 120) : Math.min(length, 140);
   return { from: Math.max(0, length - visibleCount), to: Math.max(0, length - 1) };
 }
 
@@ -219,7 +227,24 @@ function benchmarkMatchesMarket(code: string, market: StockMarket): boolean {
   return market === "US" ? isUSStockSymbol(code) : cnStockCodePattern.test(code);
 }
 
+function layersFor(preset: LayerPreset) {
+  const custom = preset === "custom";
+  return { ma5: custom, ma10: custom, ma20: custom, ema: false, boll: false,
+    vwap: custom, nineTurn: custom, guides: custom || preset === "signal" };
+}
+
+async function requestBenchmark(code: string, market: StockMarket, signal: AbortSignal) {
+  const requestedAt = new Date();
+  const response = await fetch(market === "US" ? "/api/us-stock-data" : "/api/local-stock-data", {
+    method: "POST", headers: { "Content-Type": "application/json" }, signal,
+    body: JSON.stringify({ code, days: 1250, ...(market === "CN" ? { kind: "index" } : {}) }),
+  });
+  if (!response.ok) throw new Error("基准请求失败");
+  return { ...parseMarketCsv(await response.text()), requestedAt };
+}
+
 export default function Home() {
+  const [layers, setLayers] = useState<{ preset: LayerPreset; values: ReturnType<typeof layersFor> } | null>(null);
   const { user } = useAuth();
   const portfolioUserId = user?.id ?? null;
   const [analysisCode, setAnalysisCode] = useState<string | null>(null);
@@ -285,13 +310,15 @@ export default function Home() {
   const samePortfolio = Boolean(user && portfolioContext?.userId === user.id);
   return <>
     {user && (!analysisCode || samePortfolio) ? <div hidden={Boolean(analysisCode)} ref={portfolioSectionRef} key={user.id}><PortfolioHome active={!analysisCode} onOpenStock={navigateToStock} /></div> : null}
-    {analysisCode ? <StockAnalysisPage key={analysisCode} initialStockCode={analysisCode}
+    {analysisCode ? <StockAnalysisPage key={analysisCode} initialStockCode={analysisCode} layers={layers} setLayers={setLayers}
       order={samePortfolio ? portfolioContext?.order : undefined} onBackHome={navigateHome} onOpenStock={navigateToStock} />
       : user ? null : <GuestHome onOpenStock={navigateToStock} />}
   </>;
 }
 
-function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }: {
+function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, layers, setLayers }: {
+  layers: { preset: LayerPreset; values: ReturnType<typeof layersFor> } | null;
+  setLayers: (value: NonNullable<typeof layers>) => void;
   initialStockCode: string;
   order?: string[];
   onBackHome: () => void;
@@ -303,7 +330,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
   const [initialRouteState, setInitialRouteState] = useState<"loading" | "ready" | "error">("loading");
   const [initialRouteError, setInitialRouteError] = useState("");
   const [dataset, setDataset] = useState<ParsedDataset>(initialDataset);
-  const [benchmarkDataset, setBenchmarkDataset] = useState<ParsedDataset | null>(null);
+  const [benchmarkDataset, setBenchmarkDataset] = useState<(ParsedDataset & { requestedAt: Date }) | null>(null);
   const [newsDataset, setNewsDataset] = useState<ParsedNewsDataset>(() => emptyNewsDataset());
   const [financialDataset, setFinancialDataset] = useState<FinancialDataset>(() => emptyFinancialDataset());
   const [marketSourceLabel, setMarketSourceLabel] = useState("演示行情");
@@ -328,18 +355,16 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
   const [selectedCode, setSelectedCode] = useState(initialIdentity.code);
   const [selectedMarket, setSelectedMarket] = useState<StockMarket>(initialIdentity.market);
   const [timeframe, setTimeframe] = useState<Timeframe>("1d");
-  const [bsVersion, setBsVersion] = useState<"stable" | "v2">("stable");
+  const [bsVersion, setBsVersion] = useState<"stable" | "v2" | "v3">("stable");
   const [lowerIndicator, setLowerIndicator] = useState<LowerIndicator>("VOL");
-  const [overlays, setOverlays] = useState({
-    ma5: true,
-    ma10: true,
-    ma20: true,
-    ema: false,
-    boll: false,
-    vwap: true,
-    nineTurn: true,
-    guides: true,
-  });
+  const [preset, setPreset] = useState<LayerPreset>(() => layers?.preset ??
+    (typeof window !== "undefined" && window.innerWidth <= 480 ? "signal" : "custom"));
+  const [overlays, setOverlays] = useState(() => layers?.values ?? layersFor(preset));
+  useEffect(() => { setLayers({ preset, values: overlays }); }, [preset, overlays, setLayers]);
+  const [includeProvisional, setIncludeProvisional] = useState(false);
+  const [overlayCode, setOverlayCode] = useState("");
+  const [overlayData, setOverlayData] = useState<typeof benchmarkDataset>(null);
+  const [previousSample, setPreviousSample] = useState<{ code: string; rule: string; samples: string[] } | null>(null);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const [range, setRange] = useState(() =>
     defaultRange(aggregateCandles(initialDataset.rows, initialDataset.codes[0], "1d").length, "1d"),
@@ -352,16 +377,18 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
   const [pendingQuery, setPendingQuery] = useState("");
   const [lastAttemptedQuery, setLastAttemptedQuery] = useState("");
   const [newsExpanded, setNewsExpanded] = useState(false);
-  const [hasSavedView, setHasSavedView] = useState(false);
+  const [preview, setPreview] = useState<StudyView | null>(null);
+  const [shareNotice, setShareNotice] = useState<{ tab: string; text: string } | null>(null);
+  const [viewIndex, setViewIndex] = useState(0);
   const [workspaceNotice, setWorkspaceNotice] = useState("");
-  const [, setFreshness] = useState({ market: "", financial: "", news: "" });
+  const [freshness, setFreshness] = useState({ market: "", financial: "", news: "" });
   const [viewMode, setViewMode] = useState<ViewMode>("basic");
   const [stockView, setStockView] = useWorkspaceView(stockViews, "overview", "tab", stockAnchors);
   const [printing, printResearch] = useResearchPrint(preloadStockPanels);
   const [roundTripCostPct, setRoundTripCostPct] = useState(0.25);
   const [benchmarkCode, setBenchmarkCode] = useState(initialIdentity.market === "US" ? "SPY" : "000300");
   const [annotations, setAnnotations] = useState<ChartAnnotation[]>([]);
-  const [savedWorkspace, setSavedWorkspace] = useState<SavedWorkspace | null>(null);
+  const [savedWorkspace, setSavedWorkspace] = useState<StudyLibrary | null>(null);
   const holdingsSync = useHoldingsSync(Boolean(user));
   const { holdings, commit: commitHoldings } = holdingsSync;
   const [storageHydrated, setStorageHydrated] = useState(false);
@@ -404,7 +431,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
   useEffect(() => {
     let storedStocks: RecentStock[] = [];
     let storedAnnotations: ChartAnnotation[] = [];
-    let storedWorkspace: SavedWorkspace | null = null;
+    let storedWorkspace: StudyLibrary | null = null;
     let storedViewMode: ViewMode = "basic";
     try {
       storedStocks = parseRecentStocks(JSON.parse(accountStorage.getItem(recentStocksStorageKey) ?? "[]"));
@@ -412,7 +439,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
       accountStorage.removeItem(recentStocksStorageKey);
     }
     try {
-      storedWorkspace = JSON.parse(accountStorage.getItem(workspaceStorageKey) ?? "null") as SavedWorkspace | null;
+      storedWorkspace = JSON.parse(accountStorage.getItem(workspaceStorageKey) ?? "null") as StudyLibrary | null;
     } catch { accountStorage.removeItem(workspaceStorageKey); }
     try {
       storedAnnotations = parseAnnotations(JSON.parse(accountStorage.getItem(annotationsStorageKey) ?? "[]"));
@@ -426,7 +453,6 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
     const frame = window.requestAnimationFrame(() => {
       setRecentStocks(storedStocks);
       setSavedWorkspace(storedWorkspace);
-      setHasSavedView(Boolean(storedWorkspace));
       setAnnotations(storedAnnotations);
       setViewMode(storedViewMode);
       if (storedBenchmark) setBenchmarkCode(storedBenchmark);
@@ -435,27 +461,22 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
     return () => window.cancelAnimationFrame(frame);
   }, [selectedMarket]);
 
+  const closeDate = realtimeSnapshot?.code === selectedCode && isObservedRegularClose(realtimeSnapshot, selectedMarket)
+    ? realtimeSnapshot.date : "";
   useEffect(() => {
     if (isDemo) return;
     const controller = new AbortController();
     const loadBenchmark = async () => {
       try {
-        const response = await fetch(selectedMarket === "US" ? "/api/us-stock-data" : "/api/local-stock-data", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code: benchmarkCode, days: 1250, ...(selectedMarket === "CN" ? { kind: "index" } : {}) }),
-          signal: controller.signal,
-        });
-        const body = await response.text();
-        if (!response.ok) throw new Error(body);
-        setBenchmarkDataset(parseMarketCsv(body));
+        const dataset = await requestBenchmark(benchmarkCode, selectedMarket, controller.signal);
+        if (!controller.signal.aborted) setBenchmarkDataset(dataset);
       } catch (reason) {
         if (!isAbortError(reason)) setBenchmarkDataset(null);
       }
     };
     void loadBenchmark();
     return () => controller.abort();
-  }, [benchmarkCode, isDemo, selectedMarket]);
+  }, [benchmarkCode, isDemo, selectedMarket, closeDate]);
 
   const refreshRealtime = useCallback(async (code: string, silent = false) => {
     if (!(selectedMarket === "US" ? isUSStockSymbol(code) : cnStockCodePattern.test(code))) return;
@@ -471,6 +492,10 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
       const body = await response.json() as RealtimeSnapshot | { error?: unknown };
       if (!response.ok) throw new Error(String((body as { error?: unknown }).error || "实时行情获取失败"));
       const snapshot = body as RealtimeSnapshot;
+      if (!Array.isArray(snapshot.bids) || !Array.isArray(snapshot.asks) || !Array.isArray(snapshot.minuteCandles)
+        || !Number.isFinite(snapshot.price) || typeof snapshot.date !== "string" || typeof snapshot.time !== "string") {
+        throw new Error("行情快照字段缺失，请刷新核验。");
+      }
       if (snapshot.code !== code || controller.signal.aborted) return;
       setRealtimeEvidence((previous) => {
         if (!preferIncomingQuote(previous?.snapshot, snapshot)) return previous;
@@ -543,7 +568,9 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
       : { candles: historicalDailyCandles, included: false, provisional: false, date: "", time: "" },
     [analyticalDataset, historicalDailyCandles, realtimeSnapshot, selectedCode, selectedMarket],
   );
-  const dailyCandles = realtimeDailySeries.candles;
+  const liveQuote = realtimeSnapshot?.code === selectedCode ? realtimeSnapshot : null;
+  const dailyCandles = useMemo(() => dailySignalBars(realtimeDailySeries.candles, selectedMarket, liveQuote),
+    [realtimeDailySeries.candles, selectedMarket, liveQuote]);
   const candles = useMemo(
     () => timeframe === "1d" ? dailyCandles : aggregateCandles(analyticalDataset.rows, selectedCode, timeframe),
     [analyticalDataset.rows, dailyCandles, selectedCode, timeframe],
@@ -561,11 +588,32 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
     }
     candleSeriesRef.current = { key, length: candles.length };
   }, [candles.length, selectedCode, timeframe]);
-  const benchmarkCandles = useMemo(() => benchmarkDataset ? aggregateCandles(benchmarkDataset.rows, benchmarkDataset.codes[0], "1d") : [], [benchmarkDataset]);
-  const indicators = useMemo(() => calculateIndicators(candles, { version: bsVersion }), [candles, bsVersion]);
-  const dailyIndicators = useMemo(() => calculateIndicators(dailyCandles, { version: bsVersion }), [dailyCandles, bsVersion]);
+  const benchmarkName = selectedMarket === "US" ? benchmarkCode : ({ "000300": "沪深300", "000001": "上证指数", "399001": "深证成指", "399006": "创业板指" } as Record<string, string>)[benchmarkCode] ?? benchmarkCode;
+  const benchmarkCandles = useMemo(() => benchmarkDataset?.codes[0] === benchmarkCode
+    ? benchmarkSignalBars(aggregateCandles(benchmarkDataset.rows, benchmarkCode, "1d"), selectedMarket, benchmarkDataset.requestedAt)
+    : [], [benchmarkDataset, benchmarkCode, selectedMarket]);
+  const separateOverlay = overlayCode && overlayCode !== benchmarkCode ? overlayCode : "";
+  useEffect(() => {
+    if (!separateOverlay || isDemo) return;
+    const controller = new AbortController();
+    requestBenchmark(separateOverlay, selectedMarket, controller.signal)
+      .then((data) => { if (!controller.signal.aborted) setOverlayData(data); })
+      .catch(() => { if (!controller.signal.aborted) setOverlayData(null); });
+    return () => controller.abort();
+  }, [separateOverlay, selectedMarket, isDemo, closeDate]);
+  const lineBars = useMemo(() => !separateOverlay ? benchmarkCandles : overlayData?.codes[0] === separateOverlay
+    ? aggregateCandles(overlayData.rows, separateOverlay, "1d") : [], [separateOverlay, overlayData, benchmarkCandles]);
+  const chartVersion = timeframe !== "1d" && bsVersion === "v3" ? "stable" : bsVersion;
+  const dailyIndicators = useMemo(() => calculateIndicators(dailyCandles, { version: bsVersion, benchmark: benchmarkCandles }),
+    [dailyCandles, bsVersion, benchmarkCandles]);
+  const indicators = useMemo(() => timeframe === "1d" ? dailyIndicators : calculateIndicators(candles, { version: chartVersion }),
+    [timeframe, dailyIndicators, candles, chartVersion]);
+  const samples = useMemo(() => guideSample(candles, indicators.guidePoints), [candles, indicators]);
+  const changes = previousSample && previousSample.rule === chartVersion + timeframe && benchmarkCandles.length
+    ? sampleChange(previousSample.samples, samples) : null;
   const todayGuide = realtimeDailySeries.included ? dailyIndicators.guidePoints.at(-1) ?? null : null;
   const signalBacktest = useMemo(() => backtestGuideSignals(candles, indicators, [5, 10, 20], {
+    ruleVersion: chartVersion,
     benchmark: timeframe === "1d" ? benchmarkCandles : [],
     roundTripCostPct,
     market: selectedMarket,
@@ -573,8 +621,9 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
     name: dataset.stockNames[selectedCode] ?? "",
     costModel: "liquidity",
     positionValue: 80_000,
-  }), [benchmarkCandles, candles, dataset.stockNames, indicators, roundTripCostPct, selectedCode, selectedMarket, timeframe]);
-  const scoreBacktest = useMemo(() => backtestGuideSignals(dailyCandles, dailyIndicators, [5, 10, 20], {
+  }), [benchmarkCandles, candles, dataset.stockNames, indicators, roundTripCostPct, selectedCode, selectedMarket, timeframe, chartVersion]);
+  const scoreBacktest = useMemo(() => timeframe === "1d" ? signalBacktest : backtestGuideSignals(dailyCandles, dailyIndicators, [5, 10, 20], {
+    ruleVersion: bsVersion,
     benchmark: benchmarkCandles,
     roundTripCostPct,
     market: selectedMarket,
@@ -582,7 +631,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
     name: dataset.stockNames[selectedCode] ?? "",
     costModel: "liquidity",
     positionValue: 80_000,
-  }), [benchmarkCandles, dailyCandles, dailyIndicators, dataset.stockNames, roundTripCostPct, selectedCode, selectedMarket]);
+  }), [benchmarkCandles, dailyCandles, dailyIndicators, dataset.stockNames, roundTripCostPct, selectedCode, selectedMarket, timeframe, signalBacktest, bsVersion]);
   const riskMetrics = useMemo(() => calculateRiskMetrics(dailyCandles, benchmarkCandles), [benchmarkCandles, dailyCandles]);
 
   const selectedIndex = hoverIndex ?? Math.max(0, candles.length - 1);
@@ -612,7 +661,6 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
     document.title = `${selectedName ? `${selectedName} ` : ""}${selectedCode} · TrendSight`;
     return () => { document.title = "TrendSight · 市场研究工作台"; };
   }, [selectedCode, selectedName]);
-  const liveQuote = realtimeSnapshot?.code === selectedCode ? realtimeSnapshot : null;
   const currentPrice = liveQuote?.price ?? latest?.close ?? null;
   const selectedIdentity = useMemo(() => ({ code: selectedCode, market: selectedMarket, currency: selectedMarket === "US" ? "USD" as const : "CNY" as const }), [selectedCode, selectedMarket]);
   const selectedHoldingKey = useMemo(() => stockStorageKey(selectedIdentity), [selectedIdentity]);
@@ -637,6 +685,12 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
     const matching = newsDataset.items.filter((item) => item.code === selectedCode);
     return matching.length > 0 ? matching : newsDataset.items;
   }, [newsDataset.items, selectedCode]);
+  const newsWindow = useMemo(() => {
+    const cutoff = latestDaily?.date ?? "";
+    const eligible = selectedNews.filter((item) => newsAgeDays(item.publishedAt, cutoff) != null);
+    const last = selectedNews.reduce((date, item) => item.publishedAt > date ? item.publishedAt : date, "");
+    return { cutoff, count: eligible.length, summary: `检索 ${selectedNews.length} 条 · 最新 ${last || "无"} · 评分可用 ${eligible.length} 条` };
+  }, [latestDaily?.date, selectedNews]);
   const visibleNews = useMemo(
     () => newsFilter === "全部" ? selectedNews : selectedNews.filter((item) => item.sentiment === newsFilter),
     [newsFilter, selectedNews],
@@ -845,7 +899,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
           const resultCode = parsed.codes[0] ?? normalizedCode;
           const resultName = parsed.stockNames[resultCode] ?? resolved.name;
           const resultCandles = aggregateCandles(parsed.rows, resultCode, "1d");
-          applyDataset(parsed, `${resultName ? `${resultName} · ` : ""}${resultCode} · 最多5年前复权日K`);
+          applyDataset(parsed, `${resultName ? `${resultName} · ` : ""}${resultCode} · ${market === "US" ? "美股日 K" : "最多5年前复权日K"}`);
           rememberRecentStock(resultCode, resultName, market);
           setMarketLoad({
             phase: "success",
@@ -853,7 +907,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
           });
           setInitialRouteState((current) => current === "loading" ? "ready" : current);
           setInitialRouteError("");
-          setFreshness((current) => ({ ...current, market: new Date().toISOString() }));
+          setFreshness((current) => ({ ...current, market: csvObservedAt(csv, market) }));
           reportTelemetry("market_success", performance.now() - sourceStartedAt);
         })
         .catch((reason) => {
@@ -980,9 +1034,12 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
 
   const exportCandles = () => {
     if (!candles.length) return;
+    const liveDate = liveQuote?.fetchedAt ? new Date(liveQuote.fetchedAt) : null;
+    const liveClock = liveDate && Number.isFinite(liveDate.getTime()) ? exchangeClock(selectedMarket, liveDate) : null;
+    const liveStamp = liveClock ? `${liveClock.date} ${liveClock.time}` : "";
     const rows = [
-      ["时间", "开盘", "最高", "最低", "收盘", selectedMarket === "US" ? "VWAP(USD)" : "VWAP(前复权)", "涨跌", "涨跌幅(%)", "成交量(股)", selectedMarket === "US" ? "成交额(USD)" : "成交额(元)", "换手率(%)"],
-      ...candles.map((candle) => [
+      ["时间", "开盘", "最高", "最低", "收盘", selectedMarket === "US" ? "VWAP(USD)" : "VWAP(前复权)", "涨跌", "涨跌幅(%)", "成交量(股)", selectedMarket === "US" ? "成交额(USD)" : "成交额(元)", "换手率(%)", "市场", "币种", "行情口径", selectedMarket === "US" ? "采集时间(美东)" : "采集时间(北京)", "状态"],
+      ...candles.filter((bar) => includeProvisional || !bar.provisional).map((candle) => [
         candle.key,
         candle.open.toFixed(3),
         candle.high.toFixed(3),
@@ -994,9 +1051,12 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
         String(Math.round(candle.volume)),
         candle.amount.toFixed(3),
         candle.turnoverPct == null ? "" : candle.turnoverPct.toFixed(4),
+        selectedMarket, selectedIdentity.currency, dataset.priceBasis || "待核验",
+        realtimeDailySeries.included && candle.date === realtimeDailySeries.date ? liveStamp : freshness.market,
+        timeframe !== "1d" ? "分钟源" : candle.provisional ? "未定稿" : "已定稿",
       ]),
     ];
-    const blob = new Blob(["\uFEFF", rows.map((row) => row.join(",")).join("\n")], { type: "text/csv;charset=utf-8" });
+    const blob = new Blob(["\uFEFF", rows.map((row) => row.map((cell) => /[",\n]/.test(cell) ? `"${cell.replaceAll('"', '""')}"` : cell).join(",")).join("\n")], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
@@ -1013,7 +1073,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
   }, [initialStockCode]);
 
   useEffect(() => {
-    if (initialRouteState !== "ready") return;
+    if (initialRouteState !== "ready" || !storageHydrated) return;
     const params = new URLSearchParams(window.location.search);
     const sharedTimeframe = params.get("tf");
     const sharedLower = params.get("lower");
@@ -1029,10 +1089,19 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
       const hasLower = lowerIndicators.includes(sharedLower as LowerIndicator);
       const hasMode = sharedMode === "basic" || sharedMode === "pro";
       const hasBenchmark = Boolean(sharedBenchmark && benchmarkMatchesMarket(sharedBenchmark, sharedMarket));
-      const hasRange = Number.isFinite(sharedFrom) && Number.isFinite(sharedTo) && sharedFrom >= 0 && sharedTo > sharedFrom;
+      const hasRange = Number.isSafeInteger(sharedFrom) && Number.isSafeInteger(sharedTo) && sharedFrom >= 0 && sharedTo > sharedFrom;
       const hasOverlays = params.get("ov") === "" || sharedOverlays.some((key) => ["ma5", "ma10", "ma20", "ema", "boll", "vwap", "nineTurn", "guides"].includes(key));
       const hasSharedView = hasTimeframe || hasLower || hasMode || hasBenchmark || hasRange || hasOverlays;
       if (!hasSharedView) return;
+      const rule = params.get("rule");
+      const fee = params.get("fee");
+      const overlay = params.get("overlay");
+      const layers = params.get("layers");
+      if (rule === "v2" || rule === "v3" || rule === "stable") setBsVersion(rule);
+      if (fee && Number(fee) >= 0 && Number(fee) <= 5) setRoundTripCostPct(Number(fee));
+      if (overlay && benchmarkMatchesMarket(overlay, sharedMarket)) setOverlayCode(overlay);
+      if (layers === "price" || layers === "signal" || layers === "holding" || layers === "custom") setPreset(layers);
+      else if (hasOverlays) setPreset("custom");
       if (hasMode) setViewMode(sharedMode as ViewMode);
       if (hasBenchmark) setBenchmarkCode(sharedBenchmark!);
       if (hasTimeframe) {
@@ -1044,15 +1113,30 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
       if (hasOverlays) {
         setOverlays((current) => Object.fromEntries(Object.keys(current).map((key) => [key, sharedOverlays.includes(key)])) as typeof current);
       }
-      if (hasRange) {
-        setRange({ from: sharedFrom, to: sharedTo });
+      const first = params.get("first");
+      const last = params.get("last");
+      if (first && last) {
+        const bars = aggregateCandles(dataset.rows, selectedCode, hasTimeframe && !dataset.dataLevel.includes("日K聚合") ? sharedTimeframe as Timeframe : "1d");
+        const restored = locateStudyRange(bars, first, last);
+        setRange(restored ?? defaultRange(bars.length, hasTimeframe ? sharedTimeframe as Timeframe : "1d"));
+        setWorkspaceNotice(`${restored ? "已恢复" : "历史区间缺失，保留默认视窗"} · ${first} 至 ${last} · 基准 ${sharedBenchmark || "未指定"} · 规则 ${rule || "未指定"} · 摩擦 ${fee ?? "未指定"}%`);
+      } else if (hasRange) {
+        const period = hasTimeframe && !dataset.dataLevel.includes("日K聚合") ? sharedTimeframe as Timeframe : "1d";
+        const length = aggregateCandles(dataset.rows, selectedCode, period).length;
+        setRange(sharedTo < length ? { from: sharedFrom, to: sharedTo } : defaultRange(length, period));
+        setWorkspaceNotice(sharedTo < length ? "已从分享链接恢复索引，请核对日期、规则和成本。" : "索引超出可用数据，已使用默认视窗。");
+      } else if (sharedCode && (hasLower || hasMode || hasBenchmark || hasOverlays)) {
+        setWorkspaceNotice("已从分享链接恢复可用参数，未指定的区间、规则或费用沿用当前设置。");
       }
-      if (sharedCode && (hasLower || hasMode || hasBenchmark || hasRange || hasOverlays)) setWorkspaceNotice("已从分享链接恢复股票与图表视图。");
     };
     applySharedState();
-  }, [dataset, initialRouteState, initialStockCode, selectedCode]);
+  }, [dataset, initialRouteState, initialStockCode, selectedCode, storageHydrated]);
 
-  const currentWorkspace = (): SavedWorkspace => ({
+  const currentWorkspace = (): StudyView => ({
+    firstKey: candles[range.from]?.key,
+    lastKey: candles[range.to]?.key,
+    tab: stockView, mode: viewMode, finance: stockView === "financials" ? financialWorkspaceView(new URL(window.location.href)) : undefined,
+    benchmark: benchmarkCode, overlay: overlayCode, rule: bsVersion, fee: roundTripCostPct, preset,
     version: 1,
     code: selectedCode,
     market: selectedMarket,
@@ -1064,60 +1148,43 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
     savedAt: new Date().toISOString(),
   });
 
-  const copyWorkspaceLink = async () => {
-    const workspace = currentWorkspace();
-    const url = new URL(window.location.href);
-    url.search = "";
-    if (!workspace.isDemo) url.searchParams.set("stock", stockRouteKey({ code: workspace.code, market: selectedMarket }));
-    url.searchParams.set("tf", workspace.timeframe);
-    url.searchParams.set("lower", workspace.lowerIndicator);
-    url.searchParams.set("ov", workspace.overlays.join(","));
-    url.searchParams.set("from", String(workspace.range.from));
-    url.searchParams.set("to", String(workspace.range.to));
-    url.searchParams.set("mode", viewMode);
-    url.searchParams.set("benchmark", benchmarkCode);
-    url.searchParams.set("tab", stockView);
-    if (stockView === "financials") {
-      url.searchParams.set("finance", financialWorkspaceView(new URL(window.location.href)));
-    }
-    url.hash = "";
-    try {
-      if (navigator.share) {
-        await navigator.share({ title: `${selectedName || selectedCode} · TrendSight研究视图`, text: "打开后可恢复股票、周期、指标和对比基准。", url: url.toString() });
-        setWorkspaceNotice("研究视图已通过系统分享。");
-      } else {
-        await navigator.clipboard.writeText(url.toString());
-        setWorkspaceNotice("分享链接已复制，打开后会自动恢复股票和图表视图。");
-      }
-    } catch {
-      setWorkspaceNotice("无法写入剪贴板，请检查浏览器权限。");
-    }
+  const copyWorkspaceLink = () => {
+    setShareNotice(null);
+    setPreview(currentWorkspace());
   };
-
+  const savedViews = savedWorkspace?.views ?? (savedWorkspace ? [savedWorkspace] : []);
+  const hasSavedView = savedViews.length > 0;
   const saveWorkspace = () => {
+    const title = window.prompt("为研究视图命名", `${selectedName || selectedCode} · ${candles[range.to]?.key ?? timeframe}`)?.trim();
+    if (!title) return;
     try {
-      const workspace = currentWorkspace();
-      accountStorage.setItem(workspaceStorageKey, JSON.stringify(workspace));
-      setSavedWorkspace(workspace);
-      setHasSavedView(true);
-      setWorkspaceNotice("研究视图已加入保存队列，数据库保存状态见页面提示。");
+      const workspace = { ...currentWorkspace(), title };
+      const stored = JSON.parse(accountStorage.getItem(workspaceStorageKey) ?? "null") as StudyLibrary | null;
+      const existing = stored?.views ?? (stored ? [stored] : []);
+      if (existing.some((item) => item.title === title) && !window.confirm("更新同名视图？")) return;
+      const library = { ...workspace, views: [workspace, ...existing.filter((item) => item.title !== title)] };
+      accountStorage.setItem(workspaceStorageKey, JSON.stringify(library));
+      setSavedWorkspace(library);
+      setViewIndex(0);
+      setWorkspaceNotice(`“${title}”已加入保存队列，请查看账户同步状态。`);
+      setPreview(null);
       reportTelemetry("workspace_saved");
     } catch {
       setWorkspaceNotice("保存研究视图失败，请查看同步状态并重试。");
     }
   };
 
-  const restoreWorkspace = async () => {
+  const restoreWorkspace = () => {
     try {
-      const workspace = savedWorkspace ?? JSON.parse(accountStorage.getItem(workspaceStorageKey) ?? "null") as SavedWorkspace | null;
+      const workspace = savedViews[viewIndex];
       if (!workspace || workspace.version !== 1) throw new Error("未找到有效视图");
-      if (!workspace.isDemo && (cnStockCodePattern.test(workspace.code) || isUSStockSymbol(workspace.code))) await fetchStockData(workspace.market === "US" ? `US:${workspace.code}` : workspace.code);
-      else resetDemo();
-      setTimeframe(workspace.timeframe);
-      setLowerIndicator(lowerIndicators.includes(workspace.lowerIndicator as LowerIndicator) ? workspace.lowerIndicator as LowerIndicator : "VOL");
-      setOverlays((current) => Object.fromEntries(Object.keys(current).map((key) => [key, workspace.overlays.includes(key)])) as typeof current);
-      setRange(workspace.range);
-      setWorkspaceNotice(`已恢复 ${new Date(workspace.savedAt).toLocaleString("zh-CN", { hour12: false })} 保存的研究视图。`);
+      if (workspace.isDemo) {
+        resetDemo();
+        setTimeframe(workspace.timeframe);
+        setRange(workspace.range);
+      } else {
+        window.location.assign(studyUrl(workspace, window.location.origin));
+      }
     } catch {
       setWorkspaceNotice("保存的研究视图无效或已被清除。");
     }
@@ -1125,6 +1192,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
 
   const exportResearchReport = () => {
     const report = buildResearchReport({
+      benchmarkName: `${benchmarkName} (${benchmarkCode})${benchmarkCandles.length ? "" : " · 数据缺失"}`,
       code: selectedCode,
       name: selectedName,
       timeframe,
@@ -1226,8 +1294,16 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
             </select>
           ) : null}
       />
+      {preview && <StudyShare view={preview} onSave={user ? saveWorkspace : undefined} onClose={(text) => {
+        setPreview(null);
+        setShareNotice({ tab: stockView, text });
+        window.requestAnimationFrame(() => document.querySelector<HTMLButtonElement>("[data-study-share]")?.focus({ preventScroll: true }));
+      }} />}
+      {shareNotice?.tab === stockView && <p className="study-note" role="status">{shareNotice.text}</p>}
+      {workspaceNotice && <p className="study-note" role="status">{workspaceNotice}</p>}
+      {latestDaily?.provisional && <p className="study-note">{latestDaily.date} 日 K 未定稿，收盘时刻或价格待核验。风控与回测仅使用截至 {dailyCandles.at(-2)?.date || "暂无"} 的完整日线。</p>}
       <details className={workspaceStyles.sources} open={Boolean(error) || fetchingStock}>
-        <summary>数据来源与连接状态 · {[marketLoad, financialLoad, newsLoad].filter((item) => item.phase === "success").length}/3 已就绪</summary>
+        <summary>数据来源与连接状态 · {[marketLoad, financialLoad, newsLoad].filter((item) => item.phase === "success").length}/3 请求成功 · {newsWindow.summary}</summary>
       <section className={`query-strip ${fetchingStock ? "is-loading" : ""}`} aria-label="股票查询与数据源状态">
         <div className="query-sources" aria-live="polite">
           <div className="query-source">
@@ -1259,7 +1335,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
                 <strong title={newsSourceLabel}>{newsSourceLabel}</strong>
                 <LoadBadge phase={newsLoad.phase} />
               </div>
-              <p title={newsLoad.detail}>{newsLoad.detail}</p>
+              <p title={newsLoad.detail}>{newsLoad.phase === "success" ? newsWindow.summary : newsLoad.detail}</p>
             </div>
           </div>
         </div>
@@ -1272,7 +1348,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
       </section>
 
       </details>
-      <WorkspaceTabs id="stock" label="个股研究视图" value={stockView} onChange={setStockView} tabs={[
+      <WorkspaceTabs id="stock" label="个股研究视图" value={stockView} onChange={(value) => { setShareNotice(null); setStockView(value); }} tabs={[
         { id: "overview", label: "概览" }, { id: "market", label: "行情与技术" },
         { id: "financials", label: "财务" }, { id: "news", label: "新闻" },
         { id: "models", label: "模型与风险" }, { id: "notes", label: "交易复盘" },
@@ -1293,7 +1369,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
             report={stockScore}
             stockName={selectedName || selectedCode}
             dataWarnings={dataset.quality.warnings.length}
-            newsCount={newsDataset.items.length}
+            newsCount={newsWindow.count} drawdown={riskMetrics.maxDrawdown}
           />
         ) : null}
 
@@ -1303,23 +1379,21 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
       <WorkspacePanel id="stock" view="market" active={stockView}>
         <section className={workspaceStyles.market} id="stock-market" aria-label="K 线与技术分析">
         <div className={`chart-card ${fetchingStock ? "is-stale" : ""}`}>
-          <div className="chart-toolbar">
+          <div className="chart-toolbar study-toolbar">
             <div className="chart-toolbar-title">
               <span aria-hidden="true">⌁</span>
               <div>
                 <strong>价格走势</strong>
-                <small>{timeframes.find((item) => item.key === timeframe)?.label} · {selectedMarket === "US" ? "美元日K" : "前复权"} · {benchmarkCandles.length ? `对比${selectedMarket === "US" ? benchmarkCode : "沪深300"}` : "等待基准"}{timeframe === "1d" && realtimeDailySeries.included ? ` · 含今日${realtimeDailySeries.time.slice(0, 5)}${realtimeDailySeries.provisional ? "盘中" : "收盘"}K线` : ""}</small>
+                <small>{timeframes.find((item) => item.key === timeframe)?.label} · {selectedMarket === "US" ? "美元日K" : "前复权"} · {preset !== "custom" ? `计算 ${benchmarkName}` : lineBars.length ? `叠图 ${overlayCode || benchmarkName}` : "叠图基准待核验"}{timeframe === "1d" && realtimeDailySeries.included ? ` · 含今日${realtimeDailySeries.time.slice(0, 5)}${dailySignalSeries.closed ? "收盘" : "未定稿"}K线` : ""}</small>
               </div>
             </div>
-            <div className="segmented" aria-label="K线周期">
+            {!dailyOnly && <div className="segmented" aria-label="K线周期">
               {timeframes.map(({ key, label }) => (
                 <button
                   key={key}
                   type="button"
                   className={timeframe === key ? "active" : ""}
                   aria-pressed={timeframe === key}
-                  disabled={dailyOnly && key !== "1d"}
-                  title={dailyOnly && key !== "1d" ? "历史行情数据源为日 K 聚合；当前交易日 1 分钟 K 线请查看上方实时行情区域" : undefined}
                   onClick={() => {
                     setTimeframe(key);
                     const nextLength = key === "1d" ? dailyCandles.length : aggregateCandles(analyticalDataset.rows, selectedCode, key).length;
@@ -1330,15 +1404,27 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
                   {label}
                 </button>
               ))}
-            </div>
+            </div>}
+            {dailyOnly && <div className="study-actions">{selectedMarket === "CN"
+              ? <a href="#realtime-trading">当前源仅日 K · 看今日分时</a>
+              : <span>美股源仅提供日 K 与延时报价，暂未覆盖分钟线。</span>}</div>}
             <details className={workspaceStyles.chartSettings} open={viewMode === "pro"}>
               <summary>指标、比较基准与图表操作</summary><div>
-              <label className="benchmark-select">基准
-              <select value={benchmarkCode} onChange={(event) => setBenchmarkCode(event.target.value)} aria-label="相对表现比较基准">
+              <label className="benchmark-select">计算基准 · 会重算 V3
+              <select value={benchmarkCode} onChange={(event) => {
+                setPreviousSample(benchmarkCandles.length ? { code: benchmarkCode, samples, rule: chartVersion + timeframe } : null);
+                setBenchmarkCode(event.target.value);
+              }} aria-label="相对表现比较基准">
                 {selectedMarket === "US" ? <><option value="SPY">标普500 ETF（SPY）</option><option value="QQQ">纳斯达克100 ETF（QQQ）</option><option value="DIA">道琼斯 ETF（DIA）</option></> : <><option value="000300">沪深300</option><option value="000001">上证指数</option><option value="399001">深证成指</option><option value="399006">创业板指</option></>}
               </select>
               </label>
-              <div className="indicator-toggles" aria-label="主图指标">
+              <label className="benchmark-select">仅叠图
+                <select value={overlayCode} aria-label="仅叠图基准" onChange={(event) => { setOverlayCode(event.target.value); setPreset("custom"); }}>
+                  <option value="">跟随计算基准</option>
+                {selectedMarket === "US" ? <><option value="SPY">标普500 ETF（SPY）</option><option value="QQQ">纳斯达克100 ETF（QQQ）</option><option value="DIA">道琼斯 ETF（DIA）</option></> : <><option value="000300">沪深300</option><option value="000001">上证指数</option><option value="399001">深证成指</option><option value="399006">创业板指</option></>}
+                </select>
+              </label>
+              <div className="indicator-toggles" aria-label="主图指标" onClickCapture={(event) => { if ((event.target as HTMLElement).closest("button")) setPreset("custom"); }}>
               <Toggle active={overlays.ma5} label="MA5" color="gold" onClick={() => setOverlays((value) => ({ ...value, ma5: !value.ma5 }))} />
               <Toggle active={overlays.ma10} label="MA10" color="blue" onClick={() => setOverlays((value) => ({ ...value, ma10: !value.ma10 }))} />
               <Toggle active={overlays.ma20} label="MA20" color="purple" onClick={() => setOverlays((value) => ({ ...value, ma20: !value.ma20 }))} />
@@ -1350,15 +1436,29 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
               </div>
               {timeframe === "1d" && realtimeDailySeries.included ? (
                 <span className="event-count" title="今日 K 线和 B/S 使用实时快照计算，收盘前会随行情变化">
-                  今日{realtimeDailySeries.provisional ? "盘中预估" : "收盘确认"} · {todayGuide ? `${todayGuide.type === "buy" ? "B" : "S"}${todayGuide.score}` : "观察"} @ {formatNumber(dailyCandles.at(-1)?.close ?? NaN, 3)} · {realtimeDailySeries.time.slice(0, 5)}
+                  今日{dailySignalSeries.closed ? "收盘确认" : "盘中预估"} · {todayGuide ? formatGuide(todayGuide) : "观察"} @ {formatNumber(dailyCandles.at(-1)?.close ?? NaN, 3)} · {realtimeDailySeries.time.slice(0, 5)}
                 </span>
               ) : null}
               {chartEvents.length ? <span className="event-count" title="N 新闻 · F 财报 · D 分红">事件 {chartEvents.length}</span> : null}
+              {timeframe === "1d" && <label className="benchmark-select">导出范围<select value={includeProvisional ? "all" : "closed"} onChange={(event) => setIncludeProvisional(event.target.value === "all")}>
+                <option value="closed">仅已定稿</option><option value="all">含暂态</option>
+              </select></label>}
               <button className="icon-button" type="button" onClick={exportCandles} title="导出当前周期K线" aria-label="导出当前周期K线">⇩</button>
               <button className="icon-button" type="button" onClick={() => document.getElementById("stock-market")?.requestFullscreen?.()} title="全屏研究图表" aria-label="全屏研究图表">⛶</button>
             </div></details>
           </div>
 
+          <div className="study-actions study-presets" role="group" aria-label="图层预设">
+            {(["price", "signal", "holding", "custom"] as const).map((key) => <button key={key} type="button" aria-pressed={preset === key}
+              onClick={() => { setPreset(key); setOverlays(layersFor(key)); }}>
+              {{ price: "只看价格", signal: "看信号", holding: "看持仓", custom: "综合" }[key]}
+            </button>)}
+            {preset === "holding" && !holdingRiskPlan && <small>当前证券暂无持仓参考线</small>}
+          </div>
+          {changes && previousSample && <details className="study-note">
+            <summary>计算基准 {previousSample.code} → {benchmarkCode} · 正式信号 {previousSample.samples.length} → {samples.length} · 新增 {changes.added.length}，移出 {changes.removed.length}</summary>
+            <p>新增 {changes.added.join("、") || "无"}</p><p>移出 {changes.removed.join("、") || "无"}</p>
+          </details>}
           <div className="ohlc-ribbon" aria-live="polite">
             <span>{selectedCandle?.key ?? "—"}</span>
             <span>开 <b>{selectedCandle ? formatNumber(selectedCandle.open, 3) : "—"}</b></span>
@@ -1368,25 +1468,25 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
             <span>幅 <b className={(selectedCandle?.changePct ?? 0) >= 0 ? "is-up" : "is-down"}>{selectedCandle ? `${selectedCandle.changePct >= 0 ? "+" : ""}${formatNumber(selectedCandle.changePct, 2)}%` : "—"}</b></span>
           </div>
 
-          <HoldingRiskSummary plan={holdingRiskPlan} currentPrice={liveQuote?.price ?? lastRow?.rawPrice ?? null} />
-
           <MarketChart
             appearance={appearance}
             candles={candles}
-            benchmarkCandles={timeframe === "1d" ? benchmarkCandles : []}
-            benchmarkName={selectedMarket === "US" ? benchmarkCode : ({ "000300": "沪深300", "000001": "上证指数", "399001": "深证成指", "399006": "创业板指" } as Record<string, string>)[benchmarkCode] ?? benchmarkCode}
+            benchmarkCandles={timeframe === "1d" && preset === "custom" ? lineBars : []}
+            benchmarkName={overlayCode || benchmarkName}
             indicators={indicators}
             overlays={overlays}
             lowerIndicator={lowerIndicator}
             range={range}
             resetVisible={timeframe === "1d" ? 120 : 140}
-            events={chartEvents}
-            annotations={annotations.filter((item) => item.code === selectedCode)}
-            holdingRiskPlan={holdingRiskPlan}
+            events={preset === "custom" ? chartEvents : []}
+            annotations={preset !== "custom" ? [] : annotations.filter((item) => item.code === selectedCode)}
+            holdingRiskPlan={preset === "holding" || preset === "custom" ? holdingRiskPlan : null}
             onRangeChange={setRange}
             onHover={setHoverIndex}
           />
+          {hoverIndex != null && selectedCandle && <div className="study-note">{selectedCandle.key} · 收 {selectedCandle.close} · {currentIndicator.guide?.reasons.join("、") || klineConclusion?.summary || "暂无信号依据"}</div>}
 
+          <HoldingRiskSummary plan={holdingRiskPlan} currentPrice={liveQuote && realtimeLoad.phase === "success" && isCurrentRiskQuote(liveQuote, selectedMarket) ? liveQuote.price : null} />
           <div className="chart-footer-controls">
             <div className="segmented compact" aria-label="副图指标">
               {lowerIndicators.map((indicator) => (
@@ -1443,9 +1543,10 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
               <span className="calc-badge">{timeframe.toUpperCase()}</span>
             </div>
             <label className="method-note">BS 规则
-              <select aria-label="BS 规则版本" value={bsVersion} onChange={(event) => setBsVersion(event.target.value === "v2" ? "v2" : "stable")}>
+              <select aria-label="BS 规则版本" value={chartVersion} onChange={(event) => setBsVersion(event.target.value === "v3" ? "v3" : event.target.value === "v2" ? "v2" : "stable")}>
                 <option value="stable">标准版（默认）</option>
                 <option value="v2">九转降权研究版</option>
+                <option value="v3" disabled={timeframe !== "1d"}>V3 分类研究版（日 K）</option>
               </select>
             </label>
             {klineConclusion ? (
@@ -1469,7 +1570,11 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
                 <ul className="analysis-points">
                   {klineConclusion.points.slice(0, 5).map((point) => <li key={point}>{point}</li>)}
                 </ul>
-              <p className="method-note">B 点须由 RSI 超卖回升或 BOLL 下轨承接锚定，含量能的总分至少 3 分。{bsVersion === "v2" ? "研究版将下跌九转从3分降为1分；留出股票的信号胜率略升，但组合表现下降，尚不能认定整体改善。" : "标准版保留原评分权重。"}量能确认表示不低于前 5 根均量，不等于显著放量。黄色小写 b 为 2 分弱B观察，不进入回测、评分或组合交易；B/S 分别去重。盘中信号随当日 K 线变化，不是交易指令。</p>
+              {chartVersion === "v3" ? <p className="method-note">
+                正式 B 只验证超跌反弹。量能低于前 5 日均量、缺同期基准，或近 20 期{benchmarkName}下跌且个股未跑赢时，只作观察。趋势回踩和放量突破也标为 b。
+                {benchmarkCandles.length ? "" : "当前缺少基准，暂不产生正式 B。"}
+                s 提示过热，S 表示动能转弱，强S 表示放量跌破前 10 日低点。小写 b、s 不参与回测或评分。分数表示规则强度，不代表胜率。实时分钟图和持仓仍用标准版。
+              </p> : <p className="method-note">B 点须由 RSI 超卖回升或 BOLL 下轨承接锚定，含量能的总分至少 3 分。{chartVersion === "v2" ? "研究版将下跌九转从3分降为1分。" : "标准版保留原评分权重。"}量能确认表示不低于前 5 根均量。黄色小写 b 仅观察，不进入回测、评分或组合交易。盘中信号随当日 K 线变化。</p>}
               </>
             ) : <p className="empty-note">当前周期暂无足够 K 线用于研判。</p>}
           </section>
@@ -1550,8 +1655,8 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
               <Detail label="VWAP" value={selectedCandle ? formatNumber(selectedCandle.vwap, 3) : "—"} />
               <Detail label="ATR14" value={currentIndicator.atr == null ? "—" : formatNumber(currentIndicator.atr, 3)} />
               <Detail label="神奇九转" value={currentIndicator.nineTurn ? `${currentIndicator.nineTurn.direction === "buy" ? "下跌" : "上涨"} ${currentIndicator.nineTurn.count}${currentIndicator.nineTurn.completed ? " · 完成" : ""}` : "—"} />
-              <Detail label="买卖指引" value={currentIndicator.guide ? `${currentIndicator.guide.confidence === "watch" ? "b" : currentIndicator.guide.type === "buy" ? "B" : "S"}${currentIndicator.guide.score}` : "—"} />
-              {realtimeDailySeries.included ? <Detail label={`今日B/S（${realtimeDailySeries.provisional ? "盘中预估" : "收盘确认"}）`} value={`${todayGuide ? `${todayGuide.confidence === "watch" ? "b" : todayGuide.type === "buy" ? "B" : "S"}${todayGuide.score}` : "观察"} @ ${formatNumber(dailyCandles.at(-1)?.close ?? NaN, 3)} · ${realtimeDailySeries.time.slice(0, 5)}`} /> : null}
+              <Detail label="买卖指引" value={currentIndicator.guide ? formatGuide(currentIndicator.guide) : "—"} />
+              {realtimeDailySeries.included ? <Detail label={`今日B/S（${dailySignalSeries.closed ? "收盘确认" : "盘中预估"}）`} value={`${todayGuide ? formatGuide(todayGuide) : "观察"} @ ${formatNumber(dailyCandles.at(-1)?.close ?? NaN, 3)} · ${realtimeDailySeries.time.slice(0, 5)}`} /> : null}
               <Detail label="换手率" value={selectedCandle?.turnoverPct == null ? "—" : `${formatNumber(selectedCandle.turnoverPct, 2)}%`} />
             </dl>
           </section>
@@ -1566,8 +1671,11 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
             currency={selectedIdentity.currency}
             isDemo={isDemo}
             onSave={saveHolding}
-            onClear={clearHolding}
-          /><HoldingSyncReceipt sync={holdingsSync} /></div>}
+            onClear={clearHolding} pending={holdingsSync.pending || holdingsSync.undoPending}
+          /><HoldingSyncReceipt sync={holdingsSync} />
+            {holdingsSync.removed && <div className="study-actions"><button type="button" disabled={holdingsSync.pending || holdingsSync.undoPending} onClick={() => void holdingsSync.undoRemoval()}>撤销清空 {holdingsSync.removed.code}</button></div>}
+            {holdingsSync.undoMessage && <p role="status">{holdingsSync.undoMessage}</p>}
+          </div>}
 
           <section className="rail-card indicator-card">
             <div className="rail-heading">
@@ -1604,15 +1712,15 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
         <NextDayPredictionCard
           candles={dailyCandles}
           benchmarkCandles={benchmarkCandles}
-          benchmarkName={selectedMarket === "US" ? benchmarkCode : ({ "000300": "沪深300", "000001": "上证指数", "399001": "深证成指", "399006": "创业板指" } as Record<string, string>)[benchmarkCode] ?? benchmarkCode}
+          benchmarkName={benchmarkName}
           newsItems={selectedNews}
           realtimeSnapshot={liveQuote}
           market={selectedMarket}
           stockName={selectedName || selectedCode}
           onInspectDate={inspectPredictionDate}
         />
-        <SignalBacktestCard backtest={signalBacktest} benchmarkName={selectedMarket === "US" ? benchmarkCode : "沪深300"} market={selectedMarket} priceBasis={dataset.priceBasis ?? ""} onCostChange={setRoundTripCostPct} />
-        <AdvancedResearchPanel risk={riskMetrics} factors={factorProfile} events={eventStudies} benchmarkName={selectedMarket === "US" ? benchmarkCode : ({ "000300": "沪深300", "000001": "上证指数", "399001": "深证成指", "399006": "创业板指" } as Record<string, string>)[benchmarkCode] ?? benchmarkCode} />
+        <SignalBacktestCard backtest={signalBacktest} benchmarkName={benchmarkName} market={selectedMarket} priceBasis={dataset.priceBasis ?? ""} onCostChange={setRoundTripCostPct} />
+        <AdvancedResearchPanel risk={riskMetrics} factors={factorProfile} events={eventStudies} benchmarkName={benchmarkName} />
         </StockModelContent>
         </> : <MemberNotice />}
       </WorkspacePanel>
@@ -1624,7 +1732,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
           <FundamentalsPanel dataset={financialDataset} load={financialLoad} />
           <FinancialReports dataset={financialDataset} load={financialLoad} />
         </details> : null}
-        <section className={`rail-card ${workspaceStyles.supplement}`}><HolderMix structure={financialDataset.holderStructure} loading={financialLoad.phase === "loading"} /></section>
+        <section className={`rail-card ${workspaceStyles.supplement}`}><HolderMix structure={financialDataset.holderStructure} loading={financialLoad.phase === "loading"} market={selectedMarket} failed={financialLoad.phase === "error"} /></section>
       </WorkspacePanel>
 
       <WorkspacePanel id="stock" view="notes" active={stockView}>
@@ -1640,7 +1748,9 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
             <button type="button" onClick={() => void restoreWorkspace()} disabled={!hasSavedView || busy}>恢复视图</button>
             <button type="button" onClick={exportResearchReport}>导出报告</button>
             <button type="button" onClick={() => void printResearch()}>打印 / PDF</button>
-            {workspaceNotice && <p role="status">{workspaceNotice}</p>}
+            {hasSavedView && <select aria-label="已保存的研究视图" value={viewIndex} onChange={(event) => setViewIndex(Number(event.target.value))}>
+              {savedViews.map((item, index) => <option key={item.savedAt} value={index}>{item.title || item.code} · {item.rule || "旧版"}</option>)}
+            </select>}
           </>}
         /> : <MemberNotice />}
       </WorkspacePanel>
@@ -1651,6 +1761,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock }:
           <div>
             <p className="eyebrow">MARKET INTELLIGENCE</p>
             <h3>舆情资讯</h3>
+            <p className="study-note">{newsWindow.summary}。按 {newsWindow.cutoff || "行情日待核验"} 及前 14 天筛选，过期、未来和日期缺失的消息仅供查阅。隔日模型按所选切片重新筛选。</p>
           </div>
           <div className="news-heading-actions">
             <div className="news-filters" aria-label="按情绪筛选新闻">
@@ -2065,27 +2176,27 @@ function IntentMetric({ label, value, tone = 0 }: { label: string; value: string
   return <div><span>{label}</span><strong className={tone > 0 ? "is-up" : tone < 0 ? "is-down" : ""}>{value}</strong></div>;
 }
 
-function HolderMix({ structure, loading }: { structure: HolderStructure; loading: boolean }) {
+function HolderMix({ structure, loading, market, failed }: { structure: HolderStructure; loading: boolean; market: StockMarket; failed: boolean }) {
   if (structure.institutionalRatio == null || structure.retailProxyRatio == null) {
     return (
-      <section className="ownership-block is-empty" aria-label="主力与散户持仓比例">
+      <section className="ownership-block is-empty" aria-label="已识别机构占流通盘比例">
         <header><div><span>HOLDER MIX</span><strong>最新持仓结构</strong></div></header>
-        <p>{loading ? "正在获取最新流通股东数据…" : "查询股票后展示最新前十流通股东结构。"}</p>
+        <p>{loading ? "正在获取最新流通股东数据…" : failed ? "股东数据加载失败，请刷新。" : market === "US" ? "SEC 财务源不提供前十流通股东结构。" : "本期暂无前十流通股东披露数据。"}</p>
       </section>
     );
   }
   const change = structure.institutionalChangePp;
   return (
-    <section className="ownership-block" aria-label="主力与散户持仓比例">
+    <section className="ownership-block" aria-label="已识别机构占流通盘比例">
       <header>
         <div><span>HOLDER MIX</span><strong>最新持仓结构</strong></div>
         <small>{structure.asOfDate || "—"}</small>
       </header>
       <div className="ownership-ratio-grid">
-        <div><span>主力持仓</span><strong>{formatNumber(structure.institutionalRatio, 2)}%</strong><small>前十机构</small></div>
-        <div><span>散户持仓</span><strong>{formatNumber(structure.retailProxyRatio, 2)}%</strong><small>其余流通盘代理</small></div>
+        <div><span>前十中识别出的机构</span><strong>{formatNumber(structure.institutionalRatio, 2)}%</strong><small>占流通盘</small></div>
+        <div><span>其余流通盘</span><strong>{formatNumber(structure.retailProxyRatio, 2)}%</strong><small>未区分账户类型</small></div>
       </div>
-      <div className="ownership-bar" role="img" aria-label={`前十机构 ${formatNumber(structure.institutionalRatio, 2)}%，其余流通盘代理 ${formatNumber(structure.retailProxyRatio, 2)}%`}>
+      <div className="ownership-bar" role="img" aria-label={`前十机构 ${formatNumber(structure.institutionalRatio, 2)}%，未区分账户类型 ${formatNumber(structure.retailProxyRatio, 2)}%`}>
         <i style={{ width: `${structure.institutionalRatio}%` }} />
         <i style={{ width: `${structure.retailProxyRatio}%` }} />
       </div>
@@ -2097,8 +2208,9 @@ function HolderMix({ structure, loading }: { structure: HolderStructure; loading
       <p className="ownership-analysis">{structure.analysis}</p>
       {structure.topInstitutions.length ? (
         <details className="ownership-details">
-          <summary>查看主要机构</summary>
-          <ol>{structure.topInstitutions.slice(0, 3).map((holder) => <li key={`${holder.name}-${holder.ratio}`}><span>{holder.name}</span><b>{formatNumber(holder.ratio, 2)}%</b></li>)}</ol>
+          <summary>查看主要机构与识别依据</summary>
+          <p>{structure.asOfDate} 前十流通股东中按来源机构标识识别，以流通股为分母。其余部分包含未识别机构和个人等。</p>
+          <ol>{structure.topInstitutions.map((holder) => <li key={`${holder.name}-${holder.ratio}`}><span>{holder.name} · {holder.state}</span><b>{formatNumber(holder.ratio, 2)}%</b></li>)}</ol>
         </details>
       ) : null}
       <p className="method-note">“主力”仅统计最新一期前十流通股东中的机构；“散户”是 100% 减去该比例的剩余流通盘代理，可能包含未进入前十的机构。</p>

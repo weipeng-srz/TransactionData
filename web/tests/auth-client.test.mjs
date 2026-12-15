@@ -36,3 +36,11 @@ test("throttled auth requests accept a JSON retry interval when the header is mi
   t.mock.method(globalThis, "fetch", async () => Response.json({ retryAfterSeconds: 65 }, { status: 429 }));
   await assert.rejects(authRequest("/api/auth/password"), /操作过于频繁.*请等待 65 秒后重试/);
 });
+
+test("destination labels are derived from safe application paths without displaying query details", async () => {
+  const { authDestination } = await import("../app/lib/authClient.ts");
+  assert.equal(authDestination("/screener?view=pool"), "选股");
+  assert.equal(authDestination("/review?entry=private"), "交易复盘");
+  assert.equal(authDestination("/account/"), "管理个人中心");
+  assert.equal(authDestination("//outside.example/review"), "使用研究工作台");
+});

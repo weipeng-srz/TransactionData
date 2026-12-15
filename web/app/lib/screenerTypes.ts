@@ -5,6 +5,9 @@ export type ScreenerSecurityType = "股票" | "ETF" | "杠杆ETF" | "信托";
 export type ScreenerStrategyEvidence = {
   strategy: string;
   sampleSize: number;
+  securityCount?: number;
+  firstEvent?: string;
+  lastEvent?: string;
   winRate1D: number;
   medianReturn1D: number;
   averageReturn3D: number;
@@ -91,6 +94,7 @@ export type ScreenerOpportunity = {
   };
   reasons: string[];
   risks: string[];
+  scoreContributions?: Array<{ label: string; points: number }>;
   factorScores: Array<{ label: string; value: number }>;
   phaseAnalysis: {
     mainUptrend: ScreenerPhaseAssessment;
@@ -122,6 +126,7 @@ export type ScreenerOpportunity = {
   };
   audit: {
     lastBarDate: string;
+    benchmarkWindow?: { from: string; to: string };
     barCount: number;
     modelVersion: string;
     completeness: number;
@@ -142,6 +147,8 @@ export type ScreenerSnapshot = {
   moodScore: number;
   primary: string;
   secondary: string;
+  indexEvidence?: string[];
+  moodInputs?: string;
   breadthLabel: string;
   breadthValue: string;
   breadthCaption: string;

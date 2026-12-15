@@ -5,7 +5,7 @@ import { buildPortfolioPredictionConclusion } from "./portfolioPrediction.ts";
 import { currencyOf, marketOf, stockStorageKey, type StockCurrency, type StockMarket } from "./security.ts";
 import type { ScreenerFeed, ScreenerOpportunity } from "./screenerTypes.ts";
 import type { StockScoreReport } from "./stockScore.ts";
-import { calculatePortfolioTotals, type PortfolioTotals, type WatchlistStock } from "./watchlist.ts";
+import { calculatePortfolioTotals, convertPortfolioTotalsToCny, type PortfolioTotals, type WatchlistStock } from "./watchlist.ts";
 
 export type PortfolioTechnicalSignal = {
   side: "B" | "S";
@@ -38,6 +38,7 @@ export type PortfolioWorkbenchActionName =
   | "减仓候选"
   | "加仓条件复核"
   | "风险证据复核"
+  | "模型信心不足"
   | "数据待核验"
   | "继续观察";
 
@@ -74,6 +75,7 @@ export type PortfolioHoldingAnalysis = {
   profitPct: number | null;
   dayChangePct: number | null;
   weightPct: number | null;
+  portfolioWeightPct: number | null;
   action: PortfolioWorkbenchAction;
 };
 
@@ -185,29 +187,35 @@ export function buildPortfolioWorkbenchDigest(
   watchlist: WatchlistStock[],
   holdings: StockHoldings,
   quotes: Record<string, PortfolioWorkbenchQuote | undefined>,
+  usdCny?: number,
 ): PortfolioWorkbenchDigest {
   const totalQuotes: Record<string, { price?: number | null; change?: number | null }> = {};
   Object.entries(quotes).forEach(([key, quote]) => {
     if (quote) totalQuotes[key] = quote;
   });
   const totals = calculatePortfolioTotals(watchlist, holdings, totalQuotes);
+  const converted = usdCny && !totals.byCurrency.CNY.missing.length && !totals.byCurrency.USD.missing.length
+    ? convertPortfolioTotalsToCny(totals.byCurrency, usdCny) : null;
   const latestMarketDates = latestQuoteDatesByMarket(watchlist, quotes);
   const positions = watchlist.flatMap((stock) => {
     const key = stockStorageKey(stock);
     const holding = holdings[key];
     if (!holding) return [];
     const quote = quotes[key];
-    const metrics = calculateHoldingMetrics(holding.shares, holding.cost, quote?.price);
+    const metrics = calculateHoldingMetrics(holding.shares, holding.cost, quote?.price && quote.price > 0 ? quote.price : null);
     const currency = currencyOf(stock);
     const currencyMarketValue = totals.byCurrency[currency].marketValue;
-    const weightPct = metrics && currencyMarketValue > 0 ? metrics.marketValue / currencyMarketValue * 100 : null;
-    return [{ stock, key, holding, quote, metrics, currency, weightPct, staleReason: quoteStaleReason(stock, quote, latestMarketDates) }];
+    const weightPct = metrics && currencyMarketValue > 0 && !totals.byCurrency[currency].missing.length
+      ? metrics.marketValue / currencyMarketValue * 100 : null;
+    const portfolioWeightPct = metrics && converted && converted.marketValue > 0 && usdCny
+      ? metrics.marketValue * (currency === "USD" ? usdCny : 1) / converted.marketValue * 100 : null;
+    return [{ stock, key, holding, quote, metrics, currency, weightPct, portfolioWeightPct, staleReason: quoteStaleReason(stock, quote, latestMarketDates) }];
   });
   const actions = positions.map(({ stock, quote, metrics, weightPct, staleReason }) => (
     actionFor(stock, quote, metrics, weightPct, staleReason)
   )).sort((left, right) => right.priority - left.priority || left.stockName.localeCompare(right.stockName));
   const actionsByKey = new Map(actions.map((action) => [action.key, action]));
-  const holdingAnalysis = positions.map(({ stock, key, holding, quote, metrics, currency, weightPct }): PortfolioHoldingAnalysis => ({
+  const holdingAnalysis = positions.map(({ stock, key, holding, quote, metrics, currency, weightPct, portfolioWeightPct }): PortfolioHoldingAnalysis => ({
     key,
     code: stock.code,
     stockName: stock.name,
@@ -220,7 +228,7 @@ export function buildPortfolioWorkbenchDigest(
     profit: metrics?.profit ?? null,
     profitPct: metrics?.profitPct ?? null,
     dayChangePct: finiteOrNull(quote?.changePct),
-    weightPct,
+    weightPct, portfolioWeightPct,
     action: actionsByKey.get(key)!,
   })).sort((left, right) => right.action.priority - left.action.priority || (left.profitPct ?? 0) - (right.profitPct ?? 0));
 
@@ -289,7 +297,7 @@ function actionFor(
     secondaryReasons: [] as string[],
   };
   const concentrationReason = weightPct != null && weightPct >= concentrationReviewThresholdPct
-    ? `${stock.name} 占${currencyName(currencyOf(stock))}子组合 ${weightPct.toFixed(1)}%，超过默认 ${concentrationReviewThresholdPct}% 复核阈值。`
+    ? `${stock.name} · ${currencyName(currencyOf(stock))}仓内 ${weightPct.toFixed(1)}%，达到同币种 ${concentrationReviewThresholdPct}% 复核阈值。`
     : "";
   if (!quote || quote.status !== "ready" || !quote.date || !metrics) {
     return {
@@ -333,14 +341,16 @@ function actionFor(
   const conclusion = quote.prediction ? buildPortfolioPredictionConclusion(quote.prediction) : null;
   const decision = quote.prediction?.decisionSupport;
   const confident = (quote.prediction?.signal.decisionConfidence ?? 0) >= minimumModelConfidence;
-  if (quote.prediction && !confident) {
+  const confidenceReason = quote.prediction && !confident
+    ? `模型给出${conclusion?.action ?? "持有"}观察，但置信分 ${quote.prediction.signal.decisionConfidence}/100 低于 ${minimumModelConfidence}/100 复核门槛。` : "";
+  if (confidenceReason && !concentrationReason) {
     return {
       ...base,
-      secondaryReasons: concentrationReason ? [concentrationReason] : [],
-      action: "数据待核验",
+      secondaryReasons: quote.newsStatus === "error" ? ["新闻数据获取失败"] : [],
+      action: "模型信心不足",
       actionable: true,
       priority: 76,
-      reason: `模型给出${conclusion?.action ?? "持有"}观察，但置信分 ${quote.prediction.signal.decisionConfidence}/100 低于 ${minimumModelConfidence}/100 复核门槛。`,
+      reason: confidenceReason,
       source: "明日模型",
       referenceLabel: conclusion?.action === "止盈" ? "模型兑现参考" : "模型风险参考",
       referencePrice: conclusion?.action === "止盈" ? decision?.takeProfitReference ?? null : decision?.riskReference ?? null,
@@ -348,8 +358,9 @@ function actionFor(
   }
   if (concentrationReason) {
     const secondaryReasons = [
+      confidenceReason,
       quote.newsStatus === "error" ? "该股新闻扫描失败，消息面风险尚未完成核验。" : "",
-      conclusion && conclusion.action !== "持有" ? `明日模型另有${conclusion.action}候选，需结合个人交易计划复核。` : "",
+      confident && conclusion && conclusion.action !== "持有" ? `明日模型另有${conclusion.action}候选，需结合个人交易计划复核。` : "",
       quote.score?.signal.tone === "sell" ? quote.score.signal.headline : "",
     ].filter(Boolean);
     return {

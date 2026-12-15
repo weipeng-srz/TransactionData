@@ -14,6 +14,10 @@
 | 维护复盘和策略 | [复盘专题](trading-review.md) | [代码与功能地图](code-map.md) |
 | 选择检查命令、准备交付 | [验证指南](ai/verification.md) | [文档维护矩阵](ai/documentation-maintenance.md) |
 
+## 投资者体验改版
+
+[原始评审](investor-review-2026-12-14.md) → [产品需求和 UI 决策](investor-requirements.md) → [总验收及个股实测](investor-acceptance.md)。专项结果见[组合与持仓](investor-portfolio-implementation.md)、[选股与全球市场](investor-markets-implementation.md)、[复盘与账户](investor-journal-implementation.md)。
+
 ## 当前维护的上下文
 
 | 文档 | 负责内容 | 更新时机 |
@@ -37,8 +41,10 @@
 | --- | --- |
 | [财务验证 2026-08-19](financial-validation-2026-08-19.md) | 当时的财务口径和验证记录 |
 | [UX 评审 2026-10-08](ux-review-2026-10-08.md) | 当时的页面体验问题与建议，不代表每项仍未完成 |
+| [投资者体验评审 2026-12-14](investor-review-2026-12-14.md) | F01–F13 操作记录、跨页数据核验、桌面与手机截图以及 50 项分级建议 |
 | [隔日统计回测 2026-08-18](../web/reports/next-day-prediction-backtest-2026-08-18.md) | 当时数据与模型下的验证 |
 | [隔日统计优化 2026-08-18](../web/reports/next-day-prediction-optimization-2026-08-18.md) | 当时优化方案与结果 |
 | [主力意图验证 2026-08-27](../web/reports/main-force-intent-validation-2026-08-27.md) | 规则代理的历史验证 |
+| [个股 B/S 日线验证 2026-12-14](../web/reports/bs-daily-validation-2026-12-14.md) | 标准版、V2、V3、全候选组的日期等权对照与留出股票概率实验 |
 
 贡献流程见 [CONTRIBUTING.md](../CONTRIBUTING.md)，漏洞报告见 [SECURITY.md](../SECURITY.md)。

@@ -69,7 +69,8 @@ test("separates current-open breadth from the asynchronous cross-market snapshot
   assert.match(overviewSource, /当前开市广度/);
   assert.match(overviewSource, /跨市场最近快照/);
   assert.match(pageSource, /openMarketMoves/);
-  assert.match(pageSource, /snapshotBreadthPct/);
+  assert.match(pageSource, /summarizeIndexBreadth/);
+  assert.match(overviewSource, /values\.risingPct/);
   assert.match(globalStyles, /\.global-summary strong em \{[\s\S]*?flex: 0 0 auto;[\s\S]*?overflow: visible;/);
   assert.match(globalStyles, /\.global-summary strong b \{[\s\S]*?min-width: \.72em;[\s\S]*?flex: 0 0 auto;[\s\S]*?overflow: visible;[\s\S]*?letter-spacing: 0;/);
 });

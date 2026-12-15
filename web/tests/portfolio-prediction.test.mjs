@@ -27,7 +27,7 @@ test("maps detailed model decisions to the four portfolio actions", () => {
 
 test("portfolio rows calculate tomorrow prediction with market and news context", () => {
   assert.match(portfolioSource, /<span>明日预测结论<\/span>/);
-  assert.match(portfolioSource, /buildNextDayPrediction\(candles, \{/);
+  assert.match(portfolioSource, /buildNextDayPrediction\(signalBars, \{/);
   assert.match(portfolioSource, /mode: "tomorrow"/);
   assert.match(portfolioSource, /benchmarkCandles: benchmark\?\.candles \?\? \[\]/);
   assert.match(portfolioSource, /newsItems,/);

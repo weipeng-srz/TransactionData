@@ -118,7 +118,7 @@ test("summarizes gated model candidates, technical triggers, evidence and news",
   assert.equal(digest.attentionNews[0].eventType, "监管与诉讼");
 });
 
-test("gates low-confidence actions and failed news as data review", (context) => {
+test("distinguishes low-confidence actions from failed news and partial data", (context) => {
   context.mock.method(Date, "now", () => Date.parse("2026-08-25T08:00:00.000Z"));
   const quotes = {
     "600519": quote({ prediction: prediction("收紧止损", "risk", 54) }),
@@ -127,7 +127,7 @@ test("gates low-confidence actions and failed news as data review", (context) =>
   };
   const digest = buildPortfolioWorkbenchDigest([cnStock, bankStock, batteryStock], equalWeightHoldings(), quotes);
 
-  assert.equal(digest.actions.find((item) => item.code === "600519")?.action, "数据待核验");
+  assert.equal(digest.actions.find((item) => item.code === "600519")?.action, "模型信心不足");
   assert.match(digest.actions.find((item) => item.code === "600519")?.reason ?? "", /54\/100.*65\/100/);
   assert.equal(digest.actions.find((item) => item.code === "000001")?.action, "数据待核验");
   assert.equal(digest.actions.find((item) => item.code === "300750")?.action, "数据待核验");
@@ -146,7 +146,7 @@ test("gates a low-confidence hold conclusion instead of hiding it as continue ob
   const digest = buildPortfolioWorkbenchDigest([cnStock, bankStock, batteryStock], equalWeightHoldings(), quotes);
   const action = digest.actions.find((item) => item.code === "600519");
 
-  assert.equal(action?.action, "数据待核验");
+  assert.equal(action?.action, "模型信心不足");
   assert.equal(action?.actionable, true);
   assert.match(action?.reason ?? "", /持有观察.*40\/100/);
 });

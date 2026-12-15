@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { WorkspaceTabIcon } from "./WorkspaceTabIcon";
 import { useWorkspaceTabIndicator } from "./useWorkspaceTabIndicator";
 import styles from "./WorkspaceTabs.module.css";
@@ -11,6 +11,22 @@ export function WorkspaceTabs<T extends string>({ label, id, tabs, value, onChan
   label: string; id: string; sticky?: boolean; tabs: readonly WorkspaceTab<T>[]; value: T; onChange: (value: T) => void;
 }) {
   const { scrollRef, trackRef, indicatorRef } = useWorkspaceTabIndicator(value);
+  const [overflow, setOverflow] = useState(false);
+  useEffect(() => {
+    const track = trackRef.current;
+    const scroller = scrollRef.current;
+    if (!track || !scroller) return;
+    const measure = () => {
+      if (!scroller.clientWidth) return;
+      const total = scroller.parentElement?.clientWidth ?? scroller.clientWidth;
+      setOverflow(track.scrollWidth > total + 1);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(track);
+    observer.observe(scroller);
+    measure();
+    return () => observer.disconnect();
+  }, [scrollRef, trackRef]);
   return <nav className={`${styles.navigation} ${sticky ? "" : styles.inline}`} aria-label={label}>
     <div className={styles.tabs} ref={scrollRef}>
     <div className={styles.track} ref={trackRef} role="tablist" aria-label={label}>
@@ -24,6 +40,11 @@ export function WorkspaceTabs<T extends string>({ label, id, tabs, value, onChan
       }}><WorkspaceTabIcon name={tab.id} className={styles.icon} /><span className={styles.label}>{tab.label}</span>{tab.count !== undefined ? <span className={styles.count}>{tab.count}</span> : null}</button>)}
     </div>
     </div>
+    {overflow && <label className={styles.more}>更多 ▾
+      <select aria-label={label + " · 更多页签"} value={value} onChange={(event) => onChange(event.target.value as T)}>
+        {tabs.map((tab) => <option key={tab.id} value={tab.id}>{tab.label}{tab.count == null ? "" : " (" + tab.count + ")"}{tab.id === value ? " · 当前" : ""}</option>)}
+      </select>
+    </label>}
   </nav>;
 }
 

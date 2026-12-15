@@ -112,6 +112,9 @@ export function recordPortfolioEarnings(
       observedAt: now.toISOString(),
       quoteTime: quoteTimes.sort()[0] ?? "",
     };
+    // A slower tab may have less coverage, or an earlier quote than the one already saved.
+    if (existing && existing.signature === signature && existing.status === next.status
+      && (next.priced < existing.priced || (next.priced === existing.priced && next.quoteTime < existing.quoteTime))) continue;
     if (existing && sameObservation(existing, next)) continue;
     days = [...days.filter((row) => row.currency !== currency || row.date !== date), next];
   }

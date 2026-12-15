@@ -429,3 +429,30 @@ test("rule creation preserves completion requirements when editing a completed r
   assert.equal(harness.focused.at(-1).field, "title");
   assert.equal(renderedControl(harness.render(), "title").props["aria-invalid"], true);
 });
+
+test("quick observation carries quote time and text into the very same draft, but never into a fill", () => {
+  const stock = journal.createReviewEntry("2026-10-13", { code: "600519", name: "贵州茅台", market: "CN" });
+  const quick = editor(stock);
+  let saved;
+  Object.assign(quick.props, {
+    quickStart: true, observationDate: stock.date, quote: { price: 1500, updatedAt: "2026-10-13 15:00 北京时间" },
+    onQuickSave: (next) => { saved = next; },
+  });
+  button(quick.render(), "快速观察").props.onClick();
+  const note = nodes(quick.render(), (node) => node.type === "textarea")[0];
+  note.props.onChange({ target: { value: "观察财报后量价变化" } });
+  quick.render().props.onSubmit({ preventDefault() {} });
+  assert.equal(saved.id, stock.id);
+  assert.equal(saved.kind, "observation");
+  assert.equal(saved.thesis, "观察财报后量价变化");
+  assert.equal(saved.operationPrice, 1500);
+  assert.equal(saved.quoteTime, quick.props.quote.updatedAt);
+  assert.equal(journal.parseJournal({ ...journal.emptyJournal(), entries: [saved] }).entries[0].id, stock.id);
+  const trade = editor(stock);
+  trade.props.quickStart = true;
+  trade.props.quote = quick.props.quote;
+  button(trade.render(), "记录成交").props.onClick();
+  assert.equal(trade.props.entry.operation, "buy");
+  assert.equal(trade.props.entry.operationPrice, null);
+  assert.equal(button(trade.render(), "确认并继续填写").props.disabled, true);
+});

@@ -26,6 +26,14 @@ export function parseUSStockSuggestions(body: string): StockIdentity[] {
 }
 
 export async function lookupUSStock(query: string, signal?: AbortSignal): Promise<StockIdentity> {
+  const [first] = await lookupUSCandidates(query, signal);
+  if (first) return first;
+  const code = normalizeUSSymbol(query);
+  if (isUSStockSymbol(code)) return { code, name: code, market: "US", currency: "USD" };
+  throw new Error("没有找到匹配的美股代码或名称");
+}
+
+export async function lookupUSCandidates(query: string, signal?: AbortSignal): Promise<StockIdentity[]> {
   const deadline = createRequestDeadline(signal, 10_000);
   try {
     return await deadline.run(async () => {
@@ -49,12 +57,7 @@ export async function lookupUSStock(query: string, signal?: AbortSignal): Promis
       const querySymbol = normalizeUSSymbol(normalizedQuery);
       const exact = candidates.find((item) => item.code === querySymbol)
         ?? candidates.find((item) => item.name.toLowerCase() === normalizedQuery.toLowerCase());
-      if (exact) return exact;
-      if (candidates[0]) return candidates[0];
-      if (isUSStockSymbol(querySymbol)) {
-        return { code: querySymbol, name: querySymbol, market: "US", currency: "USD" };
-      }
-      throw new Error("没有找到匹配的美股代码或名称");
+      return (exact ? [exact, ...candidates.filter((item) => item !== exact)] : candidates).slice(0, 10);
     });
   } finally {
     deadline.dispose();

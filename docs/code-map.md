@@ -46,6 +46,18 @@
 | **F12 交易复盘** | `/review` → `app/review/page.tsx` → `features/review/ReviewWorkspace.tsx`；`ReviewWorkspace.module.css` 管理与 banner 对齐的正文宽度及备份操作布局；同目录 `ReviewEditor.tsx`、`ReviewDialog.tsx`、`StrategyLibrary.tsx`、`StockReviewEntry.tsx` | `lib/tradingJournal.ts` 定义记录、规则、策略快照、解析/验证/合并；`features/review/reviewValidation.ts`、`useReviewQuotes.ts` 负责编辑边界与行情补充；草稿/历史通过 F13 保存。 | `trading-journal.test.mjs`、`review-workspace.test.mjs`、`review-editor.test.mjs`、`review-strategies.test.mjs`、`review-account-database.test.mjs`、`review-quotes.test.mjs`；布局验收见 [复盘专题](trading-review.md#验证) |
 | **F13 账户与状态同步** | `/login`、`/register`、`/account`；`components/AuthProvider.tsx`、`AuthForm.tsx`、`AccountProfile.tsx`；`web/middleware.ts` | `lib/authClient.ts` / `authServer.ts` / `accessPolicy.ts` / `serverIdentity.ts`；`/api/auth/*`；`lib/accountStorage.ts` / `accountData.ts` → `/api/account-data` → `db/accountSchema.ts`；用户/会话在 `db/schema.ts`。 | `auth.test.mjs`、`auth-client.test.mjs`、`account-access-policy.test.mjs`、`account-data.test.mjs`、`review-account-database.test.mjs` |
 
+## 投资者场景增量入口
+
+以下路径相对 `web/`。编号和验收样本见[需求](investor-requirements.md)及[验收](investor-acceptance.md)。
+
+| 范围 | 实现 | 回归 |
+| --- | --- | --- |
+| 搜索、导航、财务 | [SiteBanner](../web/app/components/SiteBanner.tsx)、[交易所目录](../web/app/lib/usExchangeDirectory.ts)、[WorkspaceTabs](../web/app/components/WorkspaceTabs.tsx)、[财务比较和原值](../web/app/lib/financialComparison.ts) | [个股边界](../web/tests/investor-stock.test.mjs)、`mobile-banner-behavior.test.mjs` |
+| 个股视图与模型 | [日期和时效](../web/app/lib/researchWindows.ts)、[参数和信号差集](../web/app/lib/studyView.ts)、[分享预览](../web/app/components/StudyShare.tsx)、[主题样式](../web/app/components/research-tools.css) | `stock-page-lifecycle.test.mjs`、`next-day-prediction.test.mjs`、`investor-stock.test.mjs` |
+| 自选与持仓 | [预览与容量](../web/app/features/portfolio/HoldingImportPreview.tsx)、[账户撤销](../web/app/hooks/useHoldingsSync.ts)、[多窗口收益](../web/app/hooks/usePortfolioEarningsRecorder.ts) | [组合回归](../web/tests/portfolio-investor.test.mjs)、`portfolio-earnings-recorder.test.mjs` |
+| 选股和全球市场 | [条件与筛选](../web/app/lib/screenerAssessment.ts)、[场景输入](../web/app/features/screener/RiskScenario.tsx)、[代理与时段](../web/app/lib/usMarketIndexes.ts) | [市场回归](../web/tests/investor-markets.test.mjs) |
+| 复盘和账户 | [到期动作](../web/app/features/review/ReviewFollowUp.tsx)、[洞察](../web/app/features/review/ReviewInsights.tsx)、[焦点核对](../web/app/features/review/useJournalCheck.ts)、[差异](../web/app/lib/accountComparison.ts)、[同步控件](../web/app/components/AccountSync.tsx) | `review-workspace.test.mjs`、`review-account-database.test.mjs`、`trading-journal.test.mjs` |
+
 ## 五条关键调用链
 
 ### 个股查询与数据隔离（F01–F05）
@@ -95,6 +107,8 @@ PortfolioHome → watchlist + holdings → 历史报价/新闻/模型输入
 持仓辅助数据按需加载。[HoldingTurnoverComparison.tsx](../web/app/features/portfolio/HoldingTurnoverComparison.tsx) 使用 [同刻量能 API](../web/app/api/holding-turnover/route.ts)、[holdingTurnoverSource.ts](../web/app/lib/holdingTurnoverSource.ts) 和 [holdingTurnover.ts](../web/app/lib/holdingTurnover.ts)。[AnnouncementAlignment.tsx](../web/app/features/portfolio/AnnouncementAlignment.tsx) 使用 [公告 API](../web/app/api/holding-announcements/route.ts)、[cninfoAnnouncements.ts](../web/app/lib/cninfoAnnouncements.ts) 和 [holdingAnnouncements.ts](../web/app/lib/holdingAnnouncements.ts)。
 
 ### 模型、评分与回测（F08）
+
+个股日 K 先经 [dailyFinality.ts](../web/app/lib/dailyFinality.ts) 标记未定稿尾部。[market.ts](../web/app/lib/market.ts) 的 `calculateIndicators` 保留原版本，V3 调 [signalGuideV3.ts](../web/app/lib/signalGuideV3.ts)。[research.ts](../web/app/lib/research.ts) 的 `backtestGuideSignals` 截取已完成前缀，[SignalBacktestCard](../web/app/components/SignalBacktestCard.tsx) 展示规则版本、截止日和分类表现。回归见 [bs-signal-v3.test.mjs](../web/tests/bs-signal-v3.test.mjs)，横向验证见 [validate-bs-daily.mjs](../web/scripts/validate-bs-daily.mjs)。
 
 ```text
 K 线 + 指标 + 财务/新闻/基准 → buildStockScore

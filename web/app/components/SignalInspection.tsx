@@ -1,4 +1,4 @@
-import { signalStateLabels, type SignalRecord } from "../lib/signalEvidence";
+import { signalLabel, signalStateLabels, type SignalRecord } from "../lib/signalEvidence";
 import type { TimelineSignal } from "../lib/holdingSignalTimeline";
 import type { StockCurrency } from "../lib/security";
 import styles from "./SignalInspection.module.css";
@@ -18,7 +18,7 @@ export default function SignalInspection({ signal, currency, source, annotation 
   const timestamp = (value: string) => new Date(value).toLocaleString("zh-CN", { hour12: false, timeZone: currency === "USD" ? "America/New_York" : "Asia/Shanghai" });
   return <details className={styles.inspection}>
     <summary>
-      <span className={styles.badge} data-state={signal.state}>{signal.side}{signal.score} · {status}</span>
+      <span className={styles.badge} data-state={signal.state}>{signalLabel(signal)} · {status}</span>
       <span>{clock} · {period}</span>
       {annotation ? <small>{annotation}</small> : null}
     </summary>

@@ -1,5 +1,6 @@
 "use client";
 
+import { alignedPeriods, numericFinancialRows } from "../lib/financialComparison";
 import { memo, useEffect, useMemo, useState } from "react";
 import type { FinancialDataset } from "../lib/financials";
 import type {
@@ -72,7 +73,7 @@ const tableRows: TableRow[] = [
 function FinancialDashboard({ dataset, load, currency = "CNY" }: { dataset: FinancialDataset; load: LoadState; currency?: StockCurrency }) {
   const [range, setRange] = useState<RangeKey>("8q");
   const [mode, setMode] = useState<FinancialViewMode>("single");
-  const [profitKey, setProfitKey] = useState<ProfitKey>("deductNetProfit");
+  const [preferredProfit, setProfitKey] = useState<ProfitKey>("deductNetProfit");
   const [displayMode, setDisplayMode] = useState<DisplayMode>("absolute");
   const [expandedMetric, setExpandedMetric] = useState<MetricKey | null>(null);
   const [detailExpanded, setDetailExpanded] = useState(false);
@@ -104,6 +105,9 @@ function FinancialDashboard({ dataset, load, currency = "CNY" }: { dataset: Fina
   const signals = useMemo(() => buildSignals(dataset.analysis.periods), [dataset.analysis.periods]);
   const conclusions = latest ? buildConclusions(latest, dataset) : [];
   const labels = visiblePeriods.map(shortPeriodLabel);
+  const deductAvailable = visiblePeriods.some((period) => period[effectiveMode].deductNetProfit != null);
+  const profitKey = deductAvailable ? preferredProfit : "parentNetProfit";
+  const missingProfit = load.phase === "error" ? "加载失败，请刷新" : currency === "USD" ? "SEC 来源不提供 A 股扣非口径" : "所选期间尚无扣非披露";
   const selectedProfitLabel = profitKey === "parentNetProfit" ? "归母净利润" : "扣非净利润";
   const advancedQuality = latest ? calculateAdvancedQuality(latest, priorPeriod, dataset) : null;
   const amountUnit = currency === "USD" ? "USD" : "元";
@@ -192,7 +196,7 @@ function FinancialDashboard({ dataset, load, currency = "CNY" }: { dataset: Fina
             ["single", "单季度"], ["cumulative", "累计"], ["ttm", "TTM"],
           ]} onChange={(value) => setMode(value as FinancialViewMode)} disabled={range.endsWith("y")} />
           <FilterGroup label="利润" value={profitKey} options={[
-            ["parentNetProfit", "归母净利"], ["deductNetProfit", "扣非净利"],
+            ["parentNetProfit", "归母净利"], ["deductNetProfit", "扣非净利", deductAvailable ? "" : missingProfit],
           ]} onChange={(value) => setProfitKey(value as ProfitKey)} />
           <FilterGroup label="显示" value={displayMode} options={[
             ["absolute", "绝对值"], ["yoy", "同比"], ["qoq", "环比"], ["ratio", "占营收"],
@@ -201,6 +205,7 @@ function FinancialDashboard({ dataset, load, currency = "CNY" }: { dataset: Fina
         </div>
       ) : null}
 
+      {hasAnalysis && !deductAvailable && <p className="study-note">{missingProfit}。已切换至归母净利，缺失指标不按零值处理。</p>}
       {hasAnalysis && range.endsWith("y") ? <p id="finance-range-help" className="finance-range-help">
         近 5 年 / 近 10 年仅展示年报累计值；查看单季度或 TTM，请切换到最近 8 季度或最近 12 季度。
       </p> : null}
@@ -223,7 +228,7 @@ function FinancialDashboard({ dataset, load, currency = "CNY" }: { dataset: Fina
             <div className="finance-kpi-grid">
             <FinanceKpi label="营业收入" value={latest[effectiveMode].revenue} format="amount" currency={currency} yoy={comparisonFor(latest, effectiveMode, "yoy").revenue} qoq={comparisonFor(latest, effectiveMode, "qoq").revenue} trend={visiblePeriods.map((period) => period[effectiveMode].revenue)} />
             <FinanceKpi label="归母净利润" value={latest[effectiveMode].parentNetProfit} format="amount" currency={currency} yoy={comparisonFor(latest, effectiveMode, "yoy").parentNetProfit} qoq={comparisonFor(latest, effectiveMode, "qoq").parentNetProfit} trend={visiblePeriods.map((period) => period[effectiveMode].parentNetProfit)} />
-            <FinanceKpi label="扣非净利润" value={latest[effectiveMode].deductNetProfit} format="amount" currency={currency} yoy={comparisonFor(latest, effectiveMode, "yoy").deductNetProfit} qoq={comparisonFor(latest, effectiveMode, "qoq").deductNetProfit} trend={visiblePeriods.map((period) => period[effectiveMode].deductNetProfit)} note={`与归母差额 ${formatAmount(latest[effectiveMode].nonRecurringProfit, currency)}`} />
+            {deductAvailable && <FinanceKpi label="扣非净利润" value={latest[effectiveMode].deductNetProfit} format="amount" currency={currency} yoy={comparisonFor(latest, effectiveMode, "yoy").deductNetProfit} qoq={comparisonFor(latest, effectiveMode, "qoq").deductNetProfit} trend={visiblePeriods.map((period) => period[effectiveMode].deductNetProfit)} note={`与归母差额 ${formatAmount(latest[effectiveMode].nonRecurringProfit, currency)}`} />}
             <FinanceKpi label="毛利率" value={latest[effectiveMode].grossMargin} format="percent" yoy={comparisonFor(latest, effectiveMode, "yoy").grossMargin} qoq={comparisonFor(latest, effectiveMode, "qoq").grossMargin} trend={visiblePeriods.map((period) => period[effectiveMode].grossMargin)} deltaUnit="个百分点" />
             <FinanceKpi label="经营现金流" value={latest[effectiveMode].operatingCashFlow} format="amount" currency={currency} yoy={comparisonFor(latest, effectiveMode, "yoy").operatingCashFlow} qoq={comparisonFor(latest, effectiveMode, "qoq").operatingCashFlow} trend={visiblePeriods.map((period) => period[effectiveMode].operatingCashFlow)} />
             <FinanceKpi label="现金含量（净利>0）" value={latest[effectiveMode].cashCoverage} format="ratio" yoy={comparisonFor(latest, effectiveMode, "yoy").cashCoverage} qoq={comparisonFor(latest, effectiveMode, "qoq").cashCoverage} trend={visiblePeriods.map((period) => period[effectiveMode].cashCoverage)} note={cashCoverageNote(latest[effectiveMode].cashCoverage, latest[effectiveMode].parentNetProfit)} deltaUnit="" />
@@ -301,7 +306,10 @@ function FinancialDashboard({ dataset, load, currency = "CNY" }: { dataset: Fina
               <div><p className="eyebrow">FINANCIAL MATRIX</p><h4>详细财务指标对比</h4></div>
               <div>
                 <span>{detailExpanded ? "点击指标可展开趋势 · 悬停查看公式" : `${tableRows.length} 项指标 · ${visiblePeriods.length} 个报告期 · 按需加载`}</span>
-                {detailExpanded ? <button type="button" onClick={() => exportFinancialCsv(dataset.name || dataset.code, visiblePeriods, effectiveMode, currency)}>导出 Excel / CSV</button> : null}
+                {detailExpanded && <>
+                  <button type="button" onClick={() => exportFinancialCsv(dataset.name || dataset.code, visiblePeriods, effectiveMode, currency, displayMode)}>导出所见表格 CSV</button>
+                  <button type="button" onClick={() => exportFinancialCsv(dataset.name || dataset.code, visiblePeriods, effectiveMode, currency, "raw")}>导出原始数值 CSV</button>
+                </>}
                 <button
                   type="button"
                   aria-expanded={detailExpanded}
@@ -383,17 +391,18 @@ function PeerComparisonPanel({
   onPeerCodeChange: (value: string) => void;
   onLoad: () => void;
 }) {
-  const latest = dataset.analysis.periods[0];
-  const peerLatest = peer?.analysis.periods[0];
-  const rows = latest && peerLatest ? [
+  const [common, setCommon] = useState(false);
+  const { left: latest, right: peerLatest, gap } = alignedPeriods(dataset.analysis.periods, peer?.analysis.periods ?? [], common);
+  const rows = latest && peerLatest && peer ? [
     { label: "单季营收同比", left: latest.singleYoY.revenue, right: peerLatest.singleYoY.revenue, kind: "percent" as const },
     { label: "TTM 利润同比", left: latest.ttmYoY.parentNetProfit, right: peerLatest.ttmYoY.parentNetProfit, kind: "percent" as const },
     { label: "TTM 净利率", left: latest.ttm.netMargin, right: peerLatest.ttm.netMargin, kind: "percent" as const },
     { label: "ROE TTM", left: latest.ttm.roe, right: peerLatest.ttm.roe, kind: "percent" as const },
     { label: "资产负债率", left: latest.balance.debtAssetRatio, right: peerLatest.balance.debtAssetRatio, kind: "percent" as const },
     { label: "经营现金流／净利", left: latest.ttm.cashCoverage, right: peerLatest.ttm.cashCoverage, kind: "ratio" as const },
-    { label: "PE TTM", left: dataset.snapshot.peTtm, right: peer.snapshot.peTtm, kind: "ratio" as const },
-    { label: "PB MRQ", left: dataset.snapshot.pb, right: peer.snapshot.pb, kind: "ratio" as const },
+    ...common ? [] : [
+    { label: "PE TTM（当前）", left: dataset.snapshot.peTtm, right: peer.snapshot.peTtm, kind: "ratio" as const },
+    { label: "PB MRQ（当前）", left: dataset.snapshot.pb, right: peer.snapshot.pb, kind: "ratio" as const }],
   ] : [];
   const recentFilings = dataset.reports.slice(0, 4);
 
@@ -413,17 +422,22 @@ function PeerComparisonPanel({
         </div>
       </header>
       {peerLoad.detail ? <p className={`finance-peer-status is-${peerLoad.phase}`}>{peerLoad.detail}</p> : null}
-      {peer && peerLatest ? (
+      {peer && <div className="study-actions" role="group" aria-label="财报对齐">
+        <button type="button" aria-pressed={!common} onClick={() => setCommon(false)}>各自最新期</button>
+        <button type="button" aria-pressed={common} onClick={() => setCommon(true)}>共同期末日</button>
+        <span>{gap == null ? "暂无共同期末日，无法直接比较" : `期末相差 ${gap} 天${gap ? " · 期间未对齐" : ""}`}</span>
+      </div>}
+      {peer && peerLatest && latest ? (
         <div className="finance-peer-table-wrap">
           <table className="finance-peer-table">
-            <thead><tr><th>标准化指标</th><th>{dataset.name || dataset.code}<small>{latest.periodLabel}</small></th><th>{peer.name || peer.code}<small>{peerLatest.periodLabel}</small></th><th>本股 - 同业</th></tr></thead>
+            <thead><tr><th>标准化指标</th><th>{dataset.name || dataset.code}<small>{latest.periodLabel} · {currency}<br />期末 {latest.reportDate}<br />披露 {latest.noticeDate || "未提供"}</small></th><th>{peer.name || peer.code}<small>{peerLatest.periodLabel} · {currency}<br />期末 {peerLatest.reportDate}<br />披露 {peerLatest.noticeDate || "未提供"}</small></th><th>本股 - 同业</th></tr></thead>
             <tbody>{rows.map((row) => <tr key={row.label}><th>{row.label}</th><td>{formatPeerValue(row.left, row.kind)}</td><td>{formatPeerValue(row.right, row.kind)}</td><td>{formatPeerDelta(row.left, row.right, row.kind)}</td></tr>)}</tbody>
           </table>
           <p>仅比较同一市场的增长率、利润率、资本结构与估值倍数；不比较跨币种绝对金额，也不自动给出“更值得买”的结论。</p>
         </div>
       ) : (
         <div className="finance-filing-timeline">
-          <div><strong>最近披露</strong>{recentFilings.length ? recentFilings.map((report) => <span key={report.reportDate}>{report.periodLabel}<small>{report.noticeDate || report.reportDate}</small></span>) : <span>当前数据源未返回独立公告日期</span>}</div>
+          <div><strong>最近披露</strong>{recentFilings.length ? recentFilings.map((report) => <span key={report.reportDate}>{report.periodLabel}<small>{report.noticeDate || "披露日期未提供"}</small></span>) : <span>当前数据源未返回独立公告日期</span>}</div>
           <p>下一次正式披露日与分析师一致预期修正，当前公开数据源未稳定覆盖；页面明确留空，不把缺失数据解释为“预期不变”。可在投资备忘录设置下次复核日期。</p>
         </div>
       )}
@@ -462,7 +476,7 @@ function averageAvailable(left: number | null, right: number | null): number | n
 }
 
 function FilterGroup({ label, value, options, onChange, disabled = false }: { label: string; value: string; options: string[][]; onChange: (value: string) => void; disabled?: boolean }) {
-  return <div className={`finance-filter-group ${disabled ? "is-disabled" : ""}`}><span>{label}</span><div>{options.map(([key, text]) => <button key={key} type="button" className={value === key ? "active" : ""} aria-pressed={value === key} disabled={disabled} onClick={() => onChange(key)}>{text}</button>)}</div></div>;
+  return <div className={`finance-filter-group ${disabled ? "is-disabled" : ""}`}><span>{label}</span><div>{options.map(([key, text, reason]) => <button key={key} type="button" className={value === key ? "active" : ""} aria-pressed={value === key} disabled={disabled || Boolean(reason)} title={reason || undefined} onClick={() => onChange(key)}>{text}</button>)}</div></div>;
 }
 
 function FinanceKpi({ label, value, format, yoy, qoq, trend, note, deltaUnit = "%", currency = "CNY" }: { label: string; value: number | null; format: "amount" | "percent" | "ratio"; yoy: number | null; qoq: number | null; trend: Array<number | null>; note?: string; deltaUnit?: string; currency?: StockCurrency }) {
@@ -531,7 +545,9 @@ function renderTableRows(rows: TableRow[], periods: FinancialAnalysisPeriod[], m
       group = row.group;
       output.push(<tr className="finance-table-group" key={`group-${group}`}><th colSpan={periods.length + 1}>{group}</th></tr>);
     }
-    output.push(<tr className={expanded === row.key ? "is-expanded" : ""} key={row.key}><th title={row.formula}><button type="button" onClick={() => setExpanded(expanded === row.key ? null : row.key)}>{row.label}<i>↗</i></button></th>{periods.map((period) => <td key={period.reportDate}>{formatTableValue(row, period, mode, display, currency)}</td>)}</tr>);
+    const available = periods.some((period) => row.source === "balance"
+      ? period.balance[row.key as keyof FinancialBalanceMetrics] != null : period[mode][row.key as keyof FinancialMetrics] != null);
+    output.push(<tr className={expanded === row.key ? "is-expanded" : ""} key={row.key}><th title={row.formula}><button type="button" disabled={!available} title={available ? row.formula : "本期来源未提供该指标"} onClick={() => setExpanded(expanded === row.key ? null : row.key)}>{row.label}<i>{available ? "↗" : "未提供"}</i></button></th>{periods.map((period) => <td key={period.reportDate}>{formatTableValue(row, period, mode, display, currency)}</td>)}</tr>);
     return output;
   });
 }
@@ -602,22 +618,24 @@ function buildSignals(periods: FinancialAnalysisPeriod[]) {
 
 function buildConclusions(latest: FinancialAnalysisPeriod, dataset: FinancialDataset) {
   const revenueGrowth = latest.singleYoY.revenue;
-  const profitGrowth = latest.singleYoY.deductNetProfit;
+  const profitField = latest.single.deductNetProfit == null ? "parentNetProfit" : "deductNetProfit";
+  const profitLabel = profitField === "parentNetProfit" ? "归母" : "扣非";
+  const profitGrowth = latest.singleYoY[profitField];
   const grossMarginChange = latest.singleYoY.grossMargin;
   const coverage = latest.single.cashCoverage;
   const receivableGrowth = latest.balanceYoY.accountsReceivable;
   const contractGrowth = latest.balanceYoY.contractLiabilities;
   const revenueStreak = positiveGrowthStreak(dataset.analysis.periods, "revenue");
-  const profitStreak = positiveGrowthStreak(dataset.analysis.periods, "deductNetProfit");
+  const profitStreak = positiveGrowthStreak(dataset.analysis.periods, profitField);
   return [
-    { title: "业绩表现", target: "finance-income", body: `${latest.periodLabel} 单季度营收同比 ${formatPercent(revenueGrowth)}，扣非净利润同比 ${formatPercent(profitGrowth)}；${relativeGrowthText(revenueGrowth, profitGrowth)}。营收/扣非利润已连续 ${revenueStreak}/${profitStreak} 个可比季度同比增长。` },
+    { title: "业绩表现", target: "finance-income", body: `${latest.periodLabel} 单季度营收同比 ${formatPercent(revenueGrowth)}，${profitLabel}净利润同比 ${formatPercent(profitGrowth)}；${relativeGrowthText(revenueGrowth, profitGrowth)}。营收/${profitLabel}利润已连续 ${revenueStreak}/${profitStreak} 个可比季度同比增长。` },
     { title: "盈利质量", target: "finance-cash", body: `毛利率同比 ${formatDelta(grossMarginChange, "个百分点")}；经营现金流／归母净利润为 ${formatRatio(coverage)}，${cashCoverageNote(coverage, latest.single.parentNetProfit)}。` },
     { title: "资产变化", target: "finance-assets", body: `应收账款同比 ${formatPercent(receivableGrowth)}，合同负债同比 ${formatPercent(contractGrowth)}；结合存货与周转天数判断回款和订单兑现。` },
-    { title: "估值与后续关注", target: "finance-valuation", body: `${valuationVerdict(latest, dataset)} 后续重点跟踪经营现金流、扣非利润和资产周转能否延续。` },
+    { title: "估值与后续关注", target: "finance-valuation", body: `${valuationVerdict(latest, dataset)} 后续重点跟踪经营现金流、${profitLabel}利润和资产周转能否延续。` },
   ];
 }
 
-function positiveGrowthStreak(periods: FinancialAnalysisPeriod[], key: "revenue" | "deductNetProfit"): number {
+function positiveGrowthStreak(periods: FinancialAnalysisPeriod[], key: "revenue" | "deductNetProfit" | "parentNetProfit"): number {
   let count = 0;
   for (const period of periods) {
     const value = period.singleYoY[key];
@@ -636,12 +654,12 @@ function valuationVerdict(latest: FinancialAnalysisPeriod, dataset: FinancialDat
   return `PE TTM ${formatMultiple(pe)}，TTM 归母净利润同比 ${formatPercent(growthValue)}，当前估值需要后续盈利修复验证。`;
 }
 
-function exportFinancialCsv(name: string, periods: FinancialAnalysisPeriod[], mode: FinancialViewMode, currency: StockCurrency) {
-  const rows = [["指标", ...periods.map(shortPeriodLabel)], ...tableRows.map((row) => [row.label, ...periods.map((period) => formatTableValue(row, period, mode, "absolute", currency))])];
+function exportFinancialCsv(name: string, periods: FinancialAnalysisPeriod[], mode: FinancialViewMode, currency: StockCurrency, display: DisplayMode | "raw") {
+  const rows = display === "raw" ? numericFinancialRows(periods, mode, currency, tableRows) : [["指标", ...periods.map(shortPeriodLabel)], ...tableRows.map((row) => [row.label, ...periods.map((period) => formatTableValue(row, period, mode, display, currency))])];
   const blob = new Blob(["\uFEFF", rows.map((row) => row.map(csvCell).join(",")).join("\n")], { type: "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
-  anchor.href = url; anchor.download = `${name || "stock"}-financials-${mode}.csv`; anchor.click(); URL.revokeObjectURL(url);
+  anchor.href = url; anchor.download = `${name || "stock"}-financials-${mode}-${display}.csv`; anchor.click(); URL.revokeObjectURL(url);
 }
 
 function csvCell(value: string): string { return `"${value.replaceAll('"', '""')}"`; }

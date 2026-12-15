@@ -65,7 +65,7 @@ test("keeps portfolio actions touch-safe without nesting interactive controls", 
 });
 
 test("supports keyboard and touch operation for portfolio overlays", () => {
-  assert.match(portfolioSource, /<form[\s\S]*?role="dialog"[\s\S]*?onSubmit=\{\(event\) => \{ event\.preventDefault\(\); savePosition\(\); \}\}/);
+  assert.match(portfolioSource, /<form[\s\S]*?role="dialog"[\s\S]*?onSubmit=\{\(event\) => \{ event\.preventDefault\(\); if \(!editor\.clearing\) savePosition\(\); \}\}/);
   assert.match(portfolioSource, /event\.key === "Escape"[\s\S]*?setEditor\(null\)/);
   assert.match(portfolioSource, /event\.key === "Tab"[\s\S]*?querySelectorAll<HTMLElement>\(dialogFocusableSelector\)/);
   assert.match(portfolioSource, /const currentIndex = focusableElements\.findIndex[\s\S]*?const nextIndex = event\.shiftKey/);

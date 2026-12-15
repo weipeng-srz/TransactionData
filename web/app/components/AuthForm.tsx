@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
-import { authRequest, passwordValidationMessage, safeAuthReturnPath } from "../lib/authClient";
+import { authDestination, authRequest, passwordValidationMessage, safeAuthReturnPath } from "../lib/authClient";
 import { useAuth } from "./AuthProvider";
 import styles from "./Auth.module.css";
 
@@ -67,7 +67,7 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
       <section className={styles.formCard} aria-labelledby="auth-title">
         <span className={styles.eyebrow}>{isRegister ? "开始积累" : "欢迎回来"}</span>
         <h2 id="auth-title">{isRegister ? "创建你的账号" : "登录 TrendSight"}</h2>
-        <p className={styles.formIntro}>{isRegister ? "一个账号，保存你的研究与记录。" : "继续你的观察、研究与复盘。"}</p>
+        <p className={styles.formIntro}>{isRegister ? "注册并登录" : "登录"}后继续{authDestination(next)}</p>
         <form onSubmit={submit} className={styles.form} aria-busy={busy}>
           {isRegister && <label className={styles.field}>昵称<input name="displayName" autoComplete="nickname" placeholder="如何称呼你" required maxLength={40} value={displayName} onChange={(event) => setDisplayName(event.target.value)} disabled={busy} /></label>}
           <label className={styles.field}>邮箱<input type="email" name="email" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="name@example.com" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} disabled={busy} /></label>

@@ -945,9 +945,8 @@
 .researchPoolCard h2 { margin: 4px 0 0; font-size: 18px; font-weight: 670; letter-spacing: -.03em; }
 .researchPoolCard header > strong { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 9px; color: var(--apple-accent); background: color-mix(in srgb, var(--apple-accent) 9%, transparent); font-size: 12px; }
 .researchPoolList { margin-top: 12px; display: grid; }
-.researchPoolList > a { min-height: 51px; padding: 7px 5px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 0; border-bottom: 1px solid var(--apple-border); color: var(--apple-text); background: transparent; text-align: left; text-decoration: none; cursor: pointer; }
-.researchPoolList > a:last-child { border-bottom: 0; }
-.researchPoolList > a:hover { color: var(--apple-accent); }
+.poolEntry > a { min-height: 51px; padding: 7px 5px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 0; border-bottom: 1px solid var(--apple-border); color: var(--apple-text); background: transparent; text-align: left; text-decoration: none; cursor: pointer; }
+.poolEntry > a:hover { color: var(--apple-accent); }
 .researchPoolList a > span,
 .researchPoolList a > em { min-width: 0; display: grid; gap: 3px; }
 .researchPoolList strong { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
@@ -1500,8 +1499,12 @@
 
 .toast {
   border: 1px solid color-mix(in srgb, #fff 24%, var(--apple-border));
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--apple-text) 88%, transparent);
+  max-width: min(470px, calc(100vw - 32px));
+  padding-block: 6px;
+  overflow-wrap: anywhere;
+  border-radius: 12px;
+  color: #fff;
+  background: #192334;
   box-shadow: var(--screener-panel-shadow-hover);
   backdrop-filter: blur(22px) saturate(160%);
   -webkit-backdrop-filter: blur(22px) saturate(160%);
@@ -1800,3 +1803,98 @@
 .candidateEvidence ul { padding-inline-start: 1.2rem; margin-block: .25rem; }
 .limitEvidence { font-weight: 650; }
 .limitEvidence[data-sealed="true"] { color: #83272d; background: #fae6e7; padding: .125rem .375rem; border-radius: .25rem; justify-self: start; }
+
+/* Keep data gaps and candidate actions visible while explanations stay expandable. */
+.page .shell { padding-block: 12px 128px; }
+.page .commandBar { min-height: 0; padding: 12px; gap: 10px; }
+.page .commandContext h1 { margin: 0; }
+.page .coverageSummary { display: block; margin-bottom: 6px; }
+.coverageSummary > :is(strong, span) { display: block; }
+.coverageSummary > summary, .filterDisclosure > summary {
+  padding: 10px 12px;
+  line-height: 1.5;
+  font-size: 13px;
+  color: var(--apple-secondary);
+  cursor: pointer;
+}
+.filterDisclosure > summary { color: var(--apple-accent); font-weight: 620; }
+.page .poolHeader { min-height: 0; padding: 10px 14px 6px; }
+.page .poolHeader span { display: none; }
+.page .poolHeader h2 { margin: 0; }
+.page .strategyTabs { margin-block: 4px; padding-block: 4px; }
+.gate { display: block; margin-block: 5px; color: var(--apple-text); font-size: 13px; line-height: 1.5; }
+.sampleNote, .indexEvidence, .filterExplanation, .drawerGate, .scoreEvidence, .riskScenario {
+  padding: 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  color: var(--apple-secondary);
+  background: var(--screener-raised);
+}
+.sampleNote { margin: 8px 0; padding: 8px; }
+.drawerGate { display: grid; gap: 4px; border-left: 3px solid var(--screener-risk-high); }
+.page .scoreButton { padding: 3px; border: 0; color: var(--apple-accent); background: transparent; cursor: pointer; font-weight: 640; }
+.scoreEvidence span { display: block; }
+.indexEvidence p, .filterExplanation p, .scoreEvidence p, .riskScenario p { margin-block: 6px; }
+.scoreEvidence h3, .riskScenario h3 { margin: 0; font-size: 15px; color: var(--apple-text); }
+.riskScenario > div, .poolForm { display: grid; gap: 10px; margin-block: 12px; }
+.riskScenario > div { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); }
+.riskScenario label, .poolForm label { display: grid; gap: 5px; min-width: 0; font-size: 13px; }
+.riskScenario input, .poolForm input {
+  width: 100%; min-width: 0; min-height: 44px; padding: 8px; border: 1px solid var(--apple-border);
+  border-radius: 9px; background: var(--apple-surface); color: var(--apple-text);
+}
+.poolEntry { min-width: 0; padding: 12px 0; font-size: 13px; }
+.poolEntry p { overflow-wrap: anywhere; margin: 6px 0; line-height: 1.6; }
+.poolEntry > div { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.poolEntry > div > *, .poolForm button, .compareDock button, .compareTable button,
+.methodDialog.compareSheet header button {
+  min-height: 40px; width: auto; padding-inline: 10px; display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--apple-border); border-radius: 10px; font-size: 13px; color: var(--apple-accent);
+  background: var(--apple-surface); text-decoration: none; cursor: pointer;
+}
+.compareDock {
+  position: fixed; z-index: 98; left: 50%; bottom: calc(12px + env(safe-area-inset-bottom));
+  transform: translateX(-50%); display: flex; align-items: center; gap: 6px; padding: 8px;
+  width: max-content; max-width: calc(100vw - 16px); border: 1px solid var(--apple-border); border-radius: 16px;
+  background: var(--apple-surface); box-shadow: var(--apple-shadow-float);
+}
+.compareDock > div { display: flex; gap: 5px; }
+.compareDock > div button { display: block; overflow-wrap: anywhere; min-width: 0; }
+.compareDock > button, .poolForm button { background: var(--apple-accent); color: white; font-weight: 650; }
+.compareSheet small, .compareDock small { display: block; font-size: 11px; }
+.compareSheet { width: min(640px, 100%); }
+.compareTable { overflow-x: auto; margin-top: 10px; }
+.compareTable table { width: 100%; border-spacing: 0; text-align: center; font-size: 13px; }
+.compareTable th, .compareTable td { padding: 8px 4px; border-bottom: 1px solid var(--apple-border); }
+.compareTable th:first-child { position: sticky; left: 0; background: var(--apple-surface); white-space: nowrap; text-align: left; }
+.compareTable th button { display: block; margin: auto; padding-inline: 6px; }
+.page .toast { color: #fff; background: #192334; right: 16px; }
+.page .toast button { color: #192334; background: #fff; min-height: 36px; flex-shrink: 0; }
+.page .toast[data-docked="true"] { bottom: calc(100px + env(safe-area-inset-bottom)); }
+@media (max-width: 760px) {
+  .page .commandContext { width: 100%; display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+  .page .commandContext h1 { flex: none; font-size: 20px; }
+  .page .commandContext small { margin: 0; font-size: 12px; }
+  .page .poolHeader { display: none; }
+  .page .resultDepthControl { margin-block: 0; padding-block: 4px; }
+  .page .mobileOpportunityCard > footer { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+  .page .mobileOpportunityCard footer button { padding-inline: 2px; font-size: 12px; min-height: 44px; }
+  .page .mobileOpportunityCard > dl { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .compareDock { display: grid; grid-template-columns: 1fr; width: min(380px, calc(100vw - 16px)); }
+  .compareDock > div button { flex: 1; padding-inline: 2px; }
+  .page .toast[data-docked="true"] { bottom: calc(132px + env(safe-area-inset-bottom)); }
+  .page .compareSheet { padding: 12px 8px; }
+  .compareTable table { font-size: 12px; table-layout: fixed; }
+  .compareTable th, .compareTable td { overflow-wrap: anywhere; }
+  .compareTable th:first-child { width: 76px; }
+}
+.page .signalCell { min-width: 235px; text-align: left; }
+.page .stockSticky .gate { max-width: 185px; white-space: normal; text-align: left; }
+.scoreStack { min-width: 102px; display: grid; gap: 4px; justify-items: start; }
+.scoreStack button { text-align: left; line-height: 1.55; }
+.page .toast { pointer-events: none; }
+.page .toast button { pointer-events: auto; }
+/* A failed write also opens the shared account sync panel at the bottom. */
+.page .toast[data-failed="true"] { top: 140px; bottom: auto; }

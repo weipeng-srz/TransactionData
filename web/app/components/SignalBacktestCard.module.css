@@ -1,3 +1,37 @@
+.study {
+  min-width: 0;
+  margin: 16px 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--apple-border);
+}
+
+.study h4 { margin: 0 0 10px; font-size: 14px; }
+.study > div { max-width: 100%; overflow-x: auto; }
+.study th { white-space: nowrap; }
+
+@media (max-width: 720px) {
+  .study > div table { display: block; min-width: 0; width: 100%; }
+  .study thead { display: none; }
+  .study tbody { display: grid; gap: 10px; }
+  .study tbody tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    padding: 10px;
+    gap: 8px;
+    border: 1px solid var(--apple-border);
+    border-radius: 12px;
+  }
+  .study tbody tr th { grid-column: 1 / -1; }
+  .study tbody tr :is(td, th) { padding: 0; border: 0; text-align: left; }
+  .study td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--apple-secondary);
+    font-size: 11px;
+    line-height: 1.6;
+  }
+}
+
 .headingControls {
   min-width: 0;
   display: grid;

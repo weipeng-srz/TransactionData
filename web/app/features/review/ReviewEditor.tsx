@@ -12,6 +12,10 @@ type ReviewEditorProps = {
   strategies?: TradingStrategy[];
   onChange: (entry: ReviewEntry) => void;
   onSave: (complete: boolean) => void;
+  quickStart?: boolean;
+  observationDate?: string;
+  quote?: { price: number; updatedAt: string };
+  onQuickSave?: (entry: ReviewEntry) => void;
   onCancel: () => void;
   onDeriveRule: () => void;
   onCreateRule: () => void;
@@ -40,8 +44,9 @@ function metricText(value: number | null | undefined, suffix = "", signed = fals
   return `${signed && value > 0 ? "+" : ""}${value.toLocaleString("zh-CN", { maximumFractionDigits: 2 })}${suffix}`;
 }
 
-export default function ReviewEditor({ entry, rules, strategies = [], onChange, onSave, onCancel, onDeriveRule, onCreateRule, errors, saving = false }: ReviewEditorProps) {
+export default function ReviewEditor({ entry, quickStart, observationDate, quote, onQuickSave, rules, strategies = [], onChange, onSave, onCancel, onDeriveRule, onCreateRule, errors, saving = false }: ReviewEditorProps) {
   const id = useId();
+  const [flow, setFlow] = useState<"choose" | "observation" | "trade" | "full">(quickStart ? "choose" : "full");
   const formRef = useRef<HTMLFormElement>(null);
   const [validationMode, setValidationMode] = useState<boolean | null>(null);
   const [nativeErrors, setNativeErrors] = useState<ReviewFieldErrors>({});
@@ -85,7 +90,9 @@ export default function ReviewEditor({ entry, rules, strategies = [], onChange, 
   }
 
   function update<K extends keyof ReviewEntry>(key: K, value: ReviewEntry[K]) {
-    onChange({ ...entry, [key]: value });
+    const next = { ...entry, [key]: value };
+    if (["market", "code", "date", "operationPrice"].includes(key)) delete next.quoteTime;
+    onChange(next);
   }
 
   function numberValue(value: string): number | null {
@@ -136,6 +143,66 @@ export default function ReviewEditor({ entry, rules, strategies = [], onChange, 
     onChange({ ...entry, strategyId: strategy.id, setup: strategy.name, ruleChecks: [...entry.ruleChecks, ...checks] });
   }
 
+  if (flow !== "full") {
+    const observation = flow === "observation";
+    const linked = entry.code && entry.name;
+    const canProceed = entry.date && (observation ? entry.thesis.trim() : entry.code && entry.operationPrice && entry.quantity);
+    function prepare() {
+      const next = { ...entry, title: entry.title || (observation ? entry.thesis.trim().slice(0, 80) : `${entry.name || entry.code} · 成交`) };
+      if (observation && quote && entry.date === observationDate) {
+        next.operationPrice = quote.price;
+        next.quoteTime = quote.updatedAt;
+      }
+      return next;
+    }
+    return <form className={`${styles.editor} ${styles.quick}`} onSubmit={(event) => {
+      event.preventDefault();
+      if (!canProceed || saving || flow === "choose") return;
+      const next = prepare();
+      onChange(next);
+      if (observation) onQuickSave?.(next);
+      else setFlow("full");
+    }}>
+      <fieldset className={styles.formBody} disabled={saving}>
+        <legend>{linked ? `${entry.name} · ${entry.code}` : "选择本次记录方式"}</legend>
+        <div className={styles.grid}>
+          <button type="button" aria-pressed={observation} onClick={() => {
+            onChange({ ...entry, kind: "observation", operation: "observe", quantity: null, operationPrice: null });
+            setFlow("observation");
+          }}>快速观察</button>
+          <button type="button" aria-pressed={flow === "trade"} onClick={() => {
+            if (flow !== "trade") onChange({ ...entry, kind: "trade", operation: "buy", operationPrice: null });
+            setFlow("trade");
+          }}>记录成交</button>
+        </div>
+        {flow === "choose" ? <p className={styles.hint}>一句话保存观察，或先确认成交方向、数量和价格。</p> : <>
+          <div className={styles.grid}>
+            {!linked && <>
+              <label className={styles.field}>市场<select value={entry.market} onChange={(event) => update("market", event.target.value as ReviewEntry["market"])}><option value="CN">A 股</option><option value="US">美股</option></select></label>
+              <label className={styles.field}>股票代码{observation && "（选填）"}<input required={!observation} value={entry.code} maxLength={10} onChange={(event) => update("code", event.target.value.toUpperCase().trim())} /></label>
+            </>}
+            <label className={styles.field}>{observation ? "观察日期" : "操作日期"}<input required type="date" value={entry.date} onChange={(event) => update("date", event.target.value)} /></label>
+            {observation ? <>
+              {entry.code && <p className={styles.hint}>{entry.date !== observationDate ? "历史记录请在完整表单手动填写当时价格。" : quote ? `参考价 ${quote.price} ${currency} · ${quote.updatedAt}` : "暂无报价，可先保存观察，稍后补价。"}</p>}
+              <label className={`${styles.field} ${styles.wide}`}>一句话观察<textarea required rows={3} maxLength={20000} value={entry.thesis} onChange={(event) => update("thesis", event.target.value)} placeholder="我看到了什么，接下来验证什么？" /></label>
+            </> : <>
+              <label className={styles.field}>成交类型<select value={entry.operation} disabled={entry.kind === "observation"} onChange={(event) => update("operation", event.target.value as ReviewEntry["operation"])}>
+                <option value="buy">买入</option><option value="sell">卖出</option><option value="add">加仓</option><option value="reduce">减仓</option>
+              </select></label>
+              <label className={styles.field}>数量<input required type="number" step="any" min="0" inputMode="decimal" value={entry.quantity ?? ""} onChange={(event) => update("quantity", numberValue(event.target.value))} /></label>
+              <label className={styles.field}>本次成交价（{currency}）<input required type="number" step="any" min="0" inputMode="decimal" value={entry.operationPrice ?? ""} onChange={(event) => update("operationPrice", numberValue(event.target.value))} /></label>
+            </>}
+          </div>
+          {errors.length > 0 && <p role="alert" className={styles.errors}>{errors.join("，")}</p>}
+          <div className={styles.footerActions}>
+            <button type="submit" className={styles.primary} disabled={!canProceed}>{observation ? "保存观察草稿" : "确认并继续填写"}</button>
+            {observation && <button type="button" onClick={() => { onChange(prepare()); setFlow("full"); }}>完整填写</button>}
+          </div>
+        </>}
+      </fieldset>
+    </form>;
+  }
+
   return <form ref={formRef} className={styles.editor} noValidate onSubmit={(event) => { event.preventDefault(); save(true); }} onChangeCapture={(event) => {
     const { name } = event.target as EventTarget & { name?: string };
     if (name && nativeErrors[name]) setNativeErrors((current) => { const next = { ...current }; delete next[name]; return next; });
@@ -167,13 +234,13 @@ export default function ReviewEditor({ entry, rules, strategies = [], onChange, 
       <div className={styles.grid}>
         <EditorField {...field("title")} label="复盘标题" required wide><input value={entry.title} maxLength={160} onChange={(event) => update("title", event.target.value)} placeholder="例如：突破后回踩买入，是否按计划离场" autoComplete="off" /></EditorField>
         <EditorField {...field("date")} label="操作 / 观察日期" required><input type="date" value={entry.date} onChange={(event) => update("date", event.target.value)} /></EditorField>
-        <EditorField {...field("kind")} label="记录类型" required><select value={entry.kind} onChange={(event) => update("kind", event.target.value as ReviewEntry["kind"])}><option value="trade">交易复盘 · 有实际成交</option><option value="observation">观察复盘 · 尚未交易</option></select></EditorField>
+        <EditorField {...field("kind")} label="记录类型" required><select value={entry.kind} onChange={(event) => onChange({ ...entry, kind: event.target.value as ReviewEntry["kind"], operation: event.target.value === "trade" ? "buy" : "observe" })}><option value="trade">交易复盘 · 有实际成交</option><option value="observation">观察复盘 · 尚未交易</option></select></EditorField>
         <EditorField {...field("market")} label="交易市场" required><select value={entry.market} onChange={(event) => update("market", event.target.value as ReviewEntry["market"])}><option value="CN">沪深 A 股 · 人民币</option><option value="US">美股 · 美元</option></select></EditorField>
         <EditorField {...field("code")} label="股票代码" required={entry.kind === "trade"} hint={entry.market === "US" ? "例如 AAPL、NVDA" : "输入 6 位证券代码，例如 600519"}><input value={entry.code} onChange={(event) => update("code", event.target.value.toUpperCase())} placeholder={entry.market === "US" ? "AAPL" : "600519"} maxLength={20} autoComplete="off" spellCheck={false} /></EditorField>
         <EditorField {...field("name")} label="股票名称"><input value={entry.name} onChange={(event) => update("name", event.target.value)} placeholder="便于日后查找" maxLength={80} /></EditorField>
         <div className={styles.researchLink}>{entry.code.trim() ? <a href={`/?stock=${encodeURIComponent(stockRouteKey(entry))}&tab=overview`} target="_blank" rel="noreferrer">打开 {entry.name || entry.code} 股票研究 <span aria-hidden="true">↗</span><small>在新标签页查看行情、财务与研究记录</small></a> : <p>填写股票代码后，可从这里打开股票研究。</p>}</div>
-        <EditorField {...field("operation")} label="本次操作" required><select value={entry.operation} onChange={(event) => update("operation", event.target.value as ReviewEntry["operation"])}><option value="buy">买入</option><option value="sell">卖出</option><option value="add">加仓</option><option value="reduce">减仓</option><option value="observe">观察</option></select></EditorField>
-        <EditorField {...field("operationPrice")} label={`操作时价格（${currency}）`} required={entry.kind === "trade" || Boolean(entry.code.trim())} hint="用于比较操作后的最新涨跌；价格变化与实际交易盈亏分别统计。"><input type="number" min="0" step="any" inputMode="decimal" value={entry.operationPrice ?? ""} onChange={(event) => update("operationPrice", numberValue(event.target.value))} placeholder="记录当时成交价或观察价" /></EditorField>
+        <EditorField {...field("operation")} label="本次操作" required><select value={entry.operation} disabled={entry.kind === "observation"} onChange={(event) => update("operation", event.target.value as ReviewEntry["operation"])}><option value="buy">买入</option><option value="sell">卖出</option><option value="add">加仓</option><option value="reduce">减仓</option>{(entry.kind === "observation" || entry.operation === "observe") && <option value="observe">观察</option>}</select></EditorField>
+        <EditorField {...field("operationPrice")} label={`操作时价格（${currency}）`} required={entry.kind === "trade" || Boolean(entry.code.trim())} hint={entry.quoteTime ? `观察报价时点 · ${entry.quoteTime}` : "用于比较操作后的最新涨跌，价格变化与实际交易盈亏分别统计。"}><input type="number" min="0" step="any" inputMode="decimal" value={entry.operationPrice ?? ""} onChange={(event) => update("operationPrice", numberValue(event.target.value))} placeholder="记录当时成交价或观察价" /></EditorField>
         <EditorField {...field("marketContext")} label="市场背景" wide hint="把事实和判断分开：指数趋势、板块强弱、成交量、事件与风险。"><textarea rows={3} value={entry.marketContext} onChange={(event) => update("marketContext", event.target.value)} placeholder="当时市场处于什么状态？哪些信息支持或反对这次决策？" /></EditorField>
         <div className={`${styles.field} ${styles.wide}`}>
           <label className={styles.label} htmlFor={`${id}-tag`}>复盘标签<small>选填</small></label>
@@ -244,7 +311,7 @@ export default function ReviewEditor({ entry, rules, strategies = [], onChange, 
       <div className={styles.grid}>
         <EditorField {...field("lesson")} label="核心经验" required hint="完成复盘前填写。避免只写「耐心」「自律」，描述具体的条件和行为。"><textarea rows={4} value={entry.lesson} onChange={(event) => update("lesson", event.target.value)} placeholder="这次最值得保留的一条经验是什么？哪些证据支持它？" /></EditorField>
         <EditorField {...field("nextAction")} label="下一次行动" required hint="完成复盘前填写。使用「当……时，我会……；如果……则停止」的句式。"><textarea rows={4} value={entry.nextAction} onChange={(event) => update("nextAction", event.target.value)} placeholder="例如：下一次突破后等待回踩确认；跌破事前止损价则退出，不临时扩大风险。" /></EditorField>
-        <EditorField {...field("reviewDate")} label="下次复核日期" hint="在复盘列表跟踪到期记录，检查经验是否仍然有效。"><input type="date" value={entry.reviewDate} onChange={(event) => update("reviewDate", event.target.value)} /></EditorField>
+        <EditorField {...field("reviewDate")} label={entry.followUps?.length ? "原计划复核日期" : "下次复核日期"} hint={entry.followUps?.length ? "已保留原计划，请在复盘列表查看复核历史。" : "在复盘列表跟踪到期记录，检查经验是否仍然有效。"}><input type="date" readOnly={Boolean(entry.followUps?.length)} value={entry.reviewDate} onChange={(event) => update("reviewDate", event.target.value)} /></EditorField>
         <div className={styles.deriveBox}><div><strong>让经验成为可验证的规则</strong><p>从本次总结创建一条试行规则，继续用后续复盘积累执行证据。</p></div><button type="button" onClick={() => save(entry.status === "complete", onDeriveRule)} disabled={saving || !entry.lesson.trim() || !entry.nextAction.trim()}>提炼交易规则 <span aria-hidden="true">↗</span></button></div>
       </div>
     </section>

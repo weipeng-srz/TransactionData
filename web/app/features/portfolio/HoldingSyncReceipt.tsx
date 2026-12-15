@@ -1,4 +1,5 @@
 import type { HoldingsSync } from "../../hooks/useHoldingsSync";
+import { currencyOf, stockStorageKey } from "../../lib/security";
 import styles from "./HoldingSignals.module.css";
 
 export default function HoldingSyncReceipt({ sync }: { sync: HoldingsSync }) {
@@ -19,6 +20,13 @@ export default function HoldingSyncReceipt({ sync }: { sync: HoldingsSync }) {
       <button type="button" disabled={sync.pending} onClick={() => void sync.verify(true)}>核对服务器</button>
       {sync.error ? <button type="button" onClick={() => void sync.retry().catch(() => {})}>重试保存</button> : null}
     </div>
+    {sync.removed ? <div className={styles.undo}>
+      <span>最近清空 · {sync.removed.name} {stockStorageKey(sync.removed)} · {sync.removed.shares} 股 × {sync.removed.cost} {currencyOf(sync.removed)}</span>
+      <button type="button" className={styles.more} disabled={sync.pending || sync.undoPending} onClick={() => void sync.undoRemoval()}>
+        {sync.undoPending ? "核对中…" : "撤销清空持仓"}
+      </button>
+      {sync.undoMessage ? <span role="status">{sync.undoMessage}</span> : null}
+    </div> : null}
     {sync.rows.length || rejected ? <details open={rejected > 0 ? true : undefined}>
       <summary>录入明细 · 新增 {additions} · 更新 {updates}{deleted ? ` · 删除 ${deleted}` : ""} · 未保存 {rejected}</summary>
       <ul>{sync.rows.map((row) => <li key={row.key}>{row.name} {row.key} · {row.action} · {row.status === "confirmed" ? "已确认" : row.status === "saving" ? "待确认" : "未保存"}</li>)}

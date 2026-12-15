@@ -40,7 +40,7 @@ test("calculates watchlist predictions and retains their evidence and appearance
   assert.match(portfolioSource, /score: StockScoreReport \| null/);
   assert.match(portfolioSource, /buildStockScore\(\{/);
   assert.match(portfolioSource, /prediction: NextDayPredictionReport \| null/);
-  assert.match(portfolioSource, /buildNextDayPrediction\(candles, \{/);
+  assert.match(portfolioSource, /buildNextDayPrediction\(signalBars, \{/);
   assert.match(portfolioSource, /prediction=\{quote\.prediction\}/);
   assert.match(portfolioSource, /scoreReport=\{quote\.score\}/);
   // Mobile tap/close and desktop hover/focus behavior are exercised in portfolio-score-popover.test.mjs.

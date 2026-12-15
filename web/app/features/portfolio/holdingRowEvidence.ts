@@ -37,3 +37,13 @@ export function matchesHoldingFilter(evidence: HoldingRowEvidence, filter: Holdi
   return (!regularUsDelay && abnormal(feeds.quote.state)) || abnormal(feeds.minute.state) || abnormal(feeds.daily.state)
     || Boolean(afterClose && feeds.daily.state === "pending");
 }
+
+export function unavailableHoldingReason({ levels, feeds }: HoldingRowEvidence, filter: HoldingQuickFilter) {
+  if (filter === "all" || filter === "data" || filter === "recent" || levels[filter]?.distancePct != null) return "";
+  if (!levels.session) return "交易日待核验";
+  if (levels.levelBasis === "复权口径待核验") return levels.levelBasis;
+  if (!levels[filter]) return `历史交易日或复权因子不足 · 已取得 ${levels.historyCount} 根日 K`;
+  if (feeds.quote.tradeDate !== levels.session.date) return `报价日期 ${feeds.quote.tradeDate || "未知"} 与交易日 ${levels.session.date} 不符`;
+  if (["failed", "unavailable", "loading"].includes(feeds.quote.state)) return feeds.quote.label;
+  return levels.priceIssue || `现价或收盘尚未核验 · ${feeds.quote.finality}`;
+}

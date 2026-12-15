@@ -17,6 +17,8 @@ function memoryStorage() {
   return { getItem: (key) => data.get(key) ?? null, setItem: (key, value) => data.set(key, String(value)), removeItem: (key) => data.delete(key) };
 }
 
+function ReviewFollowUp() { return null; }
+function MarketSamples() { return null; }
 function ReviewEditor() { return null; }
 function StrategyLibrary() { return null; }
 function WorkspaceTabs() { return null; }
@@ -82,7 +84,7 @@ function workspace(accountStorage = memoryStorage(), href = "https://example.tes
       if (name.endsWith(".css")) return { default: new Proxy({}, { get: (_, key) => key }) };
       if (name === "../../lib/tradingJournal") return journal;
       if (name === "../../lib/accountStorage") return {
-        accountStorage, flushAccountStorage: () => flush(), getAccountStorageStatus: () => ({ userId }),
+        accountStorage, flushAccountStorageKey: () => flush(), getAccountStorageStatus: () => ({ userId }),
         subscribeAccountStorageChanges: (listener) => { listeners.set("account-storage", listener); return () => listeners.delete("account-storage"); },
       };
       if (name === "../../lib/security") return security;
@@ -90,6 +92,10 @@ function workspace(accountStorage = memoryStorage(), href = "https://example.tes
       if (name === "../../components/AppearanceProvider") return { useAppearance: () => ({ appearance: "light", toggleAppearance() {} }) };
       if (name === "../../components/WorkspaceTabs") return { WorkspaceTabs, WorkspacePanel };
       if (name === "../../hooks/useWorkspaceView") return { useWorkspaceView: (_views, initial) => hooks.useState(initial) };
+      if (name === "./useJournalCheck") return { useJournalCheck: () => ({ saveStatus: "", checkStatus: "", retryCheck() {} }) };
+      if (name === "./ReviewFollowUp") return { default: ReviewFollowUp };
+      if (name === "./ReviewInsights") return { MarketSamples, RuleScores: () => null };
+      if (name === "../../components/AccountSync") return { AccountConflicts: () => null, AccountDifference: () => null };
       if (name === "./ReviewEditor") return { default: ReviewEditor };
       if (name === "./ReviewDialog") return { default: ReviewDialog };
       if (name === "./StrategyLibrary") return { default: StrategyLibrary };
@@ -114,7 +120,7 @@ function workspace(accountStorage = memoryStorage(), href = "https://example.tes
     async settleAsync() { await new Promise(setImmediate); return settle(); },
     setFlush(callback) { flush = callback; },
     setUser(value) { userId = value; },
-    storageChanged() { listeners.get("account-storage")?.(journal.JOURNAL_STORAGE_KEY); return settle(); },
+    storageChanged(reason) { listeners.get("account-storage")?.(journal.JOURNAL_STORAGE_KEY, reason); return settle(); },
     unmount() { slots.forEach((slot) => slot?.cleanup?.()); timers.clear(); frames.clear(); },
   };
 }
@@ -383,4 +389,65 @@ test("stock links filter exact instrument identity instead of incidental mention
   assert.equal(cards.length, 1);
   assert.match(text(cards[0]), /标的复盘/);
   assert.doesNotMatch(text(cards[0]), /对比600519/);
+});
+
+test("a research pool handoff reads the signed-in account and does not leak the hypothesis into the URL", () => {
+  const storage = memoryStorage();
+  storage.setItem("ticklens.screener-research-pool.v1", JSON.stringify([
+    { symbol: "AAPL", market: "US", hypothesis: "利润率修复", invalidation: "毛利率下滑", reviewDate: "2099-01-01" },
+  ]));
+  const harness = workspace(storage, "https://example.test/review?stock=US%3AAAPL&name=Apple&from=pool&compose=1");
+  const props = editor(harness).props;
+  assert.equal(props.quickStart, true);
+  assert.equal(props.entry.thesis, "利润率修复");
+  assert.match(props.entry.nextAction, /毛利率下滑/);
+  assert.equal(props.entry.reviewDate, "2099-01-01");
+  assert.doesNotMatch(decodeURIComponent(harness.location.href), /利润率/);
+});
+
+test("completing a scheduled follow-up clears the due view without rewriting the original date", async () => {
+  const storage = memoryStorage();
+  const item = validEntry({ reviewDate: "2026-10-15", status: "complete" });
+  journal.saveJournal(storage, { ...journal.emptyJournal(), entries: [item] });
+  const harness = workspace(storage);
+  const due = nodes(harness.render(), (node) => node.type === "button" && text(node).includes("到期复核"))[0];
+  due.props.onClick();
+  const check = nodes(harness.render(), (node) => node.type === ReviewFollowUp)[0];
+  assert.equal(await check.props.onSubmit("done", "按计划复核", ""), true);
+  assert.equal(nodes(harness.render(), (node) => node.type === ReviewFollowUp).length, 0);
+  const saved = journal.readJournal(storage).entries[0];
+  assert.equal(saved.reviewDate, item.reviewDate);
+  assert.equal(saved.followUps[0].result, "按计划复核");
+});
+
+test("a new review chooser does not autosave a trade with observation as its operation", async () => {
+  const harness = workspace(undefined, "https://example.test/review?stock=600519&compose=1");
+  assert.equal(editor(harness).props.quickStart, true);
+  await harness.flushDraft();
+  assert.equal(harness.accountStorage.getItem("trendsight.review-draft.v1"), null);
+  const item = editor(harness).props.entry;
+  editor(harness).props.onChange({ ...item, kind: "observation", thesis: "先看现金流" });
+  await harness.flushDraft();
+  const saved = JSON.parse(harness.accountStorage.getItem("trendsight.review-draft.v1"));
+  assert.equal(saved.entry.kind, "observation");
+  assert.equal(saved.entry.id, item.id);
+});
+
+test("merge acknowledgement clears the conflict and keeps subsequent typing in the editor", async () => {
+  const storage = memoryStorage();
+  const original = validEntry({ status: "complete" });
+  journal.saveJournal(storage, { ...journal.emptyJournal(), entries: [original] });
+  const harness = workspace(storage);
+  button(harness.render(), "编辑").props.onClick();
+  editor(harness).props.onChange({ ...original, lesson: "原始提交" });
+  harness.setFlush(async () => { throw new Error("已在其他窗口修改"); });
+  await editor(harness).props.onSave(true);
+  assert.match(text(harness.render()), /已在其他窗口修改/);
+  editor(harness).props.onChange({ ...editor(harness).props.entry, lesson: "此后另有编辑" });
+  harness.storageChanged("merged");
+  assert.doesNotMatch(text(harness.render()), /已在其他窗口修改|已在其他窗口更新/);
+  assert.equal(editor(harness).props.entry.lesson, "此后另有编辑");
+  harness.setFlush(async () => {});
+  await editor(harness).props.onSave(true);
+  assert.equal(journal.readJournal(storage).entries[0].lesson, "此后另有编辑");
 });

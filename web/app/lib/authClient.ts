@@ -49,3 +49,14 @@ export function passwordValidationMessage(password: string): string | null {
   if (!/[a-zA-Z]/.test(password) || !/\d/.test(password)) return "密码需要同时包含英文字母和数字。";
   return null;
 }
+
+export function authDestination(next: string): string {
+  const url = new URL(safeAuthReturnPath(next), "https://trendsight.invalid");
+  switch (url.pathname.replace(/\/$/, "")) {
+    case "/account": return "管理个人中心";
+    case "/review": return "交易复盘";
+    case "/screener": return "选股";
+    case "/global-markets": return "查看全球市场";
+    default: return url.searchParams.has("stock") ? "个股研究" : "使用研究工作台";
+  }
+}

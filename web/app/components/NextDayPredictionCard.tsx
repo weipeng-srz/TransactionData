@@ -7,6 +7,7 @@ import type { RealtimeSnapshot } from "../lib/realtimeMarket";
 import type { StockMarket } from "../lib/security";
 import {
   buildNextDayPrediction,
+  preparePredictionInput,
   type PredictionMode,
   type PredictionNeighborCount,
   type PredictionWindow,
@@ -68,13 +69,19 @@ function NextDayPredictionCard({
     [benchmarkCandles, benchmarkName, candles, deferredMode, deferredNeighbors, deferredWindowSize, market, newsItems, predictionSnapshot],
   );
 
+  const targets = useMemo(() => {
+    const label = (mode: PredictionMode) =>
+      preparePredictionInput(candles, { mode, market, realtimeSnapshot: predictionSnapshot }).targetLabel;
+    return { today: label("today"), tomorrow: label("tomorrow") };
+  }, [candles, market, predictionSnapshot]);
+
   if (!report) {
     return (
       <section className="next-day-card is-empty" id="next-day-prediction" aria-labelledby="next-day-title" aria-busy={isRecomputing}>
         <header className="next-day-header">
           <div><p className="eyebrow">ADAPTIVE PREDICTION LAB</p><h2 id="next-day-title">统计今日 / 明日概率实验</h2></div>
         </header>
-        <ModeSwitch mode={mode} onChange={setMode} />
+        <ModeSwitch targets={targets} mode={mode} onChange={setMode} />
         {isRecomputing ? <PredictionRecomputeStatus /> : null}
         <p className="next-day-empty">至少需要 32 个有效交易日，才能建立隔日标签、历史相似日和滚动验证样本。预测今日模式还需要识别当前交易日。</p>
       </section>
@@ -106,7 +113,7 @@ function NextDayPredictionCard({
         </div>
       </header>
 
-      <ModeSwitch mode={mode} onChange={setMode} />
+      <ModeSwitch targets={targets} mode={mode} onChange={setMode} />
       {isRecomputing ? <PredictionRecomputeStatus /> : null}
       <div className="next-day-basis" role="status">
         <div><strong>{report.target.label}</strong><span>{report.target.basis}</span></div>
@@ -206,7 +213,7 @@ function NextDayPredictionCard({
                 <div><dt>加权情绪分</dt><dd>{report.externalContext.news.available ? report.externalContext.news.weightedScore.toFixed(3) : "—"}</dd></div>
               </dl>
               <p>修正 {signedPercent(report.externalContext.news.probabilityAdjustment, 1)} · 数据可信 {percent(report.externalContext.news.confidence)}</p>
-              <small>{report.externalContext.news.role}；切片截止 {report.externalContext.news.cutoff}</small>
+              <small>检索 {newsItems.length} 条 · 仅取截止日及前 14 天，排除未来及无日期新闻。{report.externalContext.news.role}；切片截止 {report.externalContext.news.cutoff}</small>
             </article>
           </div>
         </section>
@@ -392,14 +399,14 @@ function nextDayPropsEqual(previous: Props, next: Props): boolean {
 
 export default memo(NextDayPredictionCard, nextDayPropsEqual);
 
-function ModeSwitch({ mode, onChange }: { mode: PredictionMode; onChange: (mode: PredictionMode) => void }) {
+function ModeSwitch({ mode, onChange, targets }: { targets: Record<PredictionMode, string>; mode: PredictionMode; onChange: (mode: PredictionMode) => void }) {
   return (
     <div className="next-day-mode-switch" role="group" aria-label="选择预测时点">
       <button type="button" className={mode === "today" ? "active" : ""} aria-pressed={mode === "today"} onClick={() => onChange("today")}>
-        <strong>预测今日</strong><small>昨日完整日 K → 今日</small>
+        <strong>{targets.today}</strong><small>预测今日规则 · 目标日前收盘</small>
       </button>
       <button type="button" className={mode === "tomorrow" ? "active" : ""} aria-pressed={mode === "tomorrow"} onClick={() => onChange("tomorrow")}>
-        <strong>预测明日</strong><small>今日截至当前 → 下一交易日</small>
+        <strong>{targets.tomorrow}</strong><small>预测明日规则 · 切片后首个交易日</small>
       </button>
     </div>
   );

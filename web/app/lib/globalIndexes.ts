@@ -1,5 +1,5 @@
 import { createRequestDeadline } from "./requestDeadline.ts";
-import { parseUSMarketResponse, US_INDEXES, US_QUOTE_SYMBOLS, type USIndexSessionQuote } from "./usMarketIndexes.ts";
+import { parseUSMarketResponse, resolveUSMarketPhase, US_INDEXES, US_QUOTE_SYMBOLS, type USIndexSessionQuote } from "./usMarketIndexes.ts";
 
 const quoteEndpoint = "https://hq.sinajs.cn/list=";
 const vixHistoryEndpoint = "https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv";
@@ -35,6 +35,8 @@ export type GlobalIndexQuote = Omit<GlobalIndexDefinition, "session" | "map"> & 
   date: string;
   time: string;
   marketStatus: string;
+  priceDigits?: number;
+  timestampKind?: "quote" | "collection";
   map?: GlobalIndexDefinition["map"];
 };
 
@@ -76,6 +78,7 @@ export type FearGaugeCandle = {
 
 export type ShanghaiIndexCandle = FearGaugeCandle & {
   amountCny: number;
+  closeDigits?: number;
 };
 
 export type ShanghaiVolumeState = "放量" | "缩量" | "量能平稳";
@@ -115,6 +118,43 @@ export const GLOBAL_INDEXES: GlobalIndexDefinition[] = [
   { id: "sti", symbol: "b_STI", code: "STI", name: "新加坡海峡时报", city: "新加坡", country: "新加坡", region: "亚太", timezone: "Asia/Singapore", session: { open: "09:00", close: "17:00", breakStart: "12:00", breakEnd: "13:00" }, map: { longitude: 103.8507, latitude: 1.2791, anchor: "left" } },
   { id: "asx", symbol: "b_AS30", code: "AS30", name: "澳大利亚 ASX 200", city: "悉尼", country: "澳大利亚", region: "亚太", timezone: "Australia/Sydney", session: { open: "10:00", close: "16:00" }, map: { longitude: 151.2094, latitude: -33.8648, anchor: "right" } },
 ];
+
+export type IndexBreadth = { rising: number; flat: number; falling: number; available: number; missing: number; risingPct: number | null };
+
+function countBreadth(moves: Array<number | null>): IndexBreadth {
+  const rising = moves.filter((value) => value != null && value > 0).length;
+  const falling = moves.filter((value) => value != null && value < 0).length;
+  const flat = moves.filter((value) => value === 0).length;
+  const available = rising + falling + flat;
+  return { rising, flat, falling, available, missing: moves.length - available, risingPct: available ? Math.round(rising / available * 100) : null };
+}
+
+/** Count distinct venues covered by open indices, separately from cash quote coverage. */
+export function summarizeIndexBreadth(quotes: GlobalIndexQuote[], usQuotes: USIndexSessionQuote[], collected: Date | null) {
+  const global = new Map(quotes.map((quote) => [quote.id, quote]));
+  const us = new Map(usQuotes.map((quote) => [quote.id, quote]));
+  const venues = new Set<string>();
+  const snapshot: Array<number | null> = [];
+  const open: Array<number | null> = [];
+  const record = (pct: number | null | undefined, trading: boolean, exchanges: string[]) => {
+    const change = pct != null && Number.isFinite(pct) ? pct : null;
+    snapshot.push(change);
+    if (!trading) return;
+    open.push(change);
+    for (const exchange of exchanges) venues.add(exchange);
+  };
+  for (const definition of GLOBAL_INDEXES) {
+    const quote = global.get(definition.id);
+    const status = quote?.marketStatus ?? (collected ? resolveMarketStatus(definition, collected) : "");
+    record(quote?.changePct, status === "交易中", definition.city === "沪深" ? ["上海", "深圳"] : [definition.city]);
+  }
+  const phase = usQuotes[0]?.phase ?? (collected ? resolveUSMarketPhase(collected) : null);
+  for (const definition of US_INDEXES) {
+    const quote = us.get(definition.id);
+    record(quote?.cashChangePct, (quote?.phase ?? phase) === "盘中", ["纽交所", "纳斯达克"]);
+  }
+  return { venues: [...venues], open: countBreadth(open), snapshot: countBreadth(snapshot) };
+}
 
 export async function fetchGlobalIndexFeed(now = new Date(), signal?: AbortSignal): Promise<GlobalIndexFeed> {
   signal?.throwIfAborted();
@@ -273,7 +313,7 @@ export function parseShanghaiIndexHistory(value: string): ShanghaiIndexCandle[] 
       || low > Math.min(open, close)
       || amountTenThousandCny <= 0
     ) continue;
-    candles.set(date, { date, open, high, low, close, amountCny: amountTenThousandCny * 10_000 });
+    candles.set(date, { date, open, high, low, close, closeDigits: String(item[2]).split(".")[1]?.length ?? 0, amountCny: amountTenThousandCny * 10_000 });
   }
   return [...candles.values()].sort((left, right) => left.date.localeCompare(right.date)).slice(-260);
 }
@@ -455,10 +495,13 @@ export function parseGlobalIndexResponse(body: string, now = new Date()): Global
     const price = finiteNumber(fields[1]);
     const change = finiteNumber(fields[2]);
     const changePct = finiteNumber(fields[3]);
-    if (price == null || price <= 0 || change == null || changePct == null) return [];
-    const date = fields.filter((item) => /^\d{4}-\d{2}-\d{2}$/.test(item)).at(-1) ?? zonedDate(now, definition.timezone);
-    const time = fields.filter((item) => /^\d{2}:\d{2}(?::\d{2})?$/.test(item)).at(-1) ?? zonedTime(now, definition.timezone);
+    if (!fields[2] || !fields[3] || price == null || price <= 0 || change == null || changePct == null) return [];
+    const quoteDate = fields.filter((item) => /^\d{4}-\d{2}-\d{2}$/.test(item)).at(-1);
+    const quoteTime = fields.filter((item) => /^\d{2}:\d{2}(?::\d{2})?$/.test(item)).at(-1);
+    const hasTimestamp = Boolean(quoteDate && quoteTime);
     return [{
+      priceDigits: fields[1].split(".")[1]?.length ?? 0,
+      timestampKind: hasTimestamp ? "quote" as const : "collection" as const,
       id: definition.id,
       symbol: definition.symbol,
       code: definition.code,
@@ -470,8 +513,8 @@ export function parseGlobalIndexResponse(body: string, now = new Date()): Global
       price,
       change,
       changePct,
-      date,
-      time,
+      date: hasTimestamp ? quoteDate! : zonedDate(now, definition.timezone),
+      time: hasTimestamp ? quoteTime! : zonedTime(now, definition.timezone),
       marketStatus: resolveMarketStatus(definition, now),
       map: definition.map,
     }];

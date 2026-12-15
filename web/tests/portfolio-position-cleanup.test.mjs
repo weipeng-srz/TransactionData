@@ -24,12 +24,12 @@ const other = { code: "AAPL", name: "Apple", market: "US", currency: "USD", adde
 
 function setup(watched) {
   const sandbox = {
-    stockStorageKey, editor: { stock }, watchlist: watched,
+    stockStorageKey, holdingsSync: { pending: false }, editor: { stock }, watchlist: watched,
     holdings: { "000001": { ...stock, shares: 100, cost: 10, updatedAt: stock.addedAt } },
     quotes: { "000001": { status: "loading" }, "US:AAPL": { status: "ready" } },
     get portfolioStocks() { return buildPortfolioStocks(sandbox.watchlist, sandbox.holdings); },
     get quoteCoverage() { return { rows: sandbox.portfolioStocks.map((entry) => ({ kind: sandbox.quotes[stockStorageKey(entry)]?.status === "ready" ? "available" : "missing" })) }; },
-    commitHoldings(changes) { for (const key of Object.keys(changes)) delete sandbox.holdings[key]; },
+    commitHoldings(changes) { for (const key of Object.keys(changes)) delete sandbox.holdings[key]; return Object.keys(changes); },
     setQuotes(update) { sandbox.quotes = update(sandbox.quotes); },
     setEditor(value) { sandbox.editor = value; }, setWorkspaceView() {},
   };
@@ -40,6 +40,9 @@ function setup(watched) {
 test("clearing a loading position outside the watchlist removes its quote and releases refresh", () => {
   const client = setup([other]);
   client.clearPosition();
+  assert.equal(client.editor.clearing.shares, 100);
+  assert.equal(client.holdings["000001"].cost, 10);
+  client.clearPosition();
   assert.equal(client.holdings["000001"], undefined);
   assert.equal(client.quotes["000001"], undefined);
   assert.equal(client.counts().loading, 0);
@@ -49,6 +52,9 @@ test("clearing a loading position outside the watchlist removes its quote and re
 
 test("clearing a watched position retains its quote and loading status", () => {
   const client = setup([stock, other]);
+  client.clearPosition();
+  assert.equal(client.editor.clearing.shares, 100);
+  assert.equal(client.holdings["000001"].cost, 10);
   client.clearPosition();
   assert.equal(client.holdings["000001"], undefined);
   assert.equal(client.quotes["000001"].status, "loading");

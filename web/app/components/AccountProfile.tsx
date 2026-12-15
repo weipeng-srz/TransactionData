@@ -7,6 +7,7 @@ import { authRequest, passwordValidationMessage, type AuthUser } from "../lib/au
 import { useAuth } from "./AuthProvider";
 import { useAppearance } from "./AppearanceProvider";
 import SiteBanner from "./SiteBanner";
+import { AccountSyncHistory } from "./AccountSync";
 import styles from "./Auth.module.css";
 
 export default function AccountProfile() {
@@ -108,7 +109,7 @@ export default function AccountProfile() {
         <aside className={styles.profileSummary} aria-label="账号概览">
           <span className={styles.avatar} aria-hidden="true">{Array.from(user.displayName || user.email)[0]?.toUpperCase()}</span>
           <h2>{user.displayName}</h2><p className={styles.summaryEmail}>{user.email}</p>
-          <div className={styles.accountDetails}><div><span>加入时间</span><strong>{registeredDate}</strong></div><div><span>数据同步</span><strong className={syncStatus === "error" ? styles.errorText : ""}>{syncStatus === "saving" ? "正在保存…" : syncStatus === "error" ? "同步失败，请重试" : "已同步至数据库"}</strong></div></div>
+          <div className={styles.accountDetails}><div><span>加入时间</span><strong>{registeredDate}</strong></div><div><span>数据同步</span><strong className={syncStatus === "error" ? styles.errorText : ""}>{syncStatus === "saving" ? "正在保存…" : syncStatus === "error" ? "同步失败，请重试" : "当前无待保存更改"}</strong></div></div>
           <p className={styles.summaryNote}>自选、持仓、研究笔记与复盘记录随账号保存。</p>
         </aside>
         <div className={styles.accountForms}>
@@ -124,8 +125,9 @@ export default function AccountProfile() {
               <div className={styles.formActions}><button className={styles.primaryButton} type="submit" disabled={busy || !profileChanged}>{savingProfile ? "正在保存…" : "保存个人信息"}</button></div>
             </form>
           </section>
+          <AccountSyncHistory />
           <section className={styles.accountCard} aria-labelledby="password-heading">
-            <div className={styles.cardHeading}><h2 id="password-heading">登录安全</h2><p>更新密码后，其他登录会话将自动退出。</p></div>
+            <div className={styles.cardHeading}><h2 id="password-heading">登录安全</h2><p>更新密码后，本次登录保持有效。其他登录会话将自动退出，请先保存其他设备上的编辑。</p></div>
             <form className={styles.form} onSubmit={changePassword} aria-busy={savingPassword}>
               <label className={styles.field}>当前密码<input type="password" name="currentPassword" autoComplete="current-password" required maxLength={128} value={currentPassword} onChange={(event) => { setCurrentPassword(event.target.value); setPasswordMessage(""); }} disabled={busy} /></label>
               <div className={styles.fieldRow}><label className={styles.field}>新密码<input type="password" name="newPassword" autoComplete="new-password" required minLength={8} maxLength={128} value={newPassword} onChange={(event) => { setNewPassword(event.target.value); setPasswordMessage(""); }} disabled={busy} aria-describedby="new-password-help" /></label><label className={styles.field}>确认新密码<input type="password" name="newPasswordConfirmation" autoComplete="new-password" required minLength={8} maxLength={128} value={confirmation} onChange={(event) => setConfirmation(event.target.value)} disabled={busy} /></label></div>

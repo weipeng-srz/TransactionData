@@ -19,7 +19,7 @@ export default function StockWorkspaceHeader({ name, code, market, status, quote
     <div className={styles.heading}>
       <div className={styles.identity}><h1>{name}</h1><span>{code} · {market}</span>{selection}<small>{status}</small></div>
       <div className={styles.price} aria-label="个股实时汇总"><strong className={direction}>{price}</strong><span className={direction}>{change}</span></div>
-      <div className={styles.actions}><button type="button" onClick={onRefresh} disabled={busy}>{busy ? "更新中" : "刷新"}</button><button type="button" onClick={onShare}>分享研究</button><ViewModeSwitch value={viewMode} onChange={onViewModeChange} /></div>
+      <div className={styles.actions}><button type="button" onClick={onRefresh} disabled={busy}>{busy ? "更新中" : "刷新"}</button><button type="button" data-study-share onClick={onShare}>分享研究</button><ViewModeSwitch value={viewMode} onChange={onViewModeChange} /></div>
     </div>
     <dl className={styles.quoteStats} aria-label="个股日内行情摘要">{stats.map((item) => <div key={item.label}><dt>{item.label}</dt><dd title={item.title}>{item.value}</dd></div>)}</dl>
     <div className={styles.metadata}>{quoteStamp ? <span>{quoteStamp}</span> : null}<span>数据 · {source}</span><span>{dataLevel}</span><span>{dateRange}</span></div>

@@ -1,0 +1,73 @@
+import {
+  evaluatedCheck, journalStats, ruleStats, tradeGroup, tradeGroupLabels, type JournalMarket, type ReviewEntry, type TradeGroup, type TradingRule,
+} from "../../lib/tradingJournal";
+import styles from "./ReviewWorkspace.module.css";
+
+export type SampleFilter = { label: string; matches: (entry: ReviewEntry) => boolean };
+type ShowSample = (filter: SampleFilter) => void;
+const rate = (value: number | null) => value == null ? "—" : `${value.toFixed(1)}%`;
+
+export function evaluationFilter(rule?: TradingRule, version?: number): SampleFilter {
+  return {
+    label: rule ? `${rule.title} · ${version ? `v${version}` : "全部版本"} · 已评价` : "含已评价规则的已完成复盘",
+    matches: (entry) => entry.status === "complete" && entry.ruleChecks.some((check) => evaluatedCheck(check, rule?.id, version)),
+  };
+}
+
+export function RuleScores({ rule, entries, onShow }: { rule: TradingRule; entries: ReviewEntry[]; onShow: ShowSample }) {
+  return <div className={styles.ruleScore}>
+    {[rule.version, undefined].map((version) => {
+      const stats = ruleStats(rule.id, entries, version);
+      return <div key={version ?? "all"}>
+        <span>{version ? `当前版本 v${version}` : "全部版本"}</span>
+        {stats.sampleCount ? <button type="button" onClick={() => onShow(evaluationFilter(rule, version))}>
+          {stats.followed}/{stats.sampleCount} · 执行率 {rate(stats.executionRate)}
+        </button> : <p>0 次，暂无执行率</p>}
+        <span>遵守 {stats.followed} · 违反 {stats.broken}</span>
+      </div>;
+    })}
+  </div>;
+}
+
+export function MarketSamples({ entries, market, onShow, onEdit }: {
+  entries: ReviewEntry[]; market: JournalMarket; onShow: ShowSample; onEdit: (entry: ReviewEntry) => void;
+}) {
+  const stats = journalStats(entries, market);
+  const label = market === "CN" ? "A 股 · CNY" : "美股 · USD";
+  const groups = new Map<TradeGroup, ReviewEntry[]>();
+  for (const item of entries) {
+    if (item.market !== market) continue;
+    const group = tradeGroup(item);
+    if (!group) continue;
+    const rows = groups.get(group) ?? [];
+    rows.push(item);
+    groups.set(group, rows);
+  }
+  function show(group: TradeGroup) {
+    const rows = groups.get(group);
+    if (!rows?.length) return;
+    if (group !== "closed" && rows.length === 1) { onEdit(rows[0]); return; }
+    onShow({ label: `${label} · ${tradeGroupLabels[group]}`, matches: (item) => item.market === market && tradeGroup(item) === group });
+  }
+  const net = stats.netPnl?.toLocaleString("zh-CN", { style: "currency", currency: market === "CN" ? "CNY" : "USD", currencyDisplay: "narrowSymbol" });
+  return <section className={styles.ruleCard}>
+    <h3>{label}</h3>
+    <div className={styles.insightNumbers}>
+      <div><span>已实现净盈亏</span><strong>{net ?? "—"}</strong></div>
+      <div><span>盈利比例</span>
+        <button type="button" disabled={!stats.closedTrades} onClick={() => show("closed")}>
+          {stats.closedTrades ? `${stats.wins}/${stats.closedTrades} · ${rate(stats.winRate)}` : "暂无样本"}
+        </button>
+      </div>
+      <div><span>完整平仓样本</span><button type="button" disabled={!stats.closedTrades} onClick={() => show("closed")}>{stats.closedTrades} 笔</button></div>
+    </div>
+    <p className={styles.scope}>以下交易每笔只列一项首要原因，观察记录不参与统计。</p>
+    <div className={styles.actions}>
+      {(Object.keys(tradeGroupLabels) as TradeGroup[]).filter((key) => key !== "closed").map((key) =>
+        <button type="button" key={key} disabled={!groups.has(key)} onClick={() => show(key)}>
+          {tradeGroupLabels[key]} {groups.get(key)?.length ?? 0}
+        </button>)}
+    </div>
+    <p className={styles.scope}>仅统计手动录入的已完成交易。样本量较小时，盈利比例容易受单笔交易影响。</p>
+  </section>;
+}

@@ -60,6 +60,7 @@ pnpm dev
 - 个股查询共用 15 秒预算；超时显示错误和重试，切换/离开页面取消旧请求。历史行情/新闻成功 CSV 可异步进入浏览器 Cache API，仅在预算内网络异常时使用七天内只读缓存；HTTP 错误、取消与整体超时不回退，该机制不覆盖账户保存或财务请求。
 - 旧 `research-state` 接口保留兼容清理逻辑；旧浏览器/`local-preview` 数据不自动归属新账户。`ticklens.*` 是仍在使用的兼容标识。
 - 预测、评分与回测口径见 [功能研究地图](../docs/feature-research-map.md) 和 [领域约束](../docs/ai/domain-invariants.md)，不要把历史报告结论当成当前模型保证。
+- 个股日 K 的 V3 是手动选择的研究版。运行 `node --experimental-strip-types --test tests/bs-signal-v3.test.mjs` 可检查定稿、信号分级及样本切分。离线重跑 `node --experimental-strip-types scripts/validate-bs-daily.mjs` 需额外的[清单和行情缓存](../docs/ai/verification.md#研究脚本不是日常回归测试)，不联网、不写模型。
 
 ## 数据库与托管
 
@@ -76,3 +77,7 @@ pnpm dev
 不要提交 `.env*`、`.dev.vars*`、`.wrangler/`、`dist/` 或访问凭据。功能完成时在同一变更中 [同步相关文档](../docs/ai/documentation-maintenance.md)，记录新的入口、契约、限制和验证命令。
 
 手机交互改动遵循 [50项产品说明](../docs/mobile-ux-product-spec.md) 与 [测试方案](../docs/mobile-ux-test-plan.md)。新增共享样式层 `app/mobile.css` 在 `layout.tsx` 最后加载，并限于 `max-width: 820px`；组件样式也需守住同一桌面隔离边界。局部导航验证可运行 `node --experimental-strip-types --test tests/mobile-banner-behavior.test.mjs tests/mobile-layout.test.mjs tests/site-banner-layout.test.mjs`。浏览器验收结果见 [验收记录](../docs/mobile-ux-acceptance.md)。
+
+## 投资者工作流回归
+
+在此目录使用 Node 22。先运行 `node --experimental-strip-types --test tests/investor-stock.test.mjs tests/investor-markets.test.mjs tests/portfolio-investor.test.mjs tests/review-account-database.test.mjs`，再执行 `pnpm exec tsc --noEmit --incremental false`、`pnpm lint` 和 `pnpm test`。本轮保留 v1 数据兼容性，无新增迁移。全量测试已包含构建。参考[验收记录](../docs/investor-acceptance.md)。

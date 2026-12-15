@@ -214,3 +214,108 @@ test("empty journal is accepted without requiring any review or rule", async (t)
   assert.equal(response.status, 200);
   assert.deepEqual(JSON.parse(api.rows()[0].value), emptyJournal());
 });
+
+test("a previously empty window checks the server on demand and never replaces pending edits", async (t) => {
+  const api = database(t);
+  const alice = await api.register("alice");
+  const old = createAccountStorageClient(alice.fetch);
+  const author = createAccountStorageClient(alice.fetch);
+  await Promise.all([old.hydrate(alice.user.id), author.hydrate(alice.user.id)]);
+  const state = journal("新记录");
+  saveJournal(author.storage, state);
+  await author.flush();
+  assert.equal(readJournal(old.storage).entries.length, 0);
+  assert.equal(await old.refreshKey(JOURNAL_STORAGE_KEY), true);
+  assert.deepEqual(readJournal(old.storage), state);
+  assert.ok(old.listKeys()[0].savedAt);
+  const local = journal("尚未确认");
+  saveJournal(old.storage, local);
+  assert.equal(await old.refreshKey(JOURNAL_STORAGE_KEY), undefined);
+  assert.deepEqual(readJournal(old.storage), local);
+  await old.flush();
+});
+
+test("read-only preview lists independent edits, allows a guarded merge and preserves other keys", async (t) => {
+  const { compareJournal, accountCategory } = await import("../app/lib/accountComparison.ts");
+  const api = database(t);
+  const alice = await api.register("alice");
+  const a = createAccountStorageClient(alice.fetch);
+  const b = createAccountStorageClient(alice.fetch);
+  await Promise.all([a.hydrate(alice.user.id), b.hydrate(alice.user.id)]);
+  const first = journal("窗口 A");
+  const second = journal("窗口 B");
+  saveJournal(a.storage, first);
+  await a.flush();
+  saveJournal(b.storage, second);
+  await assert.rejects(b.flushKey(JOURNAL_STORAGE_KEY), /其他窗口/);
+  b.storage.setItem(draftKey, "independent draft");
+  await b.flushKey(draftKey);
+  const row = b.listKeys().find((item) => item.key === JOURNAL_STORAGE_KEY);
+  assert.equal(accountCategory(row.key), "复盘、规则与策略");
+  assert.ok(row.conflict && row.editedAt);
+  const preview = await b.compareKey(row.key);
+  assert.ok(preview.server.updatedAt);
+  assert.equal(compareJournal(preview).overlaps, 0);
+  assert.equal(compareJournal(preview).changes.length, 6);
+  assert.deepEqual(readJournal(b.storage), second);
+  assert.equal(api.rows().find((row) => row.key === JOURNAL_STORAGE_KEY).revision, 1);
+  await b.combineJournal(preview);
+  assert.equal(b.getStatus().pending, 0);
+  await a.refreshKey(JOURNAL_STORAGE_KEY);
+  assert.deepEqual(readJournal(a.storage).entries.map((row) => row.title), ["窗口 A", "窗口 B"]);
+  assert.equal(api.rows().find((row) => row.key === JOURNAL_STORAGE_KEY).revision, 2);
+});
+
+test("the same journal record edited twice cannot be merged or forced over the server version", async (t) => {
+  const { compareJournal } = await import("../app/lib/accountComparison.ts");
+  const api = database(t);
+  const alice = await api.register("alice");
+  const a = createAccountStorageClient(alice.fetch);
+  const b = createAccountStorageClient(alice.fetch);
+  const initial = journal("原记录");
+  await a.hydrate(alice.user.id);
+  saveJournal(a.storage, initial);
+  await a.flush();
+  await b.hydrate(alice.user.id);
+  const edited = (title) => ({ ...initial, entries: [{ ...initial.entries[0], title }] });
+  saveJournal(a.storage, edited("服务器内容"));
+  await a.flush();
+  saveJournal(b.storage, edited("本机编辑"));
+  await assert.rejects(b.flush(), /其他窗口/);
+  const preview = await b.compareKey(JOURNAL_STORAGE_KEY);
+  assert.equal(compareJournal(preview).overlaps, 1);
+  await assert.rejects(b.combineJournal(preview), /无法安全合并/);
+  assert.equal(JSON.parse(api.rows()[0].value).entries[0].title, "服务器内容");
+  assert.equal(readJournal(b.storage).entries[0].title, "本机编辑");
+  b.clear();
+  await assert.rejects(b.combineJournal(preview), /无法安全合并/);
+  assert.deepEqual(b.listKeys(), []);
+});
+
+test("a new server write between comparison and merge causes a fresh CAS conflict", async (t) => {
+  const api = database(t);
+  const alice = await api.register("alice");
+  const a = createAccountStorageClient(alice.fetch);
+  const b = createAccountStorageClient(alice.fetch);
+  await Promise.all([a.hydrate(alice.user.id), b.hydrate(alice.user.id)]);
+  const first = journal("初始");
+  saveJournal(a.storage, first);
+  await a.flush();
+  saveJournal(b.storage, journal("独立记录"));
+  await assert.rejects(b.flush(), /其他窗口/);
+  const preview = await b.compareKey(JOURNAL_STORAGE_KEY);
+  first.entries[0].title = "服务器刚刚修改";
+  saveJournal(a.storage, first);
+  await a.flush();
+  await assert.rejects(b.combineJournal(preview), /其他窗口/);
+  assert.equal(JSON.parse(api.rows()[0].value).entries[0].title, "服务器刚刚修改");
+  assert.ok(b.listKeys()[0].conflict);
+  assert.ok(readJournal(b.storage).entries.some((entry) => entry.title === "独立记录"));
+});
+
+test("conflict previews describe only the changed fields of a review", async () => {
+  const { differingFields } = await import("../app/lib/accountComparison.ts");
+  const local = journal().entries[0];
+  const server = { ...local, lesson: "另一窗口更新了复盘" };
+  assert.deepEqual(differingFields(local, server), [{ name: "核心经验", local: local.lesson, server: server.lesson }]);
+});
