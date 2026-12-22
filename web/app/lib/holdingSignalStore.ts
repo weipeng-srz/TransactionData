@@ -4,9 +4,9 @@ import type {
   SignalTimelinePage, SignalTimelineStatus, TimelineRecord, TimelineSignal,
 } from "./holdingSignalTimeline.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
-import { signalStateLabels } from "./signalEvidence.ts";
-import { cnTradingMinuteOffset } from "./cnTradingSession.ts";
+import { signalStateLabels, visibleCnMinute } from "./signalEvidence.ts";
 import { equitySessionClose } from "./equitySessions.ts";
+import { nextUSClose, usMinuteOffset, usMinuteSource } from "./usMinuteSession.ts";
 import { cnStockCodePattern, usStockSymbolPattern } from "./security.ts";
 
 const isoTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -22,24 +22,31 @@ export function parseSignalObservations(value: unknown, now: string): SignalObse
   const output: SignalObservation[] = [];
   for (const series of value) {
     if (!isObject(series)) return null;
-    const { stockKey, period, source, observedAt, bars, audit } = series;
+    const { stockKey, period, source, observedAt, bars, audit, availableAt, retried } = series;
+    if (availableAt != null && (typeof availableAt !== "string" || !isoTime.test(availableAt)
+      || !Number.isFinite(Date.parse(availableAt)))) return null;
+    if (retried != null && typeof retried !== "boolean") return null;
     if (typeof stockKey !== "string" || !(cnStockCodePattern.test(stockKey)
       || (stockKey.startsWith("US:") && usStockSymbolPattern.test(stockKey.slice(3)))) || (period !== "1m" && period !== "1d")
-      || (stockKey.startsWith("US:") && period === "1m") || typeof source !== "string" || !source.length || source.length > 120
+      || typeof source !== "string" || !source.length || source.length > 120
+      || (stockKey.startsWith("US:") && period === "1m" && !usMinuteSource(source))
       || typeof observedAt !== "string" || !isoTime.test(observedAt) || !Number.isFinite(Date.parse(observedAt))
       || Date.parse(observedAt) > Date.parse(now) + 5 * 60_000 || !Array.isArray(bars) || !bars.length
-      || bars.length > (period === "1m" ? 242 : 5) || (audit !== undefined && audit !== true)) return null;
+      || bars.length > (period === "1m" ? stockKey.startsWith("US:") ? 390 : 242 : 5) || (audit !== undefined && audit !== true)) return null;
     const seriesKey = `${stockKey}:${period}`;
     if (seen.has(seriesKey)) return null;
     seen.add(seriesKey);
     const normalized: SignalObservation["bars"] = [];
     const barKeys = new Set<string>();
-    const clock = exchangeClock(stockKey.startsWith("US:") ? "US" : "CN", new Date(observedAt));
+    const cutoff = period === "1m" ? Math.min(Date.parse(observedAt), Date.parse(now)) : Date.parse(observedAt);
+    const clock = exchangeClock(stockKey.startsWith("US:") ? "US" : "CN", new Date(cutoff));
     for (const bar of bars) {
       if (!isObject(bar)) return null;
       const { date, time, provisional, signal } = bar;
       if (typeof date !== "string" || !datePattern.test(date) || date > clock.date || typeof time !== "string"
-        || (period === "1m" ? time.length !== 5 || cnTradingMinuteOffset(time) == null : time !== "")
+        || (period === "1m" ? time.length !== 5 || (stockKey.startsWith("US:")
+          ? usMinuteOffset(date, time) == null || (date === clock.date && time + ":00" > clock.time)
+          : !visibleCnMinute(date, time, clock, provisional === true)) : time !== "")
         || typeof provisional !== "boolean") return null;
       const key = `${date}:${time}`;
       if (barKeys.has(key)) return null;
@@ -57,7 +64,10 @@ export function parseSignalObservations(value: unknown, now: string): SignalObse
         || typeof atClose !== "boolean" || (atClose && state !== "confirmed") || (provisional && state !== "forming")) return null;
       normalized.push({ date, time, provisional, signal: { side, score, state, price: price ?? null, reasons, atClose } });
     }
-    output.push({ stockKey, period, source, observedAt, bars: normalized, audit });
+    // A skewed client clock cannot support a delay measurement. Keep the observation itself.
+    output.push({ stockKey, period, source, observedAt, bars: normalized, audit,
+      availableAt: availableAt && availableAt >= observedAt && availableAt <= now ? availableAt : null,
+      receivedAt: now, retried: retried === true });
   }
   return output;
 }
@@ -78,6 +88,14 @@ WITH observations AS (
   SELECT
     series->>'stockKey' AS stock_key, series->>'period' AS period, bar.value->>'date' AS trade_date,
     bar.value->>'time' AS bar_time, bar.value->>'timelineKey' AS timeline_key, series->>'observedAt' AS observed_at,
+    series->>'availableAt' AS available_at, series->>'receivedAt' AS received_at, series->'retried' AS retried,
+    CASE WHEN rec.timeline_key IS NULL AND bar.value->>'recoverable' = 1 AND series->>'period' = '1m' THEN
+      CASE WHEN bar.value->>'beforeStart' = 1 THEN 'initial'
+        WHEN coverage.evaluated IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM json_each(coverage.evaluated) WHERE key = bar.value->>'clockTime')
+          AND EXISTS (SELECT 1 FROM json_each(coverage.evaluated) WHERE key > bar.value->>'clockTime')
+          THEN 'gap' END
+    END AS backfill,
     CASE WHEN rec.payload->>'atClose' = 1 AND bar.value->>'retainVerifiedHistory' = 1 THEN rec.payload
       WHEN bar.value->>'signal' IS NOT NULL THEN json(bar.value->'signal')
       ELSE json_set(rec.payload, '$.state', 'withdrawn', '$.atClose', json('false'),
@@ -102,6 +120,7 @@ INSERT INTO holding_signal_records
 SELECT ?1, stock_key, period, trade_date, bar_time, timeline_key, payload,
   json_insert(coalesce(previous_changes, '[]'), '$[#]', json_object(
     'at', observed_at, 'from', coalesce(previous_payload->>'label', ''), 'to', payload->>'label',
+    'availableAt', available_at, 'receivedAt', received_at, 'retried', json(retried), 'backfill', backfill,
     'price', payload->>'price', 'reasons', json(payload->'reasons'), 'atClose', json(payload->'atClose'))),
   observed_at, (SELECT revision FROM holding_signal_timelines WHERE user_key = ?1),
   coalesce(first_confirmed_at, CASE WHEN payload->>'state' = 'confirmed' AND payload->>'side' IN ('B', 'S') AND (
@@ -131,7 +150,8 @@ function materializeObservations(startedAt: string, observations: SignalObservat
     const start = exchangeClock(market, new Date(startedAt));
     const observed = exchangeClock(market, new Date(observedAt));
     const coverage = auditSignalObservation(observation);
-    return { stockKey, period, observedAt, coverage, bars: observation.bars.flatMap((bar) => {
+    const { availableAt, receivedAt, retried } = observation;
+    return { stockKey, period, observedAt, availableAt, receivedAt, retried, coverage, bars: observation.bars.flatMap((bar) => {
       const closeTime = equitySessionClose(market, bar.date);
       if (!closeTime) return [];
       const time = bar.time || closeTime.slice(0, 5);
@@ -142,11 +162,11 @@ function materializeObservations(startedAt: string, observations: SignalObservat
       const timelineKey = `${bar.date}|${market === "US" ? 1 : 0}|${time}|${period}|${stockKey}`;
       const signal = bar.signal ? {
         ...bar.signal,
-        atClose: bar.signal.atClose && (period === "1d" || time === "15:00"),
+        atClose: bar.signal.atClose && (period === "1d" || time === closeTime.slice(0, 5)),
         source,
         label: `${bar.signal.side}${bar.signal.score} ${signalStateLabels[bar.signal.state]}`,
       } : null;
-      return [{ ...bar, timelineKey, newEligible, recoverable, clockTime: time, retainVerifiedHistory, signal }];
+      return [{ ...bar, timelineKey, newEligible, recoverable, beforeStart: !afterStart, clockTime: time, retainVerifiedHistory, signal }];
     }) };
   });
 }
@@ -241,7 +261,8 @@ function deserializeSignal(row: StoredSignal): TimelineRecord {
   const reversal = side === "S" && row.prior_side === "B" ? "B→S" : side === "B" && row.prior_side === "S" ? "S→B" : "";
   return {
     stockKey: row.stock_key, timelineKey: row.timeline_key, revision: row.revision, source,
-    atClose: atClose && state === "confirmed" && (row.period === "1d" || row.bar_time === "15:00"),
+    atClose: atClose && state === "confirmed" && (row.period === "1d"
+      || row.bar_time === (row.stock_key.startsWith("US:") ? nextUSClose(row.trade_date) : "15:00")),
     reversal, sameDirection: side === row.prior_side, previousKey: row.prior_key,
     record: {
       key: `${row.period}:${row.trade_date}:${row.bar_time}`, period: row.period, date: row.trade_date,
@@ -275,7 +296,9 @@ export async function readSignalTimeline(
       WHERE (?8 = '' OR r.payload->>'side' = ?8) AND (?9 = '' OR r.payload->>'state' = ?9)
         AND (?10 <> 'unread' OR r.revision > (SELECT read_through FROM holding_signal_timelines WHERE user_key = ?1))
         AND (?10 <> 'important' OR (c.prior_side <> r.payload->>'side')
-          OR (r.payload->>'state' = 'confirmed' AND r.payload->>'atClose' = 1 AND (r.period = '1d' OR r.bar_time = '15:00')))
+          OR (r.payload->>'state' = 'confirmed' AND r.payload->>'atClose' = 1 AND (r.period = '1d'
+            OR (r.stock_key LIKE 'US:%' AND r.bar_time IN ('13:00', '16:00'))
+            OR (r.stock_key NOT LIKE 'US:%' AND r.bar_time = '15:00'))))
     )
     SELECT * FROM matching WHERE (?11 = '' OR timeline_key < ?11) ORDER BY timeline_key DESC LIMIT ?12`)
       .bind(...scope, filters.side, filters.state, filters.view, before, pageSize + 1),

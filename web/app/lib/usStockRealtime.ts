@@ -3,6 +3,8 @@ import type { RealtimeSnapshot } from "./realtimeMarket.ts";
 import { isUSStockSymbol, normalizeUSSymbol } from "./security.ts";
 import { fetchUSDailyRows } from "./usStockMarket.ts";
 import { lookupUSStock } from "./usStockLookup.ts";
+import { equitySessionClose, equitySessionLabel } from "./equitySessions.ts";
+import { cancelledUSPrint, extendedQuote } from "./usMinuteSession.ts";
 
 const quoteEndpoint = "https://hq.sinajs.cn/list=gb_";
 const maxResponseBytes = 512 * 1024;
@@ -25,6 +27,9 @@ export function parseUSQuoteResponse(body: string, code: string, now = new Date(
   if (!price || !previousClose) throw new Error("美股报价暂未返回有效价格");
   // Fields 1–10 are regular-session quote data. Field 24 timestamps the separate extended-hours price.
   const { date, time } = parseRegularQuoteClock(fields[25], now);
+  const extended = parseRegularQuoteClock(fields[24], now);
+  if (cancelledUSPrint(normalizeUSSymbol(code), date, time)) throw new Error("该时段交易已撤销");
+  const usExtended = extendedQuote(normalizeUSSymbol(code), extended.date, extended.time, positiveNumber(fields[21]), positiveNumber(fields[27]));
   const phase = usMarketStatus(now);
   const volume = nonNegativeNumber(fields[10]);
   return {
@@ -41,7 +46,9 @@ export function parseUSQuoteResponse(body: string, code: string, now = new Date(
     change: finiteNumber(fields[4]) || price - previousClose,
     changePct: finiteNumber(fields[2]) || ((price / previousClose) - 1) * 100,
     volume,
-    amount: volume * price,
+    amount: positiveNumber(fields[30]) || volume * price,
+    amountEstimated: !positiveNumber(fields[30]),
+    usExtended,
     bids: [],
     asks: [],
     minuteCandles: [],
@@ -159,12 +166,9 @@ function parseRegularQuoteClock(value: string, now: Date): { date: string; time:
 
 export function usMarketStatus(now = new Date()): string {
   const { date, time } = newYorkExchangeClock(now);
-  const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
-  if (weekday === 0 || weekday === 6) return "休市";
-  if (time < "09:30:00") return time >= "04:00:00" ? "盘前" : "休市";
-  if (time < "16:00:00") return "交易中";
-  if (time < "20:00:00") return "盘后";
-  return "已收盘";
+  const session = equitySessionLabel("US", date, time);
+  if (session !== "常规盘") return session;
+  return time === equitySessionClose("US", date) ? "盘后" : "交易中";
 }
 
 function newYorkExchangeClock(now: Date): { date: string; time: string } {

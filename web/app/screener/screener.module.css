@@ -1898,3 +1898,39 @@
 .page .toast button { pointer-events: auto; }
 /* A failed write also opens the shared account sync panel at the bottom. */
 .page .toast[data-failed="true"] { top: 140px; bottom: auto; }
+
+.scanProgress, .executionFilters, .batchScan > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+}
+.scanProgress, .batchScan, .executionFilters, .scanDetails {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--apple-secondary);
+  padding: 10px 12px;
+}
+.scanProgress, .batchScan, .scanDetails {
+  background: var(--screener-raised);
+  border-radius: 12px;
+  margin-bottom: 10px;
+}
+.scanProgress progress { width: min(240px, 35%); accent-color: var(--apple-accent); }
+.executionFilters strong, .batchScan strong, .scanProgress strong { color: var(--apple-text); }
+.executionFilters label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.executionFilters input { width: 15px; height: 15px; margin: 0; accent-color: var(--apple-accent); }
+.executionFilters small, .batchScan small { flex-basis: 100%; font-size: 12px; }
+.scanDetails p { margin: 0 0 6px; }
+.scanDetails input, .executionFilters select, .batchScan button {
+  background: var(--apple-fill);
+  border: 1px solid var(--apple-separator);
+  border-radius: 8px;
+  color: var(--apple-text);
+  padding: 5px 9px;
+}
+.scanDetails input { width: 140px; margin-right: 10px; }
+.batchScan button { cursor: pointer; color: var(--apple-accent); }
+.batchScan button:disabled { opacity: .55; cursor: wait; }
+.batchScan [role="alert"] { color: var(--screener-risk-high); }
+.batchScan > span, .batchScan small { display: block; margin-top: 5px; }

@@ -1058,6 +1058,16 @@
 .positionPreview span { color: var(--portfolio-secondary); font-size: 11px; }
 .positionPreview strong { min-width: 0; max-width: 220px; grid-row: 1 / span 2; grid-column: 2; align-self: center; font-size: 16px; font-weight: 650; text-align: right; overflow-wrap: anywhere; }
 .positionPreview small { color: var(--portfolio-tertiary); font-size: 11px; }
+.positionPreview button {
+  grid-column: 1 / -1;
+  min-height: 40px;
+  margin-top: 6px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.positionPreview button:disabled { opacity: .65; cursor: default; }
 
 .modalError { margin: 13px 22px 0; color: var(--portfolio-red); font-size: 11px; }
 
@@ -1633,6 +1643,25 @@
 .returnsHeaderMeta, .returnDetails small, .toast, .holdingFilter details { overflow-wrap: anywhere; min-width: 0; }
 .returnsHeaderMeta span { white-space: normal; }
 .holdingFilter summary { cursor: pointer; color: var(--portfolio-blue); }
+.resetFilter {
+  border: 0;
+  padding: .35rem 0;
+  background: transparent;
+  color: var(--portfolio-blue);
+  font: inherit;
+  cursor: pointer;
+}
+.filterBreakdown {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  color: var(--portfolio-text);
+  font-variant-numeric: tabular-nums;
+}
+.filterDetails[open] { flex-basis: 100%; }
+.filterDetails p { margin: .5rem 0 0; line-height: 1.5; }
+.filterEmpty { margin: 1rem 20px; color: var(--portfolio-text); }
 .holdingFilter label, .holdingFilter select { max-width: 100%; min-width: 0; }
 .holdingFilter select { max-width: calc(100% - 6px); }
 @media (max-width: 480px) {

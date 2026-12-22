@@ -1,6 +1,9 @@
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { isUSStockSymbol, normalizeUSSymbol } from "./security.ts";
 import { lookupUSStock } from "./usStockLookup.ts";
+import { adjustUSDailyRows, fetchUSActions } from "./usCorporateActions.ts";
+import { exchangeCorrections } from "./corporateActions.ts";
+import { dailyReviewSession } from "./holdingDailyLevels.ts";
 
 const dailyEndpoint = "https://stock.finance.sina.com.cn/usstock/api/jsonp.php/var%20_trendsight=/US_MinKService.getDailyK";
 const maxResponseBytes = 12 * 1024 * 1024;
@@ -78,24 +81,45 @@ export async function fetchUSDailyRows(code: string, days = 180, signal?: AbortS
 
 export async function fetchUSMarketCsv(input: unknown): Promise<string> {
   const { code, days } = normalizeUSMarketRequest(input);
-  const [rows, identity] = await Promise.all([
+  const [rows, identity, actions] = await Promise.all([
     fetchUSDailyRows(code, days),
     lookupUSStock(code).catch(() => ({ code, name: code, market: "US" as const, currency: "USD" as const })),
+    fetchUSActions(code),
   ]);
-  const fetchedAt = new Date().toLocaleString("sv-SE", { timeZone: "America/New_York", hour12: false }).replace("T", " ");
+  const adjustments = adjustUSDailyRows(rows, code, actions);
+  const pending = [...adjustments.values()].some(item => item.uncertain);
+  const adjusted = [...adjustments.values()].some(item => item.factor !== 1);
+  const basis = pending ? "新浪美股日K · 权益待核验" : adjusted ? "新浪美股日K · 前复权" : "新浪美股日K";
+  const contexts = rows.map(({ date }) => {
+    const { factor, action, uncertain } = adjustments.get(date)!;
+    return ["#DAY", `交易日期=${date}`, `前复权因子=${factor}`,
+      ...(action ? [`旧股派现=${action.cash}`, `新旧股比=${action.ratio}`, `权益来源=${action.source}`] : []),
+      ...(uncertain ? ["权益待核验=1"] : [])];
+  });
+  const now = new Date();
+  const session = dailyReviewSession("US", now);
+  // The ex-date can start before the provider publishes a single daily bar
+  // for that session. Carry the event separately without inventing OHLC.
+  const extra = new Map([...(actions ?? []), ...exchangeCorrections(code)].map(action => [action.date, action]));
+  for (const action of extra.values()) {
+    if (!session || action.date <= rows.at(-1)!.date || action.date > session.date) continue;
+    contexts.push(["#DAY", `交易日期=${action.date}`, `旧股派现=${action.cash}`, `新旧股比=${action.ratio}`, `权益来源=${action.source}`]);
+  }
+  const fetchedAt = now.toLocaleString("sv-SE", { timeZone: "America/New_York", hour12: false }).replace("T", " ");
   const metadata = [
     `股票代码=${code}`,
     `股票名称=${identity.name}`,
     "市场=US",
     "币种=USD",
     "时区=America/New_York",
-    "价格口径=新浪美股日K",
+    `价格口径=${basis}`,
+    `复权源=${actions ? "新浪美股复权" : "未取得"}`,
     "成交数据级别=日K聚合",
     "成交时间精度=日线拆分展示",
     `数据截止=${rows.at(-1)?.date ?? ""}`,
     `采集时间=${fetchedAt}`,
   ];
-  const header = ["交易日期", "成交时间", "股票代码", "股票名称", "性质", "成交价格(元)", "成交量(股)", "成交金额(元)", "前复权成交价格(元)", "前复权因子", "交易时段", "数据级别"];
+  const header = ["交易日期", "成交时间", "股票代码", "股票名称", "性质", "成交价格(元)", "成交量(股)", "成交金额(元)", "前复权成交价格(元)", "前复权因子", "交易时段", "数据级别", "原始成交价格(元)"];
   const sessions = [
     { time: "09:30:00", price: (row: USDailyRow) => row.open, share: 0.18 },
     { time: "11:00:00", price: (row: USDailyRow) => row.low, share: 0.27 },
@@ -105,10 +129,13 @@ export async function fetchUSMarketCsv(input: unknown): Promise<string> {
   const records = rows.flatMap((row) => sessions.map((session) => {
     const price = session.price(row);
     const volume = Math.round(row.volume * session.share);
-    return [row.date, session.time, code, identity.name, "中性盘", price.toFixed(4), String(volume), (price * volume).toFixed(2), price.toFixed(4), "1", "美股常规交易", "日K聚合"];
+    const { factor } = adjustments.get(row.date)!;
+    return [row.date, session.time, code, identity.name, "中性盘", price.toFixed(4), String(volume), (price * volume).toFixed(2),
+      (price / factor).toFixed(8), String(factor), "美股常规交易", "日K聚合", price.toFixed(4)];
   }));
   return `\uFEFF${[
     ["#META", ...metadata],
+    ...contexts,
     header,
     ...records,
   ].map((row) => row.map(csvCell).join(",")).join("\n")}`;

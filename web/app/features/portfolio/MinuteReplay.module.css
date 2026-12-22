@@ -1,0 +1,17 @@
+.replay { margin-block: .85rem; border-block: 1px solid var(--portfolio-border); padding-block: .75rem; font-size: .875rem; }
+.replay summary { cursor: pointer; font-weight: 600; }
+.replay fieldset { display: flex; align-items: center; flex-wrap: wrap; padding: .75rem 0; gap: .75rem; border: 0; margin: 0; min-width: 0; }
+.replay input { font: inherit; color: inherit; max-width: 100%; }
+.replay details, .config { flex-basis: 100%; }
+.replay label, .config { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+.config label { display: grid; gap: .2rem; color: var(--portfolio-secondary); }
+.replay button, .config input { background: var(--portfolio-surface-solid); border: 1px solid var(--portfolio-border); border-radius: .5rem; color: var(--portfolio-text); padding: .4rem .65rem; font: inherit; }
+.replay button { cursor: pointer; }
+.replay button:disabled { opacity: .55; cursor: default; }
+.replay button[type="submit"] { border-color: var(--portfolio-blue); }
+.config input { width: 8rem; }
+.scroll { max-height: 24rem; overflow: auto; }
+.scroll table { width: 100%; font-variant-numeric: tabular-nums; border-collapse: collapse; }
+.scroll td, .scroll th { text-align: left; padding: .45rem; border-bottom: 1px solid var(--portfolio-border); }
+.scroll th { position: sticky; top: 0; background: var(--portfolio-surface-solid); }
+.scroll td:not(:last-child) { white-space: nowrap; }

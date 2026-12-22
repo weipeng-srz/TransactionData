@@ -1,4 +1,5 @@
 import { parseCsvRecords } from "./csv.ts";
+import { disclosureIdentity, disclosureStageText } from "./holdingAnnouncements.ts";
 import { cnStockCodePattern, usStockSymbolPattern } from "./security.ts";
 
 export type NewsSentiment = "正面" | "中性" | "负面";
@@ -26,7 +27,10 @@ export type NewsItem = {
   sourceQualityScore?: number;
   sourceQualityReason?: string;
   duplicateCount?: number;
+  sources?: NewsSource[];
 };
+
+export type NewsSource = Pick<NewsItem, "title" | "url" | "media" | "portal" | "publishedAt">;
 
 export type NewsSummary = {
   total: number;
@@ -181,25 +185,38 @@ function classifySourceQuality(media: string, portal: string, value: string): { 
   return { label: "低", score: 0.45, reason: "来源身份或原始出处不足" };
 }
 
+function copyEvidence(title: string): string {
+  const numbers = title.normalize("NFKC").match(/\d+(?:\.\d+)?%?/g) ?? [];
+  return JSON.stringify([disclosureIdentity(title), disclosureStageText(title), numbers]);
+}
+
+function newsSource({ title, url, media, portal, publishedAt }: NewsItem): NewsSource {
+  return { title, url, media, portal, publishedAt };
+}
+
 function groupRelatedNews(items: NewsItem[]): NewsItem[] {
   const groups: NewsItem[] = [];
+  const evidence: string[] = [];
   for (const item of items) {
     const date = item.publishedAt.slice(0, 10);
     const titleKey = normalizedNewsTitle(item.title, item.stockName);
-    const existingIndex = groups.findIndex((candidate) => (
+    const identity = copyEvidence(item.title);
+    const existingIndex = groups.findIndex((candidate, index) => (
       candidate.code === item.code
       && candidate.publishedAt.slice(0, 10) === date
       && candidate.eventType === item.eventType
+      && evidence[index] === identity
       && titleSimilarity(normalizedNewsTitle(candidate.title, candidate.stockName), titleKey) >= 0.82
     ));
     if (existingIndex < 0) {
       groups.push(item);
+      evidence.push(identity);
       continue;
     }
     const existing = groups[existingIndex];
-    const duplicateCount = (existing.duplicateCount ?? 1) + 1;
-    if ((item.sourceQualityScore ?? 0) > (existing.sourceQualityScore ?? 0)) groups[existingIndex] = { ...item, duplicateCount };
-    else existing.duplicateCount = duplicateCount;
+    const sources = [...(existing.sources ?? [newsSource(existing)]), newsSource(item)];
+    const preferred = (item.sourceQualityScore ?? 0) > (existing.sourceQualityScore ?? 0) ? item : existing;
+    groups[existingIndex] = { ...preferred, duplicateCount: sources.length, sources };
   }
   return groups;
 }

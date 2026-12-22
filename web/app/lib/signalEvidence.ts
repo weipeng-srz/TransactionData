@@ -5,6 +5,7 @@ import { analyzeRealtimeSignals, type RealtimeSignalAnalysis } from "./realtimeS
 import type { Candle, GuidePoint } from "./market.ts";
 import type { RealtimeSnapshot } from "./realtimeMarket.ts";
 import type { StockMarket } from "./security.ts";
+import { nextUSClose, usableUSMinute, usMinuteOffset, usMinuteSource } from "./usMinuteSession.ts";
 
 export type SignalState = "forming" | "confirmed" | "withdrawn" | "watch";
 export type SignalPeriod = "1m" | "1d";
@@ -38,7 +39,7 @@ export type SignalSeries = {
 
 type SignalBar = { date: string; time: string; close: number; guide: GuidePoint | null; provisional: boolean };
 type MinuteSignalInput = Pick<RealtimeSnapshot, "date" | "fetchedAt" | "minuteCandles" | "source">
-  & Partial<Pick<RealtimeSnapshot, "time" | "price">>;
+  & Partial<Pick<RealtimeSnapshot, "time" | "price" | "minuteSource" | "minuteFetchedAt" | "minuteStatus" | "quoteKind">>;
 export type MinuteSignalSeries = SignalSeries & { analysis: RealtimeSignalAnalysis; candles: RealtimeSnapshot["minuteCandles"] };
 
 export const signalStateLabels: Record<SignalState, string> = {
@@ -88,24 +89,56 @@ export function isCnMinuteCloseConfirmed(snapshot: MinuteSignalInput) {
   return clock.date > snapshot.date || (clock.date === snapshot.date && clock.time > "15:00:00");
 }
 
+// A minute-end label may be one minute ahead while its bar is forming. It must
+// never confirm another future bar, nor arrive as an already confirmed event.
+export function visibleCnMinute(date: string, time: string, clock: { date: string; time: string }, forming: boolean) {
+  if (cnTradingMinuteOffset(time) == null || !date || date > clock.date) return false;
+  if (date < clock.date) return true;
+  const current = clockMinuteOfDay(clock.time);
+  const minute = clockMinuteOfDay(time);
+  return current != null && minute != null && minute <= current + (forming ? 1 : 0);
+}
+
+export function minuteObservedAt(snapshot: Pick<RealtimeSnapshot, "fetchedAt" | "minuteFetchedAt">): string {
+  return snapshot.minuteFetchedAt && Date.parse(snapshot.minuteFetchedAt) > Date.parse(snapshot.fetchedAt)
+    ? snapshot.minuteFetchedAt : snapshot.fetchedAt;
+}
+
 export function inspectMinuteSignals(snapshot: MinuteSignalInput, market: StockMarket, previous?: SignalSeries): MinuteSignalSeries {
-  // The CN sources publish minute-end labels. Ignore auction/non-session rows and collapse duplicate labels.
+  const us = market === "US";
+  const observedAt = minuteObservedAt(snapshot);
+  const minuteStamp = snapshot.minuteFetchedAt || snapshot.fetchedAt;
+  const clock = Number.isFinite(Date.parse(minuteStamp)) ? exchangeClock(market, new Date(minuteStamp)) : null;
+  const usStamp = us && snapshot.minuteStatus === "ready" && usMinuteSource(snapshot.minuteSource) ? clock : null;
+  // Both markets use local minute-end labels. US data must have an identified minute source.
   const candles = [...new Map((snapshot.minuteCandles ?? [])
-    .filter((bar) => market === "CN" && cnTradingMinuteOffset(bar.time) != null && Number.isFinite(bar.close) && bar.close > 0)
+    .filter((bar) => us ? usStamp && usableUSMinute(snapshot.date, bar, usStamp)
+      : clock && visibleCnMinute(snapshot.date, bar.time, clock, true) && Number.isFinite(bar.close) && bar.close > 0)
     .map((bar) => [bar.time.slice(0, 5), { ...bar, time: bar.time.slice(0, 5) }])).values()]
     .sort((a, b) => a.time.localeCompare(b.time));
-  const closed = market === "CN" && isCnMinuteCloseConfirmed({ ...snapshot, minuteCandles: candles });
-  const analysis = analyzeRealtimeSignals(candles, snapshot.date, closed);
-  const bars = candles.map((bar, index) => ({
+  // Keep gaps visible on the chart without compressing them into a continuous signal window.
+  const gap = us ? candles.findIndex((bar, index) => usMinuteOffset(snapshot.date, bar.time) !== index + 1) : -1;
+  const eligible = gap < 0 ? candles : candles.slice(0, gap);
+  const closeTime = us ? nextUSClose(snapshot.date) : null;
+  const last = eligible.at(-1);
+  const quoteClock = Number.isFinite(Date.parse(snapshot.fetchedAt)) ? exchangeClock(market, new Date(snapshot.fetchedAt)) : null;
+  const closed = us ? Boolean(usStamp && quoteClock && closeTime && last?.time === closeTime && snapshot.time === closeTime + ":00"
+    && snapshot.quoteKind === "delayed" && snapshot.price && Math.abs(last.close - snapshot.price) <= 0.001
+    && quoteClock.date + " " + quoteClock.time > snapshot.date + " " + closeTime + ":00"
+    && usStamp.date + " " + usStamp.time > snapshot.date + " " + closeTime + ":00")
+    : Boolean(clock && clock.date + " " + clock.time > snapshot.date + " 15:00:00"
+      && isCnMinuteCloseConfirmed({ ...snapshot, minuteCandles: candles }));
+  const analysis = analyzeRealtimeSignals(eligible, snapshot.date, closed);
+  const bars = eligible.map((bar, index) => ({
     date: snapshot.date, time: bar.time, close: bar.close,
-    guide: analysis.guidePoints[index], provisional: index === candles.length - 1 && !closed,
+    guide: analysis.guidePoints[index], provisional: index === eligible.length - 1 && !closed,
   }));
   return {
     analysis, candles, date: snapshot.date, lastTime: candles.at(-1)?.time ?? "", count: candles.length, closed,
-    source: snapshot.source,
-    observedAt: snapshot.fetchedAt,
+    source: snapshot.minuteSource || snapshot.source,
+    observedAt,
     evaluatedBars: bars.map(({ date, time, provisional }) => ({ date, time, provisional })),
-    records: updateSignals(bars, "1m", snapshot.fetchedAt, previous),
+    records: updateSignals(bars, "1m", observedAt, previous),
   };
 }
 

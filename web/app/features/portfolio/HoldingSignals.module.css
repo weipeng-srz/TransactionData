@@ -42,6 +42,14 @@
 .repeated .timelineEntry { padding-block: .4rem; }
 .coverage { font-size: .875rem; }
 .coverage summary { cursor: pointer; }
+.latency { margin-block: .75rem; font-size: .875rem; }
+.latency summary { cursor: pointer; font-weight: 600; }
+.latency p { margin-top: .5rem; }
+.latency ol { max-height: 12rem; overflow: auto; padding-inline-start: 1.5rem; line-height: 1.7; }
+.latencyTable { overflow-x: auto; }
+.latencyTable table { width: 100%; border-collapse: collapse; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.latencyTable :is(th, td) { padding: .4rem .7rem; border-bottom: 1px solid var(--portfolio-border); text-align: right; }
+.latencyTable th:first-child { text-align: left; }
 .coverage > ul { list-style: none; padding: 0; display: grid; gap: .65rem; }
 .coverage small { display: block; color: var(--portfolio-secondary); }
 .coverageSpans { list-style: none; padding: .25rem 0 0; display: flex; flex-wrap: wrap; gap: .25rem .75rem; }

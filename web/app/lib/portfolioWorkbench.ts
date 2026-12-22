@@ -1,5 +1,6 @@
 import { calculateHoldingMetrics, type HoldingMetrics, type StockHoldings } from "./holdings.ts";
 import type { NewsItem } from "./news.ts";
+import { groupNewsEvents } from "./newsEvents.ts";
 import type { NextDayPredictionReport } from "./nextDayPrediction.ts";
 import { buildPortfolioPredictionConclusion } from "./portfolioPrediction.ts";
 import { currencyOf, marketOf, stockStorageKey, type StockCurrency, type StockMarket } from "./security.ts";
@@ -110,6 +111,7 @@ export type PortfolioAttentionNews = {
   eventType: NonNullable<NewsItem["eventType"]> | "其他事件";
   sourceQuality: NonNullable<NewsItem["sourceQuality"]> | "低";
   attention: "风险" | "利好" | "事件";
+  eventSummary?: string;
 };
 
 export type PortfolioSignalConflict = {
@@ -530,25 +532,26 @@ function buildNewsCoverage(watchlist: WatchlistStock[], quotes: Record<string, P
 }
 
 function selectAttentionNews(watchlist: WatchlistStock[], quotes: Record<string, PortfolioWorkbenchQuote | undefined>): PortfolioAttentionNews[] {
-  const seen = new Set<string>();
-  const candidates = watchlist.flatMap((stock) => {
-    const stockKey = stockStorageKey(stock);
-    return (quotes[stockKey]?.newsItems ?? []).flatMap((item): PortfolioAttentionNews[] => {
-      const dedupeKey = `${stockKey}:${item.url || item.title}`;
-      if (seen.has(dedupeKey)) return [];
-      seen.add(dedupeKey);
-      return [{
-        key: dedupeKey, stockKey, code: stock.code, stockName: stock.name, market: marketOf(stock), title: item.title,
-        summary: item.summary, url: item.url, media: item.media || item.portal || "来源待核验", publishedAt: item.publishedAt,
-        sentiment: item.sentiment, eventType: item.eventType ?? "其他事件", sourceQuality: item.sourceQuality ?? "低",
-        attention: item.sentiment === "负面" ? "风险" : item.sentiment === "正面" ? "利好" : "事件",
-      }];
-    });
-  });
   const quoteAnchor = Math.max(0, ...watchlist.map((stock) => newsTimestamp(quotes[stockStorageKey(stock)]?.date ?? "")));
   const cutoff = (quoteAnchor || Date.now()) - newsRecencyDays * 86_400_000;
+  const candidates = watchlist.flatMap((stock) => {
+    const stockKey = stockStorageKey(stock);
+    const recent = (quotes[stockKey]?.newsItems ?? []).filter((item) => newsTimestamp(item.publishedAt) >= cutoff);
+    return groupNewsEvents(recent).map(({ item, key, stage, disclosure, sources }): PortfolioAttentionNews => {
+      const eventSummary = [
+        stage, sources.length > 1 ? `同一事件 ${sources.length} 份来源` : "",
+        disclosure ? `原始披露 ${disclosure.publishedAt.slice(0, 10) || "日期待核验"}` : "",
+      ].filter(Boolean).join(" · ");
+      return {
+        key: `${stockKey}:${key}`, stockKey, code: stock.code, stockName: stock.name, market: marketOf(stock), title: item.title,
+        summary: item.summary, url: item.url, media: item.media || item.portal || "来源待核验", publishedAt: item.publishedAt,
+        sentiment: item.sentiment, eventType: item.eventType ?? "其他事件", sourceQuality: item.sourceQuality ?? "低",
+        eventSummary,
+        attention: item.sentiment === "负面" ? "风险" : item.sentiment === "正面" ? "利好" : "事件",
+      };
+    });
+  });
   return candidates
-    .filter((item) => newsTimestamp(item.publishedAt) >= cutoff)
     .sort((left, right) => newsRank(right) - newsRank(left) || right.publishedAt.localeCompare(left.publishedAt));
 }
 

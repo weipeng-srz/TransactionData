@@ -485,6 +485,7 @@ export function buildChartEvents(
 
 export function buildResearchReport({
   benchmarkName,
+  priceBasis,
   code,
   name,
   timeframe,
@@ -505,6 +506,7 @@ export function buildResearchReport({
   newsDataset: ParsedNewsDataset;
   generatedAt: string;
   benchmarkName?: string;
+  priceBasis?: string;
 }): string {
   const latest = candles.at(-1);
   const snapshot = financialDataset.code === code ? financialDataset.snapshot : null;
@@ -513,7 +515,7 @@ export function buildResearchReport({
     "",
     `- 生成时间：${generatedAt}`,
     `- K线周期：${timeframe}`,
-    `- 计算基准 ${benchmarkName || "未提供"} · 规则 ${backtest.ruleVersion || "stable"} · 往返摩擦基础值 ${backtest.roundTripCostPct}% · 信号 ${backtest.totalSignals} 次`,
+    `- 日 K 计算基准 ${benchmarkName || "未提供"} · 规则 ${backtest.ruleVersion || "stable"} · 往返摩擦基础值 ${backtest.roundTripCostPct}%`,
     `- 数据区间：${candles.at(0)?.key ?? "—"} 至 ${latest?.key ?? "—"}`,
     `- ${latest?.provisional ? "未定稿价格" : "最新收盘"}：${latest ? latest.close.toFixed(3) : "—"}`,
     `- 最新涨跌幅：${latest ? `${latest.changePct >= 0 ? "+" : ""}${latest.changePct.toFixed(2)}%` : "—"}`,
@@ -523,15 +525,19 @@ export function buildResearchReport({
     conclusion ? `**${conclusion.label}**：${conclusion.summary}` : "样本不足，暂无法生成研判。",
     ...(conclusion?.points.map((point) => `- ${point}`) ?? []),
     "",
-    "## B/S 信号历史验证",
+    "## B/S 信号历史验证（日 K）",
     "",
-    `- 规则 ${backtest.ruleVersion ?? "未指定"}，回测截至 ${backtest.throughDate ?? "暂无定稿数据"}${backtest.excludedDate ? `，未计入 ${backtest.excludedDate} 未定稿 K 线` : ""}`,
-    `共识别 ${backtest.totalSignals} 个去重信号（B ${backtest.buySignals} / S ${backtest.sellSignals}）。`,
-    `- 近期状态：${backtest.recent?.label ?? "样本不足"}${backtest.recent?.fromDate ? `（${backtest.recent.fromDate} 起）` : ""}`,
-    "- B 点（可交易方向验证）：",
-    ...(backtest.directions?.buy.horizons ?? backtest.horizons).map((item) => `  - ${item.periods}期：样本 ${item.samples}，胜率 ${formatPercent(item.winRate)}，平均收益 ${formatPercent(item.averageReturn)}，Profit Factor ${formatMultiple(item.profitFactor)}`),
-    "- S 点（仅风险提示，不按可直接做空解释）：",
-    ...(backtest.directions?.sell.horizons ?? []).map((item) => `  - ${item.periods}期：样本 ${item.samples}，方向胜率 ${formatPercent(item.winRate)}，平均方向收益 ${formatPercent(item.averageReturn)}，Profit Factor ${formatMultiple(item.profitFactor)}`),
+    `- 价格口径 ${priceBasis || "未明确复权，需核对分红送转影响"}`,
+    ...(timeframe === "1d" ? [] : ["- 图表为分钟周期。此处只验证日 K，分钟成交请用持仓信号时间线与历史盘口回放。"]),
+    ...(priceBasis?.includes("待核验") ? ["- 价格口径待核验，暂停日 K 回测。"] : [
+      `- 规则 ${backtest.ruleVersion ?? "未指定"}，回测截至 ${backtest.throughDate ?? "暂无定稿数据"}${backtest.excludedDate ? `，未计入 ${backtest.excludedDate} 未定稿 K 线` : ""}`,
+      `共识别 ${backtest.totalSignals} 个去重信号（B ${backtest.buySignals} / S ${backtest.sellSignals}）。`,
+      `- 近期状态：${backtest.recent?.label ?? "样本不足"}${backtest.recent?.fromDate ? `（${backtest.recent.fromDate} 起）` : ""}`,
+      "- B 点（可交易方向验证）：",
+      ...(backtest.directions?.buy.horizons ?? backtest.horizons).map((item) => `  - ${item.periods}期：样本 ${item.samples}，胜率 ${formatPercent(item.winRate)}，平均收益 ${formatPercent(item.averageReturn)}，Profit Factor ${formatMultiple(item.profitFactor)}`),
+      "- S 点（仅风险提示，不按可直接做空解释）：",
+      ...(backtest.directions?.sell.horizons ?? []).map((item) => `  - ${item.periods}期：样本 ${item.samples}，方向胜率 ${formatPercent(item.winRate)}，平均方向收益 ${formatPercent(item.averageReturn)}，Profit Factor ${formatMultiple(item.profitFactor)}`),
+    ]),
     "",
     "## 估值与基本面",
     "",

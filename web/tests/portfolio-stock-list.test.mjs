@@ -19,6 +19,7 @@ import * as dailyLevels from "../app/lib/holdingDailyLevels.ts";
 const require = createRequire(import.meta.url);
 const source = readFileSync(new URL("../app/features/portfolio/PortfolioStockList.tsx", import.meta.url), "utf8");
 const dependencies = {
+  "../../components/PriceReviewNote": { default: () => null, __esModule: true },
   "../../lib/market": market, "../../lib/holdings": holdings, "../../lib/security": security,
   "../../lib/portfolioPrediction": prediction, "../../lib/portfolioPresentation": presentation,
   "./formatting": formatting, "../../lib/quoteEvidence": quoteEvidence,

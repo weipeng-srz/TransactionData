@@ -11,6 +11,7 @@
 | 理解服务、数据与运行边界 | [架构说明](architecture.md) | [Web 开发说明](../web/README.md) |
 | 修改 API、数据解析和计算口径 | [数据格式](data-formats.md) | [领域约束](ai/domain-invariants.md) |
 | 接入或排查公开数据源 | [数据来源](data-sources.md) | [功能研究地图](feature-research-map.md) |
+| 核对持仓、除息日、分时、成交与选股 | [24 项工作流与验收](market-workflows.md) | [功能研究地图](feature-research-map.md) |
 | 维护复盘和策略 | [复盘专题](trading-review.md) | [代码与功能地图](code-map.md) |
 | 选择检查命令、准备交付 | [验证指南](ai/verification.md) | [文档维护矩阵](ai/documentation-maintenance.md) |
 

@@ -217,6 +217,7 @@ export function buildDailyTradesCsv(request: DailyTradesRequest, parsed: ParsedD
     "数据序号口径=文件内单日顺序",
     `成交笔数口径=${parsed.tradeCountBasis}`,
     `成交金额口径=${parsed.amountBasis}`,
+    "交易时段口径=按原始北京时间划分，性质码不代表时段。15:00 后至 15:05 前的记录待核验",
     `数据来源=${parsed.source}`,
     `采集时间=${fetchedAt}`,
   ], [
@@ -270,14 +271,13 @@ function sideName(value: string): string {
 }
 
 function sessionName(time: string): string {
-  const [hour, minute, second] = time.split(":").map(Number);
-  const seconds = hour * 3600 + minute * 60 + second;
-  if (seconds >= 9 * 3600 + 15 * 60 && seconds <= 9 * 3600 + 25 * 60) return "开盘集合竞价";
-  if ((seconds >= 9 * 3600 + 30 * 60 && seconds <= 11 * 3600 + 30 * 60)
-    || (seconds >= 13 * 3600 && seconds < 14 * 3600 + 57 * 60)) return "连续竞价";
-  if (seconds >= 14 * 3600 + 57 * 60 && seconds <= 15 * 3600) return "收盘集合竞价";
-  if (seconds > 15 * 3600 && seconds <= 15 * 3600 + 30 * 60) return "盘后交易";
-  return "其他时段";
+  if (time >= "09:15:00" && time <= "09:25:00") return "开盘集合竞价";
+  if ((time >= "09:30:00" && time <= "11:30:00") || (time >= "13:00:00" && time < "14:57:00")) return "连续竞价";
+  if (time >= "14:57:00" && time <= "15:00:00") return "收盘集合竞价";
+  // Both public feeds expose a side code, not an exchange phase. A delayed
+  // closing print (e.g. 15:00:02) cannot establish after-hours execution.
+  if (time >= "15:05:00" && time <= "15:30:00") return "盘后交易";
+  return "时段待核验";
 }
 
 function positiveNumber(value: unknown): number | null {

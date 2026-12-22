@@ -69,7 +69,7 @@ export default function PortfolioEarnings({ holdings, recorder }: {
           <div className={styles.extremes}><span>所选月最佳日 <strong className={styles[tone(summary.best?.profit)]}>{money(summary.best?.profit ?? null, currency)}</strong><small>{summary.best?.date ?? "暂无记录"}</small></span><span>所选月最弱日 <strong className={styles[tone(summary.worst?.profit)]}>{money(summary.worst?.profit ?? null, currency)}</strong><small>{summary.worst?.date ?? "暂无记录"}</small></span></div>
         </div>
       </div>
-      <details className={styles.method}><summary>统计口径与记录范围</summary><p>日收益 = 当日未变更持仓数量 ×（最新价 − 昨收价）；日收益率以昨收持仓市值为基数。同日刷新覆盖该日记录，历史日保留最后一次观察值，可能是盘中估算。月度与全部合计仅相加已记录日，不代表完整账户收益。</p><p>当日新增、修改、减仓或清仓无法还原成交过程，该日标记待核验且不计入合计；不含已实现交易收益、手续费、税费和分红。缺少行情或未打开工作台的日期不回填。A 股按上海日期、美股按纽约日期分账，不进行汇率换算。历史按账户保存到数据库，清仓后历史记录仍保留。</p></details>
+      <details className={styles.method}><summary>统计口径与记录范围</summary><p>日收益 = 当日未变更持仓数量 ×（最新价 + 已识别的每股现金分配 − 原始昨收价）。以昨收市值为基数，同日更新，历史日保留最后一次观察值，可能是盘中估算。月度与全部合计仅相加已记录日。</p><p>拆合日、权益口径冲突或持仓变化时不计入合计。不含已实现收益、手续费和税费，现金分配按除息日税前理论值估算，实际到账以券商为准。旧记录不追溯修订，缺少观察的日期不回填。按上海和纽约交易日期分账，不进行汇率换算。记录按账户保存，清仓后保留历史。</p></details>
     </section>
   );
 }

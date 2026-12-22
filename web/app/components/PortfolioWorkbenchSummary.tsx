@@ -325,7 +325,9 @@ export default function PortfolioWorkbenchSummary({
             {visibleNews.length ? visibleNews.map((item) => (
               <a key={item.key} href={item.url} target="_blank" rel="noreferrer" className={styles.newsRow}>
                 <span className={`${styles.newsTone} ${item.attention === "风险" ? styles.riskNews : item.attention === "利好" ? styles.positiveNews : ""}`}>{item.attention}</span>
-                <span><b>{item.stockName} · {item.title}</b><small>{item.eventType} · {item.media} · 来源质量 {item.sourceQuality}{item.publishedAt ? ` · ${item.publishedAt.slice(5, 16)}` : ""}</small></span>
+                <span><b>{item.stockName} · {item.title}</b><small>{item.eventType} · {item.media} · 来源质量 {item.sourceQuality}{item.publishedAt ? ` · ${item.publishedAt.slice(5, 16)}` : ""}</small>
+                  {item.eventSummary ? <small title={item.eventSummary}>{item.eventSummary}</small> : null}
+                </span>
                 <i aria-hidden="true">↗</i>
               </a>
             )) : <EmptyCopy>{newsEmptyText(digest.newsCoverage)}</EmptyCopy>}

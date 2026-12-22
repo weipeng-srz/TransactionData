@@ -31,6 +31,7 @@ function mountBadge(mobile) {
     useId: () => "test-prediction",
   };
   const modules = {
+    "../../components/PriceReviewNote": { default: () => null, __esModule: true },
     react: hooks,
     "react-dom": { createPortal: node => node },
     "../../lib/market": { formatNumber: value => String(value) },

@@ -6,6 +6,11 @@ import type { StockMarket } from "./security.ts";
 const minuteLabel = (minute: number) => `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
 const minuteSession = (start: number) => Array.from({ length: 120 }, (_, index) => minuteLabel(start + index + 1));
 const cnMinuteSessions = [minuteSession(9 * 60 + 30), minuteSession(13 * 60)];
+const regularUSMinutes = Array.from({ length: 390 }, (_, index) => minuteLabel(571 + index));
+
+function minuteSessions(market: StockMarket, cutoff: string) {
+  return market === "US" ? [regularUSMinutes.filter((time) => time <= cutoff)] : cnMinuteSessions;
+}
 
 export type StoredSignalCoverage = {
   stock_key: string;
@@ -40,7 +45,7 @@ export function auditSignalObservation(observation: SignalObservation) {
     if (evaluated[close.slice(0, 5)]) verifiedThrough = close.slice(0, 5);
   } else {
     // Require a continuous same-session input from the open for a historical evaluation.
-    for (const time of cnMinuteSessions.flat()) {
+    for (const time of minuteSessions(market, close.slice(0, 5)).flat()) {
       if (!evaluated[time]) break;
       verifiedThrough = time;
     }
@@ -57,7 +62,7 @@ export function describeSignalCoverage(row: StoredSignalCoverage, now: Date): Si
   const events = new Set<string>((JSON.parse(row.events) as string[]).map((time) => time || cutoff));
   const slots = Object.keys(evaluated).filter((time) => evaluated[time]).sort();
   const spans: SignalCoverageSpan[] = [];
-  const sessions = row.period === "1d" ? [[cutoff]] : cnMinuteSessions;
+  const sessions = row.period === "1d" ? [[cutoff]] : minuteSessions(market, cutoff);
   const asOf = row.trade_date < clock.date ? cutoff : clock.time.slice(0, 5);
   for (const session of sessions) {
     let previous: SignalCoverageSpan | undefined;

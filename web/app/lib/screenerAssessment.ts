@@ -1,5 +1,30 @@
 import type { ScreenerOpportunity } from "./screenerTypes.ts";
 
+export type CandidateStage = "关注" | "等待回踩" | "待突破确认" | "涨停不可追" | "停牌或无成交";
+
+export function isStarBoard(stock: ScreenerOpportunity) {
+  return stock.market === "CN" && /^(?:688|689)\d{3}$/.test(stock.symbol);
+}
+
+export function isSpecialTreatment(stock: ScreenerOpportunity) {
+  return stock.market === "CN" && /^(?:XD|XR|DR)?S?\*?ST/i.test(stock.name.trim());
+}
+
+export function hasTradingBarrier(stock: ScreenerOpportunity) {
+  return stock.limitStatus?.state === "sealed" || /停牌|暂停交易|halted/i.test(stock.quoteEvidence?.session ?? "")
+    || stock.amountValue <= 0 || stock.price <= 0;
+}
+
+/** These are research follow-ups. Even a breakout tag has no intraday confirmation here. */
+export function candidateStage(stock: ScreenerOpportunity): CandidateStage {
+  if (stock.limitStatus?.state === "sealed") return "涨停不可追";
+  if (hasTradingBarrier(stock)) return "停牌或无成交";
+  if (stock.phaseAnalysis.mainUptrend.overheat || stock.price > stock.plan.watchHigh) return "等待回踩";
+  if (stock.strategies.some((value) => value === "趋势突破" || value === "突破新高")
+    || stock.phaseAnalysis.accumulation.stage === "突破准备") return "待突破确认";
+  return "关注";
+}
+
 /** No order book is available. A signal or a daily close cannot prove an executable quote. */
 export function candidateCondition(stock: ScreenerOpportunity, previous = false) {
   const quote = stock.quoteEvidence;
@@ -13,7 +38,7 @@ export function candidateCondition(stock: ScreenerOpportunity, previous = false)
   else if (/日 K/.test(quote.session)) reasons.push("仅有日 K 参考价");
   else if (/待核验/.test(quote.finality)) reasons.push("报价待核验");
   if (stock.phaseAnalysis.mainUptrend.overheat) reasons.push("阶段过热");
-  return reasons.length ? `待条件满足 · ${reasons.join(" · ")}` : "成交条件需另行核实";
+  return `${candidateStage(stock)} · ${reasons.length ? `待条件满足 · ${reasons.join(" · ")}` : "成交条件需另行核实"}`;
 }
 
 export function riskScenario(stock: ScreenerOpportunity, riskPct: number, assets: number | null, cash: number | null, shares: number | null) {

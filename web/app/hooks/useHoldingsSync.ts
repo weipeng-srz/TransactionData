@@ -97,7 +97,10 @@ export function useHoldingsSync(active: boolean) {
     const edits: Edit[] = [];
     const rejected = [...invalidRows];
     let count = Object.keys(next).length;
-    for (const [key, value] of Object.entries(updates)) {
+    // Numeric CN keys enumerate before US keys, regardless of insertion order.
+    // Release selected positions before checking capacity for additions.
+    const ordered = Object.entries(updates).sort(([, a], [, b]) => Number(a !== null) - Number(b !== null));
+    for (const [key, value] of ordered) {
       const existing = Object.hasOwn(next, key) ? next[key] : undefined;
       if (value === null) {
         if (existing) {

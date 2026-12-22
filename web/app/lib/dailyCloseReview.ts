@@ -1,0 +1,93 @@
+import { equitySessionClose, isObservedRegularClose } from "./equitySessions.ts";
+import { dailyReviewSession, readHoldingDailyHistory, verifyHoldingDailyClose,
+  type HoldingDailyHistory, type HoldingLevelQuote } from "./holdingDailyLevels.ts";
+import { parseMarketCsv, type Candle } from "./market.ts";
+import { exchangeClock } from "./quoteEvidence.ts";
+import { createRequestDeadline } from "./requestDeadline.ts";
+import type { StockMarket } from "./security.ts";
+
+export function reviewDailyClose(
+  history: HoldingDailyHistory | undefined, quote: HoldingLevelQuote | null, market: StockMarket, now = new Date(),
+) {
+  const session = dailyReviewSession(market, now);
+  const target = session ? `${session.date} ${session.closeTime}` : "";
+  const postClose = Boolean(session && `${session.localDate} ${session.localTime}` >= target);
+  const verified = postClose && verifyHoldingDailyClose(history, quote, market, now);
+  const reason = !session ? "交易日历待补充"
+    : !postClose ? `常规时段尚未收盘（${session.closeTime.slice(0, 5)}）`
+    : verified ? market === "CN" && quote && quote.time > "15:00:00"
+      ? "15:00 分钟收价与后续报价一致，独立原始日 K 开高低收已核对"
+      : "收盘报价与独立日 K 开高低收一致"
+    : !history?.bars.has(session.date) ? "缺少当日完整日 K"
+    : history.priceBasis !== "不复权" ? "缺少可比的原始日 K"
+    : !history.observedAt || history.observedAt < target ? "等待收盘后采集的日 K"
+    : !quote || quote.quoteRefreshFailed || quote.date !== session.date || !isObservedRegularClose(quote, market, exchangeClock(market, now))
+      ? `等待独立的 ${session.closeTime.slice(0, 5)} 常规收盘报价`
+    : !(quote.volume && quote.volume > 0) ? "收盘报价缺有效成交量"
+    : "开高低收或采集时点未通过核验";
+  return { date: session?.date ?? "", postClose, verified, reason };
+}
+
+// Only the last opened session can require a live close quote. Never promote a
+// cached intraday tail to a final historical bar solely because midnight passed.
+export function reviewedDailyBars(
+  candles: Candle[], history: HoldingDailyHistory | undefined, market: StockMarket, review: ReturnType<typeof reviewDailyClose>,
+) {
+  const last = candles.at(-1);
+  if (!last || last.provisional) return candles;
+  const close = equitySessionClose(market, last.date);
+  const confirmed = review.date && close && (last.date === review.date
+    ? review.verified
+    : last.date < review.date && history?.bars.has(last.date) && history.observedAt >= `${last.date} ${close}`);
+  return confirmed ? candles : [...candles.slice(0, -1), { ...last, provisional: true }];
+}
+
+// Request once as soon as a pre-close snapshot crosses the exchange close,
+// then back off if a provider is late. No overnight polling on closed days.
+export function dailyRefreshDue(
+  market: StockMarket, requestedAt: number, verifiedDate: string, now = new Date(), includeIntraday = false,
+) {
+  const session = dailyReviewSession(market, now);
+  if (!session || !Number.isFinite(requestedAt) || session.date === verifiedDate || requestedAt > now.getTime()) return false;
+  const { date, closeTime, localDate, localTime } = session;
+  const last = exchangeClock(market, new Date(requestedAt));
+  const age = now.getTime() - requestedAt;
+  if (date === localDate && localTime < closeTime) return includeIntraday && age >= 15 * 60_000;
+  if (`${last.date} ${last.time}` < `${date} ${closeTime}`) return true;
+  if (date !== localDate) return false;
+  const minutes = (clock: string) => Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3, 5));
+  const elapsed = minutes(localTime) - minutes(closeTime);
+  return age >= (elapsed < 10 ? 1 : elapsed < 60 ? 5 : 30) * 60_000;
+}
+
+// Revalidate against original OHLC rows. A chart merged with the quote itself
+// cannot independently attest to its own close.
+export async function refreshStockDailyHistory(
+  code: string, market: StockMarket, previous: HoldingDailyHistory, signal: AbortSignal,
+  request: typeof fetch = fetch,
+) {
+  const endpoint = market === "US" ? "/api/us-stock-data" : "/api/local-stock-data";
+  const payload = { code, days: 1250, ...(market === "CN" ? { kind: "stock" } : {}) };
+  const deadline = createRequestDeadline(signal, 15_000);
+  try {
+    const csv = await deadline.run(async () => {
+      const response = await request(endpoint, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload), signal: deadline.signal, cache: "no-store",
+      });
+      if (!response.ok) throw new Error("日 K 复核请求失败");
+      return response.text();
+    });
+    deadline.signal.throwIfAborted();
+    const dataset = parseMarketCsv(csv);
+    if (dataset.codes.length !== 1 || dataset.codes[0] !== code) throw new Error("日 K 复核证券不匹配");
+    const history = readHoldingDailyHistory(dataset, code, market, previous.source, new Date().toISOString(), csv);
+    if (!history.dataAt || !history.bars.has(history.dataAt) || history.bars.size < previous.bars.size || history.priceBasis !== "不复权"
+        || history.dataAt < previous.dataAt || !history.observedAt || history.observedAt < previous.observedAt) {
+      throw new Error("日 K 复核未取得更新的完整行情");
+    }
+    return { dataset, history, csv, endpoint, payload };
+  } finally {
+    deadline.dispose();
+  }
+}

@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import vm from "node:vm";
 import test from "node:test";
+import ts from "typescript";
 import { createHoldingSignalHandlers } from "../app/api/holding-signals/route.ts";
-import { buildSignalObservation, groupRepeatedSignals } from "../app/lib/holdingSignalTimeline.ts";
+import { buildSignalObservation, groupRepeatedSignals, selectTimelineCategory } from "../app/lib/holdingSignalTimeline.ts";
+import { confirmationDelivery, summarizeMinuteLatency } from "../app/lib/holdingSignalLatency.ts";
+import { replayEvents } from "../app/lib/minuteReplay.ts";
 import { exportHoldingSignalCsv } from "../app/features/portfolio/holdingSignalCsv.ts";
 import { readSignalPages } from "../app/features/portfolio/useHoldingSignalTimeline.ts";
+import { usMinuteSources } from "../app/lib/usMinuteSession.ts";
 
 const date = "2026-12-07";
 const utc = (hour) => `${date}T${hour}:00.000Z`;
@@ -270,6 +275,144 @@ const audit = (key, bars, observedAt) => ({ ...snapshot(observedAt, bars.map(([t
   [time, event, provisional ?? false, caseDay]), "1m", key), audit: true });
 const todayFilters = { scope: "today", market: "CN", stockKey: "", side: "", state: "", period: "1m", view: "all" };
 
+test("online event retries the same local observation without resetting its availability", async (t) => {
+  const api = service(); t.after(() => api.sqlite.close());
+  await api.write([]);
+  const source = readFileSync(new URL("../app/features/portfolio/useHoldingSignalTimeline.ts", import.meta.url), "utf8");
+  const code = ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText;
+  const exports = {};
+  const window = Object.assign(new EventTarget(), { setInterval() {}, clearInterval() {} });
+  const document = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  let now = utc("06:26");
+  let flush;
+  let attempts = 0;
+  const hooks = {
+    useState: (value) => [value, () => {}], useRef: (current) => ({ current }),
+    useEffect(effect) { const cleanup = effect(); if (cleanup) t.after(cleanup); },
+  };
+  vm.runInNewContext(code, {
+    exports, require: () => hooks, AbortController, TextEncoder, window, document,
+    Date: class extends Date { constructor() { super(now); } },
+    setTimeout(fn) { flush = fn; return 1; }, clearTimeout() {},
+    async fetch(url, options) {
+      if (options.method !== "POST") return api.query({ overview: "1" });
+      if (++attempts === 1) throw new Error("offline");
+      return api.post(JSON.parse(options.body));
+    },
+  });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  exports.useHoldingSignalTimeline("alice", [snapshot(utc("06:25"), [["14:24", signal("B", 4)]])]);
+  await settle();
+  flush();
+  await settle();
+  assert.equal(attempts, 1);
+  now = utc("06:51");
+  api.at(now);
+  window.dispatchEvent(new Event("online"));
+  await settle();
+  const { records } = await api.read(todayFilters);
+  assert.equal(attempts, 2);
+  const { availableAt, receivedAt, retried } = records[0].record.changes[0];
+  assert.deepEqual([availableAt, receivedAt, retried], [utc("06:26"), now, true]);
+  assert.equal(selectTimelineCategory(records, "").historical.length, 1);
+});
+
+test("verified opening history and a recovered gap stay separate from prompt new arrivals", async (t) => {
+  const api = service(); t.after(() => api.sqlite.close());
+  api.at(caseDay + "T01:31:20.000Z");
+  await api.write([audit(stockKey, [["09:31", signal("B", 3)]], caseDay + "T01:31:10.000Z")]);
+  api.at(caseDay + "T01:33:10.000Z");
+  await api.write([audit(stockKey, [["09:33", null]], caseDay + "T01:33:05.000Z")]);
+  api.at(caseDay + "T01:33:40.000Z");
+  await api.write([audit(stockKey, [
+    ["09:31", signal("B", 3)], ["09:32", signal("S", 4)], ["09:33", signal("B", 5)],
+  ], caseDay + "T01:33:30.000Z")]);
+  const { records } = await api.read(todayFilters);
+  assert.deepEqual(records.map(({ record }) => record.changes[0].backfill), [null, "gap", "initial"]);
+  const { counts, historical } = selectTimelineCategory(records, "");
+  assert.equal(counts.new, 1);
+  assert.deepEqual(historical.map(({ record }) => record.time), ["09:32", "09:31"]);
+  const summary = summarizeMinuteLatency(records);
+  assert.equal(summary.initial, 1);
+  assert.equal(summary.events[0].change.backfill, "gap");
+});
+
+test("14:51 batch confirmation keeps trigger, local availability, upload and later withdrawals distinct", async (t) => {
+  const api = service(); t.after(() => api.sqlite.close());
+  await api.write([]);
+  api.at(utc("06:25"));
+  await api.write([snapshot(utc("06:24"), [["14:24", signal("B", 3, "forming"), true]])]);
+  const observedAt = utc("06:51");
+  const availableAt = date + "T06:51:00.420Z";
+  const batch = {
+    ...snapshot(observedAt, [["14:24", signal("B", 4)], ["14:32", signal("S", 2)]]),
+    availableAt, receivedAt: utc("06:24"), retried: true,
+  };
+  api.at(utc("06:52"));
+  await api.write([batch]);
+  api.at(utc("06:53"));
+  await api.write([batch]);
+  await api.write([snapshot(utc("06:53"), [["14:24", null]])]);
+  api.at(utc("06:54"));
+  await api.write([snapshot(utc("06:54"), [["14:24", signal("B", 5)]])]);
+  const page = await api.read(todayFilters);
+  assert.deepEqual(page.records.map(({ record }) => record.firstConfirmedAt), [observedAt, observedAt]);
+  const { events: replay } = replayEvents(page.records);
+  assert.deepEqual(replay.slice(0, 2).map(({ at, estimated }) => [at, estimated]), [
+    [Date.parse(utc("06:52")), false], [Date.parse(utc("06:52")), false],
+  ]);
+  assert.equal(replay[2].kind, "withdraw");
+  assert.equal(replay[2].at, Date.parse(utc("06:53")));
+  const { historical, counts } = selectTimelineCategory(page.records, "");
+  assert.equal(historical.length, 2);
+  assert.equal(counts.new, 0);
+  assert.equal(counts.withdrawn, 0); // Current state differs from historical events.
+  const buy = page.records[1];
+  assert.equal(buy.record.changes.length, 4);
+  const delivery = confirmationDelivery(buy);
+  assert.equal(delivery.availableAt, availableAt);
+  assert.equal(delivery.receivedAt, utc("06:52")); // The caller's timestamp was ignored.
+  assert.equal(delivery.snapshotMs, 27 * 60_000);
+  assert.equal(delivery.arrivalMs, 28 * 60_000);
+  const { events, rows } = summarizeMinuteLatency(page.records);
+  assert.equal(events.filter(({ change }) => change.retried).length, 2);
+  assert.deepEqual(events.filter(({ change }) => change.to.endsWith("已撤销")).map(({ change }) => change.at), [utc("06:53")]);
+  assert.deepEqual(rows.map(({ count, p50, p95 }) => [count, p50, p95]), [
+    [2, 19 * 60_000, 27 * 60_000], [2, 420, 420], [2, 59_580, 59_580], [2, 20 * 60_000, 28 * 60_000],
+  ]);
+  const csv = exportHoldingSignalCsv(page, todayFilters);
+  assert.match(csv, /首次确认本机可用/);
+  assert.match(csv, /"2026-12-07T06:51:00.420Z","2026-12-07T06:52:00.000Z","1620000","420","59580","1680000"/);
+});
+
+test("missing or skewed clocks are excluded per stage; US time uses the bar's trading date", async (t) => {
+  const api = service(); t.after(() => api.sqlite.close());
+  await api.write([]);
+  api.at(utc("06:52"));
+  const signalRow = snapshot(utc("06:51"), [["14:50", signal("B", 4)]]);
+  assert.equal((await api.post({ observations: [{ ...signalRow, availableAt: "yesterday" }] })).status, 400);
+  await api.write([{ ...signalRow, availableAt: utc("06:53") }]);
+  const { records } = await api.read(todayFilters);
+  assert.equal(records[0].record.changes[0].availableAt, null);
+  const { rows } = summarizeMinuteLatency(records);
+  assert.deepEqual(rows.map(({ count, missing, p95 }) => [count, missing, p95]), [
+    [1, 0, 60_000], [0, 1, null], [0, 1, null], [1, 0, 120_000],
+  ]);
+  assert.equal(selectTimelineCategory(records, "").counts.new, 1);
+  const legacy = (date, hour) => ({
+    stockKey: "US:AAPL",
+    record: { period: "1m", time: "09:31", date, changes: [], firstConfirmedAt: date + "T" + hour + ":32:01.030Z" },
+  });
+  const summary = summarizeMinuteLatency([legacy("2026-06-08", "13"), legacy("2026-12-07", "14"), { record: { period: "1d" } }]);
+  assert.equal(summary.confirmed, 2);
+  assert.equal(summary.rows[0].p50, 61_030);
+  assert.equal(summary.rows[0].max, 61_030);
+  assert.equal(summary.rows[3].missing, 2);
+  assert.equal(summary.rows[3].p50, null);
+});
+
 test("12-08 14:41 serves all saved minute events and distinguishes coverage gaps and verified empty slots", async (t) => {
   const api = service(); t.after(() => api.sqlite.close());
   api.at(caseDay + "T06:41:00.000Z");
@@ -361,4 +504,25 @@ test("confirmed adjacency ignores b, forming, withdrawn, other periods, and the 
   const sameMinute = await api.read({ scope: "today", market: "CN" });
   assert.deepEqual(sameMinute.records.map((entry) => [entry.record.period, entry.reversal, entry.atClose]),
     [["1m", "", false], ["1d", "", true]]);
+});
+
+test("US minute ingestion archives the full 390-bar regular session and half-day close, without a midday gap", async (t) => {
+  const api = service();
+  t.after(() => api.sqlite.close());
+  await api.write([]);
+  for (const [day, count, close] of [["2026-12-21", 390, "16:00"], ["2026-12-24", 210, "13:00"]]) {
+    const observed = day + "T21:01:02.000Z";
+    api.at(observed);
+    const bars = Array.from({ length: count }, (_, index) => {
+      const minute = 571 + index;
+      const time = String(Math.floor(minute / 60)).padStart(2, "0") + ":" + String(minute % 60).padStart(2, "0");
+      return [time, time === close ? { ...signal("S", 4), atClose: true } : null, false, day];
+    });
+    await api.write([{ ...snapshot(observed, bars, "1m", "US:AAPL"), audit: true, source: usMinuteSources.sina }]);
+    const page = await api.read({ scope: "today", market: "US", period: "1m", view: "important" });
+    assert.deepEqual(page.records.map((row) => [row.stockKey, row.record.time, row.atClose]), [["US:AAPL", close, true]]);
+    assert.equal(page.coverage[0].spans[0].from, "09:31");
+    assert.equal(page.coverage[0].spans.at(-1).through, close);
+    assert.equal(page.coverage[0].spans.length, 2);
+  }
 });

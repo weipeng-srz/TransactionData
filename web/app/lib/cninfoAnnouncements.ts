@@ -9,7 +9,7 @@ const searchPage = `${cninfo}/new/commonUrl/pageOfSearch?url=disclosure/list/sea
 async function cninfoForm(path: string, fields: Record<string, string>, signal: AbortSignal, fetchImpl: typeof fetch): Promise<unknown> {
   const response = await fetchImpl(`${cninfo}${path}`, {
     method: "POST",
-    redirect: "error",
+    redirect: "manual", // Workers supports manual/follow only. !ok below rejects 3xx.
     headers: {
       Accept: "application/json, text/plain, */*",
       "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",

@@ -21,10 +21,12 @@ TrendSight 的应用代码都在 `web/`。页面使用 Next.js App Router 约定
 flowchart LR
     UI["浏览器页面 / 功能组件"] --> API["同域 /api/*"]
     UI --> MODEL["CSV 解析 / 指标 / 研究模型"]
-    UI --> CACHE["公共 CSV 的 Cache API 缓存"]
+    UI --> CACHE["公开行情、新闻和选股快照的 Cache API 缓存"]
+    UI --> FEED["证券键隔离的页面内实时行情"]
+    FEED --> API
     API --> AUTH["会话身份与请求校验"]
     AUTH --> CLIENT["服务端数据客户端"]
-    CLIENT --> SOURCES["新浪 / 东方财富 / 腾讯 / 搜狐 / SEC / CBOE 等"]
+    CLIENT --> SOURCES["新浪 / 东方财富 / 腾讯 / 搜狐 / SEC / Cboe / 巨潮 等"]
     AUTH --> DB["Drizzle → D1"]
     DB --> STATE["账户 / 会话 / 个人状态 / 旧研究状态 / 遥测"]
 ```
@@ -37,12 +39,19 @@ flowchart LR
 
 1. [app/page.tsx](../web/app/page.tsx) 的 `resolveStockQuery` 识别名称/代码，`security.ts` 规范化市场身份。
 2. `fetchStockData` 为该市场选择端点，并行加载历史行情 CSV、新闻 CSV、基本面 JSON；各区域独立完成或报错。
-3. `parseMarketCsv` → `aggregateCandles` → 指标/研究模型 → 图表与研究组件；新闻通过 `parseNewsCsv` 进入新闻领域模型。
-4. 实时报价独立轮询；[realtimeDailyCandle.ts](../web/app/lib/realtimeDailyCandle.ts)、[closedMarketDay.ts](../web/app/lib/closedMarketDay.ts) 处理实时日 K 合并和完整交易日边界。
+3. `parseMarketCsv` → `aggregateCandles` → 指标/研究模型 → 图表与研究组件。美股 CSV 由 [usStockMarket.ts](../web/app/lib/usStockMarket.ts) 合并日线和权益信息。保留原始价格序列供 [收盘复核](../web/app/lib/dailyCloseReview.ts) 使用，复权序列供图表使用。个股页命中已核对的 ETF 档案时，展示底层与单日目标，省略企业财报请求。新闻通过 `parseNewsCsv` 进入模型，[newsEvents.ts](../web/app/lib/newsEvents.ts) 在展示时归并事件。
+4. 个股与组合共用 [realtimeFeed.ts](../web/app/lib/realtimeFeed.ts) 的报价和分钟快照。[realtimeDailyCandle.ts](../web/app/lib/realtimeDailyCandle.ts)、[closedMarketDay.ts](../web/app/lib/closedMarketDay.ts) 合并沪深日 K。组合的 [reviewPrices.ts](../web/app/features/portfolio/reviewPrices.ts) 从原始报价和持仓派生权益复核结果，不改写行情缓存。
 5. 一次查询共用 15 秒整体预算，覆盖证券识别、行情/新闻/财务 fetch、响应体和缓存读取；`requestDeadline.ts` 即使遇到忽略取消的 Promise 也会结束等待。超时显示可重试错误，已经成功的数据区域保留。切换标的或卸载时使用 `AbortController` 与请求版本判断，避免旧响应覆盖新标的；初始加载 effect 支持开发模式重放。
-6. `signalEvidence.ts` 从分钟与日 K 生成信号明细，持仓与个股共用 `SignalInspection`。列表来源的上下只切换和返回位置由 `Home` 维护。
-7. [dailyFinality.ts](../web/app/lib/dailyFinality.ts) 在个股、组合评分与选股研究评分入口标注未定稿日 K。个股收到常规收盘报价后刷新基准。V3 仅在个股日线手动启用，使用所选指数或 ETF 作为同步基准。持仓时间线、实时分钟图及选股继续使用默认规则。概率实验在离线脚本内运行，不生成应用模型。
-7. 最近查询记录的状态更新函数只计算新列表，持久化在账户数据就绪后的 effect 中执行，避免渲染阶段通知 `AuthProvider`。
+6. `signalEvidence.ts` 从分钟与日 K 生成信号明细。持仓与个股共用 `SignalInspection`，[minuteSignalContext.ts](../web/app/lib/minuteSignalContext.ts) 叠加多周期复核，不改原信号与时间线。个股 A 股分时面板另从 [levelOneFlow.ts](../web/app/lib/levelOneFlow.ts) 解析 L1 CSV，登录后可展开 [StockFlowEvidence.tsx](../web/app/components/StockFlowEvidence.tsx) 查询同刻量能与披露。
+7. [dailyFinality.ts](../web/app/lib/dailyFinality.ts) 保留基准和选股研究评分的日 K 定稿规则。个股和组合取得原始日 K 后还需核验独立收盘报价。个股收到常规收盘报价后刷新基准。V3 仅在个股日线手动启用，使用所选指数或 ETF 作为同步基准。持仓时间线、实时分钟图及选股继续使用默认规则。
+8. 从组合进入个股时，`Home` 保留当前账户工作台及视图参数。[workspaceNavigation.ts](../web/app/lib/workspaceNavigation.ts) 记录持仓行或时间线条目的视口位置，返回时优先还原锚点，缺失时退回原滚动位置。切号、整页重载或外部链接不保证恢复。
+
+### 行情缓存与重试
+
+- 共享实时行情限同一浏览器页面，按证券键复用在途请求和最多 128 份内存快照。行情请求含响应体限时 25 秒，最后一个请求者退出才取消。持仓每 5 秒检查，个股可见时通常交易中每秒、其余每 15 秒刷新，失败后约 3 秒重试，恢复前台时复查。沪深可请求 `includeMinuteFallback`，美股由路由并行取得常规报价和 [美股分钟](../web/app/lib/usMinuteMarket.ts)。
+- 最新报价与分钟分别保留来源和时间。旧快照只作标时展示，禁止用新报价给旧分钟改日期。独立分钟数据不能补造盘口或前收。
+- 日 K 另由 `dailyRefreshDue` 判断复查时机，可见页面每 15 秒检查。跨过收盘立即重取，未核实时在收盘后首 10 分钟、首小时剩余时间、之后分别间隔 1、5、30 分钟。成功后停止，非交易日不持续轮询。个股仅重新获取日 K，15 秒预算，保持视窗和其他面板。组合每批 4 只，盘中保留 15 分钟更新频率。
+- L1 请求独立于报价、分钟和日 K。取得沪深快照后自动准备同证券同日文件，统计和下载共用。前台交易中及收盘至 15:30 间隔约一分钟刷新。单次 30 秒，网络、超时、5xx 或解析失败时隔 1.2 秒重试一次。切股取消，截止倒退或失败保留同日旧快照并提示过期。
 
 相关契约：`market.ts` 的 `TickRow` / `Candle` / `ParsedDataset`，`news.ts` 的 `ParsedNewsDataset`，`financials.ts` 的 `FinancialDataset`，`realtimeMarket.ts` 的 `RealtimeSnapshot`。字段含义见 [数据格式](data-formats.md)，上游限制见 [数据来源](data-sources.md)。
 
@@ -51,8 +60,11 @@ flowchart LR
 - [screener/page.tsx](../web/app/screener/page.tsx) → `GET /api/screener?market=CN|US` → `screenerData.ts`；聚合行情、日 K、指数与研究评分。仅共享已完成快照，不跨 HTTP 请求复用在途 Promise；每次请求独立取消，`request.signal` 沿分页、历史、财务、指数及其依赖透传，取消后停止队列/重试且不写入快照缓存。路由和数据函数各有 25 秒上限，浏览器为 30 秒，响应体读取也在预算内。跨层契约是 [screenerTypes.ts](../web/app/lib/screenerTypes.ts) 的 `ScreenerFeed`。
 - 选股分页或候选历史出现失败时，`diagnostics.incomplete/warnings` 明确记录缺口；部分结果最多缓存 20 秒，HTTP 使用 `no-store`，页面可重试且保留已有快照。完整快照仍按 CN 90 秒 / US 120 秒复用；上游普通失败可回退 15 分钟内旧快照并标注，整体超时或取消不进行此回退。
 - 并发选股请求按快照 `fetchedAt` 防止旧结果覆盖新缓存；某请求失败时优先读取其他请求刚生成的有效快照，不能用开始请求时捕获的旧缓存覆盖或降级新结果。
+- [选股路由](../web/app/api/screener/route.ts)按 `Accept` 切换 JSON 或 NDJSON。[screenerScan.ts](../web/app/lib/screenerScan.ts) 汇总抽样与进度，浏览器等到终态才接受结果。八维研究有最多 8 秒的独立上限，并为主流程预留 1.5 秒，超限只返回已完成项且标记不完整。补充批次重新核对名单，独立计时和排序，不读写主扫描缓存。
+- [候选验证](../web/app/features/screener/CandidateValidation.tsx)由用户另行触发。[candidateEvidence.ts](../web/app/lib/candidateEvidence.ts) 每次最多并行 3 只，单只上限 18 秒，可取消。查询量能和公告不占主扫描预算。按市场明确留存当日排名后，次日核验只补查原名单中的缺失结果。
 - [global-markets/page.tsx](../web/app/global-markets/page.tsx) → `GET /api/global-indexes` → `globalIndexes.ts` / `usMarketIndexes.ts`；响应契约是 `GlobalIndexFeed`。
 - 组合报价由 `quoteSnapshot.ts` 合并，`quoteEvidence.ts` 提供逐只状态与分市场日收益口径。日 K 关键位可先读同证券已缓存的公开数据。持仓工作区提交实际评估过的分钟 K 和日 K 至 [持仓信号接口](../web/app/api/holding-signals/route.ts)，由 D1 保存采集覆盖、时间线和已读进度。当天实际核验过的 K 线可以恢复为已采集证据。
+- [时间线钩子](../web/app/features/portfolio/useHoldingSignalTimeline.ts)保留当前页面的待上传队列，联网、聚焦或定时重试。关闭页面后不能还原未采集过程。[分钟回放](../web/app/features/portfolio/MinuteReplay.tsx)按同一版本读取所有分钟页，结合浏览器本地的盘口文件模拟执行。日线回测、分钟模拟成交与价格路径分组验证各自独立。
 - 组合、自选、持仓、复盘和偏好 → `accountStorage` 内存门面 → `/api/account-data` → D1；复盘领域模型和导入校验在 `tradingJournal.ts`。复盘具体流转见 [交易复盘](trading-review.md)。
 
 ## API 导航
@@ -67,11 +79,12 @@ flowchart LR
 | `POST /api/local-stock-financials`、`/api/us-stock-financials` | `financials.ts` / `usStockFinancials.ts`；`FinancialDataset` | 访客可用 |
 | `POST /api/realtime-market`、`/api/us-stock-realtime` | `realtimeMarket.ts` / `usStockRealtime.ts`；`RealtimeSnapshot` | 访客可用 |
 | `POST /api/local-stock-trades` | `dailyTrades.ts`；当日 Level-1 成交明细 CSV | 访客可用 |
-| `GET /api/screener`、`/api/global-indexes` | `screenerData.ts` / `globalIndexes.ts`；聚合 JSON | 必须登录 |
+| `GET /api/screener`、`/api/global-indexes` | `screenerData.ts` / `globalIndexes.ts`，选股支持 NDJSON 进度流，两者均支持 JSON | 必须登录 |
 | `GET /api/auth/me`；`POST /api/auth/register`、`login`、`logout`、`password`；`PATCH /api/auth/profile` | [auth 路由](../web/app/api/auth)、`authServer.ts`、`authClient.ts` | 中间件放行；各 handler 执行自己的身份与输入检查 |
 | `GET/PUT /api/account-data` | `accountData.ts` 的键白名单、`AccountDataEntry` / `AccountDataWrite` | 必须登录 |
 | `GET/POST /api/holding-signals` | [持仓信号路由](../web/app/api/holding-signals/route.ts)、[时间线契约](../web/app/lib/holdingSignalTimeline.ts) | 必须登录；POST 校验同源 |
 | `GET /api/holding-turnover`、`/api/holding-announcements` | 持仓详情按需拉取同刻量能、同行或信号日期附近的原始公告 | 必须登录 |
+| `GET /api/stock-disclosures` | [stockDisclosures.ts](../web/app/lib/stockDisclosures.ts) 查询同日龙虎榜和沪深股通十大成交股 | 必须登录 |
 | `GET/PUT /api/research-state` | 旧研究状态兼容接口，`route.ts` 内 `sanitizeState` / `sanitizeStoredState` | 必须登录 |
 | `POST /api/telemetry` | `telemetry.ts`、路由内事件白名单；每日次数和耗时汇总 | 访客可用，只接受匿名聚合事件 |
 
@@ -97,10 +110,13 @@ flowchart LR
 
 [holdingSignalStore.ts](../web/app/lib/holdingSignalStore.ts) 在同一 D1 批处理中应用信号观察与评估时点。账户、证券、周期、交易日及 K 线时点共同标识一条信号。较旧的观察不能回滚已经处理的新状态。信号变化追加证据和更新时间，重新拉取内容一致的 K 线不增加时间线条目，也不重置其已读状态。
 
+[持仓对账](../web/app/lib/holdingReconciliation.ts)提交前重读账户持仓和涉及的自选。清仓转自选先核对并保存自选，再通过持仓钩子写入持仓。两个键有各自回执，未提供跨键事务。信号送达字段复用既有变更 JSON，选股跟踪使用 [accountData.ts](../web/app/lib/accountData.ts) 白名单中的分市场键，均无新增表。
+
 ### 浏览器与服务端缓存
 
 - 个人数据不写共享的 Local Storage；数据库响应使用 `private, no-store` 或 `no-store`。
 - [browserCache.ts](../web/app/lib/browserCache.ts) 使用 Cache API 的 `ticklens-research-v2` 保存成功的公共行情/新闻 CSV，默认有效期七天。`fetchStockData.requestCsv` 仅在预算尚未结束的网络异常时回退，缓存读取受同一预算约束；HTTP 错误、取消和整体超时不回退。缓存写入不阻塞页面加载。财务与账户数据不走该回退。
+- 选股页也用该 Cache API 的 `screener-completed` 命名空间按市场保存最近完整、非回退的公开主扫描结果。上次结果保留原交易日和时刻，加载或失败时可供查阅。账户筛选、手动留存的排名和次日核验不进入该缓存。
 - 上游客户端的模块级缓存与响应缓存头用于公共行情复用，不是持久数据库，也不保证跨 Worker 实例共享。
 - `ticklens.*` 存储键、缓存名与部分响应头是兼容性标识。产品名为 TrendSight，不能仅为统一命名而批量替换它们。
 
@@ -112,7 +128,7 @@ flowchart LR
 
 ## 修改时必须保留的边界
 
-- A 股与美股使用各自端点和适配模块；`security.ts` 统一身份，美股持久键使用 `US:` 前缀。原币金额按 CNY / USD 分开统计；组合首页另按显式、可编辑的 USD/CNY 汇率展示人民币合计，不改写原币数据。
+- A 股与美股使用各自端点和适配模块；`security.ts` 统一身份，美股持久键使用 `US:` 前缀。原币金额按 CNY / USD 分开统计；组合首页另按显式、可编辑的 USD/CNY 汇率展示人民币合计。跨日时仅合计成本和市值，保留各市场单日原币盈亏。
 - CSV 日 K 代理记录、Level-1 明细、财务报告和实时快照含义不同；修改计算前先读 [领域约束](ai/domain-invariants.md)。
 - `app/page.tsx`、`market.ts`、`screenerData.ts` 是大型编排/领域入口；修改符号前按 `AGENTS.md` 做影响分析，再读取具体调用链。
 - UI 样式同时来自全局层和 CSS Modules；静态源码测试不能证明真实布局效果，界面改动还需浏览器验证。
@@ -123,4 +139,4 @@ flowchart LR
 - 搜索使用原有两个查询端点的多候选分支。单条检索仍服务行情、新闻与财务。美股交易所目录只缓存公开代码与场所。多个候选按市场和代码选择，UI 失焦或更换输入后取消旧请求。
 - [研究参数](../web/app/lib/studyView.ts)以同一份参数生成命名视图和公开链接。叠图源与计算基准相同时复用数据。账户中的自定义名称、持仓和复盘不进入链接。公开链接打开后按接收侧行情重新计算。
 - [收益录制器](../web/app/hooks/usePortfolioEarningsRecorder.ts)以同源浏览器锁串行处理自动写入。跨设备仍以 D1 的版本校验为准。复盘重新激活时只读核对。远端版本前进时，本地无编辑可刷新，有未提交变化则保留待对照项。见[复盘和账户](investor-journal-implementation.md)。
-- 本轮沿用原账户键和版本协议，不需要新增 D1 表或迁移。备份和冲突预览来自当前会话，研究池转复盘按当前账户读取假设。
+- 恢复视图、自选、汇率和选股预设只读。实际查询成功后才记录最近浏览。账户客户端仅允许最近浏览和收益观察显式选择 409 重算，须确认同一账户代次及更高版本，每轮每键最多重查两次。[最近浏览](../web/app/lib/recentStocks.ts)按证券键保留最新时间的 20 只，收益先采纳可解析的远端记录再按最新持仓重算。手工写冲突保留待写内容和差异预览，网络丢包仍按原 `mutationId` 重试。

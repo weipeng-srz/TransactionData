@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useAuth } from "./AuthProvider";
 import { accountStorage } from "../lib/accountStorage";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { maxWatchlistSize, parseWatchlist, upsertWatchlistStock, type WatchlistStock } from "../lib/watchlist";
+import { prepareWatchlistAddition, type WatchlistStock } from "../lib/watchlist";
 import { isUSStockSymbol, marketLabel, marketOf, normalizeUSSymbol, stockRouteKey, stockStorageKey, type StockIdentity, type StockMarket } from "../lib/security";
 import { publicStockLookupError } from "../lib/stockLookupError";
 import { mobileBannerCompact } from "../lib/mobileNavigation";
@@ -222,15 +222,8 @@ export default function SiteBanner({
     try {
       const stock = await resolveStock(value, controller.signal);
       if (controller.signal.aborted) return;
-      let current: WatchlistStock[] = [];
-      try {
-        current = parseWatchlist(JSON.parse(accountStorage.getItem(watchlistStorageKey) ?? "[]"));
-      } catch {
-        accountStorage.removeItem(watchlistStorageKey);
-      }
-      const existed = current.some((item) => stockStorageKey(item) === stockStorageKey(stock));
-      if (!existed && current.length >= maxWatchlistSize) throw new Error("自选已满，请移出一只后再添加。");
-      accountStorage.setItem(watchlistStorageKey, JSON.stringify(upsertWatchlistStock(current, stock)));
+      const { updated, existed } = prepareWatchlistAddition(accountStorage.getItem(watchlistStorageKey), stock);
+      accountStorage.setItem(watchlistStorageKey, JSON.stringify(updated));
       window.dispatchEvent(new CustomEvent("ticklens:watchlist-change", { detail: stock }));
       onAddStock?.(stock, existed);
       setQuery("");

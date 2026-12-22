@@ -41,6 +41,9 @@ export type RealtimeSnapshot = {
   minuteCandles: RealtimeMinuteCandle[];
   minuteStatus?: "ready" | "empty" | "error";
   minuteSource?: string;
+  minuteFetchedAt?: string;
+  usExtended?: import("./usMinuteSession.ts").USExtendedQuote;
+  amountEstimated?: boolean;
   source: string;
   fetchedAt: string;
   quoteKind?: "delayed" | "daily-close" | "daily-bar";
@@ -99,7 +102,10 @@ async function fetchRealtimeSnapshotWithFallback(normalized: string): Promise<Re
     const fallback = await fetchFallbackSnapshot(normalized);
     if (!primary) return fallback;
     if (fallback.date !== primary.date || fallback.minuteStatus !== "ready") return primary;
-    return { ...primary, minuteCandles: fallback.minuteCandles, minuteStatus: "ready", minuteSource: fallback.minuteSource };
+    return {
+      ...primary, minuteCandles: fallback.minuteCandles, minuteStatus: "ready",
+      minuteSource: fallback.minuteSource, minuteFetchedAt: fallback.minuteFetchedAt ?? fallback.fetchedAt,
+    };
   } catch (fallbackError) {
     if (primary) return primary;
     throw new Error(`实时行情主备服务均不可用：主源 ${errorMessage(primaryError)}；备用源 ${errorMessage(fallbackError)}`);
@@ -117,15 +123,20 @@ function fetchSinaMinuteBars(symbol: string) {
   return fetchText(minuteUrl, "utf-8").then(parseMinuteKlineResponse);
 }
 
+// Stamp each response on completion. Waiting for its sibling must not move a pre-close observation past the close.
+function timestampResponse<T>(value: T) {
+  return { value, fetchedAt: new Date().toISOString() };
+}
+
 async function fetchSinaSnapshot(normalized: string): Promise<RealtimeSnapshot> {
   const symbol = `${/^[569]/.test(normalized) ? "sh" : "sz"}${normalized}`;
   const [minutes, quoteBody] = await Promise.all([
-    fetchSinaMinuteBars(symbol).catch(() => null),
-    fetchText(`${quoteEndpoint}${symbol}`, "gbk"),
+    fetchSinaMinuteBars(symbol).catch(() => null).then(timestampResponse),
+    fetchText(`${quoteEndpoint}${symbol}`, "gbk").then(timestampResponse),
   ]);
-  const quote = parseQuoteResponse(quoteBody);
+  const quote = parseQuoteResponse(quoteBody.value);
   const latestDate = quote.date || "";
-  const minuteCandles = (minutes ?? [])
+  const minuteCandles = (minutes.value ?? [])
     .filter((item) => item.time.startsWith(latestDate))
     .map((item) => ({ ...item, time: item.time.slice(11, 16) }));
   return {
@@ -133,10 +144,11 @@ async function fetchSinaSnapshot(normalized: string): Promise<RealtimeSnapshot> 
     ...quote,
     marketStatus: marketStatus(quote.date, quote.time),
     minuteCandles,
-    minuteStatus: minutes === null ? "error" : minuteCandles.length ? "ready" : "empty",
+    minuteStatus: minutes.value === null ? "error" : minuteCandles.length ? "ready" : "empty",
     minuteSource: "新浪分钟 K",
     source: "新浪 HTTPS 实时行情与五档盘口",
-    fetchedAt: new Date().toISOString(),
+    fetchedAt: quoteBody.fetchedAt,
+    minuteFetchedAt: minutes.fetchedAt,
   };
 }
 
@@ -157,12 +169,12 @@ async function fetchFallbackSnapshot(normalized: string): Promise<RealtimeSnapsh
   const isShanghai = /^[569]/.test(normalized);
   const symbol = `${isShanghai ? "sh" : "sz"}${normalized}`;
   const [quoteBody, minutes] = await Promise.all([
-    fetchProviderText(`${tencentQuoteEndpoint}${symbol}`, "gbk", "https://gu.qq.com/"),
-    fetchEastmoneyMinuteBars(normalized, isShanghai).catch(() => null),
+    fetchProviderText(`${tencentQuoteEndpoint}${symbol}`, "gbk", "https://gu.qq.com/").then(timestampResponse),
+    fetchEastmoneyMinuteBars(normalized, isShanghai).catch(() => null).then(timestampResponse),
   ]);
-  const quote = parseTencentQuoteResponse(quoteBody);
+  const quote = parseTencentQuoteResponse(quoteBody.value);
   const latestDate = quote.date || "";
-  const minuteCandles = (minutes ?? [])
+  const minuteCandles = (minutes.value ?? [])
     .filter((item) => item.time.startsWith(latestDate))
     .map((item) => ({ ...item, time: item.time.slice(11, 16) }));
   return {
@@ -171,27 +183,29 @@ async function fetchFallbackSnapshot(normalized: string): Promise<RealtimeSnapsh
     date: latestDate,
     marketStatus: marketStatus(latestDate, quote.time),
     minuteCandles,
-    minuteStatus: minutes === null ? "error" : minuteCandles.length ? "ready" : "empty",
+    minuteStatus: minutes.value === null ? "error" : minuteCandles.length ? "ready" : "empty",
     minuteSource: "东方财富分钟 K",
     source: "腾讯 HTTPS 实时盘口（新浪主源自动降级）",
-    fetchedAt: new Date().toISOString(),
+    fetchedAt: quoteBody.fetchedAt,
+    minuteFetchedAt: minutes.fetchedAt,
   };
 }
 
-export async function fetchPortfolioMinuteFallback(code: string, now = new Date()): Promise<PortfolioRealtimeSnapshot> {
-  const localDate = exchangeClock("CN", now).date;
+export async function fetchPortfolioMinuteFallback(code: string, now?: Date): Promise<PortfolioRealtimeSnapshot> {
   const isShanghai = /^[569]/.test(code);
   const read = async (minuteSource: string, request: Promise<RealtimeMinuteCandle[]>) => {
     const rows = await request;
+    const received = now ?? new Date();
+    const localDate = exchangeClock("CN", received).date;
     const date = rows.at(-1)?.time.slice(0, 10);
     if (localDate !== date) throw new Error("未取得本交易日的分钟 K");
     return {
-      code, date, minuteSource, fetchedAt: now.toISOString(), minuteStatus: "ready" as const, quoteUnavailable: true as const,
+      code, date, minuteSource, fetchedAt: received.toISOString(), minuteStatus: "ready" as const, quoteUnavailable: true as const,
       minuteCandles: rows.filter((row) => row.time.startsWith(date)).map((row) => ({ ...row, time: row.time.slice(11, 16) })),
     };
   };
   const requests = [read("东方财富分钟 K", fetchEastmoneyMinuteBars(code, isShanghai))];
-  if (now.valueOf() >= sinaUnavailableUntil) {
+  if ((now?.valueOf() ?? Date.now()) >= sinaUnavailableUntil) {
     requests.push(read("新浪分钟 K", fetchSinaMinuteBars(`${isShanghai ? "sh" : "sz"}${code}`)));
   }
   return Promise.any(requests);

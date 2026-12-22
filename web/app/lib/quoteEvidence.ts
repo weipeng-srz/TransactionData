@@ -3,6 +3,10 @@ import { currencyOf, marketOf, stockStorageKey, type StockMarket } from "./secur
 import type { StockHoldings } from "./holdings.ts";
 
 export type QuoteEvidence = {
+  minuteCandles?: readonly { time: string; close: number; volume: number }[];
+  minuteStatus?: "ready" | "empty" | "error";
+  minuteFetchedAt?: string;
+  priceReview?: import("./corporateActions.ts").PriceReview;
   date: string;
   time: string;
   price: number | null;
@@ -88,9 +92,9 @@ export function buildQuoteCoverage<T extends { code: string; market?: StockMarke
 }
 
 export function sessionHoldingProfit(holding: { shares: number }, quote: QuoteEvidence | undefined) {
-  if (!hasQuotePrice(quote) || !quote.date || quote.previousClose == null
+  if (!hasQuotePrice(quote) || !quote.date || quote.priceReview?.issue || quote.quoteRefreshFailed || quote.previousClose == null
     || !Number.isFinite(quote.previousClose) || quote.previousClose <= 0) return null;
-  return holding.shares * (quote.price - quote.previousClose);
+  return holding.shares * (quote.priceReview?.result?.change ?? (quote.price - quote.previousClose));
 }
 
 export function buildSessionProfits(holdings: StockHoldings, quotes: Record<string, QuoteEvidence | undefined>, dates: Record<StockMarket, string>) {

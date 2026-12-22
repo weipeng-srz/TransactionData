@@ -1,6 +1,6 @@
 # 代码与功能地图
 
-本地图回答“功能在哪里、沿什么路径读、已有哪类回归测试”。行为约束与研究问题见 [功能研究地图](./feature-research-map.md) 和 [领域约束](./ai/domain-invariants.md)。持仓、报价与信号入口核验于 2026-12-04；依据当前源码与 GitNexus 调用关系，不代表线上数据源可用性。
+本地图回答“功能在哪里、沿什么路径读、已有哪类回归测试”。行为约束与研究问题见 [功能研究地图](./feature-research-map.md) 和 [领域约束](./ai/domain-invariants.md)。持仓、行情、信号与选股入口按 2026-12-22 工作区源码核对。入口和用例均不代表线上可用性或策略有效性。
 
 ## 使用方式
 
@@ -46,6 +46,29 @@
 | **F12 交易复盘** | `/review` → `app/review/page.tsx` → `features/review/ReviewWorkspace.tsx`；`ReviewWorkspace.module.css` 管理与 banner 对齐的正文宽度及备份操作布局；同目录 `ReviewEditor.tsx`、`ReviewDialog.tsx`、`StrategyLibrary.tsx`、`StockReviewEntry.tsx` | `lib/tradingJournal.ts` 定义记录、规则、策略快照、解析/验证/合并；`features/review/reviewValidation.ts`、`useReviewQuotes.ts` 负责编辑边界与行情补充；草稿/历史通过 F13 保存。 | `trading-journal.test.mjs`、`review-workspace.test.mjs`、`review-editor.test.mjs`、`review-strategies.test.mjs`、`review-account-database.test.mjs`、`review-quotes.test.mjs`；布局验收见 [复盘专题](trading-review.md#验证) |
 | **F13 账户与状态同步** | `/login`、`/register`、`/account`；`components/AuthProvider.tsx`、`AuthForm.tsx`、`AccountProfile.tsx`；`web/middleware.ts` | `lib/authClient.ts` / `authServer.ts` / `accessPolicy.ts` / `serverIdentity.ts`；`/api/auth/*`；`lib/accountStorage.ts` / `accountData.ts` → `/api/account-data` → `db/accountSchema.ts`；用户/会话在 `db/schema.ts`。 | `auth.test.mjs`、`auth-client.test.mjs`、`account-access-policy.test.mjs`、`account-data.test.mjs`、`review-account-database.test.mjs` |
 
+## 行情、持仓与策略核验入口
+
+从下表沿问题定位新增分支。交易时钟、可用证据与失败降级见[功能研究地图](feature-research-map.md)，文件、流式接口和账户字段见[数据格式](data-formats.md)。
+
+| 功能与场景 | 界面、请求与计算 | 定向回归 |
+| --- | --- | --- |
+| F02/F07 除息、拆合股 | [美股因子与日 K](../web/app/lib/usCorporateActions.ts) → [权益核验](../web/app/lib/corporateActions.ts) → [组合价格](../web/app/features/portfolio/reviewPrices.ts) / [价格说明](../web/app/components/PriceReviewNote.tsx) | [价格与盈亏](../web/tests/corporate-actions.test.mjs) |
+| F06/F13 持仓差异、清仓转自选 | [导入预览](../web/app/features/portfolio/HoldingImportPreview.tsx)与[样式](../web/app/features/portfolio/HoldingImportPreview.module.css) → [按键对账与提交](../web/app/lib/holdingReconciliation.ts) → [回执](../web/app/hooks/useHoldingsSync.ts) | [对账和冲突](../web/tests/holding-reconciliation.test.mjs) |
+| F03/F06 共用报价 | [实时行情](../web/app/lib/realtimeFeed.ts)向个股工作区和[持仓轮询](../web/app/lib/portfolioRealtimePoller.ts)提供同证券快照 | [共享与过期](../web/tests/realtime-feed.test.mjs)、[轮询](../web/tests/portfolio-realtime-poller.test.mjs) |
+| F02/F07 收盘核验 | [交易日历](../web/app/lib/equitySessions.ts) → [收盘与重试](../web/app/lib/dailyCloseReview.ts) → [原始日 K 证据](../web/app/lib/holdingDailyLevels.ts) | [定稿与提前收盘](../web/tests/daily-close-review.test.mjs) |
+| F01/F07 快速筛选、返回定位 | [关键位排除原因](../web/app/features/portfolio/holdingRowEvidence.ts)、[工作台位置](../web/app/lib/workspaceNavigation.ts)、[持仓列表](../web/app/features/portfolio/PortfolioStockList.tsx) | [排除计数与返回](../web/tests/holding-filter-navigation.test.mjs) |
+| F08 信号时效和撤回 | [持仓时间线](../web/app/features/portfolio/HoldingSignals.tsx) → [送达与延迟](../web/app/lib/holdingSignalLatency.ts) → [CSV](../web/app/features/portfolio/holdingSignalCsv.ts) | [时间线与覆盖](../web/tests/holding-signal-timeline.test.mjs)、[分钟时钟](../web/tests/minute-evidence-clock.test.mjs) |
+| F08 分钟成交回放 | [回放入口](../web/app/features/portfolio/MinuteReplay.tsx)与[样式](../web/app/features/portfolio/MinuteReplay.module.css) → [事件、盘口与成交](../web/app/lib/minuteReplay.ts) | [同批、撤回与成交限制](../web/tests/minute-replay.test.mjs) |
+| F07/F08 分钟分型与失效 | [触发时点复核](../web/app/lib/minuteSignalContext.ts) → [个股与持仓共用的信号明细](../web/app/components/SignalInspection.tsx) | [多周期、风险与机会](../web/tests/minute-signal-context.test.mjs) |
+| F08 B3–B5 分组 | [日线分组与滚动统计](../web/app/lib/signalPerformance.ts)、[分钟样本](../web/app/lib/minuteSignalPerformance.ts) → [分钟统计](../web/app/features/portfolio/MinuteReplayStats.tsx) / [日线回测卡](../web/app/components/SignalBacktestCard.tsx) → [共用表](../web/app/components/SignalPerformanceTable.tsx)与[样式](../web/app/components/SignalPerformanceTable.module.css) | [样本及样本外验证](../web/tests/signal-performance.test.mjs) |
+| F03 L1 与交易时段 | [分时面板](../web/app/components/RealtimeTradingPanel.tsx) → [成交明细](../web/app/lib/dailyTrades.ts) → [解析与分窗](../web/app/lib/levelOneFlow.ts) → [差额与覆盖](../web/app/components/LevelOneFlow.tsx)及[样式](../web/app/components/LevelOneFlow.module.css) | [切片与时段](../web/tests/level-one-flow.test.mjs) |
+| F03/F07 同刻量能、换手与披露 | [个股面板](../web/app/components/StockFlowEvidence.tsx)与[样式](../web/app/components/StockFlowEvidence.module.css) → [量能请求](../web/app/features/portfolio/useHoldingTurnover.ts) / [同刻指标](../web/app/features/portfolio/HoldingTurnoverMetric.tsx) / [披露 API](../web/app/api/stock-disclosures/route.ts) → [龙虎榜与股通](../web/app/lib/stockDisclosures.ts) | [量能口径](../web/tests/holding-turnover.test.mjs)、[重试与跨日](../web/tests/holding-turnover-lifecycle.test.mjs)、[披露边界](../web/tests/stock-disclosures.test.mjs) |
+| F10 扫描与跟踪阶段 | [选股路由](../web/app/api/screener/route.ts) → [预筛、批次与进度流](../web/app/lib/screenerScan.ts) → [采集说明](../web/app/features/screener/ScanDetails.tsx) / [状态和过滤](../web/app/lib/screenerAssessment.ts) | [扫描诊断](../web/tests/screener-scan.test.mjs) |
+| F10/F13 板块与公告、次日跟踪 | [交叉验证](../web/app/features/screener/CandidateValidation.tsx)与[样式](../web/app/features/screener/CandidateValidation.module.css) → [证据采集](../web/app/lib/candidateEvidence.ts) → [排序和留存](../web/app/lib/candidateValidation.ts) | [排序、留存与次日核验](../web/tests/candidate-validation.test.mjs) |
+| F03/F08 美股分钟及扩展时段 | [美股实时路由](../web/app/api/us-stock-realtime/route.ts) → [分钟源](../web/app/lib/usMinuteMarket.ts) / [时段、有效性与 ETF 档案](../web/app/lib/usMinuteSession.ts) → [常规盘信号](../web/app/lib/signalEvidence.ts) / [分时段报价和 ETF 信息](../web/app/components/USSessionQuotes.tsx) | [分钟与时段](../web/tests/us-minute-market.test.mjs)、[分钟时钟](../web/tests/minute-evidence-clock.test.mjs) |
+| F05/F08 事件去重 | [新闻解析](../web/app/lib/news.ts) → [来源与进展](../web/app/lib/newsEvents.ts)，[公告原文](../web/app/lib/holdingAnnouncements.ts)按文件核时 | [事件边界](../web/tests/news-events.test.mjs) |
+| F01/F13 多窗口 | [最近浏览合并](../web/app/lib/recentStocks.ts) / [收益重算](../web/app/hooks/usePortfolioEarningsRecorder.ts) → [版本核对和写入队列](../web/app/lib/accountStorage.ts) | [独立客户端](../web/tests/account-data.test.mjs)、[收益](../web/tests/portfolio-earnings-recorder.test.mjs)、[查询恢复](../web/tests/stock-page-lifecycle.test.mjs) |
+
 ## 投资者场景增量入口
 
 以下路径相对 `web/`。编号和验收样本见[需求](investor-requirements.md)及[验收](investor-acceptance.md)。
@@ -70,7 +93,8 @@ app/page.tsx: resolveStockQuery
       → parseMarketCsv / parseNewsCsv / FinancialDataset
   → requestDeadline 统一 15 秒预算（识别/响应体/缓存读取）；各面板独立更新，可重试错误态
   → requestVersion 与 AbortController 阻止旧查询回写；初始 effect 支持开发模式重放
-  → 实时快照走独立轮询，再由日线合并模块协调当前交易日
+  → 个股与组合通过 realtimeFeed 复用同页行情，独立加载 L1 和日 K
+  → reviewDailyClose 核对原始日 K 和独立常规收盘报价，dailyRefreshDue 判断重取
 ```
 
 `remoteMarket.ts: fetchRemoteMarketCsv` 调用日 K、复权因子、市场概要和名称解析，再输出代理 CSV。`market.ts: aggregateCandles` 是行情转换为图表/研究输入的重要边界。协议细节查 [数据契约](./data-formats.md)。
@@ -87,13 +111,14 @@ layout.tsx → AuthProvider → GET /api/auth/me
   → 校验会话用户、数据键、revision、mutationId → D1 account_data
 ```
 
-`accountStorage` 是页面内存接口，不是 `localStorage`；持久化由服务器负责。数据库主键是 `(user_key, key)`。持仓页和个股编辑共用 `useHoldingsSync`，回执来自服务器确认版本。窗口重新激活或手动核对时只读刷新持仓键。旧版本写入返回冲突，同一 mutation 可幂等重试。不要从历史名称 `holdings-local-only.test.mjs` 推断当前持仓仅在本地。
+`accountStorage` 是页面内存接口，不是 `localStorage`；持久化由服务器负责。数据库主键是 `(user_key, key)`。持仓页和个股编辑共用 `useHoldingsSync`，回执来自服务器确认版本。窗口重新激活或手动核对时只读刷新持仓键。手工写入遇到旧版本保留冲突，同一 mutation 可幂等重试。仅最近浏览和收益记录可重读后按新版重算。不要从历史名称 `holdings-local-only.test.mjs` 推断当前持仓仅在本地。
 
 ### 组合报价、收益观察与风险参考（F06/F07）
 
 ```text
 PortfolioHome → watchlist + holdings → 历史报价/新闻/模型输入
-  → createPortfolioRealtimePoller.refresh → quoteSnapshot / quoteEvidence → 逐只报价与分市场交易日盈亏
+  → createPortfolioRealtimePoller.refresh → realtimeFeed → quoteSnapshot / quoteEvidence
+  → reviewPortfolioPrices → 逐只报价、权益事件与分市场交易日盈亏
   → realtimeSignals / signalEvidence → HoldingSignals / SignalInspection
   → usePortfolioEarningsRecorder → recordPortfolioEarnings → accountStorage
   → PortfolioEarnings 展示日/月记录
@@ -108,13 +133,15 @@ PortfolioHome → watchlist + holdings → 历史报价/新闻/模型输入
 
 ### 模型、评分与回测（F08）
 
-个股日 K 先经 [dailyFinality.ts](../web/app/lib/dailyFinality.ts) 标记未定稿尾部。[market.ts](../web/app/lib/market.ts) 的 `calculateIndicators` 保留原版本，V3 调 [signalGuideV3.ts](../web/app/lib/signalGuideV3.ts)。[research.ts](../web/app/lib/research.ts) 的 `backtestGuideSignals` 截取已完成前缀，[SignalBacktestCard](../web/app/components/SignalBacktestCard.tsx) 展示规则版本、截止日和分类表现。回归见 [bs-signal-v3.test.mjs](../web/tests/bs-signal-v3.test.mjs)，横向验证见 [validate-bs-daily.mjs](../web/scripts/validate-bs-daily.mjs)。
+个股与持仓的末根日 K 由 [dailyCloseReview.ts](../web/app/lib/dailyCloseReview.ts) 对照独立报价核验。基准和选股研究另查 [dailyFinality.ts](../web/app/lib/dailyFinality.ts)。[market.ts](../web/app/lib/market.ts) 的 `calculateIndicators` 保留原版本，V3 调 [signalGuideV3.ts](../web/app/lib/signalGuideV3.ts)。[research.ts](../web/app/lib/research.ts) 的 `backtestGuideSignals` 截取已完成前缀，[SignalBacktestCard](../web/app/components/SignalBacktestCard.tsx) 展示规则版本、截止日和分类表现。回归见 [bs-signal-v3.test.mjs](../web/tests/bs-signal-v3.test.mjs)，横向验证见 [validate-bs-daily.mjs](../web/scripts/validate-bs-daily.mjs)。
 
 ```text
 K 线 + 指标 + 财务/新闻/基准 → buildStockScore
 K 线 + 市场/新闻时点 + 实时快照 → buildNextDayPrediction
   → preparePredictionInput / predictNextDayPanelProbability → 统计结果与验证状态
-K 线 + guidePoints → backtestGuideSignals → SignalBacktestCard
+定稿日 K + guidePoints → backtestGuideSignals → SignalBacktestCard
+分钟信号变更与送达时间 → replayEvents + 本地盘口 → replayMinutes → MinuteReplay
+日 K / 分钟价格路径 → signalPerformance / minuteSignalPerformance → SignalPerformanceTable
 风险/因子/事件计算 → AdvancedResearchPanel
 ```
 

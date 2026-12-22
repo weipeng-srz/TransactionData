@@ -67,3 +67,38 @@ test("accepts an explicitly empty factor list and skips stock factors for indexe
   await fetchRemoteMarketCsv({ ...marketRequest, kind: "index" });
   assert.equal(requested.filter((url) => url.includes("qfq.js")).length, factorCalls);
 });
+
+test("today's float and factor do not advance a lagging daily close or leak into prior sessions", async t => {
+  const { readHoldingDailyHistory, buildHoldingDailyLevels, verifyHoldingDailyClose } = await import("../app/lib/holdingDailyLevels.ts");
+  const { reviewPortfolioPrices } = await import("../app/features/portfolio/reviewPrices.ts");
+  const now = new Date("2026-12-22T06:10:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now: now.valueOf() });
+  const fields = Array(80).fill("");
+  fields[2] = "600410";
+  fields[30] = "20261222141000";
+  fields[72] = "1000000";
+  t.mock.method(globalThis, "fetch", async input => {
+    const url = String(input);
+    if (url.includes("qfq.js")) return new Response('var factor={"data":[{"d":"2026-12-18","f":1}]};');
+    if (url.includes("getKLineData")) return new Response(JSON.stringify([{ ...dailyRows[1], day: "2026-12-21" }]));
+    if (url.includes("qt.gtimg.cn")) return new Response('v_sh600410="' + fields.join("~") + '";');
+    if (url.includes("suggest/get")) return Response.json({});
+    throw new Error("unexpected fixture request " + url);
+  });
+  const csv = await fetchRemoteMarketCsv({ ...marketRequest, code: "600410" });
+  const data = parseMarketCsv(csv);
+  const history = readHoldingDailyHistory(data, "600410", "CN", "fixture", now.toISOString(), csv);
+  assert.equal(history.dataAt, "2026-12-21");
+  assert.equal(history.bars.has("2026-12-22"), false);
+  assert.deepEqual(history.liveContext, { date: "2026-12-22", factor: 1, listedAShares: 1000000 });
+  assert.equal(aggregateCandles(data.rows, "600410", "1d").at(-1).turnoverPct, null);
+  const quote = { price: 9.9, open: 10, high: 10.1, low: 9.8, previousClose: 10, status: "ready",
+    date: "2026-12-22", time: "14:10:00", fetchedAt: now.toISOString(), volume: 321400, dailyHistory: history };
+  const row = reviewPortfolioPrices({ "600410": quote }, {})["600410"];
+  assert.equal(row.turnoverPct.toFixed(2), "32.14");
+  const levels = buildHoldingDailyLevels(history, row, "CN", now);
+  assert.equal(levels.previousLow.price, 10);
+  assert.equal(levels.closed, false);
+  const end = new Date("2026-12-22T07:01:00Z");
+  assert.equal(verifyHoldingDailyClose(history, { ...row, time: "15:00:00", fetchedAt: end.toISOString() }, "CN", end), false);
+});

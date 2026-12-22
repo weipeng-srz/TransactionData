@@ -20,6 +20,7 @@
 | 启动、构建、D1 迁移、部署产物 | [Web README](../../web/README.md)、[验证指南](verification.md) | `web/package.json`、`web/vite.config.ts`、`web/scripts/migrate-local-d1.mjs` |
 | 手机交互、滚动 banner、触控验收 | [手机产品说明](../mobile-ux-product-spec.md)、[测试方案](../mobile-ux-test-plan.md)、[验收记录](../mobile-ux-acceptance.md) | `components/SiteBanner.tsx`、`lib/mobileNavigation.ts`、`app/mobile.css` |
 | 页面、导航、基础/专业视图、样式 | [代码地图](../code-map.md)、[架构](../architecture.md) | `web/app/page.tsx`、`web/app/hooks/useWorkspaceView.ts`、`web/app/layout.tsx` |
+| 除息、持仓对账、信号可用时间、盘口回放、评分分批 | [工作流与验收](../market-workflows.md)、[领域约束](domain-invariants.md)、[验证指南](verification.md) | `corporateActions.ts`、`holdingReconciliation.ts`、`minuteReplay.ts`、`screenerScan.ts` |
 | 行情、实时轮询、K 线、成交明细 | [研究地图](../feature-research-map.md)、[数据格式](../data-formats.md)、[约束](domain-invariants.md) | `web/app/lib/market.ts`、`remoteMarket.ts`、`realtimeMarket.ts`、`dailyTrades.ts` |
 | 财务、新闻、上游失败与缓存 | [研究地图](../feature-research-map.md)、[数据来源](../data-sources.md)、[数据格式](../data-formats.md) | 对应 CN/US 数据客户端、API 与解析器 |
 | 持仓、收益、风控、自选 | [代码地图](../code-map.md)、[研究地图](../feature-research-map.md)、[约束](domain-invariants.md) | `holdings.ts`、`portfolioEarnings.ts`、`holdingRisk.ts`、`watchlist.ts` |

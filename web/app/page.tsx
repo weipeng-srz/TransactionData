@@ -5,21 +5,28 @@ import dynamic from "next/dynamic";
 import { useAuth } from "./components/AuthProvider";
 import GuestHome from "./components/GuestHome";
 import { accountStorage } from "./lib/accountStorage";
+import { mergeRecentStocks, recentStocksStorageKey } from "./lib/recentStocks";
 import StockReviewEntry from "./features/review/StockReviewEntry";
 import SignalBacktestCard from "./components/SignalBacktestCard";
 import AdvancedResearchPanel from "./components/AdvancedResearchPanel";
 import HoldingProfitCard from "./components/HoldingProfitCard";
+import PriceReviewNote from "./components/PriceReviewNote";
+import { fundObjectives } from "./lib/usMinuteSession";
+import { rawDailyQuote, reviewPrice } from "./lib/corporateActions";
 import HoldingSyncReceipt from "./features/portfolio/HoldingSyncReceipt";
+import AnnouncementAlignment from "./features/portfolio/AnnouncementAlignment";
 import SignalInspection from "./components/SignalInspection";
 import "./components/research-tools.css";
 import { guideSample, sampleChange, studyUrl, locateStudyRange, type StudyLibrary, type StudyView, type LayerPreset } from "./lib/studyView";
 import { StudyShare } from "./components/StudyShare";
 import { isCurrentRiskQuote, newsAgeDays } from "./lib/researchWindows";
 import { benchmarkSignalBars, dailySignalBars } from "./lib/dailyFinality";
-import { isObservedRegularClose } from "./lib/equitySessions";
+import { equitySessionClose, isObservedRegularClose } from "./lib/equitySessions";
 import { useHoldingsSync } from "./hooks/useHoldingsSync";
-import { csvObservedAt } from "./lib/holdingDailyLevels";
-import { describeQuote, exchangeClock, preferIncomingQuote } from "./lib/quoteEvidence";
+import { readHoldingDailyHistory, type HoldingDailyHistory } from "./lib/holdingDailyLevels";
+import { dailyRefreshDue, refreshStockDailyHistory, reviewDailyClose, reviewedDailyBars } from "./lib/dailyCloseReview";
+import { describeQuote, exchangeClock } from "./lib/quoteEvidence";
+import { realtimeFeed, type RealtimeView } from "./lib/realtimeFeed";
 import { inspectDailySignals, inspectMinuteSignals, type MinuteSignalSeries } from "./lib/signalEvidence";
 import HoldingRiskSummary from "./components/HoldingRiskSummary";
 import StockScoreCard from "./components/StockScoreCard";
@@ -33,7 +40,7 @@ import { WorkspaceTabs, WorkspacePanel } from "./components/WorkspaceTabs";
 import { useWorkspaceView } from "./hooks/useWorkspaceView";
 import { useResearchPrint } from "./hooks/useResearchPrint";
 import { financialWorkspaceView } from "./lib/financialNavigation";
-import { workspaceAnchor, workspaceNavigationEvent } from "./lib/workspaceNavigation";
+import { capturePortfolioReturn, portfolioReturnTop, workspaceAnchor, workspaceNavigationEvent, type PortfolioReturn } from "./lib/workspaceNavigation";
 import workspaceStyles from "./components/StockWorkspace.module.css";
 import {
   aggregateCandles,
@@ -52,10 +59,10 @@ import {
 import {
   emptyNewsDataset,
   parseNewsCsv,
-  type NewsItem,
   type NewsSentiment,
   type ParsedNewsDataset,
 } from "./lib/news";
+import { groupNewsEvents, type NewsEvent } from "./lib/newsEvents";
 import {
   emptyFinancialDataset,
   type FinancialDataset,
@@ -73,7 +80,6 @@ import { buildEventStudies, buildFactorProfile } from "./lib/advancedResearch";
 import { readCachedText, writeCachedText } from "./lib/browserCache";
 import { createRequestDeadline } from "./lib/requestDeadline";
 import { reportTelemetry } from "./lib/telemetry";
-import type { RealtimeSnapshot } from "./lib/realtimeMarket";
 import { mergeClosedCnRealtimeDay } from "./lib/closedMarketDay";
 import { mergeCnRealtimeDailyCandle } from "./lib/realtimeDailyCandle";
 import { buildHoldingRiskPlan } from "./lib/holdingRisk";
@@ -132,20 +138,10 @@ type LoadState = {
   detail: string;
 };
 
-type RecentStock = {
-  code: string;
-  name: string;
-  market?: StockMarket;
-  currency?: StockCurrency;
-  queriedAt: number;
-};
-
 const stockCodePattern = /^(?:(?:sh|sz)\d{6}|\d{6}(?:\.(?:sh|sz))?)$/i;
-const recentStocksStorageKey = "ticklens.recent-stocks.v1";
 const workspaceStorageKey = "ticklens.saved-workspace.v1";
 const annotationsStorageKey = "ticklens.annotations.v1";
 const viewModeStorageKey = "ticklens.view-mode.v1";
-const maxRecentStocks = 20;
 const requestTimeoutMs = 15_000;
 const stockViews = ["overview", "market", "financials", "news", "models", "notes"] as const;
 type StockView = typeof stockViews[number];
@@ -209,20 +205,6 @@ function isAbortError(reason: unknown): boolean {
   return reason instanceof Error && reason.name === "AbortError";
 }
 
-function parseRecentStocks(value: unknown): RecentStock[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((item) => {
-    if (!item || typeof item !== "object") return [];
-    const stock = item as Partial<RecentStock>;
-    const market: StockMarket = stock.market === "US" ? "US" : "CN";
-    const code = market === "US" ? normalizeUSSymbol(stock.code) : String(stock.code ?? "").trim();
-    const name = String(stock.name ?? "").trim();
-    const queriedAt = Number(stock.queriedAt);
-    if (!(market === "US" ? isUSStockSymbol(code) : cnStockCodePattern.test(code)) || !name || !Number.isFinite(queriedAt)) return [];
-    return [market === "US" ? { code, name, market, currency: "USD" as const, queriedAt } : { code, name, queriedAt }];
-  }).slice(0, maxRecentStocks);
-}
-
 function benchmarkMatchesMarket(code: string, market: StockMarket): boolean {
   return market === "US" ? isUSStockSymbol(code) : cnStockCodePattern.test(code);
 }
@@ -248,8 +230,7 @@ export default function Home() {
   const { user } = useAuth();
   const portfolioUserId = user?.id ?? null;
   const [analysisCode, setAnalysisCode] = useState<string | null>(null);
-  const [portfolioContext, setPortfolioContext] = useState<{ order: string[]; scroll: number; userId: string } | null>(null);
-  const portfolioReturnRef = useRef("/");
+  const [portfolioContext, setPortfolioContext] = useState<PortfolioReturn | null>(null);
   const restorePortfolioScroll = useRef(false);
   const portfolioSectionRef = useRef<HTMLDivElement>(null);
 
@@ -258,10 +239,7 @@ export default function Home() {
       const stock = new URLSearchParams(window.location.search).get("stock") ?? "";
       const inStock = Boolean(parseStockRoute(stock));
       setAnalysisCode(inStock ? stock : null);
-      if (!inStock) {
-        if (portfolioSectionRef.current?.hidden) restorePortfolioScroll.current = true;
-        portfolioReturnRef.current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-      }
+      if (!inStock && portfolioSectionRef.current?.hidden) restorePortfolioScroll.current = true;
     };
     syncRoute();
     window.addEventListener("popstate", syncRoute);
@@ -274,19 +252,22 @@ export default function Home() {
     restorePortfolioScroll.current = false;
     let settle = 0;
     const frame = window.requestAnimationFrame(() => {
-      settle = window.requestAnimationFrame(() => window.scrollTo({ top: portfolioContext?.scroll ?? 0, behavior: "instant" }));
+      settle = window.requestAnimationFrame(() => {
+        if (!portfolioSectionRef.current) return;
+        const top = portfolioReturnTop(portfolioSectionRef.current, portfolioContext, portfolioUserId);
+        if (top !== null || !portfolioContext) window.scrollTo({ top: top ?? 0, behavior: "instant" });
+      });
     });
     return () => {
       window.cancelAnimationFrame(frame);
       window.cancelAnimationFrame(settle);
     };
-  }, [analysisCode, portfolioContext]);
+  }, [analysisCode, portfolioContext, portfolioUserId]);
 
   const navigateToStock = useCallback((code: string, view?: StockView, order?: string[], minute?: boolean, period?: Timeframe) => {
     const url = new URL(window.location.href);
     if (!parseStockRoute(url.searchParams.get("stock") ?? "") && portfolioSectionRef.current && portfolioUserId) {
-      setPortfolioContext({ order: order ?? [], scroll: window.scrollY, userId: portfolioUserId });
-      restorePortfolioScroll.current = true;
+      setPortfolioContext(capturePortfolioReturn(portfolioSectionRef.current, portfolioUserId, code, order));
     }
     url.search = "";
     url.hash = minute ? "realtime-trading" : "";
@@ -299,17 +280,19 @@ export default function Home() {
     window.scrollTo({ top: 0, behavior: "instant" });
   }, [portfolioUserId]);
 
+  const samePortfolio = Boolean(user && portfolioContext?.userId === user.id);
   const navigateHome = useCallback(() => {
-    const url = new URL(portfolioReturnRef.current, window.location.origin);
+    const url = new URL(samePortfolio && portfolioContext ? portfolioContext.href : "/", window.location.origin);
     window.history.pushState({ portfolio: true }, "", url);
     restorePortfolioScroll.current = true;
     window.dispatchEvent(new Event(workspaceNavigationEvent));
     setAnalysisCode(null);
-  }, []);
+  }, [portfolioContext, samePortfolio]);
 
-  const samePortfolio = Boolean(user && portfolioContext?.userId === user.id);
   return <>
-    {user && (!analysisCode || samePortfolio) ? <div hidden={Boolean(analysisCode)} ref={portfolioSectionRef} key={user.id}><PortfolioHome active={!analysisCode} onOpenStock={navigateToStock} /></div> : null}
+    {user && (!analysisCode || samePortfolio) ? <div hidden={Boolean(analysisCode)} ref={portfolioSectionRef} key={user.id}>
+      <PortfolioHome active={!analysisCode} backgroundHref={samePortfolio ? portfolioContext?.href : undefined} onOpenStock={navigateToStock} />
+    </div> : null}
     {analysisCode ? <StockAnalysisPage key={analysisCode} initialStockCode={analysisCode} layers={layers} setLayers={setLayers}
       order={samePortfolio ? portfolioContext?.order : undefined} onBackHome={navigateHome} onOpenStock={navigateToStock} />
       : user ? null : <GuestHome onOpenStock={navigateToStock} />}
@@ -329,7 +312,8 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   const initialIdentity = parseStockRoute(initialStockCode) ?? { code: initialStockCode, market: "CN" as const, currency: "CNY" as const };
   const [initialRouteState, setInitialRouteState] = useState<"loading" | "ready" | "error">("loading");
   const [initialRouteError, setInitialRouteError] = useState("");
-  const [dataset, setDataset] = useState<ParsedDataset>(initialDataset);
+  const [dataset, setDataset] = useState<ParsedDataset & { dailyHistory?: HoldingDailyHistory }>(initialDataset);
+  const [reviewFailed, setReviewFailed] = useState(false);
   const [benchmarkDataset, setBenchmarkDataset] = useState<(ParsedDataset & { requestedAt: Date }) | null>(null);
   const [newsDataset, setNewsDataset] = useState<ParsedNewsDataset>(() => emptyNewsDataset());
   const [financialDataset, setFinancialDataset] = useState<FinancialDataset>(() => emptyFinancialDataset());
@@ -349,11 +333,16 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     detail: "输入股票后自动获取估值、分红与历史财报诊断",
   });
   const [realtimeLoad, setRealtimeLoad] = useState<LoadState>({ phase: "idle", detail: "输入股票后自动获取当前交易日分钟 K 线与五档盘口" });
-  const [realtimeEvidence, setRealtimeEvidence] = useState<{ snapshot: RealtimeSnapshot; minutes: MinuteSignalSeries } | null>(null);
-  const realtimeSnapshot = realtimeEvidence?.snapshot ?? null;
+  const [realtimeEvidence, setRealtimeEvidence] = useState<{
+    key: string; view: RealtimeView; minutes: MinuteSignalSeries | null;
+  } | null>(null);
   const [isDemo, setIsDemo] = useState(false);
   const [selectedCode, setSelectedCode] = useState(initialIdentity.code);
   const [selectedMarket, setSelectedMarket] = useState<StockMarket>(initialIdentity.market);
+  const activeRealtime = !isDemo && realtimeEvidence?.key === stockStorageKey({ code: selectedCode, market: selectedMarket })
+    ? realtimeEvidence : null;
+  const displaySnapshot = activeRealtime?.view.quote ?? null;
+  const realtimeSnapshot = activeRealtime?.view.quoteStale ? null : displaySnapshot;
   const [timeframe, setTimeframe] = useState<Timeframe>("1d");
   const [bsVersion, setBsVersion] = useState<"stable" | "v2" | "v3">("stable");
   const [lowerIndicator, setLowerIndicator] = useState<LowerIndicator>("VOL");
@@ -371,7 +360,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   );
   const [error, setError] = useState("");
   const [queryText, setQueryText] = useState(initialStockCode);
-  const [recentStocks, setRecentStocks] = useState<RecentStock[]>([]);
+  const recentRequest = useRef<number | null>(null);
   const [fetchingStock, setFetchingStock] = useState(false);
   const [newsFilter, setNewsFilter] = useState<"全部" | NewsSentiment>("全部");
   const [pendingQuery, setPendingQuery] = useState("");
@@ -429,21 +418,15 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   }, []);
 
   useEffect(() => {
-    let storedStocks: RecentStock[] = [];
     let storedAnnotations: ChartAnnotation[] = [];
     let storedWorkspace: StudyLibrary | null = null;
     let storedViewMode: ViewMode = "basic";
     try {
-      storedStocks = parseRecentStocks(JSON.parse(accountStorage.getItem(recentStocksStorageKey) ?? "[]"));
-    } catch {
-      accountStorage.removeItem(recentStocksStorageKey);
-    }
-    try {
       storedWorkspace = JSON.parse(accountStorage.getItem(workspaceStorageKey) ?? "null") as StudyLibrary | null;
-    } catch { accountStorage.removeItem(workspaceStorageKey); }
+    } catch { /* A failed read must never delete the server copy. */ }
     try {
       storedAnnotations = parseAnnotations(JSON.parse(accountStorage.getItem(annotationsStorageKey) ?? "[]"));
-    } catch { accountStorage.removeItem(annotationsStorageKey); }
+    } catch { /* Keep unreadable annotations available for recovery. */ }
     storedViewMode = resolveStoredViewMode(accountStorage.getItem(viewModeStorageKey));
     let storedBenchmark = "";
     try {
@@ -451,7 +434,6 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
       if (typeof benchmarks?.[selectedMarket] === "string" && benchmarkMatchesMarket(benchmarks[selectedMarket], selectedMarket)) storedBenchmark = benchmarks[selectedMarket];
     } catch { /* Use the market default when the preference is absent. */ }
     const frame = window.requestAnimationFrame(() => {
-      setRecentStocks(storedStocks);
       setSavedWorkspace(storedWorkspace);
       setAnnotations(storedAnnotations);
       setViewMode(storedViewMode);
@@ -486,65 +468,83 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     }
     const controller = new AbortController();
     realtimeControllerRef.current = controller;
-    if (!silent) setRealtimeLoad({ phase: "loading", detail: selectedMarket === "US" ? "正在获取美股最新报价…" : "正在获取当前交易日分钟 K 线与五档买卖盘…" });
+    if (!silent) setRealtimeLoad((current) => current.phase === "error" ? current
+      : { phase: "loading", detail: selectedMarket === "US" ? "正在获取美股最新报价…" : "正在获取当前交易日分钟 K 线与五档买卖盘…" });
     try {
-      const response = await fetch(selectedMarket === "US" ? "/api/us-stock-realtime" : "/api/realtime-market", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }), cache: "no-store", signal: controller.signal });
-      const body = await response.json() as RealtimeSnapshot | { error?: unknown };
-      if (!response.ok) throw new Error(String((body as { error?: unknown }).error || "实时行情获取失败"));
-      const snapshot = body as RealtimeSnapshot;
-      if (!Array.isArray(snapshot.bids) || !Array.isArray(snapshot.asks) || !Array.isArray(snapshot.minuteCandles)
-        || !Number.isFinite(snapshot.price) || typeof snapshot.date !== "string" || typeof snapshot.time !== "string") {
-        throw new Error("行情快照字段缺失，请刷新核验。");
-      }
-      if (snapshot.code !== code || controller.signal.aborted) return;
-      setRealtimeEvidence((previous) => {
-        if (!preferIncomingQuote(previous?.snapshot, snapshot)) return previous;
-        return { snapshot, minutes: inspectMinuteSignals(snapshot, selectedMarket, previous?.minutes) };
-      });
-      const evidence = describeQuote(snapshot, selectedMarket);
-      setRealtimeLoad({ phase: "success", detail: `${evidence.stamp} · ${evidence.label}` });
-    } catch (reason) {
-      if (!isAbortError(reason) && !silent) setRealtimeLoad({ phase: "error", detail: reason instanceof Error ? reason.message : "实时行情获取失败" });
+      await realtimeFeed.request({ code, market: selectedMarket }, controller.signal);
+    } catch {
+      // The feed publishes both errors and fresh observations to every mounted consumer.
     } finally {
       if (realtimeControllerRef.current === controller) realtimeControllerRef.current = null;
     }
   }, [selectedMarket]);
 
   useEffect(() => {
-    if (!(selectedMarket === "US" ? isUSStockSymbol(selectedCode) : cnStockCodePattern.test(selectedCode))) return;
-    const pollDelay = realtimeSnapshot?.marketStatus === "交易中" ? 1_000 : 15_000;
-    const initial = window.setTimeout(() => void refreshRealtime(selectedCode), 0);
+    if (isDemo || !(selectedMarket === "US" ? isUSStockSymbol(selectedCode) : cnStockCodePattern.test(selectedCode))) return;
+    const stock = { code: selectedCode, market: selectedMarket };
+    const key = stockStorageKey(stock);
+    let received = false;
+    const receive = (view: RealtimeView) => {
+      received = true;
+      setRealtimeEvidence((previous) => {
+        const prior = previous?.key === key ? previous : null;
+        const bars = view.minutes;
+        const minutes = !bars ? null : prior?.view.minutes === bars ? prior.minutes : inspectMinuteSignals({
+          ...bars, source: "quoteUnavailable" in bars ? bars.minuteSource : bars.minuteSource || bars.source,
+        }, selectedMarket, prior?.minutes ?? undefined);
+        const preserveClose = prior?.minutes?.closed && minutes && minutes.date === prior.minutes.date && !minutes.closed;
+        return { key, view, minutes: preserveClose ? prior.minutes : minutes };
+      });
+      setRealtimeLoad(view.quoteStale
+        ? { phase: "error", detail: `${view.issue} · 自动重试中` }
+        : { phase: "success", detail: "行情已更新" });
+    };
+    const stop = realtimeFeed.subscribe(stock, receive);
+    const initial = window.setTimeout(() => {
+      if (received) return;
+      const cached = realtimeFeed.read(stock);
+      if (cached) receive(cached);
+      void refreshRealtime(selectedCode, Boolean(cached));
+    }, 0);
+    return () => {
+      stop();
+      window.clearTimeout(initial);
+      realtimeControllerRef.current?.abort();
+      realtimeControllerRef.current = null;
+    };
+  }, [isDemo, refreshRealtime, selectedCode, selectedMarket]);
+
+  const pollDelay = activeRealtime?.view.quoteStale || activeRealtime?.view.minutesStale
+    ? 3_000 : realtimeSnapshot?.marketStatus === "交易中" ? 1_000 : 15_000;
+  useEffect(() => {
+    if (isDemo) return;
     const timer = window.setInterval(() => { if (!document.hidden) void refreshRealtime(selectedCode, true); }, pollDelay);
     const refreshWhenVisible = () => { if (!document.hidden) void refreshRealtime(selectedCode, true); };
     document.addEventListener("visibilitychange", refreshWhenVisible);
     return () => {
-      window.clearTimeout(initial);
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
-      realtimeControllerRef.current?.abort();
     };
-  }, [isDemo, realtimeSnapshot?.marketStatus, refreshRealtime, selectedCode, selectedMarket]);
+  }, [isDemo, pollDelay, refreshRealtime, selectedCode]);
 
-  useEffect(() => {
-    if (!storageHydrated || !user) return;
+  // Shared links and restored defaults affect this view only.
+  function changeViewMode(next: ViewMode) {
+    setViewMode(next);
+    if (!user) return;
+    try { accountStorage.setItem(viewModeStorageKey, next); }
+    catch { setWorkspaceNotice("视图偏好暂时仅在本页生效。"); }
+  }
+
+  function changeBenchmark(next: string) {
+    setBenchmarkCode(next);
+    if (!user) return;
     try {
-      accountStorage.setItem(recentStocksStorageKey, JSON.stringify(recentStocks));
-    } catch {
-      // Recent queries are a convenience only; data loading should still succeed.
-    }
-  }, [recentStocks, storageHydrated, user]);
-
-  useEffect(() => {
-    if (!storageHydrated) return;
-    try { accountStorage.setItem(viewModeStorageKey, viewMode); } catch { /* The selected view remains active for this page. */ }
-  }, [storageHydrated, viewMode]);
-
-  useEffect(() => {
-    if (!storageHydrated || !user) return;
-    let benchmarks: Record<string, string> = {};
-    try { benchmarks = JSON.parse(accountStorage.getItem("ticklens.benchmark-code.v1") ?? "{}"); } catch { /* Reset invalid preferences. */ }
-    accountStorage.setItem("ticklens.benchmark-code.v1", JSON.stringify({ ...benchmarks, [selectedMarket]: benchmarkCode }));
-  }, [benchmarkCode, selectedMarket, storageHydrated, user]);
+      const key = "ticklens.benchmark-code.v1";
+      const benchmarks = JSON.parse(accountStorage.getItem(key) ?? "{}");
+      if (!benchmarks || typeof benchmarks !== "object" || Array.isArray(benchmarks)) throw new Error();
+      accountStorage.setItem(key, JSON.stringify({ ...benchmarks, [selectedMarket]: next }));
+    } catch { setWorkspaceNotice("基准偏好暂时仅在本页生效。"); }
+  }
 
   useEffect(() => () => {
     requestVersionRef.current += 1;
@@ -552,25 +552,65 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   }, []);
   useEffect(() => { reportTelemetry("app_loaded", performance.now()); }, []);
 
+  const liveQuote = realtimeSnapshot?.code === selectedCode ? realtimeSnapshot : null;
+  const closeReview = useMemo(() => reviewDailyClose(dataset.dailyHistory, liveQuote, selectedMarket),
+    [dataset.dailyHistory, liveQuote, selectedMarket]);
+  const verifiedDate = closeReview.verified ? closeReview.date : "";
+  useEffect(() => {
+    const history = dataset.dailyHistory;
+    if (!history?.covered || isDemo || marketLoad.phase !== "success") return;
+    const controller = new AbortController();
+    const version = requestVersionRef.current;
+    let lastRequest = Date.parse(history.updatedAt);
+    let running = false;
+    const refresh = async () => {
+      if (document.hidden || running || !dailyRefreshDue(selectedMarket, lastRequest, verifiedDate)) return;
+      running = true;
+      lastRequest = Date.now();
+      try {
+        const result = await refreshStockDailyHistory(selectedCode, selectedMarket, history, controller.signal, fetch);
+        if (controller.signal.aborted || version !== requestVersionRef.current) return;
+        // Keep the user's viewport and the independent news/financial requests intact.
+        setDataset({ ...result.dataset, dailyHistory: result.history });
+        setFreshness((current) => ({ ...current, market: result.history.observedAt }));
+        setReviewFailed(false);
+        void writeCachedText(result.endpoint, result.payload, result.csv);
+      } catch {
+        if (!controller.signal.aborted && version === requestVersionRef.current) setReviewFailed(true);
+      } finally {
+        running = false;
+      }
+    };
+    const timer = window.setInterval(refresh, 15_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+      controller.abort();
+    };
+  }, [dataset.dailyHistory, isDemo, marketLoad.phase, selectedCode, selectedMarket, verifiedDate]);
+
   const analyticalDataset = useMemo(
-    () => selectedMarket === "CN" && realtimeSnapshot?.code === selectedCode
+    () => selectedMarket === "CN" && realtimeSnapshot?.code === selectedCode && closeDate && !verifiedDate
       ? mergeClosedCnRealtimeDay(dataset, realtimeSnapshot)
       : dataset,
-    [dataset, realtimeSnapshot, selectedCode, selectedMarket],
+    [dataset, realtimeSnapshot, selectedCode, selectedMarket, closeDate, verifiedDate],
   );
   const historicalDailyCandles = useMemo(
     () => aggregateCandles(analyticalDataset.rows, selectedCode, "1d"),
     [analyticalDataset.rows, selectedCode],
   );
   const realtimeDailySeries = useMemo(
-    () => selectedMarket === "CN" && realtimeSnapshot?.code === selectedCode
+    () => selectedMarket === "CN" && realtimeSnapshot?.code === selectedCode && !verifiedDate
       ? mergeCnRealtimeDailyCandle(historicalDailyCandles, analyticalDataset, realtimeSnapshot)
-      : { candles: historicalDailyCandles, included: false, provisional: false, date: "", time: "" },
-    [analyticalDataset, historicalDailyCandles, realtimeSnapshot, selectedCode, selectedMarket],
+      : { candles: historicalDailyCandles, included: Boolean(verifiedDate && verifiedDate === exchangeClock(selectedMarket).date),
+        provisional: false, date: verifiedDate, time: verifiedDate ? equitySessionClose(selectedMarket, verifiedDate) ?? "" : realtimeSnapshot?.time ?? "" },
+    [analyticalDataset, historicalDailyCandles, realtimeSnapshot, selectedCode, selectedMarket, verifiedDate],
   );
-  const liveQuote = realtimeSnapshot?.code === selectedCode ? realtimeSnapshot : null;
-  const dailyCandles = useMemo(() => dailySignalBars(realtimeDailySeries.candles, selectedMarket, liveQuote),
-    [realtimeDailySeries.candles, selectedMarket, liveQuote]);
+  const dailyCandles = useMemo(() => dataset.dailyHistory?.covered
+    ? reviewedDailyBars(realtimeDailySeries.candles, dataset.dailyHistory, selectedMarket, closeReview)
+    : dailySignalBars(realtimeDailySeries.candles, selectedMarket, liveQuote),
+  [dataset.dailyHistory, realtimeDailySeries.candles, selectedMarket, liveQuote, closeReview]);
   const candles = useMemo(
     () => timeframe === "1d" ? dailyCandles : aggregateCandles(analyticalDataset.rows, selectedCode, timeframe),
     [analyticalDataset.rows, dailyCandles, selectedCode, timeframe],
@@ -589,9 +629,10 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     candleSeriesRef.current = { key, length: candles.length };
   }, [candles.length, selectedCode, timeframe]);
   const benchmarkName = selectedMarket === "US" ? benchmarkCode : ({ "000300": "沪深300", "000001": "上证指数", "399001": "深证成指", "399006": "创业板指" } as Record<string, string>)[benchmarkCode] ?? benchmarkCode;
-  const benchmarkCandles = useMemo(() => benchmarkDataset?.codes[0] === benchmarkCode
+  const benchmarkPending = benchmarkDataset?.codes[0] === benchmarkCode && Boolean(benchmarkDataset.priceBasis?.includes("待核验"));
+  const benchmarkCandles = useMemo(() => benchmarkDataset?.codes[0] === benchmarkCode && !benchmarkPending
     ? benchmarkSignalBars(aggregateCandles(benchmarkDataset.rows, benchmarkCode, "1d"), selectedMarket, benchmarkDataset.requestedAt)
-    : [], [benchmarkDataset, benchmarkCode, selectedMarket]);
+    : [], [benchmarkDataset, benchmarkCode, selectedMarket, benchmarkPending]);
   const separateOverlay = overlayCode && overlayCode !== benchmarkCode ? overlayCode : "";
   useEffect(() => {
     if (!separateOverlay || isDemo) return;
@@ -604,25 +645,33 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   const lineBars = useMemo(() => !separateOverlay ? benchmarkCandles : overlayData?.codes[0] === separateOverlay
     ? aggregateCandles(overlayData.rows, separateOverlay, "1d") : [], [separateOverlay, overlayData, benchmarkCandles]);
   const chartVersion = timeframe !== "1d" && bsVersion === "v3" ? "stable" : bsVersion;
-  const dailyIndicators = useMemo(() => calculateIndicators(dailyCandles, { version: bsVersion, benchmark: benchmarkCandles }),
-    [dailyCandles, bsVersion, benchmarkCandles]);
-  const indicators = useMemo(() => timeframe === "1d" ? dailyIndicators : calculateIndicators(candles, { version: chartVersion }),
-    [timeframe, dailyIndicators, candles, chartVersion]);
+  const latestDaily = dailyCandles.at(-1);
+  const selectedIdentity = useMemo(() => ({ code: selectedCode, market: selectedMarket, currency: selectedMarket === "US" ? "USD" as const : "CNY" as const }), [selectedCode, selectedMarket]);
+  const selectedHoldingKey = useMemo(() => stockStorageKey(selectedIdentity), [selectedIdentity]);
+  const currentHolding = holdings[selectedHoldingKey] ?? null;
+  const priorDaily = dailyCandles.at(-2);
+  const dailyQuote = dataset.dailyHistory?.covered
+    ? rawDailyQuote(dataset.dailyHistory, latestDaily?.date ?? "", priorDaily?.date)
+    : { ...latestDaily, price: latestDaily?.close ?? null, date: latestDaily?.date ?? "", previousClose: priorDaily?.close ?? null };
+  const priceReview = isDemo ? undefined : reviewPrice(selectedCode, selectedMarket, displaySnapshot ?? dailyQuote, dataset.dailyHistory, currentHolding ?? undefined);
+  const pricePending = Boolean(dataset.priceBasis?.includes("待核验") || priceReview?.issue
+    || (priceReview?.action && !dataset.dailyHistory?.bars.has(priceReview.action.date)));
+  const dailyIndicators = useMemo(() => {
+    const study = calculateIndicators(dailyCandles, { version: bsVersion, benchmark: benchmarkCandles });
+    return pricePending ? { ...study, guidePoints: study.guidePoints.map(() => null) } : study;
+  }, [dailyCandles, bsVersion, benchmarkCandles, pricePending]);
+  const indicators = useMemo(() => {
+    if (timeframe === "1d") return dailyIndicators;
+    const study = calculateIndicators(candles, { version: chartVersion });
+    return pricePending ? { ...study, guidePoints: study.guidePoints.map(() => null) } : study;
+  }, [timeframe, dailyIndicators, candles, chartVersion, pricePending]);
   const samples = useMemo(() => guideSample(candles, indicators.guidePoints), [candles, indicators]);
   const changes = previousSample && previousSample.rule === chartVersion + timeframe && benchmarkCandles.length
     ? sampleChange(previousSample.samples, samples) : null;
   const todayGuide = realtimeDailySeries.included ? dailyIndicators.guidePoints.at(-1) ?? null : null;
-  const signalBacktest = useMemo(() => backtestGuideSignals(candles, indicators, [5, 10, 20], {
-    ruleVersion: chartVersion,
-    benchmark: timeframe === "1d" ? benchmarkCandles : [],
-    roundTripCostPct,
-    market: selectedMarket,
-    code: selectedCode,
-    name: dataset.stockNames[selectedCode] ?? "",
-    costModel: "liquidity",
-    positionValue: 80_000,
-  }), [benchmarkCandles, candles, dataset.stockNames, indicators, roundTripCostPct, selectedCode, selectedMarket, timeframe, chartVersion]);
-  const scoreBacktest = useMemo(() => timeframe === "1d" ? signalBacktest : backtestGuideSignals(dailyCandles, dailyIndicators, [5, 10, 20], {
+  // Intraday chart rows include synthetic OHLC points. Only the separate
+  // account timeline replay has timestamped signal changes and a quote book.
+  const signalBacktest = useMemo(() => backtestGuideSignals(pricePending ? [] : dailyCandles, dailyIndicators, [5, 10, 20], {
     ruleVersion: bsVersion,
     benchmark: benchmarkCandles,
     roundTripCostPct,
@@ -631,14 +680,14 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     name: dataset.stockNames[selectedCode] ?? "",
     costModel: "liquidity",
     positionValue: 80_000,
-  }), [benchmarkCandles, dailyCandles, dailyIndicators, dataset.stockNames, roundTripCostPct, selectedCode, selectedMarket, timeframe, signalBacktest, bsVersion]);
+  }), [benchmarkCandles, dailyCandles, dailyIndicators, dataset.stockNames, roundTripCostPct, selectedCode, selectedMarket, pricePending, bsVersion]);
   const riskMetrics = useMemo(() => calculateRiskMetrics(dailyCandles, benchmarkCandles), [benchmarkCandles, dailyCandles]);
 
   const selectedIndex = hoverIndex ?? Math.max(0, candles.length - 1);
   const selectedCandle = candles[selectedIndex];
   const klineConclusion = useMemo(
-    () => analyzeKlineConclusion(candles, indicators, selectedIndex),
-    [candles, indicators, selectedIndex],
+    () => pricePending ? null : analyzeKlineConclusion(candles, indicators, selectedIndex),
+    [candles, indicators, selectedIndex, pricePending],
   );
   const { firstRow, lastRow } = useMemo(() => {
     let first: ParsedDataset["rows"][number] | undefined;
@@ -654,19 +703,14 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     () => lastRow ? analyzeMarketIntent(analyticalDataset, selectedCode, lastRow.date) : null,
     [analyticalDataset, selectedCode, lastRow],
   );
-  const latest = candles[candles.length - 1];
-  const latestDaily = dailyCandles.at(-1);
   const selectedName = dataset.stockNames[selectedCode] ?? "";
   useEffect(() => {
     document.title = `${selectedName ? `${selectedName} ` : ""}${selectedCode} · TrendSight`;
     return () => { document.title = "TrendSight · 市场研究工作台"; };
   }, [selectedCode, selectedName]);
-  const currentPrice = liveQuote?.price ?? latest?.close ?? null;
-  const selectedIdentity = useMemo(() => ({ code: selectedCode, market: selectedMarket, currency: selectedMarket === "US" ? "USD" as const : "CNY" as const }), [selectedCode, selectedMarket]);
-  const selectedHoldingKey = useMemo(() => stockStorageKey(selectedIdentity), [selectedIdentity]);
-  const currentHolding = holdings[selectedHoldingKey] ?? null;
+  const currentPrice = liveQuote?.price ?? dailyQuote.price;
   const holdingRiskPlan = useMemo(() => (
-    !isDemo && marketLoad.phase === "success"
+    !isDemo && !pricePending && !priceReview?.issue && marketLoad.phase === "success"
       ? buildHoldingRiskPlan({
         holding: currentHolding,
         code: selectedCode,
@@ -677,8 +721,9 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
         provisionalDate: realtimeDailySeries.provisional ? realtimeDailySeries.date : undefined,
       })
       : null
-  ), [currentHolding, dailyCandles, dataset.priceBasis, isDemo, lastRow?.adjustmentFactor, marketLoad.phase, realtimeDailySeries.date, realtimeDailySeries.provisional, selectedCode, selectedMarket]);
-  const displayChange = liveQuote?.change ?? latest?.change ?? 0;
+  ), [currentHolding, dailyCandles, dataset.priceBasis, isDemo, lastRow?.adjustmentFactor, marketLoad.phase, realtimeDailySeries.date, realtimeDailySeries.provisional, selectedCode, selectedMarket, pricePending, priceReview?.issue]);
+  const displayPrice = displaySnapshot?.price ?? currentPrice;
+  const displayChange = priceReview?.result?.change ?? displaySnapshot?.change ?? dailyQuote.change ?? 0;
   const directionClass = displayChange >= 0 ? "is-up" : "is-down";
   const busy = fetchingStock;
   const selectedNews = useMemo(() => {
@@ -692,7 +737,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     return { cutoff, count: eligible.length, summary: `检索 ${selectedNews.length} 条 · 最新 ${last || "无"} · 评分可用 ${eligible.length} 条` };
   }, [latestDaily?.date, selectedNews]);
   const visibleNews = useMemo(
-    () => newsFilter === "全部" ? selectedNews : selectedNews.filter((item) => item.sentiment === newsFilter),
+    () => groupNewsEvents(selectedNews, newsFilter),
     [newsFilter, selectedNews],
   );
   const chartEvents = useMemo(
@@ -718,23 +763,32 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     financials: financialDataset,
     newsItems: selectedNews,
     risk: riskMetrics,
-    backtest: scoreBacktest,
+    backtest: signalBacktest,
     dataQuality: dataset.quality,
-  }), [currentPrice, dailyCandles, dailyIndicators, dataset.quality, financialDataset, intent, riskMetrics, scoreBacktest, selectedNews]);
-  const dailySignalSeries = useMemo(() => inspectDailySignals(dailyCandles, dailyIndicators.guidePoints, selectedMarket, liveQuote, marketSourceLabel),
-    [dailyCandles, dailyIndicators.guidePoints, selectedMarket, liveQuote, marketSourceLabel]);
-  const quoteEvidence = describeQuote(liveQuote ?? (latestDaily ? {
+  }), [currentPrice, dailyCandles, dailyIndicators, dataset.quality, financialDataset, intent, riskMetrics, signalBacktest, selectedNews]);
+  const dailySignalSeries = useMemo(() => inspectDailySignals(dailyCandles, dailyIndicators.guidePoints, selectedMarket,
+    liveQuote, marketSourceLabel, undefined, new Date(), dataset.dailyHistory?.covered ? closeReview.verified : undefined),
+    [dailyCandles, dailyIndicators.guidePoints, selectedMarket, liveQuote, marketSourceLabel, dataset.dailyHistory, closeReview.verified]);
+  const staleQuote = activeRealtime?.view.quoteStale ? displaySnapshot : null;
+  const quoteEvidence = describeQuote(staleQuote ? { ...staleQuote, quoteRefreshFailed: true } : liveQuote ?? (latestDaily ? {
     date: latestDaily.date, time: "", price: latestDaily.close, previousClose: dailyCandles.at(-2)?.close ?? null,
     source: marketSourceLabel, quoteKind: dailySignalSeries.closed ? "daily-close" : "daily-bar",
   } : undefined), selectedMarket);
-  const sidebarChangePct = liveQuote?.changePct ?? latestDaily?.changePct ?? null;
-  const sidebarMarketStatus = liveQuote?.marketStatus ?? (latestDaily ? "最近收盘" : "等待行情");
-  const sidebarOpen = liveQuote?.open ?? latestDaily?.open ?? null;
-  const sidebarHigh = liveQuote?.high ?? latestDaily?.high ?? null;
-  const sidebarLow = liveQuote?.low ?? latestDaily?.low ?? null;
-  const sidebarVolume = liveQuote?.volume ?? latestDaily?.volume ?? null;
-  const sidebarAmount = liveQuote?.amount ?? latestDaily?.amount ?? null;
-  const sidebarTurnoverPct = latestDaily?.turnoverPct ?? null;
+  const closeQuoteLabel = closeDate && closeDate === closeReview.date && !staleQuote
+    ? selectedMarket === "US" ? "常规收盘报价已到（延时源）" : "收盘报价已到"
+    : quoteEvidence.kind === "close" && !closeDate && liveQuote && !liveQuote.quoteKind ? "收盘时刻待核验" : quoteEvidence.label;
+  const sidebarChangePct = priceReview?.result?.totalPct ?? displaySnapshot?.changePct ?? dailyQuote.changePct ?? null;
+  const sidebarMarketStatus = staleQuote ? "过期快照 · 自动重试" : selectedMarket === "US" && liveQuote ? `常规盘报价 · 当前${liveQuote.marketStatus}` : liveQuote?.marketStatus
+    ?? (latestDaily?.provisional ? "日 K 暂态" : latestDaily ? "最近收盘" : "等待行情");
+  const sidebarOpen = displaySnapshot?.open ?? dailyQuote.open ?? null;
+  const sidebarHigh = displaySnapshot?.high ?? dailyQuote.high ?? null;
+  const sidebarLow = displaySnapshot?.low ?? dailyQuote.low ?? null;
+  const sidebarVolume = displaySnapshot?.volume ?? latestDaily?.volume ?? null;
+  const sidebarAmount = staleQuote?.amount ?? liveQuote?.amount ?? latestDaily?.amount ?? null;
+  const liveFloat = liveQuote && dataset.dailyContexts[liveQuote.date]?.listedAShares;
+  const sidebarTurnoverPct = liveFloat && liveQuote && liveQuote.volume > 0
+    ? liveQuote.volume / liveFloat * 100
+    : !displaySnapshot || displaySnapshot.date === latestDaily?.date ? latestDaily?.turnoverPct ?? null : null;
   const sidebarVolumeText = sidebarVolume == null ? "—" : sidebarVolume >= 10_000_000 ? `${formatNumber(sidebarVolume / 100_000_000, 2)}亿` : compactNumber(sidebarVolume);
   const sidebarAmountText = sidebarAmount == null ? "—" : compactNumber(sidebarAmount);
   const sidebarVolumeTitle = sidebarVolume == null ? undefined : `${formatNumber(sidebarVolume, 0)} 股`;
@@ -742,18 +796,17 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   const dailyOnly = dataset.dataLevel.includes("日K聚合");
 
   const rememberRecentStock = useCallback((code: string, name: string, market: StockMarket) => {
+    if (!user || recentRequest.current === requestVersionRef.current) return;
     const normalizedCode = code.trim();
     const normalizedName = name.trim();
     if (!(market === "US" ? isUSStockSymbol(normalizedCode) : cnStockCodePattern.test(normalizedCode)) || !normalizedName) return;
-    setRecentStocks((current) => {
-      const identity = market === "US" ? { code: normalizedCode, name: normalizedName, market, currency: "USD" as const, queriedAt: Date.now() } : { code: normalizedCode, name: normalizedName, queriedAt: Date.now() };
-      const key = stockStorageKey(identity);
-      return [
-        identity,
-        ...current.filter((item) => stockStorageKey(item) !== key),
-      ].slice(0, maxRecentStocks);
-    });
-  }, []);
+    recentRequest.current = requestVersionRef.current;
+    try {
+      const row = { code: normalizedCode, name: normalizedName, market, queriedAt: Date.now() };
+      const merged = mergeRecentStocks(accountStorage.getItem(recentStocksStorageKey) ?? "[]", JSON.stringify([row]));
+      accountStorage.setItem(recentStocksStorageKey, merged, mergeRecentStocks);
+    } catch { /* Keep the last valid history if a record cannot be read. */ }
+  }, [user]);
 
   const saveHolding = useCallback((shares: number, cost: number) => {
     if (isDemo || !(selectedMarket === "US" ? isUSStockSymbol(selectedCode) : cnStockCodePattern.test(selectedCode))) return;
@@ -771,7 +824,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     commitHoldings({ [selectedHoldingKey]: null });
   }, [commitHoldings, selectedHoldingKey]);
 
-  const applyDataset = useCallback((parsed: ParsedDataset, name: string) => {
+  const applyDataset = useCallback((parsed: ParsedDataset & { dailyHistory?: HoldingDailyHistory }, name: string) => {
     const code = parsed.codes[0];
     const requested = new URLSearchParams(window.location.search).get("tf");
     const period = parsed.dataLevel.includes("日K聚合") ? "1d" : timeframes.find(({ key }) => key === requested)?.key ?? "1d";
@@ -813,8 +866,6 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     setFinancialLoad({ phase: "loading", detail: "识别完成后将并行获取基本面…" });
     setNewsDataset(emptyNewsDataset());
     setFinancialDataset(emptyFinancialDataset());
-    setRealtimeEvidence(null);
-    setRealtimeLoad({ phase: "idle", detail: "输入股票后自动获取当前交易日分钟 K 线与五档盘口" });
     setNewsFilter("全部");
 
     const post = (endpoint: string, payload: unknown) => deadline.run(async () => {
@@ -884,10 +935,12 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
       setQueryText(resolved.name || normalizedCode);
       setPendingQuery(resolvedLabel);
       setNewsSourceLabel(`${resolvedLabel} · 最新新闻`);
-      setFinancialSourceLabel(`${resolvedLabel} · 基本面`);
+      const objective = market === "US" ? fundObjectives.get(normalizedCode) : undefined;
+      setFinancialSourceLabel(`${resolvedLabel} · ${objective ? "基金资料" : "基本面"}`);
       setMarketLoad({ phase: "loading", detail: `正在获取 ${resolvedLabel} 最多约 5 年的${market === "US" ? "美股" : "前复权"}日 K；旧图表暂时保留` });
       setNewsLoad({ phase: "loading", detail: "正在从 HTTPS 新闻服务获取并去重…" });
-      setFinancialLoad({ phase: "loading", detail: market === "US" ? "正在从 SEC 获取 Company Facts…" : "正在获取估值、分红与三张财务报表…" });
+      setFinancialLoad(objective ? { phase: "idle", detail: `${objective[0]} · 单日目标 ${objective[1]}× · 公司财报不适用` }
+        : { phase: "loading", detail: market === "US" ? "正在从 SEC 获取 Company Facts…" : "正在获取估值、分红与三张财务报表…" });
       const sourceStartedAt = performance.now();
 
       // The three data sources run concurrently. Each branch updates its section
@@ -899,7 +952,11 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
           const resultCode = parsed.codes[0] ?? normalizedCode;
           const resultName = parsed.stockNames[resultCode] ?? resolved.name;
           const resultCandles = aggregateCandles(parsed.rows, resultCode, "1d");
-          applyDataset(parsed, `${resultName ? `${resultName} · ` : ""}${resultCode} · ${market === "US" ? "美股日 K" : "最多5年前复权日K"}`);
+          if (resultCode !== normalizedCode) throw new Error("日 K 证券与请求不匹配");
+          const source = `${resultName ? `${resultName} · ` : ""}${resultCode} · ${market === "US" ? "美股日 K" : "最多5年前复权日K"}`;
+          const dailyHistory = readHoldingDailyHistory(parsed, resultCode, market, source, new Date().toISOString(), csv);
+          applyDataset({ ...parsed, dailyHistory }, source);
+          setReviewFailed(false);
           rememberRecentStock(resultCode, resultName, market);
           setMarketLoad({
             phase: "success",
@@ -907,7 +964,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
           });
           setInitialRouteState((current) => current === "loading" ? "ready" : current);
           setInitialRouteError("");
-          setFreshness((current) => ({ ...current, market: csvObservedAt(csv, market) }));
+          setFreshness((current) => ({ ...current, market: dailyHistory.observedAt }));
           reportTelemetry("market_success", performance.now() - sourceStartedAt);
         })
         .catch((reason) => {
@@ -943,7 +1000,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
           throw new Error(`新闻：${message}`);
         });
 
-      const financialTask = requestJson<FinancialDataset>(
+      const financialTask = objective ? Promise.resolve() : requestJson<FinancialDataset>(
         endpoints.financials,
         { code: normalizedCode },
         "获取基本面数据失败",
@@ -1052,7 +1109,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
         candle.amount.toFixed(3),
         candle.turnoverPct == null ? "" : candle.turnoverPct.toFixed(4),
         selectedMarket, selectedIdentity.currency, dataset.priceBasis || "待核验",
-        realtimeDailySeries.included && candle.date === realtimeDailySeries.date ? liveStamp : freshness.market,
+        realtimeDailySeries.included && !verifiedDate && candle.date === realtimeDailySeries.date ? liveStamp : freshness.market,
         timeframe !== "1d" ? "分钟源" : candle.provisional ? "未定稿" : "已定稿",
       ]),
     ];
@@ -1192,13 +1249,14 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
 
   const exportResearchReport = () => {
     const report = buildResearchReport({
-      benchmarkName: `${benchmarkName} (${benchmarkCode})${benchmarkCandles.length ? "" : " · 数据缺失"}`,
+      benchmarkName: `${benchmarkName} (${benchmarkCode})${benchmarkPending ? " · 复权待核验，已排除" : benchmarkCandles.length ? "" : " · 数据缺失"}`,
       code: selectedCode,
       name: selectedName,
       timeframe,
       candles,
       conclusion: klineConclusion,
       backtest: signalBacktest,
+      priceBasis: dataset.priceBasis,
       financialDataset,
       newsDataset,
       generatedAt: new Date().toLocaleString("zh-CN", { hour12: false }),
@@ -1248,6 +1306,9 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     );
   }
 
+  const fund = selectedMarket === "US" ? fundObjectives.get(selectedCode) : undefined;
+  const sources = fund ? [marketLoad, newsLoad] : [marketLoad, financialLoad, newsLoad];
+  const requestsReady = sources.filter(item => item.phase === "success").length;
   const marketOrder = order?.filter((code) => parseStockRoute(code)?.market === selectedMarket);
   const orderIndex = marketOrder?.indexOf(initialStockCode) ?? -1;
   const openNeighbor = (code: string) => onOpenStock(code, stockView, undefined, stockView === "market" && window.location.hash === "#realtime-trading", timeframe);
@@ -1258,16 +1319,16 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   </nav> : null;
   return (
     <div className="research-page">
-      <SiteBanner activePage="stock" currentStockCode={selectedCode} currentStockMarket={selectedMarket} appearance={appearance} onToggleAppearance={toggleAppearance} onOpenStock={onOpenStock} onOpenPortfolio={onBackHome} statusText={fetchingStock ? "行情、基本面与新闻更新中" : `${selectedName || selectedCode} · ${[marketLoad, financialLoad, newsLoad].filter((source) => source.phase === "success").length}/3 项数据已就绪${[marketLoad, financialLoad, newsLoad].some((source) => source.phase === "error") ? "，部分数据待重试" : ""}`} />
+      <SiteBanner activePage="stock" currentStockCode={selectedCode} currentStockMarket={selectedMarket} appearance={appearance} onToggleAppearance={toggleAppearance} onOpenStock={onOpenStock} onOpenPortfolio={onBackHome} statusText={fetchingStock ? "行情、基本面与新闻更新中" : `${selectedName || selectedCode} · ${requestsReady}/${sources.length} 项数据已就绪${sources.some((source) => source.phase === "error") ? "，部分数据待重试" : ""}`} />
       <main className={`app-shell view-${viewMode} ${workspaceStyles.workspace} ${printing ? workspaceStyles.printing : ""}`}>
       <div className={workspaceStyles.content}>
       <StockWorkspaceHeader
         name={selectedName || selectedCode} code={selectedCode} market={marketLabel(selectedMarket)}
-        status={`${quoteEvidence.label} · ${sidebarMarketStatus}`} quoteStamp={quoteEvidence.stamp} navigation={navigation} source={liveQuote?.source ?? marketSourceLabel} dataLevel={dataset.dataLevel}
+        status={`${closeQuoteLabel} · ${sidebarMarketStatus}`} quoteStamp={quoteEvidence.stamp} navigation={navigation} source={displaySnapshot?.source ?? marketSourceLabel} dataLevel={dataset.dataLevel}
         dateRange={`${firstRow?.date ?? "—"} → ${lastRow?.date ?? "—"}`}
-        price={currentPrice == null ? "—" : `${currencySymbol(selectedIdentity.currency)}${formatNumber(currentPrice, 3)}`}
-        change={sidebarChangePct == null ? "等待行情" : `${(liveQuote?.change ?? latestDaily?.change ?? 0) >= 0 ? "+" : ""}${formatNumber(liveQuote?.change ?? latestDaily?.change ?? 0, 3)} · ${sidebarChangePct >= 0 ? "+" : ""}${formatNumber(sidebarChangePct, 2)}%${selectedMarket === "US" ? " · 延时报价" : ""}`}
-        direction={directionClass} viewMode={viewMode} onViewModeChange={setViewMode}
+        price={displayPrice == null ? "—" : `${currencySymbol(selectedIdentity.currency)}${formatNumber(displayPrice, 3)}`}
+        change={priceReview?.result ? `含现金理论总回报 ${formatNumber(priceReview.result.totalPct, 2)}%` : priceReview?.issue || (sidebarChangePct == null ? "等待行情" : `${displayChange >= 0 ? "+" : ""}${formatNumber(displayChange, 3)} · ${sidebarChangePct >= 0 ? "+" : ""}${formatNumber(sidebarChangePct, 2)}%${selectedMarket === "US" ? " · 延时报价" : ""}`)}
+        direction={directionClass} viewMode={viewMode} onViewModeChange={changeViewMode}
         onBack={onBackHome} onRefresh={() => void fetchStockData(stockRouteKey(selectedIdentity))} onShare={() => void copyWorkspaceLink()} busy={busy}
         stats={[
           { label: "开盘", value: sidebarOpen == null ? "—" : formatNumber(sidebarOpen, 3) },
@@ -1301,9 +1362,23 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
       }} />}
       {shareNotice?.tab === stockView && <p className="study-note" role="status">{shareNotice.text}</p>}
       {workspaceNotice && <p className="study-note" role="status">{workspaceNotice}</p>}
-      {latestDaily?.provisional && <p className="study-note">{latestDaily.date} 日 K 未定稿，收盘时刻或价格待核验。风控与回测仅使用截至 {dailyCandles.at(-2)?.date || "暂无"} 的完整日线。</p>}
+      {priceReview && <PriceReviewNote review={priceReview} />}
+      {selectedMarket === "US" && dataset.adjustmentSource && <details className="study-note">
+        <summary>{dataset.priceBasis} · 复权源 {dataset.adjustmentSource} · 已识别 {dataset.dailyHistory?.actions?.length ?? 0} 项权益事件</summary>
+        <p>日 K 按比例折算，报价保留交易时原价。数据源可能延迟或遗漏分配，未识别事件不代表没有分配。</p>
+        {dataset.dailyHistory?.actions?.slice().reverse().map(item => <div key={item.date}>
+          {item.date} · 每旧股换 {Number(item.ratio.toFixed(8))} 股 · 派现 {item.cash} USD · {item.source}
+        </div>)}
+      </details>}
+      {pricePending && <p className="study-note" role="status">权益或价格口径无法核对，暂停日线信号、评分、持仓参考和回测。</p>}
+      {dataset.dailyHistory?.covered && closeReview.verified && <p className="study-note">{verifiedDate} 日 K 已定稿 · {closeReview.reason}</p>}
+      {dataset.dailyHistory?.covered && !closeReview.verified && (latestDaily?.provisional || closeReview.postClose) && (
+        <p className="study-note">{closeReview.date || latestDaily?.date} 日 K 未定稿 · {closeReview.reason}。
+          {reviewFailed ? "上次复核失败，保留旧行情。" : null}
+          风控与回测仅使用截至 {dailyCandles.at(latestDaily?.provisional ? -2 : -1)?.date || "暂无"} 的完整日线。</p>
+      )}
       <details className={workspaceStyles.sources} open={Boolean(error) || fetchingStock}>
-        <summary>数据来源与连接状态 · {[marketLoad, financialLoad, newsLoad].filter((item) => item.phase === "success").length}/3 请求成功 · {newsWindow.summary}</summary>
+        <summary>数据来源与连接状态 · {requestsReady}/{sources.length} 请求成功 · {newsWindow.summary}</summary>
       <section className={`query-strip ${fetchingStock ? "is-loading" : ""}`} aria-label="股票查询与数据源状态">
         <div className="query-sources" aria-live="polite">
           <div className="query-source">
@@ -1318,11 +1393,11 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
           </div>
           <div className="source-divider" aria-hidden="true" />
           <div className="query-source financial-source">
-            <div className={`source-icon financial-icon ${financialLoad.phase === "loading" ? "is-loading" : ""}`}>基本面</div>
+            <div className={`source-icon financial-icon ${financialLoad.phase === "loading" ? "is-loading" : ""}`}>{fund ? "基金" : "基本面"}</div>
             <div>
               <div className="source-title-row">
                 <strong title={financialSourceLabel}>{financialSourceLabel}</strong>
-                <LoadBadge phase={financialLoad.phase} />
+                {fund ? <a href={fund[2]} target="_blank" rel="noreferrer">发行人资料 ↗</a> : <LoadBadge phase={financialLoad.phase} />}
               </div>
               <p title={financialLoad.detail}>{financialLoad.detail}</p>
             </div>
@@ -1362,6 +1437,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
       ) : null}
 
       <WorkspacePanel id="stock" view="overview" active={stockView}>
+        {pricePending ? <p className="study-note">价格口径待核验，暂不评价趋势。</p> : <>
         <div className={workspaceStyles.overviewSummary}><div><span>研究评分</span><strong>{stockScore.score}/100</strong><small>{stockScore.signal.action} · 覆盖 {stockScore.coverage}%</small></div>
           <div><span>近日技术信号</span>{dailySignalSeries.records[0] ? <SignalInspection signal={dailySignalSeries.records[0]} currency={selectedIdentity.currency} source={dailySignalSeries.source} /> : <strong>{dailySignalSeries.count ? "近期日 K 无规则触发" : "日 K 待取得"}</strong>}</div></div>
         {user && viewMode === "basic" ? (
@@ -1374,6 +1450,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
         ) : null}
 
         <StockScoreCard report={stockScore} stockName={selectedName || selectedCode} />
+        </>}
       </WorkspacePanel>
 
       <WorkspacePanel id="stock" view="market" active={stockView}>
@@ -1407,13 +1484,13 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
             </div>}
             {dailyOnly && <div className="study-actions">{selectedMarket === "CN"
               ? <a href="#realtime-trading">当前源仅日 K · 看今日分时</a>
-              : <span>美股源仅提供日 K 与延时报价，暂未覆盖分钟线。</span>}</div>}
+              : <a href="#realtime-trading">查看美股常规盘分钟 K、B/S 与扩展时段报价</a>}</div>}
             <details className={workspaceStyles.chartSettings} open={viewMode === "pro"}>
               <summary>指标、比较基准与图表操作</summary><div>
               <label className="benchmark-select">计算基准 · 会重算 V3
               <select value={benchmarkCode} onChange={(event) => {
                 setPreviousSample(benchmarkCandles.length ? { code: benchmarkCode, samples, rule: chartVersion + timeframe } : null);
-                setBenchmarkCode(event.target.value);
+                changeBenchmark(event.target.value);
               }} aria-label="相对表现比较基准">
                 {selectedMarket === "US" ? <><option value="SPY">标普500 ETF（SPY）</option><option value="QQQ">纳斯达克100 ETF（QQQ）</option><option value="DIA">道琼斯 ETF（DIA）</option></> : <><option value="000300">沪深300</option><option value="000001">上证指数</option><option value="399001">深证成指</option><option value="399006">创业板指</option></>}
               </select>
@@ -1665,8 +1742,8 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
             key={`${selectedCode}-${currentHolding?.updatedAt ?? "new"}`}
             code={selectedCode}
             name={selectedName}
-            currentPrice={currentPrice}
-            quoteStamp={[quoteEvidence.label, quoteEvidence.stamp].filter(Boolean).join(" · ")}
+            currentPrice={priceReview?.issue ? null : displayPrice}
+            quoteStamp={[closeQuoteLabel, quoteEvidence.stamp].filter(Boolean).join(" · ")}
             holding={currentHolding}
             currency={selectedIdentity.currency}
             isDemo={isDemo}
@@ -1702,13 +1779,18 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
             <summary>近日 B/S 日 K 明细</summary>
             {dailySignalSeries.records.map((signal) => <SignalInspection key={signal.key} signal={signal} currency={selectedIdentity.currency} source={dailySignalSeries.source} />)}
           </details> : null}
-          <RealtimeTradingPanel snapshot={realtimeSnapshot} minuteSignals={realtimeEvidence?.minutes} lastDailyDate={latestDaily?.date} load={realtimeLoad} market={selectedMarket} onRefresh={() => void refreshRealtime(selectedCode)} />
+          <RealtimeTradingPanel snapshot={displaySnapshot} priceReview={priceReview} minuteSignals={activeRealtime?.minutes} minutesStale={activeRealtime?.view.minutesStale} lastDailyDate={latestDaily?.date}
+            minuteDaily={liveQuote && dataset.priceBasis === "前复权" && marketLoad.phase === "success" && realtimeLoad.phase === "success" ? {
+              candles: dailyCandles, factorOn: (date: string) => dataset.dailyContexts[date]?.adjustmentFactor,
+              quoteDate: liveQuote.date, previousClose: liveQuote.previousClose,
+            } : undefined}
+            load={realtimeLoad} market={selectedMarket} onRefresh={() => void refreshRealtime(selectedCode)} />
         </div>
       </WorkspacePanel>
 
       <WorkspacePanel id="stock" view="models" active={stockView} className={workspaceStyles.models}>
         {user ? <>
-        <StockModelContent active={stockView === "models" || printing || viewMode === "pro"}>
+        {!pricePending && <StockModelContent active={stockView === "models" || printing || viewMode === "pro"}>
         <NextDayPredictionCard
           candles={dailyCandles}
           benchmarkCandles={benchmarkCandles}
@@ -1719,20 +1801,27 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
           stockName={selectedName || selectedCode}
           onInspectDate={inspectPredictionDate}
         />
-        <SignalBacktestCard backtest={signalBacktest} benchmarkName={benchmarkName} market={selectedMarket} priceBasis={dataset.priceBasis ?? ""} onCostChange={setRoundTripCostPct} />
+        <SignalBacktestCard backtest={signalBacktest} benchmarkName={benchmarkPending ? benchmarkName + "（复权待核验，已排除）" : benchmarkName} market={selectedMarket}
+          dailyCandles={dailyCandles} dailyGuides={dailyIndicators.guidePoints}
+          priceBasis={dataset.priceBasis ?? ""} onCostChange={setRoundTripCostPct} />
         <AdvancedResearchPanel risk={riskMetrics} factors={factorProfile} events={eventStudies} benchmarkName={benchmarkName} />
-        </StockModelContent>
+        </StockModelContent>}
         </> : <MemberNotice />}
       </WorkspacePanel>
 
       <WorkspacePanel id="stock" view="financials" active={stockView}>
-        <FinancialDashboard dataset={financialDataset} load={financialLoad} currency={selectedIdentity.currency} />
+        {fund ? <section className="rail-card">
+          <h3>{selectedCode} · ETF 投资目标</h3>
+          <p>{fund[0]} · 单日目标 {fund[1]}×。跨日表现受复利和费用影响。</p>
+          <p>此处仅展示基金目标。公司财报及估值指标不适用，底层证券的报表也不计入本基金评分。</p>
+          <a href={fund[2]} target="_blank" rel="noreferrer">查看发行人资料 ↗</a> · 2026-12-22 核对
+        </section> : <FinancialDashboard dataset={financialDataset} load={financialLoad} currency={selectedIdentity.currency} />}
         {selectedMarket === "CN" ? <details className="legacy-financial-summary">
           <summary>查看原始报告摘要、估值与分红明细</summary>
           <FundamentalsPanel dataset={financialDataset} load={financialLoad} />
           <FinancialReports dataset={financialDataset} load={financialLoad} />
         </details> : null}
-        <section className={`rail-card ${workspaceStyles.supplement}`}><HolderMix structure={financialDataset.holderStructure} loading={financialLoad.phase === "loading"} market={selectedMarket} failed={financialLoad.phase === "error"} /></section>
+        {!fund && <section className={`rail-card ${workspaceStyles.supplement}`}><HolderMix structure={financialDataset.holderStructure} loading={financialLoad.phase === "loading"} market={selectedMarket} failed={financialLoad.phase === "error"} /></section>}
       </WorkspacePanel>
 
       <WorkspacePanel id="stock" view="notes" active={stockView}>
@@ -1779,6 +1868,8 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
             </div>
           </div>
         </div>
+        {user && selectedMarket === "CN" && /^[036]\d{5}$/.test(selectedCode) && newsWindow.cutoff
+          ? <AnnouncementAlignment stockKey={selectedCode} date={newsWindow.cutoff} /> : null}
         {newsDataset.items.length > 0 ? (
           <div className="news-layout">
             <aside className="news-summary-panel">
@@ -1792,14 +1883,15 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
                 <Detail label="跳过异常记录" value={String(newsDataset.skipped)} />
               </dl>
               <div className={workspaceStyles.newsSummary}><span>正面 {newsDataset.summary.positive}</span><span>中性 {newsDataset.summary.neutral}</span><span>负面 {newsDataset.summary.negative}</span></div>
+              <p>当前筛选有 {visibleNews.length} 个事件。相同原文、同一公告编号或标的与份额明确的同一交易归并展示。阶段取自标题，时间按来源记录。舆情统计保留各日的报道。</p>
               <p>关键词情绪仅用于新闻初筛，不理解反讽、否定和复杂上下文。</p>
               <p>新闻来自公开检索入口，相关性与情绪分数用于排序和初筛。请打开原文核验事实、发布时间及上下文。</p>
             </aside>
             <div className="news-feed" aria-live="polite">
-              {visibleNews.length > 0 ? (viewMode === "basic" && !newsExpanded ? visibleNews.slice(0, 3) : visibleNews).map((item) => (
-                <NewsArticle key={`${item.url}-${item.publishedAt}`} item={item} />
+              {visibleNews.length > 0 ? (viewMode === "basic" && !newsExpanded ? visibleNews.slice(0, 3) : visibleNews).map((event) => (
+                <NewsArticle key={event.key} event={event} />
               )) : <div className="news-empty-filter"><p>当前筛选条件下没有新闻。</p><button className="retry-button" type="button" onClick={() => setNewsFilter("全部")}>查看全部新闻</button></div>}
-              {viewMode === "basic" && visibleNews.length > 3 ? <button className="basic-news-more" type="button" onClick={() => setNewsExpanded((value) => !value)}>{newsExpanded ? "收起新闻列表" : `查看全部 ${visibleNews.length} 条新闻`}</button> : null}
+              {viewMode === "basic" && visibleNews.length > 3 ? <button className="basic-news-more" type="button" onClick={() => setNewsExpanded((value) => !value)}>{newsExpanded ? "收起新闻列表" : `查看全部 ${visibleNews.length} 个事件`}</button> : null}
             </div>
           </div>
         ) : (
@@ -2139,7 +2231,8 @@ function Detail({ label, value }: { label: string; value: string }) {
   return <div><dt>{label}</dt><dd>{value}</dd></div>;
 }
 
-function NewsArticle({ item }: { item: NewsItem }) {
+function NewsArticle({ event }: { event: NewsEvent }) {
+  const { item, sources, stage, disclosure } = event;
   const matchedTerms = item.sentiment === "负面" ? item.negativeTerms : item.positiveTerms;
   return (
     <article className="news-item">
@@ -2147,7 +2240,8 @@ function NewsArticle({ item }: { item: NewsItem }) {
         <span className={`sentiment-chip ${sentimentClass(item.sentiment)}`}>{item.sentiment} {item.sentimentScore >= 0 ? "+" : ""}{item.sentimentScore.toFixed(3)}</span>
         {item.eventType ? <span>{item.eventType}</span> : null}
         {item.sourceQuality ? <span title={item.sourceQualityReason}>来源质量 {item.sourceQuality}</span> : null}
-        {(item.duplicateCount ?? 1) > 1 ? <span>同事件 {item.duplicateCount} 篇已合并</span> : null}
+        {stage ? <span>标题阶段 · {stage}</span> : null}
+        {disclosure ? <span>含原始披露</span> : stage || item.title.includes("公告") ? <span>原始披露待核验</span> : null}
         <span>{item.publishedAt || "时间未知"}</span>
         <span>{item.media || item.portal || "来源未知"}</span>
         {item.relevance > 0 ? <span>相关性 {Math.round(item.relevance * 100)}%</span> : null}
@@ -2156,6 +2250,13 @@ function NewsArticle({ item }: { item: NewsItem }) {
         <h4>{item.title}</h4>
       </a>
       {item.summary ? <p>{item.summary}</p> : null}
+      {sources.length > 1 ? <details className={workspaceStyles.newsSources}>
+        <summary>查看 {sources.length} 份来源与进展{disclosure?.publishedAt ? ` · 窗口内最早原文日期 ${disclosure.publishedAt.slice(0, 10)}` : ""}</summary>
+        <ol>{sources.map((source) => <li key={`${source.url}:${source.stage}`}>
+          <span>{source.publishedAt || "时间未知"} · {source.official ? "原始披露" : source.media || source.portal || "相关报道"}{source.stage ? ` · ${source.stage}` : ""}</span>
+          <a href={source.url} target="_blank" rel="noreferrer">{source.title}</a>
+        </li>)}</ol>
+      </details> : null}
       <div className="news-item-footer">
         <span>{[item.portal, item.channel].filter(Boolean).join(" · ")}</span>
         {matchedTerms.length > 0 ? (

@@ -1,80 +1,63 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import type { HoldingTurnoverReading } from "../../lib/holdingTurnover";
 import { formatNumber } from "../../lib/market";
-import { createRequestDeadline } from "../../lib/requestDeadline";
 import type { StockMarket } from "../../lib/security";
+import { formatShares } from "./formatting";
+import { useHoldingTurnover } from "./useHoldingTurnover";
+import styles from "./HoldingTurnoverComparison.module.css";
 
 export default function HoldingTurnoverMetric({ code, market, date }: { code: string; market: StockMarket; date: string }) {
-  const node = useRef<HTMLDivElement | null>(null);
-  const [visible, setVisible] = useState(false);
-  const [result, setResult] = useState<{ reading?: HoldingTurnoverReading; failed: boolean }>();
-  const covered = market === "CN" && /^[036]\d{5}$/.test(code);
-
-  useEffect(() => {
-    const element = node.current;
-    if (!covered || !element) return;
-    if (typeof IntersectionObserver === "undefined") {
-      const frame = window.requestAnimationFrame(() => setVisible(true));
-      return () => window.cancelAnimationFrame(frame);
-    }
-    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting), { rootMargin: "150px" });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [covered]);
-
-  useEffect(() => {
-    if (!visible || !covered) return;
-    const controller = new AbortController();
-    let pending = false;
-    async function refresh() {
-      if (pending || document.hidden) return;
-      pending = true;
-      const deadline = createRequestDeadline(controller.signal, 8_000);
-      try {
-        const params = new URLSearchParams({ code, scope: "amount" });
-        const reading = await deadline.run(async () => {
-          const response = await fetch(`/api/holding-turnover?${params}`, { cache: "no-store", signal: deadline.signal });
-          if (!response.ok) throw new Error("同刻成交额拉取失败");
-          return await response.json() as HoldingTurnoverReading;
-        });
-        if (!controller.signal.aborted) {
-          setResult((previous) => reading.turnoverFailed
-            ? { reading: previous?.reading ?? reading, failed: true }
-            : { reading, failed: false });
-        }
-      } catch {
-        if (!controller.signal.aborted) setResult((previous) => ({ reading: previous?.reading, failed: true }));
-      } finally {
-        deadline.dispose();
-        pending = false;
-      }
-    }
-    void refresh();
-    const timer = window.setInterval(refresh, 60_000);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      controller.abort();
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, [code, covered, date, visible]);
-
-  const reading = result?.reading;
-  const amount = reading?.turnover;
-  const stale = !!(amount?.date && date && amount.date !== date) || !!amount?.delayed || !!result?.failed;
-  return <div ref={node}>
-    <dt>累计成交额 ÷ 前 20 个交易日同刻累计额中位数</dt>
+  const { node, covered, reading, pending, error, retry } = useHoldingTurnover<HTMLDivElement>(code, market, date);
+  const value = reading?.turnover;
+  const profile = reading?.profile;
+  const stale = error || value?.delayed || pending;
+  return <div ref={node} className={styles.metric}>
+    <dt>同刻量能 · 当日累计 ÷ 前 20 个交易日同刻中位数</dt>
     <dd>
-      {!covered ? <span>同刻成交额未覆盖</span> : <>
-        {amount?.ratio != null && <strong>{formatNumber(amount.ratio, 2)} 倍{stale ? "（旧值）" : ""}</strong>}
-        {!result ? <span>同刻成交额加载中</span> : null}
-        {result?.failed ? <span>同刻成交额拉取失败</span> : null}
-        {amount && !result?.failed && amount.ratio == null ? <span>{amount.reason}</span> : null}
-        {amount && (!result?.failed || amount.time) ? <span>样本 {amount.sampleCount}/20</span> : null}
-        {amount?.time ? <small>{amount.date} {amount.time} 北京时间 · {reading?.source}{amount.delayed ? " · 延迟" : ""}</small> : null}
+      {!covered ? <span>同刻量能未覆盖</span> : <>
+        {pending && <span>{reading ? "更新中" : "同刻量能加载中"}</span>}
+        {error && <span role="status">{error}</span>}
+        {value && <>
+          {value.time && <small>{value.date} {value.time} 北京时间 · {reading.source}
+            {value.lunchBreak ? " · 午休，沿用上午截点" : ""}
+            {value.delayed ? " · 延迟" : ""}{stale ? "（旧值）" : ""}</small>}
+          {!value.time && !error ? <span>{value.reason}</span> : null}
+          {value.time ? <>
+            <strong>额比 {multiple(value.ratio)}</strong><span>样本 {value.sampleCount}/20</span>
+            <strong>量比 {multiple(value.volumeRatio)}</strong><span>样本 {value.volumeSampleCount}/20</span>
+            {value.reason && <small>成交额 · {value.reason}</small>}
+            {value.volumeReason && <small>成交量 · {value.volumeReason}</small>}
+            <small>累计 {value.volume == null ? "股数缺失" : formatShares(value.volume)} · {money(value.amount)}
+              {" · "}VWAP {value.vwap == null ? "待核验" : `¥${formatNumber(value.vwap, 3)}`} · 截点换手率 {value.turnoverPct == null ? "待核验" : `${formatNumber(value.turnoverPct, 2)}%`}</small>
+          </> : null}
+          {profile ? <small>腾讯 {profile.date} {profile.time} 流通 A 股 {profile.listedAShares.toLocaleString("zh-CN")} 股
+            {profile.quotedTurnoverPct != null ? ` · 报价换手率 ${formatNumber(profile.quotedTurnoverPct, 2)}%` : ""}</small>
+            : value.time && <small>{reading.profileError || "缺少同日可核验流通 A 股本"}，无法计算换手率</small>}
+          {value.time && <details>
+            <summary>计算口径及历史同期样本</summary>
+            <p>VWAP 为累计成交额（元）÷ 累计股数。截点换手率为累计股数 ÷ 同日流通 A 股本。报价与五分钟线的来源、截止时间或统计范围可能不同。</p>
+            <p>各交易日只累计到 {value.time}，缺根、重复或无成交不计入对应样本。未满 20 日不计算倍数。</p>
+            <table aria-label="历史同刻成交量与成交额">
+              <thead><tr><th>交易日</th><th>累计股数</th><th>累计成交额</th></tr></thead>
+              <tbody>{value.samples?.map((row) => <tr key={row.date}>
+                <td>{row.date}</td><td>{row.volume == null ? "缺失" : formatShares(row.volume)}</td><td>{money(row.amount)}</td>
+              </tr>)}</tbody>
+              <tfoot><tr><th>中位数</th><td>{value.volumeMedian == null ? "—" : formatShares(value.volumeMedian)}</td><td>{money(value.median)}</td></tr></tfoot>
+            </table>
+          </details>}
+        </>}
+        {!pending && (!reading || error || value?.delayed || reading.profileError)
+          && <button type="button" onClick={retry}>{error || reading ? "重试量能" : "获取同刻量能"}</button>}
       </>}
     </dd>
   </div>;
+}
+
+function money(amount: number | null) {
+  return amount == null ? "金额缺失" : amount >= 100_000_000 ? `${formatNumber(amount / 100_000_000, 2)} 亿元`
+    : amount >= 10_000 ? `${formatNumber(amount / 10_000, 2)} 万元` : `${formatNumber(amount, 2)} 元`;
+}
+
+function multiple(value: number | null) {
+  return value == null ? "待核验" : `${formatNumber(value, 2)} 倍`;
 }

@@ -30,10 +30,22 @@ export function usePortfolioEarningsRecorder(
   const [storageError, setStorageError] = useState(false);
   const [now, setNow] = useState<Date | null>(null);
 
+  // parseEarningsHistory deliberately tolerates malformed rows for display.
+  // An automatic writer may never persist a partial parse over the original.
+  function readHistory(raw: string | null) {
+    if (raw === null) return parseEarningsHistory(null);
+    const value = JSON.parse(raw);
+    const history = parseEarningsHistory(value);
+    if (value?.version !== 1 || !Array.isArray(value.days) || history.days.length !== value.days.length) {
+      throw new Error("收益记录格式异常，请先核对账户");
+    }
+    return history;
+  }
+
   useEffect(() => {
     let stored: EarningsHistory = { version: 1, days: [] };
     let failed = false;
-    try { stored = parseEarningsHistory(JSON.parse(accountStorage.getItem(earningsStorageKey) ?? "null")); }
+    try { stored = readHistory(accountStorage.getItem(earningsStorageKey)); }
     catch { failed = true; }
     const frame = requestAnimationFrame(() => {
       setHistory(stored); setNow(new Date()); setStorageError(failed); setReady(true);
@@ -65,11 +77,24 @@ export function usePortfolioEarningsRecorder(
         || isAccountStorageKeyPending(earningsStorageKey)) return;
       // useHoldingsSync will provide the newer positions on the next render.
       if (accountStorage.getItem(holdingsStorageKey) !== initialHoldings) return;
-      const latest = parseEarningsHistory(JSON.parse(accountStorage.getItem(earningsStorageKey) ?? "null"));
+      const latest = readHistory(accountStorage.getItem(earningsStorageKey));
       const updated = recordPortfolioEarnings(latest, holdings, quotes, now);
       if (updated !== latest) {
-        accountStorage.setItem(earningsStorageKey, JSON.stringify(updated));
+        // Another window may win between the GET and PUT without Web Locks.
+        // Reuse its history and recompute on the next render with refreshed holdings.
+        const value = JSON.stringify(updated);
+        accountStorage.setItem(earningsStorageKey, value, (server) => {
+          readHistory(server);
+          return server;
+        });
         await flushAccountStorageKey(earningsStorageKey);
+        if (obsolete()) return;
+        const confirmed = accountStorage.getItem(earningsStorageKey);
+        if (confirmed !== value) {
+          setHistory(readHistory(confirmed));
+          setStorageError(false);
+          return;
+        }
       }
       if (!obsolete()) {
         setHistory(updated);

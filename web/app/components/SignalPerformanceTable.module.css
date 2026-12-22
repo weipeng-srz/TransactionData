@@ -1,0 +1,30 @@
+.panel {
+  margin-block: 1rem;
+  padding-block: .75rem;
+  border-block-start: 1px solid var(--apple-border);
+  color: var(--apple-text);
+  font-size: .85rem;
+  line-height: 1.55;
+}
+.panel summary { cursor: pointer; font-weight: 650; }
+.panel p { color: var(--apple-secondary); margin-block: .5rem; }
+.controls { display: flex; gap: .75rem; flex-wrap: wrap; margin-block: .65rem; }
+.controls select {
+  font: inherit;
+  border: 1px solid var(--apple-border);
+  background: var(--apple-surface);
+  color: inherit;
+  margin-inline-start: .4rem;
+  padding: .35rem;
+  border-radius: .5rem;
+}
+.scroll { overflow-x: auto; }
+.panel table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.panel th, .panel td {
+  padding: .5rem;
+  border-bottom: 1px solid var(--apple-border);
+  white-space: nowrap;
+  text-align: right;
+}
+.panel th:first-child { text-align: left; white-space: normal; overflow-wrap: anywhere; min-width: 7rem; }
+.panel strong { color: var(--apple-accent); }

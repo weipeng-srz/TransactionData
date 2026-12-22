@@ -40,6 +40,11 @@
 /* The professional backtest card still has legacy page-level grid coordinates. */
 .models > :is(:global(.next-day-card), :global(.backtest-card), :global(.advanced-research-panel)) { min-width: 0; grid-area: auto; margin-top: 0; }
 .newsSummary { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; font-size: 12px; }
+.newsSources { margin-top: 10px; font-size: 12px; color: var(--apple-secondary); }
+.newsSources summary { width: fit-content; cursor: pointer; color: var(--apple-accent); }
+.newsSources ol { display: grid; gap: 10px; padding: 0 0 0 14px; border-left: 2px solid var(--apple-border); }
+.newsSources li { display: grid; gap: 3px; line-height: 1.5; overflow-wrap: anywhere; }
+.newsSources a { color: var(--apple-text); text-underline-offset: 3px; }
 .workspace :global([id]) { scroll-margin-top: 156px; }
 .printing :global([role="tabpanel"][hidden]) { display: block !important; }
 @media print {

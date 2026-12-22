@@ -1,6 +1,7 @@
 import { getHoldingDailySession } from "./equitySessions.ts";
 import { compareHoldingTurnover, parseTurnoverBar, sameClockReturn, type HoldingTurnoverReading, type HoldingTurnoverReport, type IndustryReturn, type TurnoverBar } from "./holdingTurnover.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
+import { parseTencentMarketProfile } from "./remoteMarket.ts";
 
 const sinaKline = "https://quotes.sina.cn/cn/api/jsonp_v2.php/ticklens=/CN_MarketDataService.getKLineData";
 const eastmoneyDirectory = "https://datacenter-web.eastmoney.com/api/data/v1/get";
@@ -38,10 +39,11 @@ async function sourceText(endpoint: string, params: Record<string, string>, refe
   }
 }
 
-async function cacheRequest<T>(cache: Map<string, CacheEntry<T>>, key: string, ttl: number, run: () => Promise<T>): Promise<T> {
+async function cacheRequest<T>(cache: Map<string, CacheEntry<T>>, key: string, ttl: number, run: () => Promise<T>, cacheable?: (value: T) => boolean): Promise<T> {
   const cached = cache.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
   const value = await run();
+  if (cacheable && !cacheable(value)) return value;
   if (cache.size >= maximumCacheEntries && !cache.has(key)) {
     const first = cache.keys().next().value;
     if (first != null) cache.delete(first);
@@ -50,7 +52,7 @@ async function cacheRequest<T>(cache: Map<string, CacheEntry<T>>, key: string, t
   return value;
 }
 
-function parseBars(values: readonly unknown[], fields: (value: unknown) => [unknown, unknown, unknown]): TurnoverBar[] {
+function parseBars(values: readonly unknown[], fields: (value: unknown) => [unknown, unknown, unknown, unknown?]): TurnoverBar[] {
   return values.flatMap((value) => {
     const bar = parseTurnoverBar(...fields(value));
     return bar ? [bar] : [];
@@ -67,7 +69,7 @@ async function fetchStockBars(code: string, limit: number): Promise<TurnoverBar[
   if (!Array.isArray(payload)) throw new Error("新浪五分钟行情格式异常");
   return parseBars(payload, (raw) => {
     const row = raw as Record<string, unknown> | null;
-    return [row?.day, row?.close, row?.amount];
+    return [row?.day, row?.close, row?.amount, row?.volume];
   });
 }
 
@@ -133,15 +135,24 @@ export function fetchHoldingTurnover(code: string, now = new Date()): Promise<Ho
   const date = session?.date ?? "";
   const latest = session && session.date === session.localDate ? session.localTime.slice(0, 5) : "15:00";
   const key = `${code}:${date}:${Math.floor(now.valueOf() / historyTtl)}`;
-  return cacheRequest(stockTurnovers, key, historyTtl, async () => {
-    const base = { turnover: compareHoldingTurnover([], date, latest), turnoverFailed: false, updatedAt: now.toISOString(), source: "新浪 5 分钟 K 成交额" };
+  return cacheRequest<HoldingTurnoverReading>(stockTurnovers, key, historyTtl, async () => {
+    const base = { turnover: compareHoldingTurnover([], date, latest), turnoverFailed: false, updatedAt: now.toISOString(), source: "新浪 5 分钟 K 量额" };
     if (!session || latest < "09:35") return base;
-    try {
-      return { ...base, turnover: compareHoldingTurnover(await fetchStockBars(code, 1023), date, latest) };
-    } catch {
-      return { ...base, turnoverFailed: true };
-    }
-  });
+    const symbol = `${code.startsWith("6") ? "sh" : "sz"}${code}`;
+    const [bars, capital] = await Promise.allSettled([
+      fetchStockBars(code, 1023),
+      sourceText(`https://qt.gtimg.cn/q=${symbol}`, {}, "https://gu.qq.com/").then((body) => parseTencentMarketProfile(body, code)),
+    ]);
+    const profile = capital.status === "fulfilled" && capital.value?.date === date && capital.value.time
+      && (date < session.localDate || capital.value.time <= session.localTime) ? capital.value : null;
+    const profileError = profile ? "" : capital.status === "rejected"
+      ? capital.reason?.name === "TimeoutError" ? "腾讯流通股本请求超时" : "腾讯流通股本拉取失败"
+      : "缺少同日可核验流通 A 股本";
+    const turnover = compareHoldingTurnover(bars.status === "fulfilled" ? bars.value : [], date, latest, profile);
+    if (bars.status === "fulfilled") return { ...base, profile, profileError, turnover };
+    const turnoverError = bars.reason?.name === "TimeoutError" ? "同刻量额请求超时" : "同刻量额拉取失败";
+    return { ...base, profile, profileError, turnover, turnoverFailed: true, turnoverError };
+  }, (reading) => !reading.turnoverFailed && !reading.turnover.delayed && !reading.profileError);
 }
 
 async function gatherTurnoverReport(code: string, now: Date): Promise<HoldingTurnoverReport> {
@@ -177,5 +188,6 @@ async function gatherTurnoverReport(code: string, now: Date): Promise<HoldingTur
 export function fetchHoldingTurnoverReport(code: string, now = new Date()): Promise<HoldingTurnoverReport> {
   const session = getHoldingDailySession("CN", now);
   const timeBucket = Math.floor(now.valueOf() / historyTtl);
-  return cacheRequest(histories, `${code}:${session?.date ?? ""}:${timeBucket}`, historyTtl, () => gatherTurnoverReport(code, now));
+  return cacheRequest(histories, `${code}:${session?.date ?? ""}:${timeBucket}`, historyTtl, () => gatherTurnoverReport(code, now),
+    (report) => !report.turnoverFailed && !report.turnover.delayed && !report.industryFailed);
 }

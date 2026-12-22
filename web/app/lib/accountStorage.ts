@@ -7,6 +7,8 @@ export type AccountStorageStatus = {
   error: string | null;
 };
 type Pending = { value: string | null; mutationId: string; editedAt: string };
+type RecomputeObservation = (server: string, local: string) => string;
+type QueuedChange = Pending & { recompute?: RecomputeObservation };
 export type AccountComparison = {
   userId: string; key: string; local: Pending; base: AccountDataEntry | null; server: AccountDataEntry | null;
 };
@@ -18,10 +20,10 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
   let status: AccountStorageStatus = { userId: null, phase: "idle", pending: 0, error: null };
   let generation = 0;
   let entries = new Map<string, AccountDataEntry>();
-  let pending = new Map<string, Pending>();
+  let pending = new Map<string, QueuedChange>();
   let active: Promise<void> | null = null;
   let scheduled = false;
-  const unresolved = new Map<string, { change: Pending; input: AccountDataWrite }>();
+  const unresolved = new Map<string, { change: QueuedChange; input: AccountDataWrite }>();
   const conflicts = new Set<string>();
   const keyErrors = new Map<string, string>();
   const listeners = new Set<() => void>();
@@ -103,15 +105,18 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
     }
     return true;
   }
-  function write(key: string, value: string | null) {
+  function write(key: string, value: string | null, recompute?: RecomputeObservation) {
     // Guests can query stocks, but never create personal persistent data.
     if (!status.userId) return;
     if (status.phase === "loading") throw new Error("账户数据正在加载");
     if (!isAccountDataKey(key)) throw new Error("不支持的账户数据类型");
+    if (recompute && key !== "ticklens.recent-stocks.v1" && key !== "ticklens.portfolio-earnings.v1") {
+      throw new Error("手动编辑需要核对版本，不能自动合并");
+    }
     if (value !== null && new TextEncoder().encode(value).byteLength > accountDataMaxBytes) throw new Error("账户数据超过保存上限");
     const current = pending.has(key) ? pending.get(key)!.value : entries.get(key)?.value ?? null;
     if (current === value) return;
-    pending.set(key, { value, mutationId: crypto.randomUUID(), editedAt: new Date().toISOString() });
+    pending.set(key, { value, mutationId: crypto.randomUUID(), editedAt: new Date().toISOString(), recompute });
     publish("saving");
     for (const listener of changeListeners) listener(key);
     if (!scheduled) {
@@ -127,6 +132,7 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
     publish("saving");
     const task = (async () => {
       const failed = new Set<string>();
+      const rechecks = new Map<string, number>();
       let firstError: Error | null = null;
       while (pending.size && epoch === generation) {
         const key = [...pending.keys()].find((candidate) => !failed.has(candidate));
@@ -146,6 +152,28 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
         const { change, input } = write;
         try {
           const response = await fetcher("/api/account-data", { method: "PUT", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
+          // Only automatic observations opt in. A definitive 409 allows a fresh CAS
+          // after reading the winning revision. Transport failures retain the old mutation.
+          if (response.status === 409 && epoch === generation && change.recompute) {
+            const attempts = rechecks.get(key) ?? 0;
+            if (attempts >= 2) throw new Error("自动记录同步繁忙，当前记录已保留，请稍后重试。");
+            const server = await readKey(key, userId, epoch);
+            if (epoch !== generation) return;
+            const current = pending.get(key);
+            if (server?.value != null && server.revision > input.revision && current?.recompute && current.value != null) {
+              const merged = current.recompute(server.value, current.value);
+              if (new TextEncoder().encode(merged).byteLength > accountDataMaxBytes) throw new Error("合并后超过保存上限，请先导出");
+              rechecks.set(key, attempts + 1);
+              entries.set(key, server);
+              unresolved.delete(key);
+              keyErrors.delete(key);
+              if (merged === server.value) pending.delete(key);
+              else pending.set(key, { ...current, value: merged, mutationId: crypto.randomUUID() });
+              publish(pending.size ? "saving" : "ready");
+              for (const listener of changeListeners) listener(key);
+              continue;
+            }
+          }
           if (response.status === 409 && epoch === generation) conflicts.add(key);
           const body = await responseBody(response, epoch);
           if (epoch !== generation) return;
@@ -214,7 +242,7 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
   return {
     storage: {
       getItem(key: string): string | null { return pending.has(key) ? pending.get(key)!.value : entries.get(key)?.value ?? null; },
-      setItem(key: string, value: string) { write(key, value); },
+      setItem(key: string, value: string, recompute?: RecomputeObservation) { write(key, value, recompute); },
       removeItem(key: string) { write(key, null); },
     },
     hydrate, clear, flush, refreshKey, flushKey, compareKey, combineJournal, listKeys,

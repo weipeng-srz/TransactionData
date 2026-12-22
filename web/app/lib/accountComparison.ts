@@ -9,6 +9,7 @@ const categories: Record<string, string> = {
   "ticklens.benchmark-code.v1": "对照基准", "ticklens.screener-research-pool.v1": "选股研究池",
   "ticklens.screener-mode.v1": "选股模式", "ticklens.screener-professional-preset.v1.named.CN": "A 股选股预设",
   "ticklens.screener-professional-preset.v1.named.US": "美股选股预设",
+  "ticklens.screener-followup.v1.CN": "A 股候选跟踪", "ticklens.screener-followup.v1.US": "美股候选跟踪",
   [JOURNAL_STORAGE_KEY]: "复盘、规则与策略", "trendsight.review-draft.v1": "复盘编辑草稿",
   "ticklens.risk-profile.v1": "风险偏好", "ticklens.appearance.v1": "外观",
 };

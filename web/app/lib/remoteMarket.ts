@@ -44,7 +44,11 @@ export async function fetchRemoteMarketCsv(request: RemoteMarketRequest): Promis
   ]);
   if (!rows.length) throw new Error("行情服务没有返回可用的历史数据");
   const fetchedAt = new Date().toISOString();
-  const applicableProfile = marketProfile && rows.some((row) => row.date === marketProfile.date) ? marketProfile : null;
+  // The float and adjustment providers can be a session ahead of the last
+  // daily candle. Carry only today's metadata, never an extra OHLC bar.
+  const today = new Date(fetchedAt).toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
+  const ahead = marketProfile?.date === today && rows.at(-1)!.date < today;
+  const applicableProfile = marketProfile && (ahead || rows.some((row) => row.date === marketProfile.date)) ? marketProfile : null;
   const metadata = [
     "#META",
     `股票代码=${request.code}`,
@@ -64,7 +68,7 @@ export async function fetchRemoteMarketCsv(request: RemoteMarketRequest): Promis
     );
   }
   const lines: string[][] = [metadata];
-  for (const row of rows) {
+  for (const row of ahead ? [...rows, { date: today }] : rows) {
     const factor = factorForDate(factors, row.date);
     const dailyContext = ["#DAY", `交易日期=${row.date}`, `前复权因子=${factor.toFixed(10)}`];
     if (applicableProfile?.date === row.date) {
@@ -163,16 +167,23 @@ async function fetchFactors(symbol: string): Promise<FactorEvent[]> {
 
 async function fetchMarketProfile(symbol: string, expectedCode: string): Promise<MarketProfile | null> {
   const body = await safeFetchText(`${tencentQuoteEndpoint}${symbol}`, "https://gu.qq.com/");
+  return parseTencentMarketProfile(body, expectedCode);
+}
+
+export function parseTencentMarketProfile(body: string, expectedCode: string) {
   const match = body.match(/="([\s\S]*)";?\s*$/);
   if (!match) return null;
   const fields = match[1].split("~");
   if (String(fields[2] ?? "").trim() !== expectedCode) return null;
-  const timestamp = String(fields[30] ?? "").trim().match(/^(\d{4})(\d{2})(\d{2})/);
-  const listedAShares = finiteNumber(fields[72]) ?? finiteNumber(fields[76]);
-  if (!timestamp || listedAShares == null || listedAShares <= 0) return null;
+  const timestamp = String(fields[30] ?? "").trim().match(/^(\d{4})(\d{2})(\d{2})(?:([01]\d|2[0-3])([0-5]\d)([0-5]\d))?$/);
+  const listedAShares = [fields[72], fields[76]].map(Number).find((value) => Number.isSafeInteger(value) && value > 0);
+  if (!timestamp || !listedAShares) return null;
+  const quoted = fields[38]?.trim() ? finiteNumber(fields[38]) : null;
   return {
     date: `${timestamp[1]}-${timestamp[2]}-${timestamp[3]}`,
-    listedAShares: Math.round(listedAShares),
+    time: timestamp[4] ? `${timestamp[4]}:${timestamp[5]}:${timestamp[6]}` : "",
+    listedAShares,
+    quotedTurnoverPct: quoted != null && quoted > 0 ? quoted : null,
   };
 }
 

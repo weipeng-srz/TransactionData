@@ -1,4 +1,5 @@
 import { parseCsvRecords } from "./csv.ts";
+import { readCorporateAction, type CorporateAction } from "./corporateActions.ts";
 import { calculateV3Guides, type GuideSetup } from "./signalGuideV3.ts";
 
 export type Timeframe = "1d" | "60m" | "30m" | "15m" | "5m" | "1m";
@@ -7,6 +8,8 @@ export type TradeSession = "开盘集合竞价" | "连续竞价" | "收盘集合
 
 export type DailyContext = {
   date: string;
+  action?: CorporateAction;
+  actionUnverified?: boolean;
   adjustmentFactor?: number;
   listedAShares?: number;
   shareCapitalDate?: string;
@@ -126,6 +129,7 @@ export type KlineConclusion = {
 };
 
 export type ParsedDataset = {
+  adjustmentSource?: string;
   rows: TickRow[];
   codes: string[];
   stockNames: Record<string, string>;
@@ -220,8 +224,11 @@ export function parseMarketCsv(content: string): ParsedDataset {
       if (date) {
         const factor = Number(values.get("前复权因子"));
         const shares = Number(values.get("流通A股本(股)"));
+        const action = readCorporateAction(date, values);
         dailyContexts.set(date, {
           date,
+          ...(action ? { action } : {}),
+          ...(values.has("权益待核验") || (values.has("权益来源") && !action) ? { actionUnverified: true } : {}),
           adjustmentFactor: Number.isFinite(factor) && factor > 0 ? factor : undefined,
           listedAShares: Number.isFinite(shares) && shares > 0 ? shares : undefined,
           shareCapitalDate: values.get("流通股本生效日") || undefined,
@@ -352,6 +359,7 @@ export function parseMarketCsv(content: string): ParsedDataset {
     listedAShares: Number.isFinite(listedAShares) && listedAShares > 0 ? listedAShares : undefined,
     shareCapitalDate: metadata.get("流通股本生效日") || undefined,
     priceBasis: priceBasis || undefined,
+    ...(metadata.has("复权源") ? { adjustmentSource: metadata.get("复权源") } : {}),
   };
 }
 

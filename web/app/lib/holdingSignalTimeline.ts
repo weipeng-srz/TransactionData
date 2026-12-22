@@ -1,14 +1,23 @@
-import { exchangeClock } from "./quoteEvidence.ts";
+import { confirmationDelivery } from "./holdingSignalLatency.ts";
+import { nextUSClose } from "./usMinuteSession.ts";
 import type { StockMarket } from "./security.ts";
 import type { SignalPeriod, SignalRecord, SignalSeries, SignalState } from "./signalEvidence.ts";
+
+type SignalDelivery = {
+  /** The first local enqueue of this evaluation, preserved across failed uploads. */
+  availableAt?: string | null;
+  /** Assigned by the receiving API, never copied from the request. */
+  receivedAt?: string | null;
+  retried?: boolean;
+};
 
 export type TimelineSignal = Omit<SignalRecord, "price" | "changes"> & {
   price: number | null;
   confirmedAt: string | null;
-  changes: Array<Omit<SignalRecord["changes"][number], "price"> & { price?: number | null }>;
+  changes: Array<SignalRecord["changes"][number] & SignalDelivery & { backfill?: "initial" | "gap" | null }>;
 };
 
-export type SignalObservation = {
+export type SignalObservation = SignalDelivery & {
   stockKey: string;
   period: SignalPeriod;
   observedAt: string;
@@ -101,7 +110,7 @@ export function buildSignalObservation(stockKey: string, period: SignalPeriod, s
         price: row.price,
         reasons: row.reasons,
         atClose: row.state === "confirmed" && series.closed && row.date === series.date
-          && (period === "1d" || bar.time === "15:00"),
+          && (period === "1d" || bar.time === (stockKey.startsWith("US:") ? nextUSClose(bar.date) : "15:00")),
       } : null;
       return { ...bar, signal };
     }),
@@ -140,14 +149,15 @@ export function groupRepeatedSignals(records: readonly TimelineRecord[]): Timeli
 export const timelineCategories = { new: "新增", reversal: "反转", close: "收盘确认", withdrawn: "已撤销" } as const;
 export type TimelineCategory = keyof typeof timelineCategories | "";
 
-export function signalArrival({ stockKey, record }: TimelineRecord) {
+export function signalArrival(entry: TimelineRecord) {
   // Only the initial transition from an empty state proves the first observation.
-  const initial = record.changes[0];
+  const initial = entry.record.changes[0];
   if (initial?.from !== "" || !Number.isFinite(Date.parse(initial.at))) return { firstSeen: "", historical: null };
-  const clock = exchangeClock(stockKey.startsWith("US:") ? "US" : "CN", new Date(initial.at));
-  const barTime = record.time.length === 5 ? record.time + ":00" : record.time;
-  const elapsed = Date.parse(`${clock.date}T${clock.time}Z`) - Date.parse(`${record.date}T${barTime}Z`);
-  return { firstSeen: initial.at, historical: Number.isFinite(elapsed) ? elapsed > 120_000 : null };
+  if (initial.backfill) return { firstSeen: initial.at, historical: true };
+  const { firstReceiptMs, arrivalMs, snapshotMs } = confirmationDelivery(entry);
+  // A forming bar might have been seen promptly while confirmation only arrived after reconnect.
+  const delay = arrivalMs ?? snapshotMs ?? firstReceiptMs;
+  return { firstSeen: initial.at, historical: delay == null ? null : delay > 120_000 };
 }
 
 export function selectTimelineCategory(records: TimelineRecord[], category: TimelineCategory) {

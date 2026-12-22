@@ -25,8 +25,8 @@ test("defaults first-time users to the basic view while preserving an explicit p
   assert.match(pageSource, /useState<ViewMode>\("basic"\)/);
   assert.match(stockHeaderSource, /<ViewModeSwitch value=\{viewMode\} onChange=\{onViewModeChange\}/);
   assert.doesNotMatch(pageSource, /setMobileChapter/);
-  assert.match(pageSource, /onViewModeChange=\{setViewMode\}/);
-  assert.match(pageSource, /accountStorage\.setItem\(viewModeStorageKey, viewMode\)/);
+  assert.match(pageSource, /onViewModeChange=\{changeViewMode\}/);
+  assert.match(pageSource, /function changeViewMode\(next: ViewMode\)[\s\S]*?accountStorage\.setItem\(viewModeStorageKey, next\)/);
 });
 
 test("gives novice users progressive disclosure, suitability context and an invalidation check", () => {
@@ -113,7 +113,8 @@ test("separates A-share and US returns before presenting one CNY total", () => {
   assert.match(portfolioHomeSource, /人民币总计/);
   assert.match(portfolioHomeSource, /const rateSource = preference\.updatedAt \? "手动参考汇率" : "默认参考汇率"/);
   assert.match(portfolioHomeSource, /const \[returnMarket, setReturnMarket\] = useState\("MARKETS"\)/);
-  assert.match(portfolioHomeSource, /crossDate \? "跨交易日估算"/);
+  assert.match(portfolioHomeSource, /combinedDayProfit = !crossDate && activeSessions\.length/);
+  assert.match(portfolioHomeSource, /crossDate \? "日期不同，分别列示"/);
   assert.match(portfolioHomeSource, /\{title\} \{session\.date \|\| "日期待核验"\} · .*signedCurrency\(session\.profit, currency\)/);
   assert.match(portfolioHomeSource, /\{rateSource\} · \{updateTime\} · 折算展示用/);
   assert.match(portfolioHomeSource, /missing\.length \? "人民币估值小计" : "人民币总计"/);

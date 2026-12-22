@@ -16,6 +16,7 @@ import { describeQuote, exchangeClock, sessionHoldingProfit } from "../../lib/qu
 import { describePortfolioFeeds } from "./portfolioFeedStatus";
 import type { HoldingRowEvidence } from "./holdingRowEvidence";
 import HoldingDailyLevels from "./HoldingDailyLevels";
+import PriceReviewNote from "../../components/PriceReviewNote";
 import HoldingTurnoverComparison from "./HoldingTurnoverComparison";
 import HoldingTurnoverMetric from "./HoldingTurnoverMetric";
 import { formatCurrency, signedCurrency, signedPercent, probabilityPercent, formatShares, currencyName } from "./formatting";
@@ -80,6 +81,9 @@ function PortfolioRow({ stock, quote, holding, review, newestDate, view, holding
   const changed = holding?.updatedAt && quote.date && exchangeClock(marketOf(stock), new Date(holding.updatedAt)).date >= quote.date;
   const evidence = describeQuote(quote, marketOf(stock), newestDate);
   const feeds = holdingEvidence?.feeds ?? describePortfolioFeeds(quote, marketOf(stock));
+  const sameDayFloat = quote.candles.findLast((bar) => bar.date === quote.date)?.listedAShares;
+  const quoteTurnover = marketOf(stock) === "US" ? quote.turnoverPct
+    : sameDayFloat && sameDayFloat > 0 && quote.volume != null && quote.volume > 0 ? quote.volume / sameDayFloat * 100 : null;
   const latest = holdingEvidence?.latest;
   const reversal = holdingEvidence?.reversal;
   const tone = toneClass(quote.changePct);
@@ -113,7 +117,7 @@ function PortfolioRow({ stock, quote, holding, review, newestDate, view, holding
   );
   const profitCell = (
     <div className={styles.profitCell}>
-        <span className={styles.cellLabel}>累计浮动盈亏</span>
+        <span className={styles.cellLabel}>累计浮动盈亏{quote.priceReview?.action && "（不含派现）"}</span>
         <strong className={toneClass(metrics?.profit)}>{metrics ? signedCurrency(metrics.profit, currency) : "—"}</strong>
         <span className={toneClass(metrics?.profitPct)}>{metrics ? signedPercent(metrics.profitPct) : holding ? "待报价" : "暂无持仓"}</span>
       </div>
@@ -124,7 +128,7 @@ function PortfolioRow({ stock, quote, holding, review, newestDate, view, holding
         <small>近 60 日</small>
       </div>
   );
-  return <article className={styles.stockRow} data-view={view}>
+  return <article className={styles.stockRow} data-view={view} data-portfolio-key={stockStorageKey(stock)}>
     <div className={styles.primaryRow}>
       <button className={styles.stockIdentity} type="button" aria-label={`打开 ${stock.name} ${stock.code} 的股票分析`} onClick={onOpen}>
         <span className={styles.stockAvatar}>{stock.name.slice(0, 1)}</span>
@@ -133,7 +137,8 @@ function PortfolioRow({ stock, quote, holding, review, newestDate, view, holding
       <div className={styles.priceCell}>
         {quote.price != null ? <strong>{formatNumber(quote.price, quote.price >= 100 ? 2 : 3)}</strong>
           : quote.status === "error" ? <button className={styles.retryLink} type="button" onClick={onRetry}>重试行情</button> : <strong>—</strong>}
-        <span className={tone}>{quote.change == null || quote.changePct == null ? "—" : `${quote.change >= 0 ? "+" : ""}${formatNumber(quote.change, 3)}  ${signedPercent(quote.changePct)}`}</span>
+        <span className={tone}>{quote.priceReview?.result ? `理论总回报 ${signedPercent(quote.priceReview.result.totalPct)}`
+          : quote.change == null || quote.changePct == null ? "—" : `${quote.change >= 0 ? "+" : ""}${formatNumber(quote.change, 3)}  ${signedPercent(quote.changePct)}`}</span>
         {feeds.quote.dataTime ? <small className={styles.quoteEvidence}>{feeds.quote.dataTime}{feeds.quote.source ? ` · ${feeds.quote.source}` : ""}</small> : null}
         {quote.error ? <small title={quote.error}>{quote.error}</small> : null}
       </div>
@@ -144,7 +149,7 @@ function PortfolioRow({ stock, quote, holding, review, newestDate, view, holding
           <small>{quote.date || "交易日待核验"}</small>
           {holding && dayProfit != null ? <details>
             <summary>{changed ? "假设上一交易日已持有当前股数" : "查看估算明细"}</summary>
-            <small>{holding.shares} 股 ×（现价 {quote.price} − 前收 {quote.previousClose}）{currency}。</small>
+            <small>{holding.shares} 股 ×（现价 {quote.price}{quote.priceReview?.action && ` + 派现 ${quote.priceReview.action.cash}`} − 前收 {quote.previousClose}）{currency}。</small>
             <small>{changed ? "持仓在报价当日或之后变更，无法还原前一日股数。变更日暂不计入收益日历。" : "按当前持股数量估算，收益日历另核对持仓变化和报价完整度。"}</small>
           </details> : null}
         </div>
@@ -155,6 +160,7 @@ function PortfolioRow({ stock, quote, holding, review, newestDate, view, holding
         <span aria-hidden="true">›</span>
       </div>
     </div>
+    {quote.priceReview && <PriceReviewNote review={quote.priceReview} />}
     {view === "holdings" ? <>
       {holdingEvidence ? <div className={styles.holdingEvidence}>
         <section className={styles.signalEvidence} aria-label="分钟 B/S">
@@ -162,12 +168,16 @@ function PortfolioRow({ stock, quote, holding, review, newestDate, view, holding
             <span>最近方向反转</span>
             {reversal ? <strong className={styles.reversal}>{reversal.reversal} · {reversal.record.side}{reversal.record.score}</strong>
               : <strong>{feeds.minute.state === "not-covered" ? "分钟 K 未覆盖" : "暂无已存档反转"}</strong>}
-            {reversal ? <small>{reversal.record.date} {reversal.record.time} 北京时间</small> : null}
+            {reversal ? <small>{reversal.record.date} {reversal.record.time} {marketOf(stock) === "US" ? "美东时间" : "北京时间"}</small> : null}
           </div>
           <div>
             <span>最新已确认分钟 B/S</span>
-            {latest ? <small>{latest.side}{latest.score} · {latest.date} {latest.time} 北京时间</small>
+            {latest ? <small>{latest.side}{latest.score} · {latest.date} {latest.time} {marketOf(stock) === "US" ? "美东时间" : "北京时间"}</small>
               : <small>{feeds.minute.state === "ready" || feeds.minute.state === "close" ? "暂无已保存的确认信号" : feeds.minute.label}</small>}
+            {holdingEvidence.minuteReview ? <>
+              <strong>{holdingEvidence.minuteReview.label} · {holdingEvidence.followUp || holdingEvidence.minuteReview.warning}</strong>
+              <small>触发时机会 {holdingEvidence.minuteReview.opportunity} · 风险 {holdingEvidence.minuteReview.risk}（命中项 / 可核验项）</small>
+            </> : null}
           </div>
         </section>
         <HoldingDailyLevels levels={holdingEvidence.levels} market={marketOf(stock)} history={quote.dailyHistory} daily={feeds.daily} retained={quote.dailyHistoryRetained}
@@ -198,7 +208,9 @@ function PortfolioRow({ stock, quote, holding, review, newestDate, view, holding
         <section className={styles.detailItem}><h3>报价明细</h3>
       <div className={styles.marketCell}>
         <div><span>高 / 低</span><strong>{quote.high == null || quote.low == null ? "—" : `${formatNumber(quote.high, 2)} / ${formatNumber(quote.low, 2)}`}</strong></div>
-        <div><span>量 / 换手</span><strong>{quote.volume == null ? "—" : `${compactNumber(quote.volume)} / ${quote.turnoverPct == null ? "—" : `${formatNumber(quote.turnoverPct, 2)}%`}`}</strong></div>
+        <div><span>量 / 报价换手</span><strong>{quote.volume == null ? "—" : `${compactNumber(quote.volume)} / ${quoteTurnover == null ? "待核验" : `${formatNumber(quoteTurnover, 2)}%`}`}</strong>
+          {marketOf(stock) === "CN" && <small>{!sameDayFloat ? "日 K 缺同日流通股本" : "报价累计股数 ÷ 同日流通 A 股本"}</small>}
+        </div>
         {dayProfit != null ? <small className={toneClass(dayProfit)}>{quote.date} 浮动盈亏 {signedCurrency(dayProfit, currency)}</small> : null}
       </div>
         </section>

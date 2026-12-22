@@ -1,0 +1,118 @@
+"use client";
+
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { parseReplayQuotes, replayDefaults, replayEvents, replayQueueHeader, replayMinutes, type ReplayQuote } from "../../lib/minuteReplay";
+import { exchangeClock } from "../../lib/quoteEvidence";
+import MinuteReplayStats from "./MinuteReplayStats";
+import { readSignalPages } from "./useHoldingSignalTimeline";
+import styles from "./MinuteReplay.module.css";
+
+const settings = [
+  ["shares", "建仓股数"], ["commissionBps", "单边佣金 bp"], ["minimumFee", "最低佣金（原币）"],
+  ["sellBps", "卖出附加费 bp"], ["slipBps", "单边滑点 bp"],
+] as const;
+type Result = ReturnType<typeof replayMinutes> & ReturnType<typeof replayEvents> & {
+  quotes: ReplayQuote[]; version: string; estimated: number; allowEstimated: boolean; file: string;
+};
+
+function stamp(key: string, ms: number) {
+  const { date, time } = exchangeClock(key.startsWith("US:") ? "US" : "CN", new Date(ms));
+  return `${date} ${time}.${String(ms % 1000).padStart(3, "0")}`;
+}
+
+export default function MinuteReplay({ userId }: { userId: string }) {
+  const [result, setResult] = useState<Result>();
+  const [message, setMessage] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [page, setPage] = useState(0);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function run(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (request.current) return;
+    const form = new FormData(event.currentTarget);
+    const file = form.get("book") as File;
+    const allowEstimated = form.has("estimated");
+    const controller = new AbortController();
+    request.current = controller;
+    setLoading(true);
+    setMessage("");
+    setResult(undefined);
+    setPage(0);
+    try {
+      if (file.size > 8 * 1024 * 1024) throw new Error("盘口文件超过 8 MiB，请缩短回放区间。");
+      const quotes = file.name ? parseReplayQuotes(await file.text()) : [];
+      controller.signal.throwIfAborted();
+      const { page: selection } = await readSignalPages(userId, {
+        scope: "all", market: "", stockKey: "", period: "1m", side: "", state: "", view: "all",
+      }, controller.signal, Infinity);
+      controller.signal.throwIfAborted();
+      const { events: all, unknown } = replayEvents(selection.records);
+      const estimated = all.filter((item) => item.estimated && item.kind === "confirm").length;
+      const events = all.filter((item) => allowEstimated || !item.estimated || item.kind !== "confirm");
+      const config = { ...replayDefaults };
+      for (const [key] of settings) config[key] = Number(form.get(key));
+      const replay = replayMinutes(events, quotes, config);
+      setResult({ ...replay, events: all, unknown, quotes, version: selection.version, estimated, allowEstimated, file: file.name });
+    } catch (error) {
+      if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : "读取失败，请重试。");
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+      request.current = null;
+    }
+  }
+
+  return <details className={styles.replay}>
+    <summary>分钟 B/S 回放与样本验证</summary>
+    <p>从空仓开始，读取本账户留存的所有分钟信号和撤回，独立于上方筛选。可先检查时序，无历史盘口时不推算成交。文件仅在本页处理。</p>
+    <form onSubmit={run} onChange={() => { setResult(undefined); setMessage(""); }}>
+      <fieldset disabled={loading}>
+        <label>历史盘口 CSV（可选）<input type="file" name="book" accept=".csv,text/csv" /></label>
+        <a download="分钟回放盘口.csv" href={"data:text/csv;charset=utf-8," + encodeURIComponent("\uFEFF" + replayQueueHeader + "\r\n")}>下载空白模板</a>
+        <details>
+          <summary>盘口格式与模拟规则</summary>
+          <p>每行一档盘口。证券用六位代码或 US:代码。日期 YYYY-MM-DD，盘口和接收时刻均用交易所当地 HH:mm:ss，可带三位毫秒。买卖量用股数，单边无报价留空且量填 0。状态填交易、停牌或未知。A 股缺涨跌停价不模拟成交。行业、波动状态可空，只填当时已知分类。</p>
+          <p>从建仓到退出，每交易日需至少一条记录，含停牌日。填当日每旧股换股数和派现，无事件明确填 1 和 0。同日重复填写，只对隔夜仓应用一次。缺日或零碎股暂停结算。导入者需核实原始盘口与除权信息。</p>
+          <p>以确认、客户端可用和服务端接收中最晚时刻为准。同批反向暂停，反向取消挂单。买单限当日 120 秒，卖单可顺延，A 股按 T+1。仅取可用后、延迟不超 10 秒的常规连续交易盘口。买按卖一、卖按买一，一档不足等后续盘口。</p>
+          <p>封板默认等解锁。可选末列填同股按接收顺序自上次盘口后至本次、可核验的同价主动对手成交股数，未知留空。模拟排在全部可见挂单之后，加入后连续封板的累计对手成交覆盖排队量和本单才按涨跌停价成交。间隔超 60 秒重新排队。无法还原真实名次，不用挂单减少量推算成交。</p>
+          <p>参数为模拟假设，跨市场共用，最低佣金按各自原币计算。1 bp 为万分之一，滑点按成交金额单列扣除。仅适合在对应交易规则下核查，不含分红税与汇兑。</p>
+        </details>
+        <div className={styles.config}>{settings.map(([key, label]) => <label key={key}>{label}
+          <input type="number" required name={key} defaultValue={replayDefaults[key]} min={key === "shares" ? 200 : 0}
+            max={key === "shares" ? 100000 : 1000} step={key === "shares" ? 100 : "any"} />
+        </label>)}</div>
+        <label><input type="checkbox" name="estimated" /> 纳入缺送达证据的旧确认，按已知最晚时刻估算</label>
+        <button type="submit">{loading ? "正在读取全部分钟记录…" : "读取并回放"}</button>
+      </fieldset>
+    </form>
+    {message ? <p role="alert">{message}</p> : null}
+    {result ? <>
+      <p role="status">账户快照 {result.version} · {result.quotes.length ? `${result.file} · ${result.quotes.length} 条盘口` : "未载入盘口"} · 变更 {result.rows.length} 条 · 证据不全 {result.unknown} 条 · 送达缺失 {result.estimated} 次确认（{result.allowEstimated ? "已纳入估算" : "已排除"}）</p>
+      {result.rows.length ? <>
+        <p>模拟成交 {result.rows.filter((row) => row.fill).length} 笔 · 未平仓 {result.positions.size} 只 · 撤回 {result.rows.filter(({ event }) => event.kind === "withdraw").length} 条。时间为当地时刻，净额为单次平仓扣费及派现后盈亏，A 股用人民币，美股用美元。</p>
+        {Array.from(result.positions, ([key, position]) => <p key={key}>{key} · {position.incomplete ? "交易日或换股证据不完整，无法结算" : `未平 ${position.shares} 股 · 累计派现 ${position.cash.toFixed(2)}`}</p>)}
+        <div className={styles.scroll}>
+          <table>
+            <thead><tr><th>证券 · 原信号</th><th>最早可用</th><th>触发价</th><th>接收盘口 · 模拟成交</th><th>费用 / 滑点 / 派现</th><th>平仓净额</th><th>处理记录</th></tr></thead>
+            <tbody>{result.rows.slice(page * 50, page * 50 + 50).map(({ event, fill, notes }, index) => <tr key={index}>
+              <td>{event.stockKey} · {event.side}{event.score}{event.kind === "withdraw" ? " 撤回" : event.kind === "gap" ? " 证据中断" : ""}<br />{event.date} {event.time}</td>
+              <td>{stamp(event.stockKey, event.at)}{event.estimated ? "（估）" : ""}</td>
+              <td>{event.trigger ?? "—"}</td>
+              <td>{fill ? <>{stamp(event.stockKey, fill.quote.receivedAt)}<br />{fill.price} × {fill.shares} 股</> : "—"}</td>
+              <td>{fill ? [fill.fee, fill.slippage, fill.cash].map((n) => n.toFixed(2)).join(" / ") : "—"}</td>
+              <td>{fill?.profit?.toFixed(2) ?? "—"}</td>
+              <td>{notes.join(" · ") || "直接成交"}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>
+        {result.rows.length > 50 ? <div>
+          <button type="button" disabled={!page} onClick={() => setPage(page - 1)}>上一页</button>
+          {page + 1} / {Math.ceil(result.rows.length / 50)}
+          <button type="button" disabled={(page + 1) * 50 >= result.rows.length} onClick={() => setPage(page + 1)}>下一页</button>
+        </div> : null}
+      </> : <p>当前口径下没有可验证的分钟事件。缺失采集、送达证据或美股分钟源时无法评估。</p>}
+      <MinuteReplayStats events={result.events} quotes={result.quotes} />
+    </> : null}
+  </details>;
+}

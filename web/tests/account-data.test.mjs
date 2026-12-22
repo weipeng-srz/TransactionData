@@ -5,6 +5,7 @@ import test from "node:test";
 import { drizzle } from "drizzle-orm/sqlite-proxy";
 import { createAccountDataHandlers } from "../app/api/account-data/route.ts";
 import { createAccountStorageClient } from "../app/lib/accountStorage.ts";
+import { mergeRecentStocks, recentStocksStorageKey } from "../app/lib/recentStocks.ts";
 
 const watchlist = "ticklens.watchlist.v1";
 const holdings = "ticklens.holdings.v1";
@@ -121,6 +122,94 @@ test("two tabs cannot silently overwrite a personal data key", async (t) => {
   assert.equal(b.getStatus().pending, 1);
   const reload = createAccountStorageClient(api.fetcher); await reload.hydrate("alice");
   assert.equal(reload.storage.getItem(watchlist), "a");
+});
+
+test("two browsing windows reconcile recent queries without suppressing a real simultaneous portfolio conflict", async (t) => {
+  const api = service(); t.after(() => api.sqlite.close());
+  const writes = [];
+  const first = createAccountStorageClient(api.fetcher);
+  const second = createAccountStorageClient(async (path, init) => {
+    if (init?.method === "PUT") writes.push(JSON.parse(init.body));
+    return api.fetcher(path, init);
+  });
+  await Promise.all([first.hydrate("alice"), second.hydrate("alice")]);
+  const key = recentStocksStorageKey;
+  const visit = (code, queriedAt, market = "US") => ({ market, code, name: code, queriedAt });
+  const add = (tab, ...rows) =>
+    tab.storage.setItem(key, mergeRecentStocks(tab.storage.getItem(key) ?? "[]", JSON.stringify(rows)), mergeRecentStocks);
+  add(first, visit("AAPL", 30), visit("000001", 10, "CN"));
+  first.storage.setItem(holdings, "server");
+  await first.flush();
+  add(second, visit("AAPL", 20), visit("MSFT", 40));
+  second.storage.setItem(holdings, "mine");
+  await assert.rejects(second.flush(), /其他窗口/);
+  assert.equal(second.isPending(key), false);
+  assert.equal(second.getKeyError(key), null);
+  const [attempt, merged] = writes.filter((item) => item.key === key);
+  assert.equal(attempt.revision, 0);
+  assert.equal(merged.revision, 1);
+  assert.notEqual(merged.mutationId, attempt.mutationId, "new conditional write after a definitive conflict");
+  await first.refreshKey(key);
+  const visits = JSON.parse(first.storage.getItem(key));
+  assert.deepEqual(visits.map((row) => [row.code, row.queriedAt]), [["MSFT", 40], ["AAPL", 30], ["000001", 10]]);
+  assert.equal(first.getConfirmedEntry(key).revision, 2);
+  assert.deepEqual(second.listKeys().filter((row) => row.conflict).map((row) => row.key), [holdings]);
+  assert.deepEqual(JSON.parse(second.exportPending()).entries, [{ key: holdings, value: "mine" }]);
+  const comparison = await second.compareKey(holdings);
+  assert.equal(comparison.server.value, "server");
+  assert.equal(comparison.local.value, "mine");
+  assert.throws(() => second.storage.setItem(holdings, "invalid", mergeRecentStocks), /不能自动合并/);
+  assert.equal(first.storage.getItem(holdings), "server");
+});
+
+test("an observation recheck cannot carry an old account into a newly signed in account", async (t) => {
+  const api = service(); t.after(() => api.sqlite.close());
+  const key = recentStocksStorageKey;
+  let release;
+  const delayed = createAccountStorageClient(async (path, init) => {
+    const response = await api.fetcher(path, init);
+    if (path.includes("key=")) await new Promise((resolve) => { release = resolve; });
+    return response;
+  });
+  await delayed.hydrate("alice");
+  await put(api.fetcher, write({ key, value: "[]" }));
+  delayed.storage.setItem(key, '[{"code":"000001","name":"One","queriedAt":1}]', mergeRecentStocks);
+  const saving = delayed.flush();
+  while (!release) await new Promise((resolve) => setImmediate(resolve));
+  api.setIdentity("bob");
+  await delayed.hydrate("bob");
+  release();
+  await saving;
+  assert.equal(delayed.storage.getItem(key), null);
+  assert.equal(delayed.getStatus().phase, "ready");
+  assert.equal(delayed.getStatus().pending, 0);
+  assert.equal(api.sqlite.prepare("select count(*) as count from account_data where user_key='bob'").get().count, 0);
+});
+
+test("losing an automatic merge acknowledgement retries the exact rebased mutation", async (t) => {
+  const api = service(); t.after(() => api.sqlite.close());
+  const key = recentStocksStorageKey;
+  const attempts = [];
+  const client = createAccountStorageClient(async (path, init) => {
+    const response = await api.fetcher(path, init);
+    if (init?.method === "PUT") {
+      attempts.push(JSON.parse(init.body));
+      if (response.ok && attempts.length === 2) throw new Error("connection lost");
+    }
+    return response;
+  });
+  await client.hydrate("alice");
+  const server = '[{"code":"000001","name":"One","queriedAt":1}]';
+  const local = '[{"code":"000002","name":"Two","queriedAt":2}]';
+  await put(api.fetcher, write({ key, value: server }));
+  client.storage.setItem(key, local, mergeRecentStocks);
+  await assert.rejects(client.flush(), /connection lost/);
+  assert.equal(client.storage.getItem(key), mergeRecentStocks(server, local));
+  assert.equal(client.listKeys()[0].conflict, false);
+  await client.flush();
+  assert.equal(attempts.length, 3);
+  assert.deepEqual(attempts[2], attempts[1]);
+  assert.equal(client.getConfirmedEntry(key).revision, 2);
 });
 
 test("a stale hydration response cannot expose a previous account's data", async () => {

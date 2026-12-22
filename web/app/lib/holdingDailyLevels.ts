@@ -1,5 +1,6 @@
 import { clockMinuteOfDay } from "./cnTradingSession.ts";
 import { parseCsvRecords } from "./csv.ts";
+import type { CorporateAction } from "./corporateActions.ts";
 import { equitySessionClose, getHoldingDailySession, isObservedRegularClose, previousEquitySessions } from "./equitySessions.ts";
 import { aggregateCandles, type Candle, type ParsedDataset } from "./market.ts";
 import { exchangeClock, wasQuoteObserved, type QuoteEvidence } from "./quoteEvidence.ts";
@@ -12,6 +13,9 @@ type EquitySession = NonNullable<ReturnType<typeof getHoldingDailySession>>;
 type PriceBasis = "不复权" | "待核验";
 
 export type HoldingDailyHistory = {
+  liveContext?: { date: string; factor: number; listedAShares: number };
+  actions?: CorporateAction[];
+  unverifiedDates?: string[];
   bars: ReadonlyMap<string, DailyBar>;
   priceBasis: PriceBasis;
   source: string;
@@ -61,12 +65,11 @@ export function readHoldingDailyHistory(
   const dailyAggregate = dataset.dataLevel.includes("日K聚合");
   const cnRawColumn = market === "CN" && dataset.priceBasis === "前复权"
     && csv.includes("原始成交价格(元)");
-  // The Sina US endpoint returns unadjusted OHLC, including pre-split prices
-  // across AAPL's August 2020 split. Its exported two price columns are equal.
-  const usRawSeries = market === "US" && dataset.priceBasis === "新浪美股日K";
+  const usRawColumn = market === "US" && dataset.priceBasis?.startsWith("新浪美股日K") && csv.includes("原始成交价格(元)");
+  const usRawSeries = usRawColumn || (market === "US" && dataset.priceBasis === "新浪美股日K");
   const explicitRaw = /^(不复权|未复权|原始价)$/.test(dataset.priceBasis ?? "");
   const priceBasis = dailyAggregate && (cnRawColumn || usRawSeries || explicitRaw) ? "不复权" : "待核验";
-  const rawRows = cnRawColumn ? dataset.rows.map((row) => ({ ...row, price: row.rawPrice })) : dataset.rows;
+  const rawRows = cnRawColumn || usRawColumn ? dataset.rows.map((row) => ({ ...row, price: row.rawPrice })) : dataset.rows;
   const candles = dailyAggregate ? aggregateCandles(rawRows, code, "1d") : [];
   const times = new Map<string, string[]>();
   for (const row of rawRows) {
@@ -80,9 +83,16 @@ export function readHoldingDailyHistory(
     return isValidBar(bar) && day?.length === 4 && new Set(day).size === 4;
   }).map((candle) => [candle.date, {
     date: candle.date, open: candle.open, high: candle.high, low: candle.low, close: candle.close, volume: candle.volume,
-    factor: cnRawColumn ? dataset.dailyContexts[candle.date]?.adjustmentFactor : undefined,
+    factor: cnRawColumn || usRawColumn ? dataset.dailyContexts[candle.date]?.adjustmentFactor : undefined,
   }]));
-  return { bars, priceBasis, source, dataAt: candles.at(-1)?.date ?? "", updatedAt, observedAt: csvObservedAt(csv, market), covered: dailyAggregate };
+  const contexts = Object.values(dataset.dailyContexts);
+  const extra = cnRawColumn && contexts.find(item => item.date > (candles.at(-1)?.date ?? "") && item.adjustmentFactor && item.listedAShares);
+  const liveContext = extra && extra.adjustmentFactor && extra.listedAShares
+    ? { date: extra.date, factor: extra.adjustmentFactor, listedAShares: extra.listedAShares } : undefined;
+  const actions = usRawColumn ? contexts.flatMap(item => item.action ? [item.action] : []) : [];
+  const unverifiedDates = contexts.filter(item => item.actionUnverified).map(item => item.date);
+  return { bars, priceBasis, source, dataAt: candles.at(-1)?.date ?? "", updatedAt, observedAt: csvObservedAt(csv, market),
+    covered: dailyAggregate, actions, unverifiedDates, liveContext };
 }
 
 function quoteClock(quote: HoldingLevelQuote): string {
@@ -98,11 +108,16 @@ function quoteWasObserved(quote: HoldingLevelQuote, market: StockMarket, time: s
 }
 
 function closeFromIndependentBars(history: HoldingDailyHistory | undefined, quote: HoldingLevelQuote | null, session: EquitySession, market: StockMarket): boolean {
-  if (!history || history.priceBasis !== "不复权" || !quote || quote.date !== session.date) return false;
+  if (!history || history.priceBasis !== "不复权" || !quote || quote.quoteRefreshFailed || quote.date !== session.date) return false;
+  if (history.dataAt && history.dataAt !== session.date) return false;
   const time = quoteClock(quote);
   const close = `${session.date} ${session.closeTime}`;
-  if (history.observedAt < close || !isObservedRegularClose(quote, market, { date: session.localDate, time: session.localTime })
+  const asOf = `${session.localDate} ${session.localTime}`;
+  if (!history.observedAt || history.observedAt < close || history.observedAt > asOf
+      || !isObservedRegularClose(quote, market, { date: session.localDate, time: session.localTime })
       || !quoteWasObserved(quote, market, time)) return false;
+  const fetched = exchangeClock(market, new Date(quote.fetchedAt!));
+  if (`${fetched.date} ${fetched.time}` > asOf) return false;
   const bar = history.bars.get(session.date);
   if (!bar) return false;
   return (["open", "high", "low", "close"] as const).every((field) => {
@@ -111,13 +126,23 @@ function closeFromIndependentBars(history: HoldingDailyHistory | undefined, quot
   });
 }
 
+// Before the opening bell the quote and day feed still describe the last
+// regular session. Keep today's risk-level evaluation date independent.
+export function dailyReviewSession(market: StockMarket, now = new Date()) {
+  const session = getHoldingDailySession(market, now);
+  if (!session || session.localDate !== session.date || session.localTime >= "09:30:00") return session;
+  const [date] = previousEquitySessions(market, session.date, 1);
+  const closeTime = date && equitySessionClose(market, date);
+  return closeTime ? { ...session, date, closeTime } : null;
+}
+
 export function verifyHoldingDailyClose(
   history: HoldingDailyHistory | undefined,
   quote: HoldingLevelQuote | null,
   market: StockMarket,
   now = new Date(),
 ): boolean {
-  const session = getHoldingDailySession(market, now);
+  const session = dailyReviewSession(market, now);
   return !!session && closeFromIndependentBars(history, quote, session, market);
 }
 
@@ -179,7 +204,13 @@ export function buildHoldingDailyLevels(
     : [];
   const current = session ? history?.bars.get(session.date) : undefined;
   const previous = bars[0];
-  const factor = current?.factor ?? previous?.factor;
+  const event = currentQuote?.priceReview?.action ?? history?.actions?.find(item => item.date === session?.date);
+  const eventReference = event && previous && event.date === session?.date ? (previous.close - event.cash) / event.ratio : null;
+  const eventFactor = eventReference && eventReference > 0 && previous?.factor
+    ? previous.factor * eventReference / previous.close : undefined;
+  const currentFactor = current?.factor ?? (session && history?.liveContext?.date === session.date ? history.liveContext.factor : undefined)
+    ?? (!current ? eventFactor : undefined);
+  const factor = currentFactor ?? previous?.factor;
   // Rebase each historical raw OHLC to the evaluation date's forward-adjusted
   // scale, expressed in the same units as the live raw quote.
   const comparableBars = factor ? bars.map((bar) => {
@@ -187,11 +218,16 @@ export function buildHoldingDailyLevels(
     const scale = factor / bar.factor;
     return { ...bar, low: bar.low * scale, high: bar.high * scale };
   }) : bars;
-  const exRights = current?.factor != null && previous?.factor != null && current.factor !== previous.factor;
+  const exRights = currentFactor != null && previous?.factor != null && currentFactor !== previous.factor;
   const previousCloseMismatch = currentQuote?.previousClose != null && previous
     && Math.abs(currentQuote.previousClose - previous.close) > 0.0101;
-  const priceIssue = exRights || previousCloseMismatch ? "除权或昨收口径待核实"
-    : currentQuote?.previousClose == null || (market === "CN" && (!current?.factor || !previous?.factor)) ? "复权口径待核实" : "";
+  const matchedEvent = eventReference && previous && currentFactor && previous.factor && currentQuote?.previousClose
+    && Math.abs(eventReference - previous.close * currentFactor / previous.factor) < 0.0001
+    && (!previousCloseMismatch || Math.abs(currentQuote.previousClose - eventReference) <= 0.0101);
+  const unresolved = history?.unverifiedDates?.some(date => session && date <= session.date && date >= (bars.at(-1)?.date ?? ""));
+  const priceIssue = !currentQuote ? "报价时点或成交量待核验"
+    : unresolved || currentQuote.priceReview?.issue || ((event || exRights || previousCloseMismatch) && !matchedEvent) ? "除权或昨收口径待核实"
+    : currentQuote.previousClose == null || (market === "CN" && (!currentFactor || !previous?.factor)) ? "复权口径待核实" : "";
   const comparisonQuote = priceIssue ? null : currentQuote;
   const previousLow = evaluateLevel(comparableBars[0], "low", comparisonQuote, closed);
   const low10 = evaluateLevel(selectExtreme(comparableBars, 10, "low"), "low", comparisonQuote, closed);

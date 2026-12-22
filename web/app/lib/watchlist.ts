@@ -22,7 +22,8 @@ type PortfolioAmounts = {
   marketValue: number;
   profit: number;
   profitPct: number;
-  dayProfit: number;
+  dayProfit: number | null;
+  dayDate?: string;
 };
 
 export type CurrencyPortfolioTotals = PortfolioAmounts & {
@@ -96,6 +97,25 @@ export function upsertWatchlistStock(current: WatchlistStock[], stock: Watchlist
   return [normalized, ...current.filter((item) => stockStorageKey(item) !== key)].slice(0, maxWatchlistSize);
 }
 
+/** Rendering may skip legacy invalid rows. Never persist a truncated view as the new list. */
+export function readWatchlistForEdit(raw: string | null): WatchlistStock[] {
+  try {
+    const value: unknown = JSON.parse(raw ?? "[]");
+    const stocks = parseWatchlist(value);
+    if (Array.isArray(value) && stocks.length === value.length) return stocks;
+  } catch { /* Return the same recovery message without including personal data. */ }
+  throw new Error("自选记录不完整，未写入。请先备份并核对账户数据。");
+}
+
+export function prepareWatchlistAddition(raw: string | null, stock: WatchlistStock) {
+  const current = readWatchlistForEdit(raw);
+  const existed = current.some((item) => stockStorageKey(item) === stockStorageKey(stock));
+  if (!existed && current.length >= maxWatchlistSize) throw new Error("自选已满，请移出一只后再添加。");
+  const updated = upsertWatchlistStock(current, stock);
+  if (updated === current) throw new Error("证券记录无效，未加入自选。");
+  return { updated, existed };
+}
+
 // Positions remain visible even when the security is not on the watchlist.
 // Do not apply the watchlist's 50-item cap to the independently stored holdings.
 export function buildPortfolioStocks(watchlist: WatchlistStock[], holdings: StockHoldings): WatchlistStock[] {
@@ -118,7 +138,7 @@ export function buildPortfolioStocks(watchlist: WatchlistStock[], holdings: Stoc
 export function calculatePortfolioTotals(
   watchlist: WatchlistStock[],
   holdings: StockHoldings,
-  quotes: Record<string, { price?: number | null; change?: number | null }>,
+  quotes: Record<string, { price?: number | null; change?: number | null; date?: string; quoteRefreshFailed?: boolean }>,
 ): PortfolioTotals {
   let positioned = 0;
   const byCurrency: Record<StockCurrency, CurrencyPortfolioTotals> = {
@@ -139,15 +159,18 @@ export function calculatePortfolioTotals(
     const metrics = calculateHoldingMetrics(holding.shares, holding.cost, quote?.price && quote.price > 0 ? quote.price : null);
     if (!metrics) {
       currencyTotals.missing.push(stock.code);
+      currencyTotals.dayProfit = null;
       continue;
     }
     currencyTotals.priced++;
     currencyTotals.pricedCost += metrics.costValue;
     currencyTotals.marketValue += metrics.marketValue;
     currencyTotals.profit += metrics.profit;
-    if (quote?.change != null && Number.isFinite(quote.change)) {
+    if (quote?.date && !quote.quoteRefreshFailed && quote.change != null && Number.isFinite(quote.change)
+      && (!currencyTotals.dayDate || currencyTotals.dayDate === quote.date) && currencyTotals.dayProfit != null) {
+      currencyTotals.dayDate = quote.date;
       currencyTotals.dayProfit += holding.shares * quote.change;
-    }
+    } else currencyTotals.dayProfit = null;
   }
 
   for (const totals of Object.values(byCurrency)) {
@@ -166,7 +189,9 @@ export function convertPortfolioTotalsToCny(
   const pricedCost = (totals.CNY.pricedCost ?? totals.CNY.costValue) + (totals.USD.pricedCost ?? totals.USD.costValue) * usdCny;
   const marketValue = totals.CNY.marketValue + totals.USD.marketValue * usdCny;
   const profit = totals.CNY.profit + totals.USD.profit * usdCny;
-  const dayProfit = totals.CNY.dayProfit + totals.USD.dayProfit * usdCny;
+  const active = Object.values(totals).filter(item => item.costValue > 0);
+  const dayProfit = active.length && active.every(item => item.dayDate && item.dayDate === active[0].dayDate && item.dayProfit != null)
+    ? (totals.CNY.dayProfit ?? 0) + (totals.USD.dayProfit ?? 0) * usdCny : null;
   return {
     costValue,
     marketValue,

@@ -4,6 +4,8 @@ import vm from "node:vm";
 import test from "node:test";
 import ts from "typescript";
 import { earningsStorageKey, parseEarningsHistory, recordPortfolioEarnings } from "../app/lib/portfolioEarnings.ts";
+import { createAccountStorageClient } from "../app/lib/accountStorage.ts";
+import { holdingsStorageKey } from "../app/lib/holdings.ts";
 
 const source = ts.createSourceFile("usePortfolioEarningsRecorder.ts", readFileSync(new URL("../app/hooks/usePortfolioEarningsRecorder.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
 const hook = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "usePortfolioEarningsRecorder");
@@ -16,7 +18,7 @@ const quotes = { "000001": { status: "ready", partial: false, price: 12, previou
 
 // Run the actual recorder with controlled React hooks and browser I/O. No calendar
 // component is mounted: observations must belong to the workspace lifecycle.
-function recorder({ initialHistory = null, hydrated = true, blockedStorage = false, storage = {}, navigator = {} } = {}) {
+function recorder({ initialHistory = null, hydrated = true, blockedStorage = false, storage = {}, navigator = {}, account } = {}) {
   const slots = [];
   const frames = new Map();
   const timers = new Map();
@@ -50,7 +52,7 @@ function recorder({ initialHistory = null, hydrated = true, blockedStorage = fal
     },
     requestAnimationFrame(callback) { const id = ++nextId; frames.set(id, callback); return id; },
     cancelAnimationFrame(id) { frames.delete(id); },
-    accountStorage: {
+    accountStorage: account ?? {
       getItem(key) { if (blockedStorage) throw new Error("storage denied"); return stored.get(key) ?? null; },
       setItem(key, value) { if (blockedStorage) throw new Error("storage denied"); stored.set(key, value); writes.push({ key, value }); },
     },
@@ -129,6 +131,16 @@ test("keeps the in-memory estimate and reports a storage failure", async () => {
   client.unmount();
 });
 
+test("automatic recording never replaces a damaged account history with its readable subset", async () => {
+  const initialHistory = { version: 1, days: [{ date: "invalid" }] };
+  const client = recorder({ initialHistory });
+  await client.flush();
+  assert.equal(client.state.storageError, true);
+  assert.deepEqual(client.writes, []);
+  assert.equal(client.stored.get(earningsStorageKey), JSON.stringify(initialHistory));
+  client.unmount();
+});
+
 
 test("locks account recording until the earnings write is confirmed and refreshes before saving", async () => {
   const sequence = [];
@@ -177,5 +189,41 @@ test("a newer server observation is preserved when a slower window reloads", asy
   await client.update(holdings, { "000001": { ...quotes["000001"], time: "14:58:00", price: 11 } });
   assert.equal(client.writes.length, 0);
   assert.equal(client.state.history.days[0].profit, 200);
+  client.unmount();
+});
+
+test("a concurrent automatic earnings write rereads the server and verifies holdings again before recomputing", async () => {
+  const earlier = recordPortfolioEarnings({ version: 1, days: [] }, holdings,
+    { "000001": { ...quotes["000001"], time: "14:59:00", price: 11 } }, new Date("2026-10-09T06:59:00Z"));
+  const sequence = [];
+  let entry;
+  const account = createAccountStorageClient(async (path, init) => {
+    const key = new URL(path, "https://example.test").searchParams.get("key");
+    if (init?.method === "PUT") {
+      const body = JSON.parse(init.body);
+      sequence.push("PUT " + body.revision);
+      if (!entry) {
+        entry = { key: earningsStorageKey, value: JSON.stringify(earlier), revision: 1, mutationId: "other-window" };
+        return Response.json({ error: "其他窗口已更新" }, { status: 409 });
+      }
+      entry = { ...body, revision: body.revision + 1 };
+      return Response.json({ userId: "test-user", entry });
+    }
+    if (key) sequence.push(key);
+    return Response.json({ userId: "test-user", entries: entry && key === earningsStorageKey ? [entry] : [] });
+  });
+  await account.hydrate("test-user");
+  const client = recorder({ account: account.storage, storage: {
+    holdingsStorageKey,
+    refreshAccountStorageKey: account.refreshKey, flushAccountStorageKey: account.flushKey,
+    isAccountStorageKeyPending: account.isPending, getAccountStorageStatus: account.getStatus,
+  } });
+  await client.flush();
+  await client.flush();
+  assert.deepEqual(sequence, [holdingsStorageKey, earningsStorageKey, "PUT 0", earningsStorageKey, holdingsStorageKey, earningsStorageKey, "PUT 1"]);
+  assert.equal(client.state.storageError, false);
+  assert.equal(JSON.parse(entry.value).days[0].profit, 200);
+  assert.equal(account.getStatus().pending, 0);
+  assert.equal(account.listKeys()[0].conflict, false);
   client.unmount();
 });

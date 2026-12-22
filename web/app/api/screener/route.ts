@@ -1,15 +1,19 @@
 import { fetchScreenerFeed, normalizeScreenerMarket, screenerRequestTimeoutMs } from "../../lib/screenerData.ts";
 import { createRequestDeadline } from "../../lib/requestDeadline.ts";
+import type { ScreenerMarket } from "../../lib/screenerTypes.ts";
+import { parseScanBatch, type ScanMessage } from "../../lib/screenerScan.ts";
 
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const market = normalizeScreenerMarket(params.get("market"));
   const force = params.get("refresh") === "1";
+  if (request.headers.get("Accept") === "application/x-ndjson") return streamScan(request, market, force);
   const deadline = createRequestDeadline(request.signal, screenerRequestTimeoutMs);
   try {
     const feed = await deadline.run(() => fetchScreenerFeed(market, deadline.signal, force));
     return Response.json(feed, {
       headers: {
+        Vary: "Accept",
         "Cache-Control": force || feed.diagnostics.incomplete || feed.delivery === "fallback" ? "no-store" : "public, max-age=15, s-maxage=60, stale-while-revalidate=300",
         "X-TrendSight-Source": market === "CN" ? "sina-eastmoney-public-market" : "sina-cboe-public-market",
       },
@@ -23,4 +27,46 @@ export async function GET(request: Request) {
   } finally {
     deadline.dispose();
   }
+}
+
+// Streaming clients receive an explicit terminal result or error. Plain JSON
+// clients keep the original HTTP status and cache semantics.
+function streamScan(request: Request, market: ScreenerMarket, force: boolean) {
+  const batch = parseScanBatch(request.headers.get("X-TrendSight-Sample"), market);
+  if (batch === null) return Response.json({ error: "补充批次代码或数量无效" }, { status: 400, headers: { "Cache-Control": "no-store" } });
+  const deadline = createRequestDeadline(request.signal, screenerRequestTimeoutMs);
+  const encoder = new TextEncoder();
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const send = (event: ScanMessage) => {
+        if (!cancelled) controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
+      };
+      void deadline.run(() => fetchScreenerFeed(market, deadline.signal, force, (progress) => send({ progress }), batch))
+        .then((result) => send({ result }))
+        .catch((reason) => {
+          const timeout = reason instanceof Error && reason.name === "TimeoutError";
+          send({
+            code: timeout ? "SCREENER_TIMEOUT" : request.signal.aborted ? "REQUEST_ABORTED" : "UPSTREAM_UNAVAILABLE",
+            error: timeout ? "选股数据加载超时，请重试" : reason instanceof Error ? reason.message : "行情服务暂不可用",
+          });
+        })
+        .finally(() => {
+          deadline.dispose();
+          if (!cancelled) controller.close();
+        });
+    },
+    cancel() {
+      cancelled = true;
+      deadline.cancel();
+      deadline.dispose();
+    },
+  });
+  return new Response(body, {
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-store, no-transform",
+      Vary: "Accept",
+    },
+  });
 }

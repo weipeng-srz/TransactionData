@@ -72,8 +72,22 @@ export function equitySessionLabel(market: StockMarket, date: string, time: stri
 export function isObservedRegularClose(quote: QuoteEvidence, market: StockMarket, clock = exchangeClock(market)): boolean {
   const close = equitySessionClose(market, quote.date);
   const quoteTime = quote.time.length === 5 ? quote.time + ":00" : quote.time;
-  if (!close || quoteTime !== close || !wasQuoteObserved(quote, market)) return false;
-  return `${clock.date} ${clock.time}` >= `${quote.date} ${quoteTime}`;
+  if (!close || quote.quoteRefreshFailed || !wasQuoteObserved(quote, market)) return false;
+  const asOf = `${clock.date} ${clock.time}`;
+  const fetched = exchangeClock(market, new Date(quote.fetchedAt!));
+  if (asOf < `${quote.date} ${quoteTime}` || asOf < `${fetched.date} ${fetched.time}`) return false;
+  if (quoteTime === close) return true;
+  // CN quote timestamps continue to advance during fixed-price trading.
+  // A later timestamp alone cannot identify the regular closing price.
+  if (market !== "CN" || quoteTime < close || quote.minuteStatus !== "ready"
+    || !quote.minuteFetchedAt || !Number.isFinite(Date.parse(quote.minuteFetchedAt))) return false;
+  const minute = quote.minuteCandles?.at(-1);
+  if (!minute || (minute.time !== "15:00" && minute.time !== close)
+    || !Number.isFinite(minute.volume) || minute.volume <= 0 || !Number.isFinite(minute.close)
+    || !quote.price || Math.abs(minute.close - quote.price) > 0.001) return false;
+  const read = exchangeClock(market, new Date(quote.minuteFetchedAt));
+  const received = `${read.date} ${read.time}`;
+  return received > `${quote.date} ${close}` && received <= asOf;
 }
 
 function previousDate(date: string): string {

@@ -2,12 +2,15 @@
 
 import { useEffect, useRef, useState } from "react";
 import SignalInspection from "../../components/SignalInspection";
+import { reviewHoldingMinute } from "./holdingRowEvidence";
 import { groupRepeatedSignals, selectTimelineCategory, signalArrival, timelineCategories, type TimelineCategory, type SignalTimelineFilters, type SignalTimelinePage, type TimelineRecord } from "../../lib/holdingSignalTimeline";
 import { describeQuote, exchangeClock } from "../../lib/quoteEvidence";
+import { confirmationDelivery, summarizeMinuteLatency } from "../../lib/holdingSignalLatency";
 import { currencyOf, marketOf, stockRouteKey, stockStorageKey, type StockMarket } from "../../lib/security";
 import type { WatchlistStock } from "../../lib/watchlist";
 import { formatCurrency } from "./formatting";
 import AnnouncementAlignment from "./AnnouncementAlignment";
+import MinuteReplay from "./MinuteReplay";
 import { exportHoldingSignalCsv, signalCoverageLabels } from "./holdingSignalCsv";
 import type { PortfolioQuote } from "./types";
 import { readSignalPages, useSignalTimelinePages, type useHoldingSignalTimeline } from "./useHoldingSignalTimeline";
@@ -24,6 +27,38 @@ function historicalStock(stockKey: string): WatchlistStock {
 function marketTime(market: StockMarket, stamp: string) {
   const { date, time } = exchangeClock(market, new Date(stamp));
   return `${date} ${time} ${market === "US" ? "美东时间" : "北京时间"}`;
+}
+
+function delayText(ms: number | null) {
+  if (ms == null) return "未知";
+  if (ms < 1000) return `${ms} 毫秒`;
+  return ms < 60_000 ? `${+(ms / 1000).toFixed(1)} 秒` : `${+(ms / 60_000).toFixed(1)} 分`;
+}
+
+function TimelineLatency({ records }: { records: TimelineRecord[] }) {
+  const { minutes, confirmed, initial, rows, events } = summarizeMinuteLatency(records);
+  if (!minutes) return null;
+  return <details className={styles.latency}>
+    <summary>分钟时效与撤回 · 首次确认 {confirmed}/{minutes} 条 · 初始化补录 {initial} 条 · 缺口补采、重传或撤回 {events.length} 次</summary>
+    <p>按已加载且符合筛选的分钟记录统计，每根只取首次确认，含随后撤回的记录。
+      上游未提供信号生成时间，以触发 K 线结束时刻为起点。本机可用指计算完成进入同步队列，账户接收指服务器收到请求。旧记录缺时间或时钟顺序异常时，该段不计。</p>
+    <div className={styles.latencyTable}>
+      <table>
+        <thead><tr><th>环节</th><th>样本</th><th>未知</th><th>中位数</th><th>P95</th><th>最长</th></tr></thead>
+        <tbody>{rows.map((row) => <tr key={row.label}>
+          <th scope="row">{row.label}</th><td>{row.count}</td><td>{row.missing}</td>
+          <td>{delayText(row.p50)}</td><td>{delayText(row.p95)}</td><td>{delayText(row.max)}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>
+    {events.length ? <ol aria-label="缺口补采、同步重传与撤回记录">{events.map(({ entry, change }) => {
+      const market = marketOf(historicalStock(entry.stockKey));
+      return <li key={`${entry.timelineKey}:${change.at}`}>
+        {entry.stockKey} · {entry.record.date} {entry.record.time} · {change.backfill === "gap" ? "缺口补采 · " : ""}{change.retried ? "同步重传 · " : ""}
+        {change.from || "首次记录"} → {change.to} · 观测 {marketTime(market, change.at)} · 接收 {change.receivedAt ? marketTime(market, change.receivedAt) : "未知"}
+      </li>;
+    })}</ol> : null}
+  </details>;
 }
 
 export default function HoldingSignals({ userId, stocks, quotes, sync, active, onOpen }: {
@@ -82,21 +117,29 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
   function renderEntry(entry: TimelineRecord) {
     const { stockKey, record, source, reversal, sameDirection, atClose, revision } = entry;
     const { firstSeen } = signalArrival(entry);
+    const delivery = confirmationDelivery(entry);
     const stock = byKey.get(stockKey) ?? historicalStock(stockKey);
     const key = stockRouteKey(stock);
     const quote = quotes[stockKey];
     const latestQuote = describeQuote(quote, marketOf(stock));
     const annotation = [
       revision > (page?.readThrough ?? 0) ? "未读" : "", reversal, sameDirection ? "同方向续发" : "",
+      record.changes[0]?.backfill === "initial" ? "初始化补录" : record.changes[0]?.backfill === "gap" ? "缺口补采" : "",
       atClose ? (record.period === "1d" ? "日 K 收盘确认" : "分钟末根确认") : "",
     ].filter(Boolean).join(" · ");
-    return <div className={styles.timelineEntry}>
+    return <div className={styles.timelineEntry} data-portfolio-key={entry.timelineKey}>
       <button type="button" className={styles.ticker} onClick={() => onOpen(key, order.includes(key) ? order : [...order, key], record.period === "1m")}>
         {stock.name}{stock.name !== stock.code ? ` ${stock.code}` : ""}
       </button>
       <div className={styles.evidence}>
-        <small>发生时刻 {record.date} {record.time} {marketOf(stock) === "US" ? "美东时间" : "北京时间"} · 本账户首次看到 {firstSeen ? marketTime(marketOf(stock), firstSeen) : "未知"}</small>
-        <SignalInspection signal={record} currency={currencyOf(stock)} source={source} annotation={annotation} />
+        <small>触发 K 线 {record.date} {record.time} {marketOf(stock) === "US" ? "美东时间" : "北京时间"} · 首次观测 {firstSeen ? marketTime(marketOf(stock), firstSeen) : "未知"}</small>
+        {record.period === "1m" && record.firstConfirmedAt ? <small>
+          首次确认后本机可用 {delivery.availableAt ? marketTime(marketOf(stock), delivery.availableAt) : "未知"}
+          {" · "}账户接收 {delivery.receivedAt ? marketTime(marketOf(stock), delivery.receivedAt) : "未知"}
+          {" · "}距触发 {delayText(delivery.arrivalMs)}{delivery.retried ? " · 同步重传" : ""}
+        </small> : null}
+        <SignalInspection signal={record} currency={currencyOf(stock)} source={source} annotation={annotation}
+          minuteSeries={quote?.minuteSignals} minuteReview={reviewHoldingMinute(record, quote, marketOf(stock))} />
         <small>最新报价 {quote?.price != null && quote.price > 0
           ? `${formatCurrency(quote.price, currencyOf(stock))} · ${latestQuote.label} · ${latestQuote.stamp} · ${latestQuote.source || "来源未知"}` : "暂未取得"}</small>
         <AnnouncementAlignment stockKey={stockKey} date={record.date} time={record.time} />
@@ -157,7 +200,8 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
           }}>{timelineCategories[key]} {counts[key]}</button>)}
         <button type="button" onClick={() => { setFilters(defaultFilters); setCategory(""); setShowHistorical(false); }}>清空筛选</button>
       </div>
-      <p>分类按已加载记录统计，可重叠。首次看到晚于信号 2 分钟以上归入补录或延迟，首次时间未知时不计为新增。导出包含全部匹配页。</p>
+      <p>分类按已加载记录统计，可重叠。初始化补录、缺口补采及首次确认到达晚于触发 K 线超过 2 分钟的记录归入补录或延迟。未确认看首次到达，旧数据缺接收时间时按观测估算，时间未知不计新增。导出包含全部匹配页。</p>
+      {timelineOpen ? <TimelineLatency records={selected} /> : null}
       <p>{dates ? [filters.market !== "US" && `A 股 ${dates.CN || "交易日待核验"}`,
         filters.market !== "CN" && `美股 ${dates.US || "交易日待核验"}`].filter(Boolean).join(" · ") : "正在确认市场交易日"}
         {page ? ` · 已加载 ${page.records.length}/${page.total} 条${page.next ? " · 还有历史未加载" : ""}` : ""}
@@ -172,6 +216,7 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
         <button type="button" disabled={!overview?.unread || busy} onClick={() => void act("mark")}>全部标记已读</button>
       </div>
       {exportState === "error" ? <p role="status">CSV 导出失败，请重试。</p> : null}
+      {timelineOpen && userId ? <MinuteReplay key={userId} userId={userId} /> : null}
       {timelineOpen && recent.length ? signalList(recent) : null}
       {timelineOpen && historical.length ? <details className={styles.coverage} open={showHistorical}
         onToggle={(event) => setShowHistorical(event.currentTarget.open)}>
@@ -198,13 +243,11 @@ function TimelineCoverage({ page, keys, stocks, filters }: {
   const newest = page.coverage.reduce((latest, entry) => entry.updatedAt > latest ? entry.updatedAt : latest, "");
   const counts = page.coverage.flatMap((entry) => entry.spans);
   const hasGap = counts.some((span) => span.state === "missing");
-  const supportedSeries = subjects.reduce((count, key) =>
-    count + periods.filter((period) => period !== "1m" || !key.startsWith("US:")).length, 0);
+  const supportedSeries = subjects.length * periods.length;
   const hasUnknown = page.coverage.length < supportedSeries || counts.some((span) => span.state === "unknown");
   return <details className={styles.coverage}>
     <summary>采集覆盖{newest ? ` · 最近更新 ${marketTime("CN", newest)}` : ""}
-      {hasGap ? " · 有未采集时段" : ""}{hasUnknown ? " · 存在覆盖未知" : ""}
-      {!supportedSeries && subjects.length ? " · 分钟 K 未覆盖" : ""}</summary>
+      {hasGap ? " · 有未采集时段" : ""}{hasUnknown ? " · 存在覆盖未知" : ""}</summary>
     <p>按证券和周期核验。交易时段中的缺口和未核验部分见下方。</p>
     {subjects.length ? <ul>{subjects.flatMap((key) => {
       const stock = stocks.get(key) ?? historicalStock(key);

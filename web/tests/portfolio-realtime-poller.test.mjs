@@ -18,7 +18,11 @@ function controlledFetch({ respectAbort = true } = {}) {
         url,
         code,
         signal: options.signal,
-        resolve: (snapshot = { code, price: 12 }) => resolve({ ok: true, json: async () => snapshot }),
+        resolve: (snapshot = { code, price: 12 }) => resolve({ ok: true, json: async () => ({
+          date: "2026-10-08", time: "10:15:00", fetchedAt: "2026-10-08T14:15:01Z",
+          open: 11, high: 210, low: 10, previousClose: 10, volume: 10, amount: 110, change: 1, changePct: 10,
+          minuteCandles: [], bids: [], asks: [], ...snapshot,
+        }) }),
         reject,
       };
       if (respectAbort) options.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });

@@ -1,7 +1,7 @@
 import type { PortfolioRealtimeSnapshot } from "../../lib/realtimeMarket.ts";
 import { preferIncomingQuote } from "../../lib/quoteEvidence.ts";
 import type { StockMarket } from "../../lib/security.ts";
-import { inspectMinuteSignals } from "../../lib/signalEvidence.ts";
+import { inspectMinuteSignals, minuteObservedAt } from "../../lib/signalEvidence.ts";
 import type { PortfolioQuote } from "./types.ts";
 
 export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: PortfolioRealtimeSnapshot, market: StockMarket): PortfolioQuote {
@@ -29,12 +29,18 @@ export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: Portfoli
     source: snapshot.source,
     fetchedAt: snapshot.fetchedAt,
     quoteKind: snapshot.quoteKind,
+    // These belong to this quote response only. Never use retained chart data to verify a newer close.
+    minuteCandles: snapshot.minuteCandles,
+    minuteStatus: snapshot.minuteStatus,
+    minuteFetchedAt: snapshot.minuteFetchedAt,
     quoteRefreshFailed: false,
     realtimeFetch: "ready" as const,
     error: "",
   } : quote;
 
-  if (market === "US" || snapshot.fetchedAt <= (quote.minuteFetch?.updatedAt ?? "")) return next;
+  const minuteAt = minuteObservedAt(snapshot);
+  if ((market === "US" && (!snapshot.minuteStatus || !snapshot.minuteSource))
+    || (quote.minuteFetch && Date.parse(minuteAt) <= Date.parse(quote.minuteFetch.updatedAt))) return next;
   const source = unavailable ? snapshot.minuteSource : snapshot.minuteSource || snapshot.source;
   const incoming = snapshot.date && snapshot.minuteStatus !== "error" && snapshot.minuteCandles?.length
     ? inspectMinuteSignals({ ...snapshot, source }, market, quote.minuteSignals) : undefined;
@@ -47,7 +53,7 @@ export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: Portfoli
     minuteSignals: fresh && !preserveClose ? incoming : retained,
     minuteFetch: {
       status: snapshot.minuteStatus === "error" ? "error" : fresh ? "ready" : "empty",
-      updatedAt: snapshot.fetchedAt,
+      updatedAt: minuteAt,
       source,
     },
   };

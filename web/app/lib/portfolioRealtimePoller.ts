@@ -1,5 +1,5 @@
 import type { PortfolioRealtimeSnapshot } from "./realtimeMarket.ts";
-import { marketOf } from "./security.ts";
+import { createRealtimeFeed, realtimeFeed } from "./realtimeFeed.ts";
 import type { WatchlistStock } from "./watchlist.ts";
 
 type QuoteHandlers = {
@@ -8,9 +8,10 @@ type QuoteHandlers = {
 };
 
 export function createPortfolioRealtimePoller({
-  fetchImpl = fetch,
-  timeoutMs = 25_000,
+  fetchImpl,
+  timeoutMs,
 }: { fetchImpl?: typeof fetch; timeoutMs?: number } = {}) {
+  const feed = fetchImpl || timeoutMs != null ? createRealtimeFeed(fetchImpl, timeoutMs) : realtimeFeed;
   let activeController: AbortController | null = null;
 
   return {
@@ -21,29 +22,11 @@ export function createPortfolioRealtimePoller({
       activeController = controller;
       try {
         await Promise.allSettled(stocks.map(async (stock) => {
-          const requestController = new AbortController();
-          const cancelRequest = () => requestController.abort();
-          controller.signal.addEventListener("abort", cancelRequest, { once: true });
-          const timeout = setTimeout(cancelRequest, timeoutMs);
           try {
-            const market = marketOf(stock);
-            const response = await fetchImpl(market === "US" ? "/api/us-stock-realtime" : "/api/realtime-market", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ code: stock.code, ...(market === "CN" ? { includeMinuteFallback: true } : {}) }),
-              cache: "no-store",
-              signal: requestController.signal,
-            });
-            const body = await response.json() as PortfolioRealtimeSnapshot | { error?: unknown };
-            if (!response.ok) throw new Error(String((body as { error?: unknown }).error || "实时行情获取失败"));
-            const snapshot = body as PortfolioRealtimeSnapshot;
-            if (snapshot.code !== stock.code) throw new Error("实时行情股票代码不匹配");
-            if (!controller.signal.aborted && !requestController.signal.aborted) handlers.onQuote(stock, snapshot);
+            const snapshot = await feed.request(stock, controller.signal);
+            if (!controller.signal.aborted) handlers.onQuote(stock, snapshot);
           } catch {
             if (!controller.signal.aborted) handlers.onError(stock);
-          } finally {
-            clearTimeout(timeout);
-            controller.signal.removeEventListener("abort", cancelRequest);
           }
         }));
       } finally {

@@ -52,11 +52,17 @@ function classifyStage(title: string): Pick<HoldingAnnouncement, "stage" | "upda
 
 type AnnouncementRow = { secCode?: unknown; announcementId?: unknown; announcementTitle?: unknown; adjunctUrl?: unknown; announcementTime?: unknown };
 
+// Only cross publication dates with evidence stronger than a topic or similar title.
+export function disclosureIdentity(rawTitle: string): string | null {
+  const title = rawTitle.normalize("NFKC").replace(/\s+/g, "");
+  const deals = title.match(/(?:收购|购买|出售|转让)[\p{L}\p{N}·]{2,48}?(?:公司|合伙企业)(?:全部|\d+(?:\.\d+)?%)(?:股权|股份)/gu);
+  if (deals?.length === 1) return `deal:${deals[0]}`;
+  const filing = title.match(/公告编号:?\d{4}[-—]\d{1,6}(?!\d)/g);
+  return filing?.length === 1 ? `filing:${filing[0].replace(":", "").replace("—", "-")}` : null;
+}
+
 function disclosureEventKey(item: HoldingAnnouncement) {
-  const title = item.title.normalize("NFKC").replace(/\s+/g, "");
-  // A number of headlines mention the same action. A named target and stake give a stronger event identity.
-  const namedDeal = title.match(/(?:收购|购买|出售|转让)[\p{L}\p{N}·]{2,48}?(?:公司|合伙企业)(?:全部|\d+(?:\.\d+)?%)(?:股权|股份)/u);
-  return namedDeal?.[0] ?? `${item.disclosureDate}|${title}`;
+  return disclosureIdentity(item.title) ?? `${item.disclosureDate}|${item.title.normalize("NFKC").replace(/\s+/g, "")}`;
 }
 
 function consolidateDisclosures(items: HoldingAnnouncement[]): HoldingAnnouncement[] {
@@ -97,16 +103,16 @@ export function parseCninfoAnnouncements(value: unknown, code: string, from: str
     const stamp = new Date(row.announcementTime);
     if (!/^\d{6,20}$/.test(id) || !url || !title || !Number.isFinite(stamp.getTime())) continue;
     const { date, time } = exchangeClock("CN", stamp);
-    if (date < from || date > to || date > exchangeClock("CN", now).date) continue;
+    if (date < from || date > to || stamp > now) continue;
     // The historical index often encodes publication dates as local midnight.
     // Its storageTime is an ingestion field and cannot replace public disclosure time.
-    const publishedAt = time !== "00:00:00" && stamp <= now ? stamp.toISOString() : null;
+    const publishedAt = time !== "00:00:00" ? stamp.toISOString() : null;
     const oldCancellation = /注销.{0,12}(?:(?:已|此前|前期|前次)?回购(?:的)?股份|回购专用证券账户)|(?:已|前次|此前)回购(?:的)?股份.{0,12}注销|回购股份注销/.test(title);
     const candidate: HoldingAnnouncement = { id, title, url, disclosureDate: date, publishedAt, ...classifyStage(title),
       ...(oldCancellation ? { eventType: "prior-repurchase-cancellation" as const } : {}) };
     const prior = byIdentity.get(id) ?? byUrl.get(url);
     if (prior) {
-      if (publishedAt && (!prior.publishedAt || publishedAt < prior.publishedAt)) {
+      if (date < prior.disclosureDate || (date === prior.disclosureDate && publishedAt && (!prior.publishedAt || publishedAt < prior.publishedAt))) {
         prior.publishedAt = publishedAt;
         prior.disclosureDate = date;
       }
@@ -124,9 +130,10 @@ export function parseCninfoAnnouncements(value: unknown, code: string, from: str
   return { state: "ready", from, to, truncated, items };
 }
 
-export function compareAnnouncementToSignal(item: HoldingAnnouncement, date: string, time: string): string {
-  if (!item.publishedAt) return "分钟先后待核验";
-  const clock = exchangeClock("CN", new Date(item.publishedAt));
+export function compareAnnouncementToSignal(item: Pick<HoldingAnnouncement, "id" | "disclosures" | "publishedAt">, date: string, time: string): string {
+  const headline = item.disclosures?.find((document) => document.id === item.id) ?? item;
+  if (!headline.publishedAt) return "分钟先后待核验";
+  const clock = exchangeClock("CN", new Date(headline.publishedAt));
   const signalTime = time || equitySessionClose("CN", date)?.slice(0, 5);
   if (!signalTime) return "先后待核验";
   const published = `${clock.date} ${clock.time.slice(0, 5)}`;
@@ -137,3 +144,12 @@ export function compareAnnouncementToSignal(item: HoldingAnnouncement, date: str
 export const announcementStageLabels: Record<AnnouncementStage, string> = {
   proposal: "拟议", vote: "审议", approved: "通过", implemented: "实施", unknown: "阶段待核验",
 };
+
+export function disclosureStageText(title: string): string {
+  const { stage, update } = classifyStage(title);
+  if (stage !== "unknown") return announcementStageLabels[stage] + (update ? " · 进展或修订" : "");
+  if (/更正|修订|补充/.test(title)) return "更正或补充";
+  if (/终止|撤回|取消/.test(title)) return "涉及终止或撤回";
+  if (/未通过|未获批|未获得批准|不予批准/.test(title)) return "尚未通过";
+  return update ? "进展" : "";
+}

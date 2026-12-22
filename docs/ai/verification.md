@@ -43,7 +43,16 @@ pnpm test
 | 交易复盘 | `trading-journal`、`review-workspace`、`review-editor`、`review-dialog`、`review-strategies`、`review-quotes`、`review-account-database` | 导入/导出、草稿恢复、持仓与复盘独立性、跨账户隔离 |
 | 选股 / 全球市场 | `request-deadline`、`screener-request-lifecycle`、`screener-data`、`screener-page`、`screener-security-filter`、`screener-views`、`global-indexes`、`fear-gauges`、`robinson-projection` | 缓存/失败回退、市场口径和列表范围；地图投影变化时选最后一项 |
 | 图表 / 页面 / 样式 | `stock-page-lifecycle`、`chart-interaction`、`kline-viewport`、`kline-interactions`、`workspace-navigation`、`mobile-layout`、`mobile-banner-behavior`、`ux-release-guardrails` | 按组件补充对应 `*layout` / `*presentation` 测试；浏览器桌面/移动布局、滚动、hover、键盘和减少动效检查 |
+| 权益事件与报价恢复 | `corporate-actions`、`remote-market`、`realtime-feed`、`daily-close-review`、`portfolio-earnings`、`watchlist` | 原始前收、复权参考、派现、拆股对账、日 K 滞后与当日元数据、跨日折算、过期和重试 |
+| 对账和返回 | `holding-reconciliation`、`holding-filter-navigation`、`account-data`、`stock-page-lifecycle`、`portfolio-earnings-recorder` | 缺失默认保留，跨窗口旧版本拦截，手工冲突、只读恢复和可重算写入分开验证 |
+| 分钟证据和表现 | `minute-evidence-clock`、`minute-replay`、`minute-signal-context`、`signal-performance`、`us-minute-market`、`holding-signal-timeline` | 延后确认、同批反向、撤回、缺盘口、锁板、T+1、跨日权益、样本成熟及美股分钟缺口 |
+| 资金和披露 | `level-one-flow`、`stock-disclosures`、`news-events`、`holding-turnover`、`holding-turnover-lifecycle` | 同刻缺样、公告时点、未知方向、15:00:02 无时段码与重试 |
+| 评分覆盖与跟踪 | `screener-scan`、`candidate-validation` | 对账已读、实际评分和排除数，检查中断、旧快照、逐批范围及次日收盘证据 |
 | 仅文档 | 相对链接、路径、命令、术语和 `git diff --check` | 核对实际源码，不为文字变动运行全量网络回测或创建实现镜像测试 |
+
+披露客户端要在 Worker 和浏览器中分别检查 `/api/holding-announcements`、`/api/stock-disclosures` 与 `/api/holding-turnover`。在本地 Worker 下打开已登录的个股分时，滚动到量能模块并展开榜单。分别核对响应状态、请求失败和返回空列表的文案。
+
+[24 项验收说明](../market-workflows.md)列出桌面核对路径与实测限制。使用临时账户和隔离 D1，真实持仓文件只做本地解析检查。
 
 持仓可信度回归先运行 `quote-signal-evidence`、`holding-signal-timeline`、`account-data`、`us-stocks`、`holdings` 和 `screener-data`。浏览器准备两个窗口和独立的临时 D1 账户，导入包含新增、更新、无效行的 CSV，检查第二窗口的数量、版本和冲突恢复。用可控行情检查不同市场交易日、缺价、尾盘改分与撤销、15:00 确认以及同方向信号折叠。刷新后检查未读数量，再手动标记已读。用真实上游采样单独核对报价字段、选股覆盖与回退。桌面和手机检查个股切换、展开明细与返回滚动位置。
 

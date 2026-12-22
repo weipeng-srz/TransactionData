@@ -1,0 +1,35 @@
+.panel {
+  padding: 12px 16px;
+  border-block: 1px solid var(--apple-border);
+  color: var(--apple-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.panel header { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; }
+.panel header strong { font-size: 14px; color: var(--apple-text); }
+.panel button {
+  margin-left: auto;
+  border-radius: 8px;
+  padding: 5px 10px;
+  background: var(--apple-surface-soft);
+  color: var(--apple-accent);
+  border: 1px solid var(--apple-border);
+  cursor: pointer;
+}
+.panel button:disabled { cursor: wait; opacity: .65; }
+.panel .warning { color: var(--apple-warning); }
+.panel summary { color: var(--apple-accent); cursor: pointer; width: fit-content; }
+.panel details { margin-top: 6px; scroll-margin-top: 100px; }
+.panel p { margin: 6px 0 0; }
+.scroll { overflow: auto; max-height: 280px; margin-top: 6px; }
+.scroll table { width: 100%; border-collapse: collapse; text-align: right; white-space: nowrap; font-size: 12px; }
+.scroll td, .scroll th { padding: 4px 9px; border-bottom: 1px solid var(--apple-border); text-align: right; }
+.scroll td, .scroll tbody th { color: var(--apple-text); }
+.scroll th:first-child { text-align: left; }
+.scroll thead th { position: sticky; top: 0; background: var(--apple-surface-soft); }
+.scroll small { display: block; color: var(--apple-secondary); font-weight: 400; font-size: 11px; }
+.trend { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(475px, 100%), 1fr)); gap: 12px; }
+.bar { display: inline-block; width: 60px; height: 10px; margin-right: 8px; position: relative; background: var(--apple-surface-soft); }
+.bar::after { content: ""; position: absolute; left: 50%; height: 100%; width: 1px; background: var(--apple-border); }
+.bar i { position: absolute; top: 2px; height: 6px; background: currentColor; }

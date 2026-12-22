@@ -16,7 +16,8 @@ export function mergeClosedCnRealtimeDay(
 
   const context = contextForDate(dataset, snapshot.date);
   const adjustmentFactor = context?.adjustmentFactor && context.adjustmentFactor > 0 ? context.adjustmentFactor : 1;
-  const listedAShares = context?.listedAShares ?? dataset.listedAShares;
+  const currentDay = dataset.dailyContexts[snapshot.date];
+  const listedAShares = currentDay?.listedAShares ?? dataset.listedAShares;
   const rawPrices = [snapshot.open, snapshot.high, snapshot.low, snapshot.price];
   const times = ["09:30:00", "10:30:00", "14:00:00", closeTime];
   const volumes = splitIntegerTotal(Math.round(snapshot.volume), rawPrices.length);
@@ -40,7 +41,7 @@ export function mergeClosedCnRealtimeDay(
       level: "HTTPS日K聚合行情 · 收盘实时快照",
       adjustmentFactor,
       listedAShares,
-      shareCapitalDate: context?.shareCapitalDate ?? dataset.shareCapitalDate,
+      shareCapitalDate: currentDay?.shareCapitalDate ?? dataset.shareCapitalDate,
     };
   });
   rows.push(...dayRows);
@@ -55,7 +56,7 @@ export function mergeClosedCnRealtimeDay(
         date: snapshot.date,
         adjustmentFactor,
         listedAShares,
-        shareCapitalDate: context?.shareCapitalDate ?? dataset.shareCapitalDate,
+        shareCapitalDate: currentDay?.shareCapitalDate ?? dataset.shareCapitalDate,
       },
     },
   };

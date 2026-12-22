@@ -2,6 +2,24 @@ export type ScreenerMarket = "CN" | "US";
 export type ScreenerRecommendation = "强烈关注" | "值得关注" | "观察" | "谨慎";
 export type ScreenerSecurityType = "股票" | "ETF" | "杠杆ETF" | "信托";
 
+export type ScanProgress = {
+  stage: "准备报价" | "行情分页" | "基准与市场数据" | "日 K 评分" | "八维研究" | "汇总候选";
+  completed?: number;
+  total?: number;
+};
+export type ScanReporter = (progress: ScanProgress) => void;
+
+export type ScreenerSampling = {
+  cap: number;
+  requested?: string[];
+  groups: Array<{ label: string; count: number }>;
+  excluded: Array<{ label: string; count: number; symbols: string[]; eligible?: boolean }>;
+  shortHistory: string[];
+  failedHistory: string[];
+  basisExcluded: string[];
+  researchTimedOut: boolean;
+};
+
 export type ScreenerStrategyEvidence = {
   strategy: string;
   sampleSize: number;
@@ -196,6 +214,8 @@ export type ScreenerFeed = {
     failedHistoryCount: number;
     requestedPageCount: number;
     failedPageCount: number;
+    sampling?: ScreenerSampling;
+    failedStage?: ScanProgress["stage"];
     incomplete: boolean;
     warnings: string[];
     historyWindowDays: number;

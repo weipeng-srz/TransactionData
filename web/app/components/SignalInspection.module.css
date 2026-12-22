@@ -9,6 +9,8 @@
 .badge[data-state="forming"], .badge[data-state="watch"] { background: #fff3d5; color: #6d4300; }
 .badge[data-state="confirmed"] { background: #d9f3e5; color: #124b35; }
 .badge[data-state="withdrawn"] { background: #f4e3e4; color: #762a34; }
+.context { font-weight: 650; }
+.context[data-risk="true"] { color: #892525; background: #ffe2db; border-radius: .375rem; padding: .125rem .45rem; }
 .inspection dl { margin-block: .65rem; display: grid; gap: .3rem; }
 .inspection dl div { display: grid; grid-template-columns: minmax(5rem, auto) minmax(0, 1fr); gap: .5rem; }
 .inspection dt, .inspection small, .inspection time { color: var(--portfolio-secondary, var(--apple-secondary)); }

@@ -8,7 +8,8 @@ import type { HoldingDailyHistory } from "../../lib/holdingDailyLevels";
 
 export type QuoteStatus = "idle" | "loading" | "ready" | "error";
 
-export type PortfolioQuote = {
+export type PortfolioQuote = Pick<QuoteEvidence, "minuteCandles" | "minuteStatus" | "minuteFetchedAt"> & {
+  priceReview?: import("../../lib/corporateActions").PriceReview;
   status: QuoteStatus;
   partial: boolean;
   candles: Candle[];

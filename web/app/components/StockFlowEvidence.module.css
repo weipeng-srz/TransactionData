@@ -1,0 +1,32 @@
+.panel {
+  min-width: 0;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--apple-border);
+  color: var(--apple-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+.panel dl { margin: 0 0 6px; }
+.panel dl > div, .panel dd, .row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin: 0; }
+.panel dt, .panel strong, .panel th { color: var(--apple-text); }
+.panel summary, .panel a { color: var(--apple-accent); cursor: pointer; }
+.panel a { text-decoration: underline; text-underline-offset: 2px; }
+.panel summary { width: fit-content; font-size: 13px; }
+.panel p, .row { margin: 6px 0 0; }
+.panel button {
+  margin-left: auto;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--apple-surface-soft);
+  color: var(--apple-accent);
+  border: 1px solid var(--apple-border);
+  cursor: pointer;
+}
+.scroll { overflow: auto; max-height: 270px; margin: 8px 0; }
+.scroll table { width: 100%; border-collapse: collapse; }
+.scroll td, .scroll th { border-bottom: 1px solid var(--apple-border); padding: 4px 10px; text-align: left; }
+.scroll th { font-weight: 500; }
+.scroll thead th { position: sticky; top: 0; background: var(--apple-surface-soft); white-space: nowrap; }
+.scroll :is(th, td):nth-child(n+3):nth-child(-n+5) { text-align: right; white-space: nowrap; }
+.scroll mark { color: var(--apple-accent); background: transparent; font-weight: 700; }

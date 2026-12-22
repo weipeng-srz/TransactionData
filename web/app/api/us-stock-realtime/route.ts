@@ -1,4 +1,5 @@
 import { fetchUSRealtimeSnapshot, normalizeUSRealtimeRequest } from "../../lib/usStockRealtime.ts";
+import { combineUSMinutes, loadUSMinutes } from "../../lib/usMinuteMarket.ts";
 
 export async function POST(request: Request) {
   let code: string;
@@ -9,7 +10,11 @@ export async function POST(request: Request) {
   }
 
   try {
-    return Response.json(await fetchUSRealtimeSnapshot(code), { headers: { "Cache-Control": "no-store", "X-TrendSight-Market": "US" } });
+    const [quote, minutes] = await Promise.all([
+      fetchUSRealtimeSnapshot(code, request.signal),
+      loadUSMinutes(code, request.signal),
+    ]);
+    return Response.json(combineUSMinutes(quote, minutes), { headers: { "Cache-Control": "no-store", "X-TrendSight-Market": "US" } });
   } catch (reason) {
     return Response.json({ error: reason instanceof Error ? reason.message : "获取美股报价失败" }, { status: 502, headers: { "Cache-Control": "no-store" } });
   }

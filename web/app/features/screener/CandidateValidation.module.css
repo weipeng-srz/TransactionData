@@ -1,0 +1,39 @@
+.panel {
+  min-width: 0;
+  margin: 14px 0;
+  padding: 16px 20px;
+  border: 1px solid var(--apple-material-border);
+  border-radius: var(--platform-panel-radius);
+  background: var(--apple-material-panel);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.panel summary { cursor: pointer; font-weight: 650; }
+.panel > summary { font-size: 15px; }
+.panel p, .panel small { color: var(--apple-secondary); }
+.panel small { display: block; font-size: 12px; font-weight: 400; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; }
+.actions button, .actions select {
+  padding: 6px 12px;
+  border: 1px solid var(--apple-material-border);
+  border-radius: 10px;
+  color: var(--apple-text);
+  background: var(--screener-raised);
+}
+.panel button, .panel select { cursor: pointer; }
+.panel button:disabled { opacity: .55; cursor: default; }
+.panel a, .method summary, .scroll button { color: var(--apple-accent); }
+.scroll { overflow: auto; max-height: 440px; }
+.scroll table { width: 100%; min-width: 1120px; border-spacing: 0; }
+.scroll th, .scroll td {
+  text-align: left;
+  padding: 10px;
+  border-bottom: 1px solid var(--apple-material-border);
+  max-width: 260px;
+  overflow-wrap: anywhere;
+}
+.scroll thead { position: sticky; top: 0; background: var(--apple-page); }
+.scroll button { background: transparent; border: 0; padding: 0; text-align: left; }
+.method { margin: 12px 0; }
+.history { border-top: 1px solid var(--apple-material-border); }
+.results { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(255px,100%), 1fr)); gap: 8px 32px; padding-left: 24px; }

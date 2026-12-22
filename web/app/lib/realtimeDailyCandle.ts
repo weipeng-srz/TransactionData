@@ -33,7 +33,8 @@ export function mergeCnRealtimeDailyCandle(
 
   const context = contextForDate(dataset, snapshot.date);
   const adjustmentFactor = context?.adjustmentFactor && context.adjustmentFactor > 0 ? context.adjustmentFactor : 1;
-  const listedAShares = context?.listedAShares ?? dataset.listedAShares;
+  // A prior adjustment factor may still apply. A prior observation of float may not.
+  const listedAShares = dataset.dailyContexts[snapshot.date]?.listedAShares ?? dataset.listedAShares;
   const open = snapshot.open / adjustmentFactor;
   const close = snapshot.price / adjustmentFactor;
   const high = Math.max(snapshot.high, snapshot.open, snapshot.price) / adjustmentFactor;

@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { previousEquitySessions } from "../app/lib/equitySessions.ts";
 import { compareHoldingTurnover, parseTurnoverBar, sameClockReturn } from "../app/lib/holdingTurnover.ts";
-import { fetchHoldingTurnoverReport } from "../app/lib/holdingTurnoverSource.ts";
+import { fetchHoldingTurnover, fetchHoldingTurnoverReport } from "../app/lib/holdingTurnoverSource.ts";
+import { mergeCnRealtimeDailyCandle } from "../app/lib/realtimeDailyCandle.ts";
+import { mergeClosedCnRealtimeDay } from "../app/lib/closedMarketDay.ts";
 
 const date = "2026-10-08";
 const historicalDates = previousEquitySessions("CN", date, 20);
@@ -13,6 +15,86 @@ const dailyBars = (date, amount) => [
   { date, time: "15:00", amount: 10_000, close: 10 },
 ];
 const history = historicalDates.flatMap((date, index) => dailyBars(date, index + 1));
+
+test("compares share and yuan samples independently, preserving VWAP and same-day float", () => {
+  const prior = history.map((row) => ({ ...row, volume: row.amount * 2 }));
+  const today = dailyBars(date, 630).map((row) => ({ ...row, volume: 42 }));
+  const profile = { date, time: "10:02:00", listedAShares: 10_000, quotedTurnoverPct: 2.9 };
+  const reading = compareHoldingTurnover([...prior, ...today], date, "10:02", profile);
+  assert.equal(reading.volume, 252);
+  assert.equal(reading.volumeMedian, 126);
+  assert.equal(reading.volumeRatio, 2);
+  assert.equal(reading.ratio, 60);
+  assert.equal(reading.vwap, 15);
+  assert.equal(reading.turnoverPct, 2.52);
+  assert.deepEqual(reading.samples[0], { date: priorDate, volume: 12, amount: 6 });
+  assert.equal(reading.samples.length, 20);
+  prior[0].volume = null;
+  const sparse = compareHoldingTurnover([...prior, ...today], date, "10:02", { ...profile, date: priorDate });
+  assert.equal(sparse.volumeSampleCount, 19);
+  assert.equal(sparse.volumeRatio, null);
+  assert.equal(sparse.ratio, 60);
+  assert.equal(sparse.turnoverPct, null);
+  assert.equal(sparse.listedAShares, null);
+  today[1].amount = null;
+  assert.equal(compareHoldingTurnover(today, date, "10:02").vwap, null);
+  assert.equal(parseTurnoverBar(`${date} 09:40:00`, 11, "17", " ").volume, null);
+  assert.equal(parseTurnoverBar(`${date} 09:40:00`, 11, "17", "1.1").volume, null);
+  assert.equal(compareHoldingTurnover(today, date, "12:00").lunchBreak, true);
+  assert.equal(compareHoldingTurnover(today, date, "13:00").lunchBreak, false);
+});
+
+test("does not reuse yesterday's observed float for a new live or closing K-line", () => {
+  const dataset = { dataLevel: "日K聚合", codes: ["600410"], rows: [],
+    dailyContexts: { [priorDate]: { date: priorDate, adjustmentFactor: 2, listedAShares: 100_000 } } };
+  const snapshot = { date, time: "15:00:00", code: "600410", open: 10, price: 10, high: 11, low: 9, volume: 100, amount: 1000 };
+  const now = new Date(`${date}T07:00:01.000Z`);
+  assert.equal(mergeCnRealtimeDailyCandle([], dataset, snapshot, now).candles[0].turnoverPct, null);
+  assert.equal(mergeClosedCnRealtimeDay(dataset, snapshot, now).dailyContexts[date].listedAShares, undefined);
+  dataset.dailyContexts[date] = { date, listedAShares: 10_000 };
+  assert.equal(mergeCnRealtimeDailyCandle([], dataset, snapshot, now).candles[0].turnoverPct, 1);
+});
+
+test("a timeout is explicit and retryable within a minute, and quoted turnover stays separate", async (t) => {
+  const now = new Date(`${date}T02:02:00Z`);
+  let attempts = 0;
+  let timestamp = "20261008100145";
+  let code = "600410";
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.hostname === "qt.gtimg.cn") {
+      const fields = Array(77).fill("");
+      fields[2] = code;
+      fields[30] = timestamp;
+      fields[38] = "3.11";
+      fields[76] = "10000";
+      return new Response(`v_sh${code}="${fields.join("~")}";`);
+    }
+    if (++attempts === 1) throw new DOMException("timeout", "TimeoutError");
+    const payload = dailyBars(date, 420).map((row) => ({ day: `${row.date} ${row.time}:00`, amount: row.amount, volume: "42", close: "10" }));
+    return new Response(`ticklens=(${JSON.stringify(payload)});`);
+  });
+  const failure = await fetchHoldingTurnover(code, now);
+  assert.equal(failure.turnoverFailed, true);
+  assert.match(failure.turnoverError, /超时/);
+  const ok = await fetchHoldingTurnover(code, now);
+  assert.equal(attempts, 2);
+  assert.equal(ok.turnoverFailed, false);
+  assert.equal(ok.turnover.turnoverPct, 2.52);
+  assert.equal(ok.profile.quotedTurnoverPct, 3.11);
+  assert.equal(ok.turnover.vwap, 10);
+  for (const [ticker, stamp] of [["600411", "20261008100230"], ["600412", "20260930150000"]]) {
+    code = ticker;
+    timestamp = stamp;
+    const report = await fetchHoldingTurnover(code, now);
+    assert.equal(report.profile, null);
+    assert.equal(report.turnover.turnoverPct, null);
+    assert.equal(report.turnover.volume, 252);
+  }
+  timestamp = "20261008100145";
+  const wrongCode = await fetchHoldingTurnover("600413", now);
+  assert.equal(wrongCode.profile, null);
+  assert.match(wrongCode.profileError, /缺少同日/);
+});
 
 test("uses 20 exchange sessions at one completed five-minute cutoff and excludes after-cutoff turnover", () => {
   const bars = [...history, ...dailyBars(date, 21)];

@@ -7,6 +7,7 @@ import type { WatchlistStock } from "./watchlist.ts";
 export type PortfolioSortKey = "custom" | "signal" | "capital" | "change" | "profit";
 
 export type PortfolioPresentationQuote = {
+  priceReview?: import("./corporateActions.ts").PriceReview;
   status: "idle" | "loading" | "ready" | "error";
   price: number | null;
   previousClose?: number | null;
@@ -267,7 +268,8 @@ function verifyPortfolioQuote(quote: PortfolioPresentationQuote | undefined): Po
   }
 
   if (price != null && previousClose != null && previousClose > 0 && change != null && changePct != null) {
-    const expectedChange = price - previousClose;
+    const event = quote.priceReview?.action;
+    const expectedChange = event ? price * event.ratio + event.cash - previousClose : price - previousClose;
     const expectedChangePct = (expectedChange / previousClose) * 100;
     const amountTolerance = Math.max(0.02, Math.abs(price) * 0.0005);
     if (Math.abs(expectedChange - change) <= amountTolerance && Math.abs(expectedChangePct - changePct) <= 0.05) {

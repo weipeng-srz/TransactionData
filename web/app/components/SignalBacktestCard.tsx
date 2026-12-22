@@ -1,9 +1,24 @@
 import { memo } from "react";
+import type { Candle, GuidePoint } from "../lib/market";
 import type { SignalBacktest } from "../lib/research";
 import type { StockMarket } from "../lib/security";
+import { dailySignalSamples } from "../lib/signalPerformance";
+import SignalPerformanceTable from "./SignalPerformanceTable";
 import styles from "./SignalBacktestCard.module.css";
 
-function SignalBacktestCard({ backtest, benchmarkName = "沪深300", market = "CN", priceBasis = "", onCostChange }: { backtest: SignalBacktest; benchmarkName?: string; market?: StockMarket; priceBasis?: string; onCostChange?: (value: number) => void }) {
+function SignalBacktestCard({ backtest, benchmarkName = "沪深300", market = "CN", priceBasis = "", onCostChange, dailyCandles, dailyGuides }: {
+  backtest: SignalBacktest;
+  benchmarkName?: string;
+  market?: StockMarket;
+  priceBasis?: string;
+  onCostChange?: (value: number) => void;
+  dailyCandles: Candle[];
+  dailyGuides: Array<GuidePoint | null>;
+}) {
+  if (priceBasis.includes("待核验")) return <section className="rail-card backtest-card" id="signal-backtest">
+    <h3>日 K 回测暂停</h3>
+    <p className="method-note">{priceBasis}。复权证据不足，暂不计算历史收益和分组表现。</p>
+  </section>;
   const buyHorizons = backtest.directions?.buy.horizons ?? backtest.horizons;
   const sellHorizons = backtest.directions?.sell.horizons ?? [];
   const primary = buyHorizons.find((item) => item.periods === 10) ?? buyHorizons[0];
@@ -13,7 +28,7 @@ function SignalBacktestCard({ backtest, benchmarkName = "沪深300", market = "C
       <div className="rail-heading">
         <div className={styles.headingControls}>
           <p className="eyebrow">HISTORICAL VALIDATION</p>
-          <h3>B 收益 / S 风险验证 · {benchmarkName}</h3>
+          <h3>日 K · B 收益 / S 风险验证 · {benchmarkName}</h3>
           <span className={`${styles.regimeBadge} ${styles[backtest.recent?.status ?? "insufficient"]}`}>{backtest.recent?.label ?? "近期样本不足"}</span>
         </div>
         <div>
@@ -28,6 +43,7 @@ function SignalBacktestCard({ backtest, benchmarkName = "沪深300", market = "C
         {backtest.ruleVersion === "v3" ? "V3 分类研究版" : backtest.ruleVersion === "v2" ? "九转降权研究版" : "标准版"}
         {" · "}{backtest.throughDate ? `回测截至 ${backtest.throughDate}` : "暂无定稿数据"}
         {backtest.excludedDate ? ` · ${backtest.excludedDate} 未定稿，已排除` : ""}
+        {" · "}分钟成交请用持仓信号时间线与历史盘口回放。
       </p>
       <div className={styles.directionGrid}>
         <DirectionHero label="B 点 · 可交易方向" primary={primary} count={backtest.buySignals} />
@@ -43,6 +59,9 @@ function SignalBacktestCard({ backtest, benchmarkName = "沪深300", market = "C
         </table>
       </div>
       {backtest.ruleVersion === "v3" ? <SetupStudy horizon={backtest.horizons.find(item => item.periods === 10)} /> : null}
+      <SignalPerformanceTable title="本股日 K · 后 10 根" samples={dailySignalSamples(dailyCandles, dailyGuides, market)}>
+        <p>从信号日收盘观察到第 10 根定稿日 K 收盘，按收盘序列计算。缺量或未到期单列。沿用图表价格口径，不另计现金分配。波动为截至信号日近 20 根日涨跌幅的标准差。</p>
+      </SignalPerformanceTable>
       {primary ? (
         <div className="backtest-risk-grid" aria-label={`${primary.periods}期回测风险指标`}>
           <Metric label="期望收益" value={formatPercent(primary.expectancy)} tone={primary.expectancy} />

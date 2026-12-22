@@ -122,3 +122,12 @@ test("API distinguishes invalid query, source failure and a verified empty respo
   const failed = createHoldingAnnouncementsHandler(async () => { throw new Error("offline"); }, () => now);
   assert.equal((await failed(request(day))).status, 502);
 });
+
+test("cninfo uses the Worker redirect mode and rejects an upstream redirect", async () => {
+  const redirects = [];
+  await assert.rejects(fetchHoldingAnnouncements(code, day, undefined, async (_, init) => {
+    redirects.push(init.redirect);
+    return Response.redirect("https://example.test/", 302);
+  }, now), /HTTP 302/);
+  assert.deepEqual(redirects, ["manual"]);
+});

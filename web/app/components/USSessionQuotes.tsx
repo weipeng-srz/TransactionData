@@ -1,0 +1,36 @@
+import type { RealtimeSnapshot } from "../lib/realtimeMarket";
+import { equitySessionClose } from "../lib/equitySessions";
+import { fundObjectives, usDataAge } from "../lib/usMinuteSession";
+
+export default function USSessionQuotes({ quote }: { quote: RealtimeSnapshot }) {
+  const ext = quote.usExtended;
+  const close = equitySessionClose("US", quote.date);
+  const fund = fundObjectives.get(quote.code);
+  return <aside className="orderbook-card" aria-label="美股各时段报价">
+    <div className="orderbook-heading"><div>
+      <strong>分时段报价 · 美东时间</strong>
+      <span>USD · 延迟未核验 · 无五档</span>
+    </div></div>
+    {(["夜盘时段", "盘前", "常规盘", "盘后"] as const).map((session) => {
+      const regular = session === "常规盘";
+      const item = regular ? quote : ext?.session === session ? ext : undefined;
+      return <div className="orderbook-heading" key={session}><div>
+        <strong>{session === "夜盘时段" ? "夜盘（暗盘）" : session} · {item ? "$" + item.price.toFixed(3) : "未覆盖"}</strong>
+        {item && <>
+          <span>{item.date} {item.time || "无时间"} · {regular ? quote.source : "新浪扩展报价"}</span>
+          <span>{usDataAge(item.date, item.time, quote.fetchedAt)}</span>
+          {!regular && !ext?.volumeVerified && <span>成交量待核验，仅供观察</span>}
+        </>}
+      </div></div>;
+    })}
+    <div className="orderbook-heading"><div>
+      <strong>{quote.date} {close ? "常规盘 09:30–" + close.slice(0, 5) : "交易日待核验"}</strong>
+      <span>仅常规盘参与 B/S 和持仓估算。扩展时段只展示上游最新一条。</span>
+    </div></div>
+    {fund && <div className="orderbook-heading"><div>
+      <a target="_blank" rel="noreferrer" href={fund[2]}>{quote.code} 发行人资料 ↗</a>
+      <strong>{fund[0]} · 单日目标 {fund[1]}×</strong>
+      <span>2026-12-22 核对。跨日表现受复利和费用影响。</span>
+    </div></div>}
+  </aside>;
+}

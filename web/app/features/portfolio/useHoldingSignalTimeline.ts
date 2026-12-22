@@ -70,7 +70,13 @@ export function useHoldingSignalTimeline(userId: string | undefined, observation
               batch.push(entry);
               bytes += size;
             }
-            await request("", { observations: batch });
+            try {
+              await request("", { observations: batch });
+            } catch (error) {
+              // Preserve the original observation and local availability, even after reconnect.
+              for (const entry of batch) entry.retried = true;
+              throw error;
+            }
             pending.splice(0, batch.length);
           }
           await refresh();
@@ -97,6 +103,7 @@ export function useHoldingSignalTimeline(userId: string | undefined, observation
 
     syncRef.current = {
       enqueue(next) {
+        const availableAt = new Date().toISOString();
         for (const entry of next) {
           const key = `${entry.stockKey}:${entry.period}`;
           const previous = enqueued.get(key);
@@ -104,7 +111,7 @@ export function useHoldingSignalTimeline(userId: string | undefined, observation
           const signature = JSON.stringify([entry.source, entry.bars]);
           if (previous?.signature === signature && Date.parse(entry.observedAt) - Date.parse(previous.observedAt) < 60_000) continue;
           enqueued.set(key, { observedAt: entry.observedAt, signature });
-          pending.push(entry);
+          pending.push({ ...entry, availableAt });
         }
         scheduleFlush();
       },

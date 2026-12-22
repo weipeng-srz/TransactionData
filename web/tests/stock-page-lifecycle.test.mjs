@@ -16,7 +16,7 @@ const csv = "股票代码,交易日期,成交时间,成交价格(元),成交量(
 const jsonResponse = (body) => ({ ok: true, text: async () => JSON.stringify(body), json: async () => body });
 const textResponse = (body) => ({ ok: true, text: async () => body });
 
-function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead = async () => null } = {}) {
+function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead = async () => null, realtimeFeed, timers, account } = {}) {
   const slots = [];
   const queuedEffects = [];
   const writes = [];
@@ -48,6 +48,7 @@ function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead =
   const window = {
     location: url, addEventListener() {}, removeEventListener() {},
     setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+    ...timers,
     requestAnimationFrame(callback) { callback(); return 1; }, cancelAnimationFrame() {},
   };
   const imports = {
@@ -59,8 +60,9 @@ function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead =
     "./hooks/useWorkspaceView": { useWorkspaceView: () => ["overview", () => {}] },
     "./hooks/useResearchPrint": { useResearchPrint: () => [false, () => {}] },
     "./hooks/useHoldingsSync": { useHoldingsSync: () => ({ holdings: {}, commit() {} }) },
-    "./lib/accountStorage": { accountStorage: { getItem: () => null, removeItem() {}, setItem(key, value) { assert.equal(rendering, false, "account writes must happen after render, including React updater evaluation"); writes.push({ key, value }); } } },
+    "./lib/accountStorage": { accountStorage: account ?? { getItem: () => null, removeItem() {}, setItem(key, value) { assert.equal(rendering, false, "account writes must happen after render, including React updater evaluation"); writes.push({ key, value }); } } },
     "./lib/browserCache": { readCachedText: cacheRead, writeCachedText: never },
+    ...(realtimeFeed ? { "./lib/realtimeFeed": { realtimeFeed } } : {}),
     "./lib/telemetry": { reportTelemetry() {} },
   };
   const exports = {};
@@ -100,6 +102,27 @@ test("recent queries persist after render and ordinary stock links do not announ
   assert.ok(page.find("./components/StockWorkspaceHeader"));
   assert.ok(page.writes.some(({ key, value }) => key === "ticklens.recent-stocks.v1" && value.includes("AAPL")));
   assert.doesNotMatch(page.text(), /已从分享链接恢复/);
+});
+
+test("restoring a shared view does not save its preferences, delete unreadable data or repeat the recent query per source", async (context) => {
+  const writes = [];
+  const unreadable = new Set(["ticklens.annotations.v1", "ticklens.saved-workspace.v1"]);
+  const page = harness({
+    query: "?stock=US:AAPL&mode=pro&benchmark=QQQ",
+    account: {
+      getItem(key) { return unreadable.has(key) ? "{" : null; },
+      setItem(key, value) { writes.push({ key, value }); },
+      removeItem(key) { writes.push({ key, value: null }); },
+    },
+  });
+  context.after(page.unmount);
+  await page.settle();
+  const header = page.find("./components/StockWorkspaceHeader");
+  assert.equal(header.props.viewMode, "pro");
+  assert.deepEqual(writes.map((item) => item.key), ["ticklens.recent-stocks.v1"]);
+  header.props.onViewModeChange("basic");
+  await page.settle();
+  assert.deepEqual(writes.slice(1), [{ key: "ticklens.view-mode.v1", value: "basic" }]);
 });
 
 test("invalid sharing values do not announce restoration; valid shares restore when market completes even if financials hang", async (context) => {
@@ -162,4 +185,110 @@ test("StrictMode effect replay restarts the initial request and cancelled late r
   await page.settle();
   assert.equal(page.requests.length, count, "cancelled lookup must not launch old source requests");
   assert.ok(page.writes.every(({ value }) => !value.includes("WRONG")));
+});
+
+test("failed stock refresh retains portfolio quote for display only, then retries without a click", async (context) => {
+  const stock = { code: "AAPL", market: "US" };
+  const snapshots = [209, null, 211, null];
+  const realtimeFeed = libraries["./lib/realtimeFeed"].createRealtimeFeed(async () => {
+    const price = snapshots.shift();
+    if (price == null) throw new Error("上游故障");
+    return jsonResponse({
+      ...stock, price, open: 205, high: 212, low: 202, volume: 1000, amount: 210000,
+      date: "2026-10-20", time: price === 209 ? "14:00:00" : "14:01:00", marketStatus: "交易中",
+      fetchedAt: "2026-10-20T18:01:10Z", previousClose: 200, change: price - 200,
+      changePct: (price - 200) / 2, bids: [], asks: [], minuteCandles: [], source: "行情夹具",
+    });
+  });
+  await realtimeFeed.request(stock, new AbortController().signal);
+  const intervals = new Map();
+  const page = harness({ realtimeFeed, timers: {
+    setTimeout(callback, ms) { if (ms === 0) queueMicrotask(callback); return 1; },
+    setInterval(callback, ms) { intervals.set(ms, callback); return ms; },
+    clearInterval(ms) { intervals.delete(ms); },
+  } });
+  context.after(page.unmount);
+  await page.settle();
+  const header = () => page.find("./components/StockWorkspaceHeader").props;
+  assert.match(header().price, /209/);
+  assert.match(header().status, /过期快照/);
+  assert.match(page.text(), /"realtimeSnapshot":null/);
+  intervals.get(3000)();
+  await page.settle();
+  assert.match(header().price, /211/);
+  assert.doesNotMatch(header().status, /过期快照/);
+  assert.equal(intervals.has(3000), false);
+  intervals.get(1000)();
+  await page.settle();
+  assert.match(header().price, /211/);
+  assert.match(header().status, /过期快照/);
+  assert.equal(intervals.has(3000), true);
+});
+
+test("an open US chart rechecks its pre-close day feed on early close without resetting news or requiring a click", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-24T17:59:55Z") });
+  const timers = new Map();
+  const realtimeFeed = libraries["./lib/realtimeFeed"].createRealtimeFeed(async () => jsonResponse({
+    code: "AAPL", market: "US", price: 84, open: 80, high: 85, low: 75, volume: 10000, amount: 840000,
+    date: "2026-12-24", time: "13:00:00", marketStatus: "盘后", fetchedAt: "2026-12-24T18:00:04Z",
+    previousClose: 83, change: 1, changePct: 1.2, bids: [], asks: [], minuteCandles: [], source: "常规收盘夹具",
+  }));
+  const fixture = (time) => [
+    "#META,价格口径=新浪美股日K,成交数据级别=日K聚合,采集时间=2026-12-24 " + time,
+    "交易日期,成交时间,股票代码,成交价格(元),成交量(股),成交金额(元),数据级别",
+    ...["09:30:00", "11:00:00", "14:00:00", "16:00:00"].map((stamp, i) =>
+      ["2026-12-24", stamp, "AAPL", [80, 75, 85, 84][i], 2500, 200000, "日K聚合"].join(",")),
+  ].join("\n");
+  let dailyReads = 0;
+  const page = harness({
+    realtimeFeed,
+    timers: {
+      setInterval(callback, ms) { timers.set(callback, ms); return callback; },
+      clearInterval(callback) { timers.delete(callback); },
+    },
+    fetchImpl(endpoint, options) {
+      if (endpoint.includes("lookup")) return jsonResponse({ code: "AAPL", name: "Apple", market: "US" });
+      if (endpoint.includes("news")) return textResponse("code,title,publishedAt\nAAPL,News,2026-12-24");
+      if (endpoint.includes("financials")) return textResponse("{}");
+      if (JSON.parse(options.body).code !== "AAPL") return textResponse(csv);
+      dailyReads++;
+      if (dailyReads === 2) throw new Error("短暂断线");
+      return textResponse(fixture(dailyReads === 1 ? "12:59:50" : "13:01:01"));
+    },
+  });
+  context.after(page.unmount);
+  await page.settle();
+  const tick = async (ms) => {
+    context.mock.timers.tick(ms);
+    await Promise.all([...timers.keys()].map((callback) => callback()));
+    await page.settle();
+  };
+  assert.equal(dailyReads, 1);
+  assert.match(page.text(), /日 K 未定稿/);
+  await tick(15_000);
+  assert.equal(dailyReads, 2);
+  assert.match(page.find("./components/StockWorkspaceHeader").props.status, /常规收盘报价已到/);
+  assert.match(page.text(), /上次复核失败/);
+  assert.doesNotMatch(page.text(), /日 K 已定稿/);
+  await tick(60_000);
+  assert.equal(dailyReads, 3);
+  assert.match(page.text(), /日 K 已定稿/);
+  assert.doesNotMatch(page.text(), /上次复核失败/);
+  await tick(60_000);
+  assert.equal(dailyReads, 3, "verified sessions must stop polling historical candles");
+  assert.equal(page.requests.filter(request => request.endpoint.includes("news")).length, 1);
+});
+
+test("a known leveraged ETF shows its objective and omits the corporate financials request", async context => {
+  const page = harness({ fetchImpl(endpoint) {
+    if (endpoint.includes("lookup")) return jsonResponse({ code: "LNOK", name: "LNOK", market: "US" });
+    if (endpoint.includes("news")) return textResponse("code,title,publishedAt\nLNOK,News,2026-10-20");
+    return textResponse(csv.replaceAll("AAPL", "LNOK"));
+  } });
+  context.after(page.unmount);
+  await page.settle();
+  assert.ok(page.requests.some(({ endpoint }) => endpoint.includes("us-stock-data")));
+  assert.equal(page.requests.some(({ endpoint }) => endpoint.includes("financials")), false);
+  assert.match(page.text(), /NOK · Nokia ADR/);
+  assert.match(page.text(), /defianceetfs.com\/lnok/);
 });

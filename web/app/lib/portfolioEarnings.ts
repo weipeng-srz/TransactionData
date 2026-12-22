@@ -1,7 +1,15 @@
 import type { StockHoldings } from "./holdings.ts";
+import { sessionPriceChange, type PriceReview } from "./corporateActions.ts";
+import { equitySessionClose } from "./equitySessions.ts";
 import { currencyOf, stockStorageKey, type StockCurrency } from "./security.ts";
 
 export type EarningsQuote = {
+  dailyFetch?: string;
+  realtimeFetch?: string;
+  dailyHistoryRetained?: boolean;
+  dailyHistory?: { unverifiedDates?: string[] };
+  priceReview?: PriceReview;
+  quoteRefreshFailed?: boolean;
   status: "idle" | "loading" | "ready" | "error";
   partial?: boolean;
   price: number | null;
@@ -93,17 +101,22 @@ export function recordPortfolioEarnings(
     const quoteTimes: string[] = [];
     positions.forEach((holding, index) => {
       const quote = currentQuotes[index];
-      if (!quote || quote.status !== "ready" || quote.partial || !isQuoteForDay(quote, currency, date)
+      const hasDailyAndQuote = quote?.dailyFetch === "ready" && quote.realtimeFetch === "ready"
+        && !quote.dailyHistoryRetained && !quote.dailyHistory?.unverifiedDates?.length && quote.candles?.length;
+      if (!quote || quote.status !== "ready" || (quote.partial && !hasDailyAndQuote) || !isQuoteForDay(quote, currency, date)
         || !isPositive(quote.price) || !isPositive(quote.previousClose)) return;
+      const change = sessionPriceChange(quote);
+      if (change == null) return;
       priced += 1;
-      profit += holding.shares * (quote.price - quote.previousClose);
+      profit += holding.shares * change;
       openingValue += holding.shares * quote.previousClose;
       quoteTimes.push(quote.time);
     });
     const complete = positions.length > 0 && priced === positions.length
       && Number.isFinite(profit) && Number.isFinite(openingValue);
     // Keep the last complete observation during a transient refresh, with its original timestamp.
-    if (!changed && !complete && existing?.status === "estimated") continue;
+    const invalidated = currentQuotes.some(quote => quote?.date === date && quote.priceReview?.issue);
+    if (!changed && !complete && existing?.status === "estimated" && !invalidated) continue;
     const next: EarningsDay = {
       date, currency, signature, positions: positions.length, priced,
       status: changed ? "holdings_changed" : complete ? "estimated" : "incomplete_quotes",
@@ -159,10 +172,10 @@ function isFiniteNumber(value: unknown): value is number { return typeof value =
 function isPositive(value: unknown): value is number { return isFiniteNumber(value) && value > 0; }
 function isQuoteForDay(quote: EarningsQuote | undefined, currency: StockCurrency, date: string): boolean {
   if (!quote || quote.date !== date) return false;
+  const close = equitySessionClose(currency === "CNY" ? "CN" : "US", date);
+  if (!close) return false;
   if (currency === "CNY") return true;
-  const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
-  if (weekday === 0 || weekday === 6) return false;
-  if (quote.quoteKind === "delayed") return quote.time >= "09:30:00" && quote.time <= "16:00:00";
+  if (quote.quoteKind === "delayed") return quote.time >= "09:30:00" && quote.time <= close;
   if (quote.quoteKind === "daily-close" || quote.quoteKind === "daily-bar") return false;
   return quote.marketStatus !== "盘前" && quote.time >= "09:30:00"
     && Boolean(quote.candles?.some((candle) => candle.date === date));
