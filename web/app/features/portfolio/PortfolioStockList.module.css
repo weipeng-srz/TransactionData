@@ -2,7 +2,7 @@
 .columnHeader,
 .primaryRow {
   display: grid;
-  grid-template-columns: minmax(140px, 1fr) minmax(125px, .9fr) minmax(185px, 1.25fr) minmax(130px, 1fr) minmax(160px, 1.1fr) 84px;
+  grid-template-columns: minmax(140px, 1fr) minmax(125px, .9fr) minmax(185px, 1.25fr) minmax(130px, 1fr) minmax(160px, 1.1fr) 120px;
   align-items: center;
   gap: 16px;
   padding-inline: 20px;
@@ -390,9 +390,22 @@
 .stockRow:hover .rowActions button,
 .rowActions button:focus-visible { opacity: 1; }
 .rowActions button:hover { border-color: var(--portfolio-border); background: var(--portfolio-surface-solid); color: var(--portfolio-blue); }
-.rowActions button:nth-child(2):hover { color: var(--portfolio-red); }
+.stockRow[data-view="watchlist"] .rowActions button:nth-child(2):hover { color: var(--portfolio-red); }
 .rowActions svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.45; stroke-linecap: round; stroke-linejoin: round; }
-.rowActions > span { margin-left: 4px; color: var(--portfolio-tertiary); font-size: 22px; font-weight: 260; }
+.rowActions .openStock { display: none; }
+@media (min-width: 821px) {
+  .rowActions .openStock { display: grid; }
+  .rowActions button { flex-shrink: 0; opacity: 1; }
+  .primaryRow { min-height: 96px; padding-block: 8px; }
+  .rowDetails { padding-bottom: 5px; }
+  .stockRow:focus-within,
+  .stockRow:hover { background: color-mix(in srgb, var(--portfolio-blue) 3%, transparent); }
+  .stockIdentity strong,
+  .primaryRow :is(.holdingCell, .profitCell, .priceCell) > :is(strong, span) {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+}
 .positive { color: var(--portfolio-red) !important; }
 .negative { color: var(--portfolio-green) !important; }
 .neutral { color: var(--portfolio-secondary) !important; }
@@ -438,7 +451,6 @@
   .stockIdentity { min-height: 44px; }
   .stockAvatar { width: 32px; height: 32px; }
   .rowActions button { width: 44px; height: 44px; opacity: 1; }
-  .rowActions > span { display: none; }
   .signalActions button,
   .holdingCell button,
   .retryLink { min-height: 44px; }

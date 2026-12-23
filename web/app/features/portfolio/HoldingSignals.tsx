@@ -165,7 +165,15 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
   }
 
   return <section className={styles.panel} aria-label="持仓信号时间线" id="holding-signals">
-    <details className={styles.timeline} open={timelineOpen} onToggle={(event) => setTimelineOpen(event.currentTarget.open)}>
+    <details className={styles.timeline} open={timelineOpen} onToggle={(event) => {
+      const timeline = event.currentTarget;
+      setTimelineOpen(timeline.open);
+      // A jump to the collapsed timeline can leave its first controls below the fold.
+      if (timeline.open && window.matchMedia("(min-width: 821px)").matches
+        && timeline.getBoundingClientRect().top > window.innerHeight / 2) {
+        timeline.scrollIntoView({ block: "start" });
+      }
+    }}>
       <summary>持仓信号时间线{overview?.unread ? `（${overview.unread} 条未读，含历史补录）` : ""}</summary>
       <div className={styles.controls} aria-label="时间线范围">
         <button type="button" aria-pressed={filters.scope === "today" && filters.view === "all"} onClick={() => setFilters((current) => ({ ...current, scope: "today", view: "all" }))}>今日全部</button>

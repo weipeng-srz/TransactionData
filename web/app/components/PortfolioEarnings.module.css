@@ -54,6 +54,22 @@
 .method summary { cursor: pointer; font-size: 12px; width: fit-content; }
 .method p { margin: 10px 0 0; }
 .warning { margin: 15px 26px 0; font-size: 12px; color: var(--portfolio-amber); line-height: 1.7; }
+@media (min-width: 821px) {
+  .card { margin-top: 0; }
+  .header { padding: 16px 20px; }
+  .eyebrow { display: none; }
+  .header h2 { font-weight: 680; }
+  .header p:not(.eyebrow) { margin-top: 4px; font-size: 13px; }
+  .currencyTabs button { font-size: 14px; }
+  .metric { padding: 14px 20px; gap: 5px; }
+  .metric > small, .weekday, .day > span, .caption { font-size: 12px; }
+  .calendarPanel, .monthPanel { padding: 16px 20px; }
+  .calendarHeader { margin-bottom: 10px; }
+  .day { min-width: 0; min-height: 54px; gap: 4px; }
+  .day > strong, .monthList b { max-width: 100%; overflow-wrap: anywhere; text-align: center; }
+  .empty { min-height: 0; font-size: 13px; }
+  .extremes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 900px) {
   .header { align-items: flex-start; flex-direction: column; }
   .metric { padding: 18px; }

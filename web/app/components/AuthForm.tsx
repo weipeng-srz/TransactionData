@@ -56,12 +56,11 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
     <div className={styles.authLayout}>
       <section className={styles.introduction}>
         <span className={styles.eyebrow}>你的个人研究空间</span>
-        <h1>让每一次观察，<br />都有迹可循。</h1>
-        <p>从自选到持仓，从研究到复盘。<br />把你的市场判断，积累在同一个地方。</p>
+        <h1>跟踪自选和持仓，<br />回看每次交易。</h1>
         <div className={styles.featureList}>
-          <div><span aria-hidden="true">01</span><div><strong>建立自己的观察清单</strong><p>整理自选与持仓，保持对市场的关注。</p></div></div>
-          <div><span aria-hidden="true">02</span><div><strong>留下完整的研究轨迹</strong><p>保存研究笔记与交易复盘，持续回看。</p></div></div>
-          <div><span aria-hidden="true">03</span><div><strong>随账号同步你的数据</strong><p>数据保存到数据库，登录后继续研究。</p></div></div>
+          <div><span aria-hidden="true">01</span><div><strong>自选与持仓</strong><p>集中查看关注的股票，按市场核对持仓和收益。</p></div></div>
+          <div><span aria-hidden="true">02</span><div><strong>选股与全球市场</strong><p>按条件筛选股票，对照全球指数的表现。</p></div></div>
+          <div><span aria-hidden="true">03</span><div><strong>交易复盘</strong><p>记录交易理由与执行结果，换设备也能继续编辑。</p></div></div>
         </div>
       </section>
       <section className={styles.formCard} aria-labelledby="auth-title">

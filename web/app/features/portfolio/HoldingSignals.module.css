@@ -30,6 +30,16 @@
 .receipt details { flex-basis: 100%; font-size: .875rem; }
 .receipt summary { cursor: pointer; }
 .receipt ul { margin-block: .4rem; padding-inline-start: 1.25rem; }
+@media (min-width: 821px) {
+  .panel, .timeline { scroll-margin-top: calc(var(--desktop-banner-offset, 88px) + 64px); }
+  .receipt { margin-block: 0; padding: 8px 20px; border-top: 0; background: var(--portfolio-muted-surface); font-size: 13px; }
+  .receipt > div:first-child { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+  .receipt small { font-size: 12px; }
+  .receipt .controls { margin: 0; }
+  .controls :is(button, select):not(:disabled) { cursor: pointer; }
+  .controls button:hover:not(:disabled) { border-color: var(--portfolio-blue); }
+  .timeline > summary { width: fit-content; }
+}
 .groups .timelineEntry {
   display: grid;
   grid-template-columns: minmax(7rem, .55fr) minmax(0, 2fr);

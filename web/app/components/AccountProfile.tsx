@@ -104,20 +104,27 @@ export default function AccountProfile() {
   return <div>
     <SiteBanner activePage="account" appearance={appearance} onToggleAppearance={toggleAppearance} statusText="个人中心" />
     <main className={styles.accountPage}>
-      <div className={styles.pageTitle}><div><span className={styles.eyebrow}>你的账号</span><h1>个人中心</h1><p>管理个人信息与登录安全。</p></div><Link className={styles.backLink} href="/">返回工作台 <span aria-hidden="true">↗</span></Link></div>
+      <div className={styles.pageTitle}><h1>个人中心</h1><Link className={styles.backLink} href="/">返回工作台 <span aria-hidden="true">↗</span></Link></div>
       <div className={styles.accountLayout}>
         <aside className={styles.profileSummary} aria-label="账号概览">
           <span className={styles.avatar} aria-hidden="true">{Array.from(user.displayName || user.email)[0]?.toUpperCase()}</span>
           <h2>{user.displayName}</h2><p className={styles.summaryEmail}>{user.email}</p>
           <div className={styles.accountDetails}><div><span>加入时间</span><strong>{registeredDate}</strong></div><div><span>数据同步</span><strong className={syncStatus === "error" ? styles.errorText : ""}>{syncStatus === "saving" ? "正在保存…" : syncStatus === "error" ? "同步失败，请重试" : "当前无待保存更改"}</strong></div></div>
-          <p className={styles.summaryNote}>自选、持仓、研究笔记与复盘记录随账号保存。</p>
+          <nav className={styles.accountNav} aria-label="个人中心分区">
+            <a href="#profile-heading">个人信息</a>
+            <a href="#data-heading">数据同步与备份</a>
+            <a href="#password-heading">登录安全</a>
+            <a href="#sign-out-heading">退出登录</a>
+          </nav>
         </aside>
         <div className={styles.accountForms}>
           <section className={styles.accountCard} aria-labelledby="profile-heading">
             <div className={styles.cardHeading}><h2 id="profile-heading">个人信息</h2><p>你的昵称、登录邮箱与个人简介。</p></div>
             <form className={styles.form} onSubmit={saveProfile} aria-busy={savingProfile}>
-              <label className={styles.field}>昵称<input name="displayName" autoComplete="nickname" required maxLength={40} value={displayName} onChange={(event) => { setDisplayName(event.target.value); setProfileMessage(""); }} disabled={busy} /></label>
-              <label className={styles.field}>登录邮箱<input name="email" type="email" autoComplete="email" autoCapitalize="none" spellCheck={false} required maxLength={254} value={email} onChange={(event) => { setEmail(event.target.value); setProfileMessage(""); }} disabled={busy} /><small>修改后，请使用新邮箱登录。</small></label>
+              <div className={styles.fieldRow}>
+                <label className={styles.field}>昵称<input name="displayName" autoComplete="nickname" required maxLength={40} value={displayName} onChange={(event) => { setDisplayName(event.target.value); setProfileMessage(""); }} disabled={busy} /></label>
+                <label className={styles.field}>登录邮箱<input name="email" type="email" autoComplete="email" autoCapitalize="none" spellCheck={false} required maxLength={254} value={email} onChange={(event) => { setEmail(event.target.value); setProfileMessage(""); }} disabled={busy} /><small>修改后，请使用新邮箱登录。</small></label>
+              </div>
               {emailChanged && <label className={styles.field}>当前密码<input type="password" name="emailCurrentPassword" autoComplete="current-password" required maxLength={128} value={emailPassword} onChange={(event) => setEmailPassword(event.target.value)} disabled={busy} /><small>修改登录邮箱前，请输入当前密码确认身份。</small></label>}
               <label className={styles.field}><span className={styles.fieldTitle}>个人简介 <span>{bio.length}/500</span></span><textarea name="bio" rows={4} maxLength={500} placeholder="记录你的研究方向或投资习惯…" value={bio} onChange={(event) => { setBio(event.target.value); setProfileMessage(""); }} disabled={busy} /></label>
               {profileError && <p className={styles.error} role="alert">{profileError}</p>}

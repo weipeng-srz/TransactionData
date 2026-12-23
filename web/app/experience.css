@@ -21,6 +21,40 @@
 .research-page :is(.retry-button, .basic-news-more) { min-height: 44px; padding-inline: 16px; }
 .research-section-jump { display: none; }
 
+@media screen and (min-width: 821px) {
+  .research-page .stock-initial-shell { min-height: calc(100svh - var(--desktop-banner-offset) + 8px); grid-template-rows: 1fr; }
+  .research-page .stock-initial-actions { display: flex; gap: 12px; }
+  .research-page .stock-initial-actions button { font-size: 14px; }
+  .research-page .stock-initial-actions .stock-initial-back { color: var(--apple-text); background: var(--apple-fill); }
+  .research-page .chart-toolbar-title > div { display: grid; }
+  .research-page .chart-toolbar-title small { font-size: 12px; white-space: normal; line-height: 1.5; }
+  .research-page .chart-card .chart-toolbar.study-toolbar { min-height: 60px; padding-block: 8px; }
+  .research-page .focus-card .detail-list dd,
+  .research-page .event-study-list article > div:nth-child(2) strong { white-space: normal; overflow-wrap: anywhere; line-height: 1.55; }
+  .research-page [role="tabpanel"] > :is(.finance-dashboard, .news-card, .member-notice) { margin-top: 0; }
+  .research-page .member-notice a { padding: 9px 16px; border-radius: 9px; text-decoration: none; }
+  .research-page .member-notice a:first-of-type { color: white; background: var(--apple-accent); }
+  .research-page .member-notice a:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .research-page .finance-dashboard-header, .research-page .news-heading { min-height: 0; padding: 16px 20px; }
+  /* The valuation summary and eleven metrics need two complete rows. */
+  .research-page .valuation-support-strip { grid-template-columns: minmax(230px, 1.6fr) repeat(5, minmax(0, 1fr)) !important; }
+  .research-page .valuation-support-copy { grid-column: auto; }
+  .research-page .valuation-support-metric strong { white-space: normal; overflow-wrap: anywhere; font-size: 13px; }
+  .research-page .news-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 16px; }
+  .research-page .news-heading .study-note { margin: 6px 0 0; padding: 0; background: none; font-size: 13px; font-weight: 400; letter-spacing: normal; color: var(--apple-secondary); }
+  .research-page .news-filters button { white-space: nowrap; min-height: 34px; padding-inline: 14px; font-size: 13px; }
+  .research-page .news-layout { grid-template-columns: clamp(264px, 24%, 340px) minmax(0, 1fr); }
+  .research-page .news-feed { min-width: 0; }
+}
+
+@media (max-width: 820px) {
+  .stock-initial-back { display: none; }
+}
+
+@media screen and (min-width: 821px) and (max-width: 1023px) {
+  .research-page .valuation-support-strip { grid-template-columns: minmax(210px, 1.5fr) repeat(3, minmax(0, 1fr)) !important; }
+}
+
 @media (max-width: 820px) {
   .research-page .research-sidebar.app-sidebar { display: none; }
   .research-page .app-workspace-shell { gap: 16px; }

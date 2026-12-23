@@ -145,3 +145,12 @@
 .quick .field { font-size: 13px; }
 .quick .hint { font-size: 13px; margin: 0; }
 .quick .footerActions { grid-template-columns: repeat(auto-fit, minmax(min(100%, 115px), 1fr)); }
+@media (min-width: 821px) {
+  .editor.quick { padding-bottom: 0; }
+  .quick .grid:first-of-type button { min-height: 48px; font-size: 14px; font-weight: 600; }
+  .quick .footerActions { justify-content: flex-end; }
+  .editor .header, .editor .steps, .editor .sectionHeading { margin-bottom: 16px; }
+  .editor .section { padding: 20px; }
+  .editor .grid { row-gap: 14px; }
+  .editor .footer { bottom: 0; padding-block: 12px; border-radius: 12px 12px 0 0; }
+}

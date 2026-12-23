@@ -15,7 +15,7 @@ export type ResearchPoolEntry = Pick<ScreenerOpportunity, "market" | "symbol" | 
 };
 
 /** Stored observations remain usable even when the latest market feed fails. */
-export default function ResearchPoolView({ entries, averageRisk, sector, dateLabel, onOpen, onEdit, onRemove, onRenew, latest, previous }: {
+export default function ResearchPoolView({ entries, averageRisk, sector, dateLabel, onOpen, onEdit, onRemove, onRenew, onDiscover, latest, previous }: {
   entries: ResearchPoolEntry[];
   averageRisk: number;
   sector: string;
@@ -24,12 +24,13 @@ export default function ResearchPoolView({ entries, averageRisk, sector, dateLab
   onEdit?: (entry: ResearchPoolEntry) => void;
   onRemove?: (entry: ResearchPoolEntry) => void;
   onRenew?: (entry: ResearchPoolEntry) => void;
+  onDiscover?: () => void;
   latest?: Map<string, ScreenerOpportunity>;
   previous?: boolean;
 }) {
   return <section className={styles.researchPoolCard} id="research-pool" tabIndex={-1} aria-labelledby="research-pool-title">
     <header><div><span>RESEARCH POOL</span><h2 id="research-pool-title">研究观察池</h2></div><strong>{entries.length}</strong></header>
-    <p className={styles.poolRetention}>线索保留 30 天，续期从当天起重算。机会分缺失时显示 —，仍可管理记录或进入个股研究。</p>
+    {entries.length ? <p className={styles.poolRetention}>线索保留 30 天，续期从当天起重算。机会分缺失时显示 —，仍可管理记录或进入个股研究。</p> : null}
     <div className={styles.researchPoolList}>
       {entries.map((item) => {
         const routeKey = stockRouteKey({ code: item.symbol, market: item.market });
@@ -52,7 +53,10 @@ export default function ResearchPoolView({ entries, averageRisk, sector, dateLab
           </div> : null}
         </article>;
       })}
-      {!entries.length ? <p>从候选卡片或机会详情加入。线索保留 30 天，过期后不再展示，不与持仓自选混用。</p> : null}
+      {!entries.length ? <div className={styles.emptyPool}>
+        <p>当前市场还没有观察记录。可以从候选卡片或机会详情加入，保留 30 天，不影响持仓和自选。</p>
+        {onDiscover ? <button type="button" onClick={onDiscover}>查看候选</button> : null}
+      </div> : null}
     </div>
     {entries.length ? <dl><div><dt>入池平均风险</dt><dd>{averageRisk}</dd></div><div><dt>集中方向</dt><dd>{sector}</dd></div></dl> : null}
   </section>;

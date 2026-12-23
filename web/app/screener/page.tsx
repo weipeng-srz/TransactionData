@@ -505,7 +505,7 @@ export default function ScreenerPage() {
         <section className={styles.commandBar} aria-label="智能选股视图与行情操作">
           <div className={styles.commandContext}>
             <h1>智能选股</h1>
-            <small>{feed ? `${feed.diagnostics.analyzedCount ? `${visibleStocks.length} 只符合当前条件` : "暂无完成评分的样本"} · ${relativeFreshness(feed.fetchedAt)}` : error ? "连接失败，可重新获取" : "正在连接真实市场行情"}</small>
+            <small>{feed ? feed.diagnostics.analyzedCount ? `${visibleStocks.length} 只符合当前条件` : "暂无完成评分的样本" : error ? "连接失败，可重新获取" : "正在连接真实市场行情"}</small>
           </div>
           <div className={styles.heroControls}>
             <div className={styles.viewSwitch} role="group" aria-label="选择选股视图">
@@ -529,6 +529,7 @@ export default function ScreenerPage() {
 
         <WorkspacePanel id="screener" view="pool" active={screenerView}>
           <ResearchPoolView entries={marketResearchPool} latest={new Map(marketStocks.map((item) => [item.symbol, item]))}
+            onDiscover={() => goToChapter("candidates", "stock-pool-title")}
             previous={showingPrevious} onEdit={setPoolEditor} onRemove={removeObservation}
             onRenew={(entry) => saveObservation({ ...entry, renewedAt: new Date().toISOString() })} averageRisk={Math.round(averageNumber(marketResearchPool.map((item) => item.risk)))} sector={dominantSector(marketResearchPool)} dateLabel={researchDateLabel} onOpen={(item) => {
             const stock = marketStocks.find((candidate) => candidate.symbol === item.symbol);
@@ -568,7 +569,7 @@ export default function ScreenerPage() {
             <ScanDetails key={market} feed={feed} visible={visibleStocks} />
             <span>来源 {feed.source || "未知"} · 快照采集 {formatScreenerTime(feed.fetchedAt, market)} · 采集时段 {feed.session || "未知"} · 页面刷新 {formatScreenerTime(pageRefreshAt[market], market)}</span>
           </details>
-          {primaryFeed && !isRefreshing && !showingPrevious ? <SupplementScan key={`${market}:${primaryFeed.fetchedAt}`}
+          {primaryFeed && !isRefreshing && !showingPrevious ? <SupplementScan key={`supplement:${market}:${primaryFeed.fetchedAt}`}
             first={primaryFeed} current={feed} page={activeBatch?.page ?? 0} onResult={(result, page) => {
               setBatch(page ? { first: primaryFeed, result, page } : null);
               setSelected(null);
@@ -577,16 +578,17 @@ export default function ScreenerPage() {
               setPageRefreshAt((current) => ({ ...current, [market]: new Date().toISOString() }));
             }} /> : null}
               <section className={styles.stockPool} aria-labelledby="stock-pool-title">
-                <header className={styles.poolHeader}>
-                  <div><span>STRATEGY POOL</span><h2 id="stock-pool-title" tabIndex={-1}>策略股票池</h2></div>
-                </header>
-
-                <div className={styles.strategyTabs} role="group" aria-label="选股策略">
-                  {strategyTabs[market].map((tab) => {
-                    const count = filteredStocks.filter((stock) => matchesStrategy(stock, tab)).length;
-                    const raw = marketStocks.filter((stock) => matchesStrategy(stock, tab)).length;
-                    return <button key={tab} className={strategy === tab ? styles.activeTab : ""} type="button" aria-pressed={strategy === tab} title={`策略原始 ${raw} 只，筛后 ${count} 只`} onClick={() => { setStrategy(tab); setMobileVisibleStockCount(4); }}>{tab === "今日精选" ? featuredLabel : tab}<small>{count}</small></button>;
-                  })}
+                <div className={styles.strategyBar}>
+                  <header className={styles.poolHeader}>
+                    <div><span>STRATEGY POOL</span><h2 id="stock-pool-title" tabIndex={-1}>策略股票池</h2></div>
+                  </header>
+                  <div className={styles.strategyTabs} role="group" aria-label="选股策略">
+                    {strategyTabs[market].map((tab) => {
+                      const count = filteredStocks.filter((stock) => matchesStrategy(stock, tab)).length;
+                      const raw = marketStocks.filter((stock) => matchesStrategy(stock, tab)).length;
+                      return <button key={tab} className={strategy === tab ? styles.activeTab : ""} type="button" aria-pressed={strategy === tab} title={`策略原始 ${raw} 只，筛后 ${count} 只`} onClick={() => { setStrategy(tab); setMobileVisibleStockCount(4); }}>{tab === "今日精选" ? featuredLabel : tab}<small>{count}</small></button>;
+                    })}
+                  </div>
                 </div>
 
                 <div className={styles.executionFilters} role="group" aria-label="候选跟踪与交易限制">
@@ -659,8 +661,14 @@ export default function ScreenerPage() {
                           <CandidateEvidence stock={stock} previous={showingPrevious} compact />
                         </td>
                         <td><strong>{currencySymbol(stock)}{stock.price.toFixed(2)}</strong><small className={changeClass(stock.change, styles)}>{signedPercent(stock.change)}</small></td>
-                        {detailedResults ? <><td><strong>{stock.volumeRatio.toFixed(2)}x · 换手 {stock.turnover.toFixed(1)}%</strong><small>{stock.amount} · {formatMarketCap(stock.marketCap, stock.market)}</small></td>
-                        <td><strong className={changeClass(stock.relativeStrength20, styles)}>{signedPercent(stock.relativeStrength20)}</strong><small>个股 {signedPercent(stock.return20)} / 基准 {signedPercent(stock.benchmarkReturn20)}</small></td></> : null}
+                        {detailedResults ? <><td className={styles.metricPair}>
+                          <strong>{stock.volumeRatio.toFixed(2)}x<span> · </span><span>换手 {stock.turnover.toFixed(1)}%</span></strong>
+                          <small>{stock.amount}<span> · </span><span>{formatMarketCap(stock.marketCap, stock.market)}</span></small>
+                        </td>
+                        <td className={styles.metricPair}>
+                          <strong className={changeClass(stock.relativeStrength20, styles)}>{signedPercent(stock.relativeStrength20)}</strong>
+                          <small>个股 {signedPercent(stock.return20)}<span> / </span><span>基准 {signedPercent(stock.benchmarkReturn20)}</span></small>
+                        </td></> : null}
                         <td><div className={styles.scoreStack}>
                           <button className={styles.scoreButton} type="button" onClick={() => openScore(stock)}>机会 {stock.score}/100</button>
                           <button className={styles.scoreButton} type="button" onClick={() => openScore(stock)}>研究 {stock.researchScore?.score ?? "—"}/100</button>
@@ -698,7 +706,7 @@ export default function ScreenerPage() {
               {featured.map((stock, index) => <CompactCandidateCard key={`${stock.market}-${stock.symbol}`} stock={stock} rank={index + 1} showingPrevious={showingPrevious} onScore={() => openScore(stock)} watched={isWatched(stock)} observed={isObserved(stock)} compared={compareKeys.includes(`${stock.market}:${stock.symbol}`)} onOpen={() => setSelected(stock)} onWatch={() => addToWatchlist(stock)} onObserve={() => toggleResearchPool(stock)} onCompare={() => toggleCompare(stock)} />)}
               {!featured.length ? <div className={styles.emptyState}><strong>{feed.diagnostics.analyzedCount ? "当前筛选未匹配候选" : "缺少评分样本，无法判断候选"}</strong><span>可进入策略池查看其他信号，或刷新获取最新快照。</span></div> : null}
             </div>
-            <a hidden={!showFeatured} className={styles.jumpToPool} href="#stock-pool-title" onClick={(event) => { event.preventDefault(); goToChapter("candidates", "stock-pool-title"); }}>进入完整策略池 ↓</a>
+            <a hidden={!showFeatured} className={styles.jumpToPool} href="#stock-pool-title" onClick={(event) => { event.preventDefault(); goToChapter("candidates", "stock-pool-title"); }}>返回完整策略池 ↑</a>
           </section>
                 <details className={styles.poolDisclosure}>
                   <summary><span><strong>更多研究视图</strong><small>八维研究榜 · 主升与建仓阶段扫描</small></span><em>{highResearchStocks.length} 只高覆盖 · {mainUptrendStocks.length + accumulationStocks.length} 条阶段线索</em></summary>
@@ -732,13 +740,13 @@ export default function ScreenerPage() {
                       <header><div><strong>主升行情</strong><span>只保留顺势且不过热的启动结构</span></div><b>{mainUptrendStocks.length}<small>只候选</small></b></header>
                       <ul><li>短中期均线多头，A 股要求沪深300近 20 日收益为正</li><li>近 5 日涨幅、MA5 乖离与量比提前降温，风险需低于 68</li><li>仅保留本次有效主升候选的前 20%</li></ul>
                       <div className={styles.phaseLeaders}>{mainUptrendStocks.slice(0, 3).map((stock) => <button type="button" key={`${stock.market}-${stock.symbol}-main`} onClick={() => openScore(stock)}><span><strong>{stock.name}</strong><small>{stock.symbol} · {stock.phaseAnalysis.mainUptrend.stage} · {stock.phaseAnalysis.mainUptrend.rankLabel}</small></span><b>阶段 {stock.phaseAnalysis.mainUptrend.score}/100</b></button>)}{!mainUptrendStocks.length ? <p>市场门槛、过热过滤或横向排名后暂无候选。</p> : null}</div>
-                      <button className={styles.phaseAction} type="button" onClick={() => { setStrategy("主升扫描"); setSort("mainUptrend"); setMobileVisibleStockCount(4); }}>查看主升候选</button>
+                      <button className={styles.phaseAction} type="button" onClick={() => { setStrategy("主升扫描"); setSort("mainUptrend"); setMobileVisibleStockCount(4); goToChapter("candidates", "stock-pool-title"); }}>查看主升候选</button>
                     </article>
                     <article className={styles.accumulationPhaseCard}>
                       <header><div><strong>建仓观察</strong><span>早期平台 → 平台确认 → 突破准备</span></div><b>{accumulationStocks.length}<small>只候选</small></b></header>
                       <ul><li>弱市暂缓，A 股换手要求 0.3%–10%</li><li>平台振幅收窄、低点抬高与涨跌日量能共同确认</li><li>早期/确认结构且有效建仓池前 50% 才入选；突破准备只作状态提示</li></ul>
                       <div className={styles.phaseLeaders}>{accumulationStocks.slice(0, 3).map((stock) => <button type="button" key={`${stock.market}-${stock.symbol}-accumulation`} onClick={() => openScore(stock)}><span><strong>{stock.name}</strong><small>{stock.symbol} · {stock.phaseAnalysis.accumulation.stage} · {stock.phaseAnalysis.accumulation.rankLabel}</small></span><b>阶段 {stock.phaseAnalysis.accumulation.score}/100</b></button>)}{!accumulationStocks.length ? <p>环境、换手与横向排名后暂无候选。</p> : null}</div>
-                      <button className={styles.phaseAction} type="button" onClick={() => { setStrategy("建仓观察"); setSort("accumulation"); setMobileVisibleStockCount(4); }}>查看建仓观察</button>
+                      <button className={styles.phaseAction} type="button" onClick={() => { setStrategy("建仓观察"); setSort("accumulation"); setMobileVisibleStockCount(4); goToChapter("candidates", "stock-pool-title"); }}>查看建仓观察</button>
                     </article>
                   </div>
                   <p className={styles.phaseDisclaimer}>阶段分数不是上涨概率；主升前 20% / 建仓前 50%只针对本次深度分析候选，不代表全市场排名。“建仓观察”无法识别账户身份，也不能证明机构或所谓主力正在买入。</p>

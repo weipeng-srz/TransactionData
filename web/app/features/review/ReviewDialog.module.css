@@ -8,6 +8,14 @@
 .close:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 3px; }
 .close:disabled { opacity: .5; cursor: not-allowed; }
 .content { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; scroll-padding-block: 24px 150px; padding: 24px; }
+@media (min-width: 821px) {
+  /* Validation scrolls the focused control. Keep the header outside that scroll. */
+  .dialog { max-width: 1120px; overflow: clip; }
+  .content { position: relative; }
+  .content:has(form footer) { padding-bottom: 0; }
+  .dialog:has([data-review-quick]) { max-width: 730px; }
+  .dialog .close { padding: 0; border: none; background: var(--apple-fill); color: var(--apple-secondary); font-size: 22px; }
+}
 @media (max-width: 740px) {
   .dialog { width: calc(100vw - 24px); max-height: calc(100dvh - 24px); border-radius: 16px; }
   .frame { max-height: calc(100dvh - 26px); }

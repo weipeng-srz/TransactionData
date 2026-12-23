@@ -71,6 +71,7 @@
   --site-frame-max: 1600px;
   --site-frame-inset: 40px;
   --site-frame-gutter: 20px;
+  --desktop-banner-offset: 88px;
   --page-gutter: clamp(20px, 3vw, 48px);
   --section-gap: clamp(22px, 2.4vw, 34px);
   --content-max: none;
@@ -641,7 +642,8 @@ body {
   scroll-margin-top: 98px;
 }
 
-@media (min-width: 821px) and (max-width: 1280px) {
+@media (min-width: 821px) and (max-width: 1023px) {
+  :root { --desktop-banner-offset: 144px; }
   .global-navigation-sidebar {
     top: 144px;
     max-height: calc(100vh - 160px);

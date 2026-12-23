@@ -114,6 +114,21 @@ TRENDSIGHT_D1_PERSIST_PATH="$trendsight_migration_dir" pnpm db:migrate:local
 
 在 `web/` 运行 `node --experimental-strip-types --test tests/investor-stock.test.mjs tests/investor-markets.test.mjs tests/portfolio-investor.test.mjs tests/review-account-database.test.mjs`。需要交互验收时用全新临时 D1 与测试账户，保留真实路由和版本协议，分别核对断价、双窗口、手机首屏、两主题、导出重算和公开链接。测试结果和样本边界见[产品验收](../investor-acceptance.md)。
 
+## 桌面布局与交互
+
+在 `web/` 下运行相关回归，涉及共享导航和全局样式时再跑全量测试。
+
+```bash
+node --experimental-strip-types --test tests/desktop-workspace.test.mjs tests/site-banner-layout.test.mjs tests/stock-page-lifecycle.test.mjs tests/portfolio-stock-list.test.mjs tests/screener-views.test.mjs tests/global-layout.test.mjs tests/review-workspace.test.mjs
+```
+
+浏览器使用临时 D1 和测试账号，在 1280×800 检查首屏，再核对 821、980、981、1023、1024px 断点及宽屏。记录视口、主题、数据来源和样本状态。
+
+1. 访客点击“搜索股票”，键盘选中证券。分别从 A 股模型和美股复盘进入登录、注册，确认返回证券及主页签。检查个人中心四个区块定位。
+2. 核对个股正文与外框的实际宽度，展开图表设置检查指标分组与 K 线。下滚后分别用鼠标和方向键切换吸顶页签，面板开头应在导航下方，键盘焦点停在新页签。检查长数值、长新闻标题及嵌套财务页签。
+3. 工作台分别看空列表、有持仓和多只缺价。检查下载模板、导入预览、列表末尾按钮、按市场查看缺价、返回原行和收益月份切换。
+4. 检查选股表评分与操作列、研究池返回候选、全球地图标记点击与无报价占位、复盘单日与范围切换、错误日期和短窗口内表单校验。区分表内滚动与整页越界。
+
 ## 完成记录
 
 最终说明改了什么、实际执行哪些验证、结果及未验证边界；不要把“已添加测试”写成“测试已通过”。功能/契约变化同步 [文档维护规则](documentation-maintenance.md) 指定的地图与专题页；命令或测试入口变化同步本页和 [Web README](../../web/README.md)。

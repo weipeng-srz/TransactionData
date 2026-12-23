@@ -412,3 +412,12 @@ test("fresh corrected minute data invalidates a previously confirmed closing bar
     assert.equal(minutes.candles.at(-1).close, price);
   }
 });
+
+test("the stock banner retains only security and active tab across authentication, even during loading", async (context) => {
+  const page = harness({ query: "?stock=US:AAPL&tab=overview&mode=pro&next=other&note=private" });
+  context.after(page.unmount);
+  const returnPath = () => page.find("./components/SiteBanner").props.authReturnPath;
+  assert.equal(returnPath(), "/?stock=US%3AAAPL&tab=overview");
+  await page.settle();
+  assert.equal(returnPath(), "/?stock=US%3AAAPL&tab=overview");
+});

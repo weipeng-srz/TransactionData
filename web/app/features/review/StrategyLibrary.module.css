@@ -71,6 +71,15 @@
 .empty { padding: 48px 22px; text-align: center; background: var(--apple-surface); border: 1px solid var(--apple-border); border-radius: 12px; }
 .empty h3 { margin: 0 0 10px; font-size: 18px; }
 .empty p { margin: 0 0 20px; color: var(--apple-secondary); font-size: 13px; line-height: 1.8; }
+@media (min-width: 821px) {
+  .heading { align-items: center; margin-bottom: 18px; }
+  .heading h2 { font-size: 19px; font-weight: 600; }
+  .heading p { margin-top: 6px; font-size: 12px; }
+  .fields .field, .filters label { display: block; }
+  .ruleOptions .ruleOption { display: flex; }
+  .editorHeading { margin-bottom: 16px; }
+  .editor { padding: 20px; }
+}
 @media (max-width: 760px) {
   .heading, .editorHeading, .editorFooter { flex-direction: column; gap: 12px; align-items: stretch; }
   .heading > button { align-self: flex-start; }

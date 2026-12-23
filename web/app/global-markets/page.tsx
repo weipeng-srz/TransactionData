@@ -573,7 +573,7 @@ function FearGaugeCard({ gauge, market, feedState, onRetry }: { gauge?: FearGaug
         <div><strong>{gauge?.name ?? `${market}${metricName}`}</strong><small>{gauge ? gauge.official ? "官方指数 · 延时行情" : "市场压力代理 · 非交易所官方指数" : "等待指标来源与时点"}</small></div>
       </div>
       <div className="global-fear-value">
-        <strong>{gauge ? gauge.value.toFixed(1) : "—"}</strong>
+        <strong>{gauge ? market === "美股" ? formatPrice(gauge.value) : gauge.value.toFixed(1) : "—"}</strong>
         <span>{gauge?.level ?? (waiting ? "连接中" : "暂不可用")}</span>
         {gauge?.changePct == null ? null : <em className={tone(gauge.changePct)}>{signedPercent(gauge.changePct)}</em>}
       </div>

@@ -29,12 +29,15 @@ test("uses one shared banner for portfolio, stock and global pages", () => {
 });
 
 test("keeps the banner geometry and search outline consistent", () => {
-  const mediumStart = bannerStyles.indexOf("@media (max-width: 1280px)");
+  const mediumStart = bannerStyles.indexOf("@media (max-width: 1023px)");
   const mobileStart = bannerStyles.indexOf("@media (max-width: 820px)", mediumStart);
   const mediumStyles = bannerStyles.slice(mediumStart, mobileStart);
 
   assert.ok(mediumStart >= 0);
   assert.ok(mobileStart > mediumStart);
+  assert.match(appleStyles, /--desktop-banner-offset: 88px;/);
+  assert.match(appleStyles, /@media \(min-width: 821px\) and \(max-width: 1023px\) \{\s*:root \{ --desktop-banner-offset: 144px;/);
+  assert.match(workspaceStyles, /top: var\(--desktop-banner-offset, 88px\);/);
   assert.match(appleStyles, /--site-frame-max: 1600px;/);
   assert.match(appleStyles, /--site-frame-inset: 40px;/);
   assert.match(appleStyles, /@media \(max-width: 820px\)[\s\S]*?--site-frame-inset: 24px;/);

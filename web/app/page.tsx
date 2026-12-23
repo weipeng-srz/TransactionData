@@ -1294,9 +1294,10 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   if (initialRouteState !== "ready") {
     return (
       <div className="research-page">
-        <SiteBanner activePage="stock" currentStockCode={initialStockCode} appearance={appearance} onToggleAppearance={toggleAppearance} onOpenStock={onOpenStock} onOpenPortfolio={onBackHome} statusText={initialRouteState === "loading" ? `正在加载 ${initialStockCode}` : "数据连接待重试"} />
+        <SiteBanner activePage="stock" currentStockCode={initialStockCode} authReturnPath={`/?stock=${encodeURIComponent(initialStockCode)}&tab=${stockView}`} appearance={appearance} onToggleAppearance={toggleAppearance} onOpenStock={onOpenStock} onOpenPortfolio={onBackHome} statusText={initialRouteState === "loading" ? `正在加载 ${initialStockCode}` : "数据连接待重试"} />
         <StockInitialLoading
           code={initialStockCode}
+          backLabel={user ? "返回工作台" : "返回股票查询"}
           phase={initialRouteState}
           error={initialRouteError}
           onBackHome={onBackHome}
@@ -1313,6 +1314,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   const fund = selectedMarket === "US" ? fundObjectives.get(selectedCode) : undefined;
   const sources = fund ? [marketLoad, newsLoad] : [marketLoad, financialLoad, newsLoad];
   const requestsReady = sources.filter(item => item.phase === "success").length;
+  const authReturnPath = `/?stock=${encodeURIComponent(stockRouteKey(selectedIdentity))}&tab=${stockView}`;
   const marketOrder = order?.filter((code) => parseStockRoute(code)?.market === selectedMarket);
   const orderIndex = marketOrder?.indexOf(initialStockCode) ?? -1;
   const openNeighbor = (code: string) => onOpenStock(code, stockView, undefined, stockView === "market" && window.location.hash === "#realtime-trading", timeframe);
@@ -1323,10 +1325,11 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   </nav> : null;
   return (
     <div className="research-page">
-      <SiteBanner activePage="stock" currentStockCode={selectedCode} currentStockMarket={selectedMarket} appearance={appearance} onToggleAppearance={toggleAppearance} onOpenStock={onOpenStock} onOpenPortfolio={onBackHome} statusText={fetchingStock ? "行情、基本面与新闻更新中" : `${selectedName || selectedCode} · ${requestsReady}/${sources.length} 项数据已就绪${sources.some((source) => source.phase === "error") ? "，部分数据待重试" : ""}`} />
+      <SiteBanner activePage="stock" currentStockCode={selectedCode} currentStockMarket={selectedMarket} authReturnPath={authReturnPath} appearance={appearance} onToggleAppearance={toggleAppearance} onOpenStock={onOpenStock} onOpenPortfolio={onBackHome} statusText={fetchingStock ? "行情、基本面与新闻更新中" : `${selectedName || selectedCode} · ${requestsReady}/${sources.length} 项数据已就绪${sources.some((source) => source.phase === "error") ? "，部分数据待重试" : ""}`} />
       <main className={`app-shell view-${viewMode} ${workspaceStyles.workspace} ${printing ? workspaceStyles.printing : ""}`}>
       <div className={workspaceStyles.content}>
       <StockWorkspaceHeader
+        backLabel={user ? "我的工作台" : "股票查询"}
         name={selectedName || selectedCode} code={selectedCode} market={marketLabel(selectedMarket)}
         status={`${closeQuoteLabel} · ${sidebarMarketStatus}`} quoteStamp={quoteEvidence.stamp} navigation={navigation} source={displaySnapshot?.source ?? marketSourceLabel} dataLevel={dataset.dataLevel}
         dateRange={`${firstRow?.date ?? "—"} → ${lastRow?.date ?? "—"}`}
@@ -1816,7 +1819,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
           priceBasis={dataset.priceBasis ?? ""} onCostChange={setRoundTripCostPct} />
         <AdvancedResearchPanel risk={riskMetrics} factors={factorProfile} events={eventStudies} benchmarkName={benchmarkName} />
         </StockModelContent>}
-        </> : <MemberNotice />}
+        </> : <MemberNotice next={authReturnPath} feature="模型与风险" />}
       </WorkspacePanel>
 
       <WorkspacePanel id="stock" view="financials" active={stockView}>
@@ -1851,7 +1854,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
               {savedViews.map((item, index) => <option key={item.savedAt} value={index}>{item.title || item.code} · {item.rule || "旧版"}</option>)}
             </select>}
           </>}
-        /> : <MemberNotice />}
+        /> : <MemberNotice next={authReturnPath} feature="交易复盘" />}
       </WorkspacePanel>
 
       <WorkspacePanel id="stock" view="news" active={stockView}>
@@ -1929,12 +1932,14 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
 
 function StockInitialLoading({
   code,
+  backLabel,
   phase,
   error,
   onBackHome,
   onRetry,
 }: {
   code: string;
+  backLabel: string;
   phase: "loading" | "error";
   error: string;
   onBackHome: () => void;
@@ -1943,7 +1948,7 @@ function StockInitialLoading({
   return (
     <main className="stock-initial-shell">
       <header className="stock-initial-header">
-        <button type="button" onClick={onBackHome} aria-label="返回自选股"><span aria-hidden="true">‹</span> 返回自选股</button>
+        <button type="button" onClick={onBackHome}><span aria-hidden="true">‹</span> {backLabel}</button>
         <div className="stock-initial-brand"><i aria-hidden="true" /><span><strong>TrendSight</strong><small>市场研究工作台</small></span></div>
         <span className="stock-initial-code">{code}</span>
       </header>
@@ -1965,7 +1970,10 @@ function StockInitialLoading({
             </div>
           ))}
         </div>
-        {phase === "error" ? <button className="stock-initial-retry" type="button" onClick={onRetry}>重新加载</button> : <small className="stock-initial-note">数据就绪后将自动进入分析页面</small>}
+        {phase === "error" ? <div className="stock-initial-actions">
+          <button className="stock-initial-retry" type="button" onClick={onRetry}>重新加载</button>
+          <button className="stock-initial-retry stock-initial-back" type="button" onClick={onBackHome}>{backLabel}</button>
+        </div> : <small className="stock-initial-note">数据就绪后将自动进入分析页面</small>}
       </section>
     </main>
   );
@@ -2374,6 +2382,11 @@ function parseAnnotations(value: unknown): ChartAnnotation[] {
   }).slice(0, 100);
 }
 
-function MemberNotice() {
-  return <section className="member-notice"><h2>登录后使用个人研究工具</h2><p>注册账号即可保存自选、持仓、研究记录与复盘，并在不同设备间继续使用。</p><a href="/login">登录</a><a href="/register">创建账号</a></section>;
+function MemberNotice({ next, feature }: { next: string; feature: string }) {
+  const query = `?next=${encodeURIComponent(next)}`;
+  return <section className="member-notice">
+    <h2>登录后查看{feature}</h2>
+    <p>登录或注册后，继续查看这只股票的「{feature}」。</p>
+    <a href={`/login${query}`}>登录</a><a href={`/register${query}`}>创建账号</a>
+  </section>;
 }

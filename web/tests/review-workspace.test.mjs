@@ -451,3 +451,66 @@ test("merge acknowledgement clears the conflict and keeps subsequent typing in t
   await editor(harness).props.onSave(true);
   assert.equal(journal.readJournal(storage).entries[0].lesson, "此后另有编辑");
 });
+
+test("calendar days replace date ranges, report reversed dates, and preserve the stock filter", () => {
+  const storage = memoryStorage();
+  const first = validEntry({ id: "first", date: "2026-10-13" });
+  const second = validEntry({ id: "second", date: "2026-10-14" });
+  const other = validEntry({ id: "other", date: first.date, code: "600000" });
+  journal.saveJournal(storage, { ...journal.emptyJournal(), entries: [first, second, other] });
+  const harness = workspace(storage, "https://example.test/review?stock=600519");
+  const calendar = () => nodes(harness.render(), (node) => node.type?.name === "ReviewCalendar")[0];
+  const dates = () => nodes(harness.render(), (node) => node.type === "input" && node.props.type === "date");
+  const ids = () => nodes(harness.render(), (node) => node.type === ReviewFollowUp).map((node) => node.props.entry.id);
+
+  dates()[0].props.onChange({ target: { value: second.date } });
+  assert.deepEqual(ids(), ["second"]);
+  dates()[1].props.onChange({ target: { value: first.date } });
+  assert.match(text(harness.render()), /结束日期不能早于开始日期/);
+  assert.ok(dates().every((date) => date.props["aria-invalid"] === true));
+  calendar().props.onDate(first.date);
+  assert.deepEqual(ids(), ["first"]);
+  assert.ok(dates().every((date) => date.props.value === "" && !date.props["aria-invalid"]));
+  dates()[0].props.onChange({ target: { value: second.date } });
+  assert.equal(calendar().props.date, "");
+  assert.deepEqual(ids(), ["second"]);
+  calendar().props.onDate("");
+  assert.deepEqual(ids(), ["second", "first"]);
+});
+
+test("the completed shortcut and empty result recovery change filters without editing due reviews", () => {
+  const storage = memoryStorage();
+  const done = validEntry({ id: "done", status: "complete", reviewDate: "" });
+  const draft = validEntry({ id: "draft", status: "draft", date: "2020-10-13", entryDate: "2020-10-12", reviewDate: "2020-10-14" });
+  journal.saveJournal(storage, { ...journal.emptyJournal(), entries: [done, draft] });
+  const saved = storage.getItem(journal.JOURNAL_STORAGE_KEY);
+  const harness = workspace(storage);
+  const shortcut = (title) => nodes(harness.render(), (node) => node.type === "button" && text(node).startsWith(title))[0];
+  const ids = () => nodes(harness.render(), (node) => node.type === ReviewFollowUp).map((node) => node.props.entry.id);
+  shortcut("到期复核").props.onClick();
+  assert.deepEqual(ids(), ["draft"]);
+  shortcut("已完成复盘").props.onClick();
+  assert.deepEqual(ids(), ["done"]);
+  const search = nodes(harness.render(), (node) => node.type === "input" && node.props.type === "search")[0];
+  search.props.onChange({ target: { value: "未匹配的条件" } });
+  assert.deepEqual(ids(), []);
+  button(harness.render(), "查看全部复盘").props.onClick();
+  assert.equal(button(harness.render(), "重置筛选").props.disabled, true);
+  assert.deepEqual(ids().sort(), ["done", "draft"]);
+  assert.equal(editor(harness), undefined);
+  assert.equal(storage.getItem(journal.JOURNAL_STORAGE_KEY), saved);
+});
+
+test("market observations avoid empty price strips while stock observations keep their price context", () => {
+  const storage = memoryStorage();
+  const note = { ...journal.createReviewEntry("2026-10-13"), id: "note", kind: "observation", operation: "observe", title: "观察市场" };
+  const stock = { ...note, id: "stock", date: "2026-10-12", title: "观察证券", code: "600519" };
+  journal.saveJournal(storage, { ...journal.emptyJournal(), entries: [note, stock] });
+  const harness = workspace(storage);
+  const [marketCard, stockCard] = nodes(harness.render(), (node) => node.type === "article");
+  assert.doesNotMatch(text(marketCard), /最新行情价|操作后标的涨跌/);
+  assert.match(text(marketCard), /填写标的与操作时价格后可跟踪涨跌/);
+  assert.match(text(stockCard), /最新行情价/);
+  assert.match(text(stockCard), /暂无可用行情/);
+  assert.match(text(harness.render()), /未复权价格比较/);
+});

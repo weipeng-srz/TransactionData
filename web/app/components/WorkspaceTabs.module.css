@@ -9,7 +9,7 @@
   --tab-count: rgba(95, 112, 139, .1);
   --tab-shadow: 0 1px 3px rgba(32, 48, 72, .07), 0 4px 10px rgba(32, 48, 72, .08);
   position: sticky;
-  top: 88px;
+  top: var(--desktop-banner-offset, 88px);
   z-index: 12;
   min-width: 0;
   width: 100%;
@@ -51,7 +51,6 @@
 .panel[hidden] { display: none !important; }
 .inline { position: static; }
 
-@media (min-width: 821px) and (max-width: 1280px) { .navigation { top: 144px; } }
 @media(max-width: 820px) {
   .navigation { top: var(--mobile-banner-offset, max(124px, calc(env(safe-area-inset-top) + 116px))); transition: top 180ms ease; }
   .track { gap: 2px; }

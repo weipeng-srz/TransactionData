@@ -7,15 +7,17 @@ import styles from "./StockWorkspace.module.css";
 
 type QuoteStat = { label: string; value: string; title?: string };
 
-export default function StockWorkspaceHeader({ name, code, market, status, quoteStamp, navigation, price, change, direction, source, dataLevel, dateRange, stats, viewMode, onViewModeChange, onBack, onRefresh, onShare, busy, selection }: {
+export default function StockWorkspaceHeader({ name, code, market, status, quoteStamp, navigation, price, change, direction, source, dataLevel, dateRange, stats, viewMode, onViewModeChange, onBack, backLabel, onRefresh, onShare, busy, selection }: {
   name: string; code: string; market: string; status: string; price: string; change: string; direction: string;
   source: string; dataLevel: string; dateRange: string; stats: QuoteStat[]; viewMode: ViewMode;
   onViewModeChange: (value: ViewMode) => void; onBack: () => void; onRefresh: () => void; onShare: () => void;
-  busy: boolean; selection?: ReactNode; navigation?: ReactNode; quoteStamp?: string;
+  busy: boolean; selection?: ReactNode; navigation?: ReactNode; quoteStamp?: string; backLabel: string;
 }) {
   return <header className={styles.header}>
-    <nav className={styles.breadcrumb} aria-label="面包屑"><button type="button" onClick={onBack}>我的工作台</button><span aria-hidden="true">/</span><span>个股研究</span><span aria-hidden="true">/</span><span>{name}</span></nav>
-    {navigation}
+    <div className={styles.contextRow}>
+      <nav className={styles.breadcrumb} aria-label="面包屑"><button type="button" onClick={onBack}>‹ {backLabel}</button><span aria-hidden="true">/</span><span>个股研究</span><span aria-hidden="true">/</span><span>{name}</span></nav>
+      {navigation}
+    </div>
     <div className={styles.heading}>
       <div className={styles.identity}><h1>{name}</h1><span>{code} · {market}</span>{selection}<small>{status}</small></div>
       <div className={styles.price} aria-label="个股实时汇总"><strong className={direction}>{price}</strong><span className={direction}>{change}</span></div>

@@ -104,3 +104,16 @@ test("moved financial formatting preserves currency, sign, precision and share b
   assert.equal(formatting.currencyName("CNY"), "人民币");
   assert.equal(formatting.currencyName("USD"), "美元");
 });
+
+test("the trailing detail button opens the same security from both list views", () => {
+  const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node?.props ? [node, ...nodes(node.props.children)] : [];
+  for (const view of ["watchlist", "holdings"]) {
+    const opened = [];
+    const list = PortfolioStockList({ ...props, view, onOpen: value => opened.push(value) });
+    const row = list.props.children[1][0];
+    const button = nodes(row.type(row.props)).find(element => element.props["aria-label"] === "查看 Apple 的个股详情");
+    assert.equal(button?.type, "button");
+    button.props.onClick();
+    assert.deepEqual(opened, [stock]);
+  }
+});

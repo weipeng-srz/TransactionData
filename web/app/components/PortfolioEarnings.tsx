@@ -34,7 +34,7 @@ export default function PortfolioEarnings({ holdings, recorder }: {
   return (
     <section className={styles.card} aria-labelledby="portfolio-earnings-title">
       <header className={styles.header}>
-        <div><p className={styles.eyebrow}>收益记录</p><h2 id="portfolio-earnings-title">把每天的变化，放进日历</h2><p>按交易日保存持仓浮动收益估算，查看每日表现与月度合计。</p></div>
+        <div><p className={styles.eyebrow}>收益记录</p><h2 id="portfolio-earnings-title">持仓收益日历</h2><p>按市场和交易日记录浮动收益估算，月度合计只包含已记录日。</p></div>
         <div className={styles.currencyTabs} aria-label="收益统计币种">
           {(["CNY", "USD"] as StockCurrency[]).map((item) => <button type="button" key={item} aria-pressed={currency === item} onClick={() => { setSelectedCurrency(item); setSelectedMonth(""); }}>{item === "CNY" ? "A 股 · CNY" : "美股 · USD"}</button>)}
         </div>

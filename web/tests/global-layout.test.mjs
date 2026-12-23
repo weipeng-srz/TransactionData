@@ -1,11 +1,47 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import vm from "node:vm";
+import * as jsxRuntime from "react/jsx-runtime";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import * as format from "../app/features/global-markets/format.ts";
 
 const pageSource = readFileSync(new URL("../app/global-markets/page.tsx", import.meta.url), "utf8");
 const mapSource = readFileSync(new URL("../app/features/global-markets/MarketMap.tsx", import.meta.url), "utf8");
 const overviewSource = readFileSync(new URL("../app/features/global-markets/MarketOverview.tsx", import.meta.url), "utf8");
 const globalStyles = readFileSync(new URL("../app/global-markets/global-markets.css", import.meta.url), "utf8");
+
+test("pressing a map link keeps its projected coordinates until navigation", () => {
+  assert.match(globalStyles, /\.global-marker-label \{[^}]*transform: translate\(var\(--marker-label-x\), var\(--marker-label-y\)\)/);
+  assert.doesNotMatch(globalStyles, /\.global-page-shell a:active\s*\{[^}]*transform: scale/);
+});
+
+test("market breadth distinguishes loading, missing quotes and observed zero changes", () => {
+  const code = ts.transpileModule(overviewSource, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const exports = {};
+  vm.runInNewContext(code, {
+    exports,
+    require(name) {
+      if (name === "react/jsx-runtime") return jsxRuntime;
+      if (name === "./format") return format;
+      if (name.endsWith(".css")) return { default: {} };
+      throw new Error(name);
+    },
+  });
+  const unavailable = { available: 0, rising: 0, falling: 0, flat: 0, missing: 25, risingPct: null };
+  const render = (props) => renderToStaticMarkup(jsxRuntime.jsx(exports.default, {
+    loading: false, hasMarketData: false, venues: [], open: unavailable, snapshot: unavailable, ...props,
+  }));
+  assert.match(render({ loading: true }), /正在获取行情/);
+  assert.match(render({}), /暂无报价/);
+  assert.doesNotMatch(render({}), /<em class="is-up">0|正在获取行情/);
+  const live = render({ hasMarketData: true, snapshot: { ...unavailable, flat: 1, available: 1, missing: 24, risingPct: 0 } });
+  assert.match(live, /暂无开市交易所/);
+  assert.match(live, /上涨 0%（0\/1） · 缺失 24/);
+});
 
 test("keeps A-share quotes in regions and the complete map in its own view", () => {
   const aSharePosition = pageSource.indexOf('className="global-a-share-board"');

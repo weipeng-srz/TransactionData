@@ -998,10 +998,11 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
           </div>
         </WorkspacePanel>
         <WorkspacePanel id="portfolio" panel="positions" view={workspaceView === "holdings" ? "holdings" : "watchlist"} active={workspaceView}>
-          <div id="portfolio-overview" className={styles.holdingsOverview} hidden={workspaceView !== "holdings"} tabIndex={-1}>
+          <div id="portfolio-overview" className={styles.holdingsOverview} data-empty={!holdingStocks.length} hidden={workspaceView !== "holdings"} tabIndex={-1}>
             <FxConversionPanel totals={digest.totals} preference={fxPreference} sessionProfits={sessionProfits} onChange={changeFxPreference} />
           </div>
-        <section className={`${styles.watchlistCard} ${styles.chapterAnchor}`} id="watchlist" tabIndex={-1}>
+        <section className={`${styles.watchlistCard} ${styles.chapterAnchor}`} id="watchlist" tabIndex={-1}
+          data-view={workspaceView} data-empty={!sortedWatchlist.length}>
           <header className={styles.listHeader}>
             <div>
               <p>PORTFOLIO</p>
@@ -1022,8 +1023,8 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
               </label>
               <input ref={holdingsFileRef} className={styles.srOnly} type="file" accept=".csv,text/csv" aria-label="导入持仓 CSV" onChange={(event) => { const file = event.target.files?.[0]; if (file) void importPositions(file); }} />
               {workspaceView === "holdings" ? <><button type="button" disabled={reconciling} onClick={() => holdingsFileRef.current?.click()} title="导入持仓 CSV"><ImportIcon />导入持仓</button>
-              <button type="button" onClick={exportPositions} title="导出可编辑的持仓 CSV"><ExportIcon />导出持仓</button></> : null}
-              <button type="button" onClick={() => setRefreshVersion((value) => value + 1)} disabled={!portfolioStocks.length || loadingCount > 0}>
+              <button type="button" onClick={exportPositions} title={holdingStocks.length ? "导出可编辑的持仓 CSV" : "下载空白持仓 CSV 模板"}><ExportIcon />{holdingStocks.length ? "导出持仓" : "下载模板"}</button></> : null}
+              <button type="button" className={styles.refreshQuotes} onClick={() => setRefreshVersion((value) => value + 1)} disabled={!portfolioStocks.length || loadingCount > 0}>
                 <RefreshIcon />{loadingCount ? "更新中" : "刷新行情"}
               </button>
             </div>
@@ -1075,10 +1076,11 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
           ) : (
             <div className={styles.emptyState}>
               <div className={styles.emptyArtwork} aria-hidden="true"><i /><i /><i /><span>＋</span></div>
-              <h3>{workspaceView === "holdings" ? "尚未记录持仓" : "建立你的第一份自选列表"}</h3>
-              <p>{workspaceView === "holdings" ? "从自选列表编辑持仓，或导入已有持仓 CSV。" : "搜索并收藏股票，查看预测、趋势与实时行情。"}</p>
+              <h3>{workspaceView === "holdings" ? "尚未记录持仓" : "快速加入自选"}</h3>
+              <p>{workspaceView === "holdings" ? "在自选股中编辑持仓，或下载模板填写股数和平均成本后导入。" : "点击下方股票即可加入自选，随后可在列表中编辑持仓。"}</p>
+              {workspaceView === "holdings" ? <a className={styles.goToWatchlist} href="#watchlist">前往自选</a> : null}
               {workspaceView === "watchlist" ? <div className={styles.exampleStocks}>
-                {searchExamples.map((item) => <button key={item.code} type="button" onClick={() => addResolvedStock({ code: item.code, name: item.label, addedAt: new Date().toISOString() })}><strong>{item.label}</strong><span>{item.code}</span><em>＋</em></button>)}
+                {searchExamples.map((item) => <button key={item.code} type="button" aria-label={`将${item.label} ${item.code} 加入自选`} onClick={() => addResolvedStock({ code: item.code, name: item.label, addedAt: new Date().toISOString() })}><strong>{item.label}</strong><span>{item.code}</span><em>＋</em></button>)}
               </div> : null}
             </div>
           )}
@@ -1227,8 +1229,13 @@ function FxConversionPanel({
         <div className={styles.returnsHeaderMeta}>
           <span>{totals.positioned} 只持仓</span>
           <span>{totals.tracked} 只跟踪</span>
-          <span>已估值 {priced}/{totals.positioned}{missing.length ? `，缺 ${missing.join("、")}` : ""}</span>
+          <span>已估值 {priced}/{totals.positioned}</span>
           <span>交易日盈亏覆盖 {sessionProfits.CN.priced + sessionProfits.US.priced}/{totals.positioned}</span>
+          {missing.length > 0 && <details className={styles.missingQuotes}>
+            <summary>缺价 {missing.length} 只</summary>
+            {marketCards.filter(({ totals }) => totals.missing.length).map(({ key, title, totals }) =>
+              <p key={key}>{title} · {totals.missing.join("、")}</p>)}
+          </details>}
         </div>
         <label className={`${styles.fxRateField} ${validRate ? "" : styles.fxRateInvalid}`}>
           <span>美元兑人民币</span>
@@ -1260,7 +1267,7 @@ function FxConversionPanel({
                 <dd className={toneClass(market.totals.profit)}>{market.totals.priced ? signedCurrency(market.totals.profit, market.currency) : "—"}
                   {market.totals.priced ? <small>{signedPercent(market.totals.profitPct)}</small> : null}
                 </dd>
-                {market.totals.missing.length ? <small>缺 {market.totals.missing.join("、")} · 已估值成本 {formatCurrency(market.totals.pricedCost, market.currency)}</small> : null}
+                {market.totals.missing.length ? <small>缺价 {market.totals.missing.length} 只 · 已估值成本 {market.totals.priced ? formatCurrency(market.totals.pricedCost, market.currency) : "—"}</small> : null}
               </div>
               <div><dt>{market.session.priced < market.session.positioned ? "交易日浮动盈亏小计" : "交易日浮动盈亏"}</dt><dd className={toneClass(market.session.profit)}>{market.session.profit == null ? "—" : signedCurrency(market.session.profit, market.currency)}</dd><small>{market.session.date || "交易日待核验"} · {market.session.priced}/{market.session.positioned} 只</small>{market.session.profit != null ? <small>假设上一交易日已持有当前股数</small> : null}</div>
             </dl>

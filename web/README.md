@@ -84,4 +84,6 @@ pnpm dev
 
 ## 投资者工作流回归
 
+修改桌面页面或共享导航后，按[桌面布局与交互](../docs/ai/verification.md#桌面布局与交互)跑对应测试和浏览器检查。窄桌面需比对正文实际宽度，检查图表设置展开和吸顶页签切换后的内容位置。
+
 在此目录使用 Node 22。先运行 `node --experimental-strip-types --test tests/investor-stock.test.mjs tests/investor-markets.test.mjs tests/portfolio-investor.test.mjs tests/review-account-database.test.mjs`，再执行 `pnpm exec tsc --noEmit --incremental false`、`pnpm lint` 和 `pnpm test`。本轮保留 v1 数据兼容性，无新增迁移。全量测试已包含构建。参考[验收记录](../docs/investor-acceptance.md)。

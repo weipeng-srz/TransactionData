@@ -952,7 +952,9 @@
 .researchPoolList strong { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .researchPoolList small { color: var(--apple-tertiary); font-size: 12px; }
 .researchPoolList em { color: var(--apple-accent); font-size: 12px; font-style: normal; font-weight: 680; text-align: right; }
-.researchPoolList > p { margin: 4px 0 0; color: var(--apple-tertiary); font-size: 12px; line-height: 1.6; }
+.emptyPool { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.emptyPool p { margin: 0; color: var(--apple-secondary); font-size: 13px; line-height: 1.6; }
+.emptyPool button { min-height: 40px; padding: 0 14px; border: 1px solid var(--apple-border); border-radius: 10px; color: var(--apple-accent); background: var(--apple-surface); font-size: 13px; font-weight: 600; cursor: pointer; }
 .researchPoolCard > dl { margin: 12px 0 0; padding: 10px; display: grid; grid-template-columns: 1fr 1fr; border-radius: 11px; background: var(--screener-raised); }
 .researchPoolCard > dl > div { min-width: 0; display: grid; gap: 3px; text-align: center; }
 .researchPoolCard dt { color: var(--apple-tertiary); font-size: 12px; }
@@ -1108,9 +1110,11 @@
 @keyframes toastIn { from { transform: translateY(8px); opacity: 0; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-@media (max-width: 1240px) {
+@media (max-width: 980px) {
   .commandBar { align-items: flex-start; flex-direction: column; gap: 14px; }
   .commandBar .heroControls { width: 100%; justify-content: space-between; }
+}
+@media (max-width: 1240px) {
   .featuredGrid { grid-template-columns: 1fr 1fr; }
   .featuredCard:last-child { display: none; }
   .strategyBrief { grid-template-columns: auto 1fr 1.45fr; }
@@ -1934,3 +1938,58 @@
 .batchScan button:disabled { opacity: .55; cursor: wait; }
 .batchScan [role="alert"] { color: var(--screener-risk-high); }
 .batchScan > span, .batchScan small { display: block; margin-top: 5px; }
+
+@media (min-width: 821px) {
+  .page .commandBar { padding-block: 8px; margin-bottom: 10px; }
+  .commandBar .heroControls { flex-shrink: 1; }
+  .batchScan { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding-block: 8px; }
+  .batchScan small { margin: 0; flex-basis: auto; }
+  .batchScan [role="alert"], .batchScan > span { flex-basis: 100%; }
+  .strategyBar { display: flex; align-items: center; padding: 8px 12px 0; gap: 16px; }
+  .strategyBar .poolHeader { flex: none; padding: 0; }
+  .page .strategyTabs { flex-wrap: wrap; padding: 4px; margin: 0; border-radius: 14px; }
+  .strategyTabs button { min-height: 34px; padding-inline: 10px; border-radius: 10px; }
+  .executionFilters { padding-bottom: 0; gap: 6px 16px; }
+  .page .coverageSummary { margin-bottom: 2px; }
+  .coverageSummary > summary, .filterDisclosure > summary { padding-block: 7px; }
+  .evidenceGrid .methodButton { font-size: 13px; }
+  .scaleCard { display: grid; grid-template-columns: repeat(3, 1fr); }
+  .scaleCard > :is(span, h2, p) { grid-column: 1 / -1; }
+
+  /* Let evidence wrap before the pinned actions can cover the scores. */
+  .tableWrap table { font-family: inherit; }
+  .tableWrap:not(.compactResults) table { min-width: 980px; }
+  .tableWrap :is(td, th) { padding-inline: 10px; }
+  .tableWrap td { padding-block: 10px; }
+  .tableWrap th:nth-child(n+3):nth-last-child(n+3) { text-align: right; }
+  .tableWrap .signalCell { white-space: normal; overflow-wrap: anywhere; }
+  .tableWrap .limitMeta { max-width: none; }
+  .tableWrap .candidateEvidence { margin: 4px 0 0; gap: 2px; }
+  .tableWrap .gate { font-weight: 500; color: var(--apple-secondary); }
+  .tableWrap .stockCell strong { font-size: 14px; }
+  .tableWrap .decisionCell { min-width: 0; grid-template-columns: auto auto; gap: 10px; text-align: left; }
+  .decisionCell .rowTools { grid-column: 1 / -1; }
+  .decisionCell .rowTools button { flex: 1; }
+  .decisionCell .rowTools button:last-child { flex: 0; font-size: 17px; }
+  .tableWrap .decisionSticky { min-width: 164px; }
+  .tableWrap .scoreStack { min-width: 0; }
+  .tableWrap .scoreButton:hover { text-decoration: underline; }
+}
+
+@media (min-width: 821px) and (max-width: 1199px) {
+  .strategyTabs button { padding-inline: 7px; }
+  .tableWrap :is(td, th) { padding-inline: 7px; }
+  .tableWrap .stockCell small { white-space: normal; }
+  .metricPair span:first-child { display: none; }
+  .metricPair span:last-child { display: block; }
+}
+
+@media (min-width: 821px) and (max-width: 1023px) {
+  .tableWrap:not(.compactResults) table { min-width: 0; }
+  .tableWrap :is(td, th) { padding-inline: 4px; white-space: normal; }
+  .tableWrap th { word-break: keep-all; text-wrap: balance; }
+  .tableWrap .stockCell { min-width: 105px; }
+  .tableWrap .stockCell > span { display: none; }
+  .tableWrap .signalCell { min-width: 168px; }
+  .tableWrap .scoreButton { white-space: nowrap; }
+}

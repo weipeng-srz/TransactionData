@@ -22,6 +22,7 @@ export default function SiteBanner({
   activePage,
   currentStockCode = "",
   currentStockMarket = "CN",
+  authReturnPath,
   statusText = "统一入口 · 快速研究",
   appearance,
   onToggleAppearance,
@@ -32,6 +33,7 @@ export default function SiteBanner({
   activePage: BannerPage;
   currentStockCode?: string;
   currentStockMarket?: StockMarket;
+  authReturnPath?: string;
   statusText?: string;
   appearance: Appearance;
   onToggleAppearance: () => void;
@@ -241,6 +243,7 @@ export default function SiteBanner({
   };
 
   const globalHref = currentStockCode ? `/global-markets?stock=${encodeURIComponent(stockRouteKey({ code: currentStockCode, market: currentStockMarket }))}` : "/global-markets";
+  const authQuery = authReturnPath ? `?next=${encodeURIComponent(authReturnPath)}` : "";
   const busy = phase !== "idle";
   const showSuggestion = suggestionsOpen && Boolean(suggestion) && !busy;
   const resultsId = `site-stock-results-${activePage}`;
@@ -369,7 +372,7 @@ export default function SiteBanner({
           <kbd aria-hidden="true">⌘ K</kbd>
           {user && <button className={styles.addButton} type="button" disabled={busy || !query.trim()} onClick={() => void addStock()} aria-label="添加自选股">{phase === "adding" ? "添加中…" : "添加自选"}</button>}
           <button type="submit" disabled={busy || !query.trim()}>
-            <span className={styles.desktopButtonLabel}>{phase === "opening" ? "打开中…" : "切换个股"}</span>
+            <span className={styles.desktopButtonLabel}>{phase === "opening" ? "打开中…" : activePage === "stock" ? "切换个股" : "查看个股"}</span>
             <span className={styles.mobileButtonLabel}>{phase === "opening" ? "加载" : "查看"}</span>
           </button>
         </div>
@@ -383,9 +386,9 @@ export default function SiteBanner({
       </form>
 
       <div className={styles.bannerActions}>
-        <span className={styles.dataState} title={statusText} aria-live="polite"><i />{user ? syncStatus === "saving" ? "保存中…" : syncStatus === "error" ? "保存失败，请重试" : "账户数据已同步" : statusText}</span>
-        <Link className={styles.accountLink} href={user ? "/account" : "/login"} aria-label={user ? "个人中心" : "登录"}><span className={styles.accountAvatar} aria-hidden="true">{user ? (user.displayName || user.email).slice(0, 1).toLocaleUpperCase() : "访"}</span><span className={styles.accountLabel}>{user ? "个人中心" : "登录"}</span></Link>
-        {!user && <Link className={styles.registerLink} href="/register">注册</Link>}
+        <span className={styles.dataState} data-sync={user ? syncStatus : undefined} title={statusText} aria-live="polite"><i /><span>{user ? syncStatus === "saving" ? "保存中…" : syncStatus === "error" ? "保存失败，请重试" : "账户数据已同步" : statusText}</span></span>
+        <Link className={styles.accountLink} href={user ? "/account" : `/login${authQuery}`} aria-current={activePage === "account" ? "page" : undefined} aria-label={user ? "个人中心" : "登录"}><span className={styles.accountAvatar} aria-hidden="true">{user ? Array.from(user.displayName || user.email)[0]?.toLocaleUpperCase() : "访"}</span><span className={styles.accountLabel}>{user ? "个人中心" : "登录"}</span></Link>
+        {!user && <Link className={styles.registerLink} href={`/register${authQuery}`}>注册</Link>}
         <button className={styles.iconButton} type="button" onClick={onToggleAppearance} aria-label={`切换到${appearance === "light" ? "深色" : "浅色"}外观`} title={`切换到${appearance === "light" ? "深色" : "浅色"}外观`}>
           <span aria-hidden="true">{appearance === "light" ? "◐" : "☀"}</span>
         </button>

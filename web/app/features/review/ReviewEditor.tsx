@@ -155,7 +155,7 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
       }
       return next;
     }
-    return <form className={`${styles.editor} ${styles.quick}`} onSubmit={(event) => {
+    return <form data-review-quick={flow} className={`${styles.editor} ${styles.quick}`} onSubmit={(event) => {
       event.preventDefault();
       if (!canProceed || saving || flow === "choose") return;
       const next = prepare();

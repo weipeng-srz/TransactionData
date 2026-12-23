@@ -12,7 +12,29 @@
 .actions { flex-shrink: 0; display: grid; gap: 16px; text-align: center; }
 .actions a { color: var(--apple-accent); text-decoration: none; font-size: 13px; }
 .actions a:first-child { padding: 13px 28px; background: var(--apple-accent); color: white; border-radius: 12px; font-weight: 600; }
-.examples button:focus-visible, .actions a:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 4px; }
+.main button:focus-visible, .actions a:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 4px; }
+.startSearch, .examples h2 { display: none; }
+.examples button::after { content: "↗"; color: var(--apple-accent); }
+@media (min-width: 821px) {
+  .main { padding-top: clamp(40px, 10vh, 120px); }
+  .hero { max-width: none; display: grid; grid-template-columns: 1.35fr 1fr; align-items: center; gap: clamp(36px, 6vw, 96px); padding-bottom: clamp(40px, 8vh, 90px); }
+  .eyebrow { font-size: 13px; letter-spacing: .06em; }
+  .hero h1 { margin: 14px 0; font-size: clamp(36px, 4vw, 56px); }
+  .hero p { margin: 0; text-wrap: pretty; }
+  .startSearch { margin-top: 26px; padding: 0 24px; min-height: 46px; display: inline-flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 600; cursor: pointer; border: 0; border-radius: 12px; background: var(--apple-accent); color: white; }
+  .startSearch:hover { background: var(--apple-accent-hover); }
+  .examples { margin: 0; display: grid; gap: 0; border-block: 1px solid var(--apple-border-strong); padding-block: 18px 8px; }
+  .examples h2 { display: block; margin: 0 0 6px; color: var(--apple-secondary); font-size: 13px; font-weight: 600; }
+  .examples button { justify-content: flex-start; gap: 12px; padding: 17px 8px; border: 0; border-radius: 9px; background: transparent; font-size: 16px; font-weight: 600; }
+  .examples span { margin-inline-start: auto; font-weight: 500; font-size: 13px; }
+  .examples button:hover { background: var(--apple-surface); color: var(--apple-accent); }
+  .account { justify-content: space-between; padding: 28px 32px; }
+  .account h2 { margin: 0 0 8px; font-size: 20px; }
+  .account p { margin: 0; font-size: 14px; }
+  .actions { display: flex; align-items: center; gap: 20px; }
+  .actions a:first-child { background: var(--apple-fill); color: var(--apple-accent); padding: 12px 20px; }
+  .actions a:hover { text-decoration: underline; text-underline-offset: 3px; }
+}
 @media (max-width: 650px) { .account { flex-direction: column; align-items: stretch; gap: 24px; padding: 24px; } .hero { padding-bottom: 38px; } .examples { gap: 8px; } .examples button { padding: 13px; gap: 10px; } }
 
 
@@ -24,6 +46,7 @@
   .examples { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 24px; }
   .examples button { min-width: 0; min-height: 64px; padding: 12px; flex-direction: column; align-items: flex-start; gap: 5px; text-align: left; overflow-wrap: anywhere; }
   .examples button :is(strong, span) { max-width: 100%; overflow-wrap: anywhere; }
+  .examples button::after { display: none; }
   .account { padding: 20px 16px; flex-direction: column; align-items: stretch; gap: 20px; }
   .actions { width: 100%; gap: 8px; }
   .actions a { min-height: 44px; display: flex; align-items: center; justify-content: center; padding: 10px 16px; }

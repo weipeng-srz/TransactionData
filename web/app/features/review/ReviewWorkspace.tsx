@@ -194,6 +194,8 @@ export default function ReviewWorkspace() {
   const dueNow = (item: ReviewEntry) => Boolean(nextReviewDate(item) && nextReviewDate(item) <= currentDate);
   const latestEntry = entry && baseEntry ? state.entries.find((item) => item.id === entry.id) : null;
   const changedElsewhere = entry && baseEntry && (latestEntry ? JSON.stringify(latestEntry) : "") !== baseEntry;
+  const invalidDates = Boolean(fromDate && toDate && fromDate > toDate);
+  const hasFilters = Boolean(sample || stockFilter || search || date || fromDate || toDate || dueOnly || status !== "all" || market !== "all");
   const filtered = state.entries.filter((item) =>
     (!sample || sample.matches(item)) &&
     (!stockFilter || (item.market === stockFilter.market && item.code === stockFilter.code)) &&
@@ -203,6 +205,7 @@ export default function ReviewWorkspace() {
     (!search || [item.title, item.code, item.name, item.setup, item.lesson, ...item.tags, ...item.mistakes].join(" ").toLowerCase().includes(search.toLowerCase()))
   ).sort((a, b) => b.date.localeCompare(a.date) || b.updatedAt.localeCompare(a.updatedAt));
   const visibleEntries = filtered.slice(0, visibleCount);
+  const hasStockCodes = filtered.some((item) => item.code);
   const { quotes, loading: quotesLoading, error: quotesError, refresh } = useReviewQuotes(!baseEntry && entry ? [...visibleEntries, entry] : visibleEntries);
   const totals = journalStats(state.entries);
   const due = state.entries.filter(dueNow).length;
@@ -341,15 +344,17 @@ export default function ReviewWorkspace() {
     <SiteBanner activePage="review" appearance={appearance} onToggleAppearance={toggleAppearance} statusText="复盘与规则 · 账户同步" />
     <main className={styles.main}>
       <header className={styles.hero}>
-        <div><h1>交易复盘</h1><p>记录当时的判断，回看之后的变化，逐步建立自己的交易规则。</p></div>
+        <div>
+          <h1>交易复盘</h1>
+          <div className={styles.syncStatus}><span role="status">{saveStatus} · {checkStatus}</span><button type="button" onClick={retryCheck}>核对版本</button></div>
+        </div>
         <button className={styles.primary} disabled={!ready || blocked || saving} onClick={() => openEntry()}>＋ 写一篇复盘</button>
       </header>
-      <div className={styles.syncStatus}><span role="status">{saveStatus} · {checkStatus}</span><button type="button" onClick={retryCheck}>核对版本</button></div>
       <div className={styles.stats}>
-        <div><span>已完成复盘</span><strong>{totals.completed}<small> 篇</small></strong><p>用记录积累判断的依据</p></div>
-        <button onClick={() => { resetFilters(); setStatus("draft"); setView("journal"); }}><span>待完成草稿</span><strong>{draftCount}<small> 篇</small></strong><p>接着上一次的思考</p></button>
-        <button disabled={!evaluated} onClick={() => showSample(evaluationFilter())}><span>规则执行率</span><strong>{evaluated ? `${totals.followedChecks}/${evaluated}` : "—"}</strong><p>{evaluated ? `${percent(totals.executionRate)} · 打开已评价复盘` : "0 次，暂无执行率"}</p></button>
-        <button onClick={() => { resetFilters(); setDueOnly(true); setView("journal"); }}><span>到期复核</span><strong>{due}<small> 篇</small></strong><p>回看计划是否需要调整</p></button>
+        <button onClick={() => { resetFilters(); setStatus("complete"); setView("journal"); }}><span>已完成复盘</span><strong>{totals.completed}<small> 篇</small></strong><p>查看已完成记录</p></button>
+        <button onClick={() => { resetFilters(); setStatus("draft"); setView("journal"); }}><span>待完成草稿</span><strong>{draftCount}<small> 篇</small></strong><p>查看草稿</p></button>
+        <button disabled={!evaluated} onClick={() => showSample(evaluationFilter())}><span>规则执行率</span><strong>{percent(totals.executionRate)}</strong><p>{evaluated ? `遵守 ${totals.followedChecks} / 已评价 ${evaluated} 次` : "暂无已评价规则"}</p></button>
+        <button onClick={() => { resetFilters(); setDueOnly(true); setView("journal"); }}><span>到期复核</span><strong>{due}<small> 篇</small></strong><p>查看到期记录</p></button>
       </div>
       {notice && <p className={styles.notice} role="status">{notice}<button aria-label="关闭提示" onClick={() => setNotice("")}>×</button></p>}
       {error && <div className={styles.error} role="alert">{error}{entry && <button onClick={() => download(JSON.stringify({ version: 1, entries: [entry], rules: state.rules, strategies: state.strategies }, null, 2), "复盘编辑备份.json")}>导出当前编辑</button>}{blocked && <button onClick={() => { try { download(accountStorage.getItem(JOURNAL_STORAGE_KEY) ?? "null", "复盘原始数据.json"); } catch { setError("账户数据暂不可读，无法导出。请稍后重试。"); } }}>备份原始数据</button>}</div>}
@@ -372,22 +377,34 @@ export default function ReviewWorkspace() {
 
           <div className={styles.journalGrid}>
             <aside className={styles.sidebar}>
-              <ReviewCalendar month={month} onMonth={setMonth} entries={state.entries} date={date} onDate={(next) => setDate(next === date ? "" : next)} />
+              <ReviewCalendar month={month} onMonth={setMonth} entries={state.entries} date={date} onDate={(next) => {
+                setFromDate(""); setToDate(""); setDate(next === date ? "" : next);
+              }} />
               <section className={styles.tip}><span className={styles.eyebrow}>一个小习惯</span><h3>先复盘过程，再看结果</h3><p>盈利不一定来自好决策，亏损也不一定代表执行有误。把“做得对”和“赚到了”分开记录。</p><ol><li>当时为什么操作？</li><li>有没有遵守自己的规则？</li><li>下次具体做什么？</li></ol></section>
             </aside>
             <section className={styles.records} id="journal-results" tabIndex={-1} aria-label="历史复盘记录">
               {sample && <p className={styles.notice}>{sample.label}<button type="button" onClick={() => setSample(null)} aria-label="清除样本筛选">×</button></p>}
-              <div className={styles.sectionHeading}><div><h2>我的复盘</h2><p>{filtered.length} 篇记录{stockFilter ? ` · ${stockFilter.code}` : ""}{date ? ` · ${date}` : ""}</p></div><button onClick={refresh} disabled={quotesLoading || !filtered.some((e) => e.code)}>{quotesLoading ? "更新行情…" : "刷新最新价"}</button></div>
+              <div className={styles.sectionHeading}>
+                <div><h2>我的复盘</h2><p role="status">{hasFilters ? `筛选出 ${filtered.length} / ${state.entries.length} 篇` : `${filtered.length} 篇记录`}{stockFilter ? ` · ${stockFilter.code}` : ""}{date ? ` · ${date}` : ""}</p></div>
+                <button onClick={refresh} disabled={quotesLoading || !hasStockCodes}>{quotesLoading ? "更新行情…" : "刷新最新价"}</button>
+              </div>
               <div className={styles.filters}>
                 <label className={styles.search}>搜索记录<input type="search" placeholder="股票、策略、标签或心得" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
                 <label>记录状态<select value={status} onChange={(e) => setStatus(e.target.value)}><option value="all">全部状态</option><option value="draft">草稿</option><option value="complete">已完成</option></select></label>
                 <label>市场<select value={market} onChange={(e) => setMarket(e.target.value as typeof market)}><option value="all">全部市场</option><option value="CN">A 股 / CNY</option><option value="US">美股 / USD</option></select></label>
-                <label>开始日期<input type="date" value={fromDate} onChange={(e) => { setFromDate(e.target.value); setDate(""); }} /></label><label>结束日期<input type="date" value={toDate} onChange={(e) => { setToDate(e.target.value); setDate(""); }} /></label>
+                <label>开始日期<input type="date" value={fromDate} aria-invalid={invalidDates} aria-describedby={invalidDates ? "review-date-error" : undefined} onChange={(e) => { setFromDate(e.target.value); setDate(""); }} /></label>
+                <label>结束日期<input type="date" value={toDate} aria-invalid={invalidDates} aria-describedby={invalidDates ? "review-date-error" : undefined} onChange={(e) => { setToDate(e.target.value); setDate(""); }} /></label>
               </div>
-              <div className={styles.filterMeta}><label><input type="checkbox" checked={dueOnly} onChange={(e) => setDueOnly(e.target.checked)} /> 只看待复核</label><button onClick={resetFilters}>重置筛选</button></div>
-              <p className={styles.scope}>操作后涨跌 = 最新价相对操作时价格的变化，按原币种、未复权价格比较，不含分红、费用，也不代表账户盈亏。拆股或除权可能影响可比性。</p>
+              <div className={styles.filterMeta}><label><input type="checkbox" checked={dueOnly} onChange={(e) => setDueOnly(e.target.checked)} /> 只看待复核</label><button disabled={!hasFilters} onClick={resetFilters}>重置筛选</button></div>
+              {hasStockCodes && <p className={styles.scope}>操作后涨跌 = 最新价相对操作时价格的变化，按原币种、未复权价格比较，不含分红、费用，也不代表账户盈亏。拆股或除权可能影响可比性。</p>}
               {quotesError && <p className={styles.error} role="status">{quotesError}</p>}
-              {!filtered.length ? <div className={styles.empty}><span className={styles.emptyIcon} aria-hidden="true">↗</span><h3>{state.entries.length ? "没有符合条件的复盘" : "从第一篇复盘开始"}</h3><p>{state.entries.length ? "调整筛选条件，或选择另一个日期。" : "一次交易、一次观望，都值得记录。写下理由、价格和下一步，让经验可追溯。"}</p><button disabled={blocked} className={styles.primary} onClick={() => openEntry()}>记录一次交易或观察</button></div> : <div className={styles.recordList}>{visibleEntries.map((item) => {
+              {invalidDates ? <p id="review-date-error" role="alert" className={styles.error}>结束日期不能早于开始日期。请调整日期范围，或在日历中选择一天。</p>
+                : !filtered.length ? <div className={styles.empty}>
+                  <h3>{state.entries.length ? "没有符合条件的复盘" : "从第一篇复盘开始"}</h3>
+                  <p>{state.entries.length ? "调整筛选条件，或选择另一个日期。" : "写下一句话保存为观察草稿，也可以从一笔实际成交开始。"}</p>
+                  {state.entries.length ? <button className={styles.primary} onClick={resetFilters}>查看全部复盘</button>
+                    : <button disabled={blocked || saving} className={styles.primary} onClick={() => openEntry()}>记录一次交易或观察</button>}
+                </div> : <div className={styles.recordList}>{visibleEntries.map((item) => {
                 const quote = quotes[`${item.market}:${item.code.trim().toUpperCase()}`];
                 const comparable = item.date <= currentDate && quote && quote.asOfDate && quote.asOfDate >= item.date;
                 const delta = comparable && item.operationPrice && item.operationPrice > 0 ? (quote.price / item.operationPrice - 1) * 100 : null;
@@ -395,13 +412,17 @@ export default function ReviewWorkspace() {
                 return <article key={item.id} className={styles.record}>
                   <header><div className={styles.recordDate}><time>{item.date}</time><span data-complete={item.status === "complete"}>{item.status === "complete" ? "已完成" : "草稿"}</span>{dueNow(item) && <span>待复核</span>}</div><div className={styles.rowActions}><button aria-label={`编辑${item.title || "未命名复盘"}`} onClick={() => openEntry(item)}>编辑</button><button aria-label={`删除${item.title || "未命名复盘"}`} onClick={() => removeEntry(item)}>删除</button></div></header>
                   <h3><button onClick={() => openEntry(item)}>{item.title || "未命名复盘"}</button></h3>
-                  <p className={styles.identity}>{item.code ? <a href={`/?stock=${encodeURIComponent(item.market === "US" ? `US:${item.code}` : item.code)}`}>{item.name || item.code} <span>{item.code} · {item.market === "US" ? "美股" : "A 股"} ↗</span></a> : "市场观察"}<span>{operationLabels[item.operation]}</span>{item.setup && <span>{item.setup}</span>}</p>
-                  <div className={styles.priceStrip}>
+                  <p className={styles.identity}>
+                    {item.code && <a href={`/?stock=${encodeURIComponent(item.market === "US" ? `US:${item.code}` : item.code)}`}>{item.name || item.code} <span>{item.name && `${item.code} · `}{item.market === "US" ? "美股" : "A 股"} ↗</span></a>}
+                    <span>{!item.code && item.kind === "observation" ? "市场观察" : operationLabels[item.operation]}</span>
+                    {item.setup && <span>{item.setup}</span>}
+                  </p>
+                  {(item.code || item.kind === "trade" || item.operationPrice != null) && <div className={styles.priceStrip}>
                     <div><span>操作时价格</span><strong>{money(item.operationPrice, item.market)}</strong></div>
                     <div><span>最新行情价</span><strong>{money(quote?.price ?? null, item.market)}</strong></div>
                     <div><span>操作后标的涨跌</span><strong data-direction={delta == null ? "" : delta > 0 ? "up" : delta < 0 ? "down" : ""}>{delta == null ? "—" : `${signed(delta)}%`}</strong>{delta != null && quote && item.operationPrice != null && <small>{signed(quote.price - item.operationPrice)} {item.market === "US" ? "USD" : "CNY"}</small>}</div>
                     {item.kind === "trade" && <div><span>已实现净盈亏</span><strong>{money(metrics.netPnl, item.market)}</strong><small>{metrics.netPnl == null ? "待补齐平仓与费用" : "按手动录入成交计算"}</small></div>}
-                  </div>
+                  </div>}
                   <p className={styles.quoteTime}>{quote ? `行情时点：${quote.updatedAt || "数据源未提供"}${!comparable ? " · 行情日期不足以验证操作后变化，暂不计算涨跌" : ""}` : item.code ? quotesLoading ? "正在获取最新行情…" : "暂无可用行情，可稍后刷新" : "填写标的与操作时价格后可跟踪涨跌"}</p>
                   {item.lesson && <p className={styles.lesson}>{item.lesson}</p>}
                   {item.nextAction && <p className={styles.next}><span>下一步</span>{item.nextAction}</p>}
@@ -428,7 +449,7 @@ export default function ReviewWorkspace() {
       <WorkspacePanel id="review" view="rules" active={view}>
         <div className={styles.sectionHeading}><div><h2>把经验变成可执行的规则</h2><p>写清适用条件、具体动作和失效条件。在复盘中逐条检查，积累样本后再调整。</p></div><button disabled={!ready || blocked || saving} className={styles.primary} onClick={() => { if (rule && !window.confirm("放弃当前规则编辑并新建？")) return; setRule(createTradingRule()); setBaseRule(""); setRuleErrors([]); setReturnToEntry(false); }}>＋ 新建规则</button></div>
 
-        {!state.rules.length && !rule && <div className={styles.empty}><h3>你的交易规则，从真实经验中生长</h3><p>在复盘结论中点击“沉淀为规则”，保留来源记录；也可以直接创建自己的第一条规则。</p></div>}
+        {!state.rules.length && !rule && <div className={styles.empty}><h3>还没有交易规则</h3><p>点击「新建规则」，或在复盘结论中点击「提炼交易规则」保留来源记录。</p></div>}
         <div className={styles.rulesGrid}>{view === "rules" && state.rules.map((item) => {
           const source = state.entries.find((e) => e.id === item.sourceEntryId);
           return <article className={styles.ruleCard} key={item.id}><div className={styles.ruleMeta}><span>{categoryLabels[item.category]} · {ruleStatusLabels[item.status]}</span><span>v{item.version}</span></div><h3>{item.title}</h3><dl><dt>如果</dt><dd>{item.condition}</dd><dt>那么</dt><dd>{item.action}</dd><dt>失效条件</dt><dd>{item.invalidation}</dd></dl><RuleScores rule={item} entries={state.entries} onShow={showSample} /><div className={styles.actions}><button onClick={() => { if (rule && !window.confirm("放弃当前规则编辑？")) return; setRule(structuredClone(item)); setBaseRule(JSON.stringify(item)); setRuleErrors([]); setReturnToEntry(false); }}>编辑规则</button>{source && <button onClick={() => openEntry(source)}>查看来源复盘 ↗</button>}</div></article>;
@@ -483,7 +504,7 @@ function ReviewCalendar({ month, onMonth, entries, date, onDate }: { month: stri
   const offset = (new Date(year, m - 1, 1).getDay() + 6) % 7;
   const days = new Date(year, m, 0).getDate();
   const move = (n: number) => { const next = new Date(year, m - 1 + n, 1); onMonth(`${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}`); };
-  return <section className={styles.calendar} aria-label="复盘日历"><header><button aria-label="上个月" onClick={() => move(-1)}>‹</button><strong>{year} 年 {m} 月</strong><button aria-label="下个月" onClick={() => move(1)}>›</button></header><div className={styles.calendarGrid}>{["一", "二", "三", "四", "五", "六", "日"].map((d) => <span key={d}>{d}</span>)}{Array.from({ length: offset }, (_, i) => <span key={`blank-${i}`} />)}{Array.from({ length: days }, (_, i) => { const day = `${month}-${String(i + 1).padStart(2, "0")}`; const count = entries.filter((e) => e.date === day).length; return <button key={day} aria-label={`${day}，${count} 篇复盘`} aria-pressed={date === day} data-today={day === today()} onClick={() => onDate(day)}>{i + 1}{count > 0 && <i aria-hidden="true" />}</button>; })}</div><p>圆点表示已有记录 · 点击日期筛选</p><button className={styles.calendarReset} onClick={() => { onMonth(today().slice(0, 7)); onDate(""); }}>回到本月 · 查看全部记录</button></section>;
+  return <section className={styles.calendar} aria-label="复盘日历"><header><button aria-label="上个月" onClick={() => move(-1)}>‹</button><strong>{year} 年 {m} 月</strong><button aria-label="下个月" onClick={() => move(1)}>›</button></header><div className={styles.calendarGrid}>{["一", "二", "三", "四", "五", "六", "日"].map((d) => <span key={d}>{d}</span>)}{Array.from({ length: offset }, (_, i) => <span key={`blank-${i}`} />)}{Array.from({ length: days }, (_, i) => { const day = `${month}-${String(i + 1).padStart(2, "0")}`; const count = entries.filter((e) => e.date === day).length; return <button key={day} aria-label={`${day}，${count} 篇复盘`} aria-pressed={date === day} data-today={day === today()} onClick={() => onDate(day)}>{i + 1}{count > 0 && <i aria-hidden="true" />}</button>; })}</div><p>圆点表示已有记录 · 点击日期筛选</p><button className={styles.calendarReset} onClick={() => { onMonth(today().slice(0, 7)); onDate(""); }}>回到本月 · 清除日期筛选</button></section>;
 }
 
 function PatternList({ title, entries, field, onSelect }: { title: string; entries: ReviewEntry[]; field: "mistakes" | "tags"; onSelect: (value: string) => void }) {

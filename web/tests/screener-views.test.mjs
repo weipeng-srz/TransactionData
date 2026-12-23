@@ -78,6 +78,16 @@ test("empty pool explains its own lifecycle without a request-dependent loading 
   assert.doesNotMatch(html, /平均风险|NaN|<a /);
 });
 
+test("an empty research pool can return directly to discovery without opening a stock", () => {
+  let visits = 0;
+  const tree = ResearchPoolView({ ...poolProps, entries: [], onDiscover: () => { visits++; } });
+  const controls = descendants(tree, (node) => node.type === "button");
+  assert.equal(controls.length, 1);
+  assert.equal(controls[0].props.children, "查看候选");
+  controls[0].props.onClick();
+  assert.equal(visits, 1);
+});
+
 test("strategy evidence keeps observed metrics, negative returns and methodology access", () => {
   const item = { strategy: "趋势突破", sampleSize: 17, winRate1D: 52.9, medianReturn1D: -0.2, averageReturn3D: 1.2, averageMfe3D: 2.4, averageMae3D: -1.5, window: "最近90日", methodology: "真实信号" };
   let selected;
@@ -91,4 +101,12 @@ test("strategy evidence keeps observed metrics, negative returns and methodology
   assert.equal(selected, item);
   const empty = renderToStaticMarkup(React.createElement(StrategyEvidenceView, { ...props, items: [] }));
   assert.match(empty, /不会生成模拟胜率/);
+});
+
+test("narrow desktop candidate tables allow scores to fit before sticky actions", () => {
+  const styles = readFileSync(new URL("../app/screener/screener.module.css", import.meta.url), "utf8");
+  const narrow = styles.split("@media (min-width: 821px) and (max-width: 1023px)").at(-1);
+  assert.match(narrow, /\.tableWrap:not\(\.compactResults\) table\s*\{[^}]*min-width: 0;/);
+  assert.match(narrow, /\.tableWrap \.stockCell > span\s*\{[^}]*display: none;/);
+  assert.match(narrow, /\.tableWrap \.scoreButton\s*\{[^}]*white-space: nowrap;/);
 });

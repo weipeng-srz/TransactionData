@@ -132,7 +132,7 @@ function PortfolioRow({ stock, quote, holding, review, newestDate, view, holding
     <div className={styles.primaryRow}>
       <button className={styles.stockIdentity} type="button" aria-label={`打开 ${stock.name} ${stock.code} 的股票分析`} onClick={onOpen}>
         <span className={styles.stockAvatar}>{stock.name.slice(0, 1)}</span>
-        <span className={styles.stockIdentityText}><strong>{stock.name}</strong><small>{stock.code} · {marketOf(stock) === "US" ? "美股" : "A股"}</small><em className={styles.quoteStatus} data-kind={evidence.kind}>{feeds.quote.label}</em></span>
+        <span className={styles.stockIdentityText}><strong title={stock.name}>{stock.name}</strong><small>{stock.code} · {marketOf(stock) === "US" ? "美股" : "A股"}</small><em className={styles.quoteStatus} data-kind={evidence.kind}>{feeds.quote.label}</em></span>
       </button>
       <div className={styles.priceCell}>
         {quote.price != null ? <strong>{formatNumber(quote.price, currency === "USD" && quote.price < 1 ? 4 : quote.price >= 100 ? 2 : 3)}</strong>
@@ -157,7 +157,9 @@ function PortfolioRow({ stock, quote, holding, review, newestDate, view, holding
       <div className={styles.rowActions}>
         <button type="button" onClick={onEdit} aria-label={`编辑 ${stock.name} 的持仓`} title="编辑持仓"><EditIcon /></button>
         {onRemove ? <button type="button" onClick={onRemove} aria-label={`移除 ${stock.name}`} title="移除自选"><TrashIcon /></button> : null}
-        <span aria-hidden="true">›</span>
+        <button type="button" className={styles.openStock} onClick={onOpen} aria-label={`查看 ${stock.name} 的个股详情`} title="查看个股详情">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
+        </button>
       </div>
     </div>
     {quote.priceReview && <PriceReviewNote review={quote.priceReview} />}

@@ -11,17 +11,24 @@ export default function GuestHome({ onOpenStock }: { onOpenStock: (code: string)
     <SiteBanner activePage="portfolio" appearance={appearance} onToggleAppearance={toggleAppearance} onOpenStock={onOpenStock} statusText="访客 · 股票查询" />
     <main className={styles.main}>
       <section className={styles.hero}>
-        <span className={styles.eyebrow}>TRENDSIGHT · 市场研究工作台</span>
-        <h1>从一只股票开始，<br />看清每一步研究。</h1>
-        <p>在顶部输入股票名称或代码，查询 A 股与美股的行情、财务和新闻。</p>
-        <div className={styles.examples} aria-label="股票查询示例">
-          <button onClick={() => onOpenStock("600519")}>贵州茅台 <span>600519 ↗</span></button>
-          <button onClick={() => onOpenStock("US:AAPL")}>苹果 <span>AAPL ↗</span></button>
-          <button onClick={() => onOpenStock("US:NVDA")}>英伟达 <span>NVDA ↗</span></button>
+        <div>
+          <span className={styles.eyebrow}>个股研究 · 无需登录</span>
+          <h1>查询 A 股与美股</h1>
+          <p>输入股票名称或代码，查看价格走势、财务指标和相关新闻。</p>
+          <button type="button" className={styles.startSearch} onClick={() => window.dispatchEvent(new Event("trendsight:open-search"))}>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
+            搜索股票
+          </button>
+        </div>
+        <div className={styles.examples} role="group" aria-label="股票查询示例">
+          <h2>快速查看</h2>
+          <button type="button" onClick={() => onOpenStock("600519")}>贵州茅台 <span>沪深 A 股 · 600519</span></button>
+          <button type="button" onClick={() => onOpenStock("US:AAPL")}>苹果 <span>美股 · AAPL</span></button>
+          <button type="button" onClick={() => onOpenStock("US:NVDA")}>英伟达 <span>美股 · NVDA</span></button>
         </div>
       </section>
       <section className={styles.account}>
-        <div><span className={styles.eyebrow}>你的个人研究空间</span><h2>把观察，积累成自己的记录。</h2><p>登录后使用自选持仓、选股、全球市场和交易复盘。个人数据保存在数据库中，随账号同步。</p></div>
+        <div><h2>建立自己的研究工作台</h2><p>登录后可同步自选股、持仓和复盘记录，也能使用智能选股和全球市场。</p></div>
         <div className={styles.actions}><Link href="/register">创建账号</Link><Link href="/login">已有账号，去登录 →</Link></div>
       </section>
     </main>
