@@ -27,6 +27,7 @@ import { readHoldingDailyHistory, type HoldingDailyHistory } from "./lib/holding
 import { dailyRefreshDue, refreshStockDailyHistory, reviewDailyClose, reviewedDailyBars } from "./lib/dailyCloseReview";
 import { describeQuote, exchangeClock } from "./lib/quoteEvidence";
 import { realtimeFeed, type RealtimeView } from "./lib/realtimeFeed";
+import { realtimePollDelay } from "./lib/minuteQuality";
 import { inspectDailySignals, inspectMinuteSignals, type MinuteSignalSeries } from "./lib/signalEvidence";
 import HoldingRiskSummary from "./components/HoldingRiskSummary";
 import StockScoreCard from "./components/StockScoreCard";
@@ -515,8 +516,8 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     };
   }, [isDemo, refreshRealtime, selectedCode, selectedMarket]);
 
-  const pollDelay = activeRealtime?.view.quoteStale || activeRealtime?.view.minutesStale
-    ? 3_000 : realtimeSnapshot?.marketStatus === "交易中" ? 1_000 : 15_000;
+  const pollDelay = realtimePollDelay(selectedMarket, realtimeSnapshot?.marketStatus,
+    activeRealtime?.view.quoteStale, activeRealtime?.view.minutesStale);
   useEffect(() => {
     if (isDemo) return;
     const timer = window.setInterval(() => { if (!document.hidden) void refreshRealtime(selectedCode, true); }, pollDelay);

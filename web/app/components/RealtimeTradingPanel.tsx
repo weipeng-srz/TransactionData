@@ -19,7 +19,7 @@ import type { RealtimeMinuteCandle, RealtimeSnapshot } from "../lib/realtimeMark
 import type { RealtimeGuidePoint } from "../lib/realtimeSignals";
 import { formatGuide, guideSymbol } from "../lib/market";
 import { inspectMinuteSignals, type MinuteSignalSeries } from "../lib/signalEvidence";
-import { minuteIssueLabels, type MinuteIssue } from "../lib/minuteQuality";
+import { minuteIssueText, realtimePollDelay, type MinuteIssue } from "../lib/minuteQuality";
 import { describeQuote, exchangeClock } from "../lib/quoteEvidence";
 import { usDataAge } from "../lib/usMinuteSession";
 import USSessionQuotes from "./USSessionQuotes";
@@ -98,15 +98,17 @@ export default function RealtimeTradingPanel({
   const coverage = market === "US" ? snapshot?.minuteStatus === "error" ? "美股分钟源请求失败" : "暂无与报价同日的常规盘分钟 K" : "分钟数据暂不可用";
   const issue = minuteIssue ?? series?.minuteIssue;
   const paused = Boolean(minutesStale || issue || signalPauseReason);
+  const quoteStale = load.phase === "error";
+  const delay = realtimePollDelay(market, snapshot?.marketStatus, quoteStale, minutesStale);
   const pauseNotice = paused && <p role="status">{[
-    issue && minuteIssueLabels[issue],
-    (minutesStale || issue) && series?.count ? "分时快照已过期" : "",
+    issue && minuteIssueText(issue, market),
+    issue === "gap" && snapshot?.noTradeMinutes?.length ? `另有 ${snapshot.noTradeMinutes.length} 分钟报零成交` : "",
+    (minutesStale || issue) && series?.count && series.minuteIssue !== "no-trade" ? "分时快照已过期" : "",
     signalPauseReason,
-    minutesStale ? "暂停分钟 B/S 判断，正在重试" : "暂停分钟 B/S 判断",
+    minutesStale && delay === 3_000 ? "暂停分钟 B/S 判断，正在重试" : "暂停分钟 B/S 判断",
   ].filter(Boolean).join(" · ")}</p>;
   const digits = market === "US" && snapshot && snapshot.price < 1 ? 4 : 3;
   const direction = (snapshot?.change ?? 0) >= 0 ? "is-up" : "is-down";
-  const quoteStale = load.phase === "error";
   const lastMinute = series?.candles.at(-1);
   const closed = Boolean(series?.closed && !quoteStale && !paused && lastMinute && lastMinute.volume > 0);
   const minuteStamp = series?.minuteFetchedAt || snapshot?.minuteFetchedAt || snapshot?.fetchedAt;
@@ -118,7 +120,7 @@ export default function RealtimeTradingPanel({
   };
   const lastCnBar = market === "CN" && lastMinute ? describeCnMinuteBar(lastMinute, false, cnReview) : "";
   const live = !quoteStale && snapshot?.marketStatus === "交易中";
-  const refreshLabel = quoteStale || minutesStale ? "3 秒自动重试" : live ? "1 秒自动刷新" : "15 秒更新快照";
+  const refreshLabel = delay === 3_000 ? "3 秒自动重试" : delay === 1_000 ? "1 秒自动刷新" : "15 秒更新报价";
   const { code, name, date, previousClose, marketStatus } = snapshot ?? {};
   const snapshotKey = market === "CN" && snapshot ? `${snapshot.code}:${snapshot.date}` : "";
   const sameExport = download.requestKey === snapshotKey;

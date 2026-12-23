@@ -47,7 +47,7 @@ pnpm test
 | 对账和返回 | `holding-reconciliation`、`holding-filter-navigation`、`account-data`、`stock-page-lifecycle`、`portfolio-earnings-recorder` | 缺失默认保留，跨窗口旧版本拦截，手工冲突、只读恢复和可重算写入分开验证 |
 | 分钟证据和表现 | `minute-evidence-clock`、`minute-replay`、`minute-signal-context`、`signal-performance`、`us-minute-market`、`holding-signal-timeline` | 延后确认、同批反向、撤回、缺盘口、锁板、T+1、跨日权益、样本成熟及美股分钟缺口 |
 | 尾盘与分钟刷新 | `cn-trading-session`、`realtime-chart-presentation`、`realtime-feed`、`us-minute-market`、`portfolio-feed-status` | 模拟 14:56:35 收到 14:57 栏，核对连续竞价与未定稿提示。检查 15:00 空量、午休与尾盘跳分、主备源均失败、分钟不完整或倒退、保留原采集时刻、暂停观察、恢复及跨日隔离 |
-| 美股收盘价 | `us-close-evidence`、`stock-page-lifecycle`、`daily-close-review` | 模拟原始日 K、常规报价、末分钟冲突，检查待核验价格、估值与信号隔离、刷新失败、换日、提前收盘、错误官方记录、更正后恢复及旧评分不会重新出现。构造的记录仅测试逻辑，不作为交易所实价 |
+| 美股收盘价 | `us-close-evidence`、`stock-page-lifecycle`、`daily-close-review`、`us-minute-market`、`realtime-chart-presentation` | 从原始 OHLC 字符串经 CSV 到持仓估值和收益。覆盖末分钟异价、半美分边界、未知精度、官方价真实冲突、失败刷新、换日与旧评分隔离。分别模拟零成交、缺行、提前收盘、盘后缓存到期和次日开盘，检查页面轮询与提示。构造的记录仅测试逻辑，不作为交易所实价 |
 | 资金和披露 | `level-one-flow`、`stock-disclosures`、`news-events`、`holding-turnover`、`holding-turnover-lifecycle` | 同刻缺样、公告时点、未知方向、15:00:02 无时段码与重试 |
 | 评分覆盖与跟踪 | `screener-scan`、`candidate-validation` | 对账已读、实际评分和排除数，检查中断、旧快照、逐批范围及次日收盘证据 |
 | 仅文档 | 相对链接、路径、命令、术语和 `git diff --check` | 核对实际源码，不为文字变动运行全量网络回测或创建实现镜像测试 |

@@ -338,6 +338,48 @@ test("a post-close price conflict blocks the stock workbench and a failed refres
   verify();
 });
 
+test("a rounded MSOX day remains priced while a historical gap pauses minute signals without a fast retry", async context => {
+  context.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-22T21:05:00Z") });
+  const { usMinuteSources } = await import("../app/lib/usMinuteSession.ts");
+  const realtimeFeed = libraries["./lib/realtimeFeed"].createRealtimeFeed(async () => jsonResponse({
+    code: "MSOX", market: "US", quoteKind: "delayed", price: .4778, previousClose: .5901,
+    open: .591, high: .6112, low: .476, change: -.1123, changePct: -19.03, volume: 3739788, amount: 1957448,
+    date: "2026-12-22", time: "16:00:00", fetchedAt: "2026-12-22T21:03:00Z", marketStatus: "盘后",
+    source: "fixture", minuteStatus: "ready", minuteSource: usMinuteSources.sina, minuteFetchedAt: "2026-12-22T21:02:00Z",
+    minuteCandles: [{ time: "16:00", open: .481, high: .4848, low: .476, close: .4774, volume: 57102, amount: 27441 }],
+    bids: [], asks: [],
+  }));
+  const fixture = [
+    "#META,价格口径=新浪美股日K,成交数据级别=日K聚合,采集时间=2026-12-22 16:03:00",
+    "#DAY,交易日期=2026-12-22,原始OHLC小数位=2/2/2/2,前复权因子=1",
+    "交易日期,成交时间,股票代码,成交价格(元),原始成交价格(元),成交量(股),成交金额(元),数据级别",
+    ...["09:30:00", "11:00:00", "14:00:00", "16:00:00"].map((stamp, i) => {
+      const value = [.59, .48, .61, .48][i].toFixed(4);
+      return ["2026-12-22", stamp, "MSOX", value, value, 2500, 1250, "日K聚合"].join(",");
+    }),
+  ].join("\n");
+  const intervals = new Map();
+  const page = harness({ realtimeFeed, timers: {
+    setInterval(callback, ms) { intervals.set(callback, ms); return callback; },
+    clearInterval(callback) { intervals.delete(callback); },
+  }, fetchImpl(endpoint) {
+    if (endpoint.includes("lookup")) return jsonResponse({ code: "MSOX", name: "MSOX", market: "US" });
+    if (endpoint.includes("news")) return textResponse("code,title,publishedAt\nMSOX,News,2026-12-22");
+    if (endpoint.includes("financials")) return textResponse("{}");
+    return textResponse(fixture);
+  } });
+  context.after(page.unmount);
+  await page.settle();
+  await realtimeFeed.request({ market: "US", code: "MSOX" }, new AbortController().signal);
+  await page.settle();
+  assert.match(page.text(), /日 K 已定稿.*来源精度/);
+  assert.match(page.text(), /"minuteIssue":"gap"/);
+  assert.doesNotMatch(page.text(), /收盘价冲突/);
+  assert.equal(page.find("./components/HoldingProfitCard").props.currentPrice, .4778);
+  assert.ok([...intervals.values()].includes(15_000));
+  assert.equal([...intervals.values()].includes(3_000), false);
+});
+
 test("fresh corrected minute data invalidates a previously confirmed closing bar in stock view", async context => {
   context.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-20T20:05:00Z") });
   const { usMinuteSources } = await import("../app/lib/usMinuteSession.ts");

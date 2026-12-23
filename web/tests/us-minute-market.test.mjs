@@ -7,6 +7,7 @@ import { auditSignalObservation, describeSignalCoverage } from "../app/lib/holdi
 import { parseSignalObservations } from "../app/lib/holdingSignalStore.ts";
 import { buildSignalObservation } from "../app/lib/holdingSignalTimeline.ts";
 import { inspectMinuteSignals } from "../app/lib/signalEvidence.ts";
+import { realtimePollDelay } from "../app/lib/minuteQuality.ts";
 import { combineUSMinutes, loadUSMinutes, parseEastmoneyUSMinutes, parseSinaUSMinutes } from "../app/lib/usMinuteMarket.ts";
 import { extendedQuote, usDataAge, usMinuteSources } from "../app/lib/usMinuteSession.ts";
 import { parseUSQuoteResponse, usMarketStatus } from "../app/lib/usStockRealtime.ts";
@@ -45,6 +46,90 @@ test("Eastmoney converts Beijing timestamps across midnight and US DST, preservi
   const summer = parseEastmoneyUSMinutes(input(["2026-06-01 21:31", "2026-06-02 04:00"]), "105.AAPL", now);
   assert.deepEqual(summer.candles, data.candles);
   assert.equal(usDataAge("2026-06-01", "09:31", "2026-06-01T13:42:00Z"), "采集时距数据 11 分钟");
+});
+
+test("zero-volume and zero-amount intervals are reported separately from missing, invalid and traded minutes", () => {
+  const empty = { ...sina(date + " 09:32:00", "0"), a: "0.00" };
+  const feed = row => parseSinaUSMinutes(JSON.stringify([
+    sina(date + " 09:31:00"), row, sina(date + " 09:33:00"), { ...empty, d: date + " 16:01:00" },
+  ]), now);
+  const quote = { ...snap, time: "09:33:00" };
+  const east = parseEastmoneyUSMinutes({ data: { code: "AAPL", market: 105, klines: [
+    "2026-12-21 22:31,10,10,11,9,100,1000", "2026-12-21 22:32,10,10,10,10,0,0", "2026-12-21 22:33,10,10,11,9,100,1000",
+  ] } }, "105.AAPL", now);
+  for (const minutes of [feed(empty), east]) {
+    assert.deepEqual(minutes.noTradeMinutes, ["09:32"]);
+    assert.deepEqual(minutes.candles.map(candle => candle.time), ["09:31", "09:33"]);
+    const snapshot = combineUSMinutes(quote, minutes);
+    const series = inspectMinuteSignals(snapshot, "US");
+    assert.equal(series.minuteIssue, "no-trade");
+    assert.deepEqual(series.evaluatedBars, []);
+    const holding = applyPortfolioSnapshot({}, snapshot, "US");
+    assert.match(describePortfolioFeeds(holding, "US", now).minute.label, /零成交/);
+    assert.equal(buildSignalObservation("US:AAPL", "1m", holding.minuteSignals), undefined);
+    assert.equal(combineUSMinutes({ ...quote, date: "2026-12-22" }, minutes).noTradeMinutes, undefined);
+    assert.equal(inspectMinuteSignals(combineUSMinutes(snap, minutes), "US").minuteIssue, "gap", "closing coverage is missing");
+  }
+  for (const v of [null, "", -1, undefined, false]) {
+    const partial = combineUSMinutes(quote, feed({ ...empty, v }));
+    assert.deepEqual(partial.noTradeMinutes, []);
+    assert.equal(inspectMinuteSignals(partial, "US").minuteIssue, "gap");
+    assert.match(describePortfolioFeeds(applyPortfolioSnapshot({}, partial, "US"), "US", now).minute.label, /是否成交未知/);
+  }
+  const traded = feed({ ...empty, d: date + " 09:31:00" });
+  assert.deepEqual(traded.noTradeMinutes, []);
+  const zeros = parseSinaUSMinutes(JSON.stringify([{ ...empty, d: date + " 09:31:00" }]), now);
+  const noPrint = combineUSMinutes({ ...snap, time: "09:31:00" }, zeros);
+  assert.equal(applyPortfolioSnapshot({}, noPrint, "US").minuteFetch.status, "no-trade");
+  assert.deepEqual(noPrint.minuteCandles, []);
+});
+
+test("historical gaps do not trigger fast quote retries or repeated minute downloads through the next open", async t => {
+  for (const phase of ["盘后", "盘前", "夜盘时段", "休市"]) {
+    assert.equal(realtimePollDelay("US", phase, false, true), 15_000);
+    assert.equal(realtimePollDelay("US", phase, true, true), 3_000);
+  }
+  assert.equal(realtimePollDelay("US", "交易中", false, true), 3_000);
+  assert.equal(realtimePollDelay("US", "交易中"), 1_000);
+  assert.equal(realtimePollDelay("CN", "已收盘", false, true), 3_000);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-24T18:02:00Z") });
+  let requests = 0;
+  let day = "2026-12-24";
+  t.mock.method(globalThis, "fetch", async url => {
+    if (!String(url).includes("getMinK")) return new Response("", { status: 503 });
+    requests++;
+    return Response.json([sina(day + " 09:31:00"), sina(day + " 09:33:00"), sina(day + " 13:00:00")]);
+  });
+  const read = () => loadUSMinutes("SPARSE", new AbortController().signal);
+  const first = await read();
+  t.mock.timers.tick(299_999);
+  assert.equal((await read()).fetchedAt, first.fetchedAt);
+  assert.equal(requests, 1);
+  t.mock.timers.tick(1);
+  await read();
+  assert.equal(requests, 2);
+  t.mock.timers.setTime(Date.parse("2026-12-28T14:29:00Z"));
+  await read();
+  day = "2026-12-28";
+  t.mock.timers.tick(120_000);
+  assert.equal((await read()).date, day);
+  assert.equal(requests, 4);
+});
+
+test("a corrected US final trade leaves the closing quote intact and only the final minute provisional", () => {
+  const current = applyPortfolioSnapshot({}, snap, "US");
+  const updated = { ...snap, minuteCandles: [...snap.minuteCandles.slice(0, -1), { ...bar("16:00"), close: 9.99 }],
+    fetchedAt: date + "T21:02:00.000Z", minuteFetchedAt: date + "T21:01:59.000Z" };
+  const holding = applyPortfolioSnapshot(current, updated, "US");
+  assert.equal(holding.price, 10);
+  assert.equal(holding.minuteFetch.status, "ready");
+  assert.equal(holding.minuteSignals.closed, false);
+  assert.equal(holding.minuteSignals.evaluatedBars.filter(row => row.provisional).length, 1);
+  const daily = { ...bar("16:00"), date };
+  const dailyHistory = { code: "AAPL", dataAt: date, priceBasis: "不复权", bars: new Map([[date, daily]]), observedAt: date + " 16:00:02" };
+  const feeds = describePortfolioFeeds({ ...holding, ...daily, time: updated.time, dailyHistory }, "US", new Date(updated.fetchedAt));
+  assert.equal(feeds.daily.state, "close");
+  assert.match(feeds.minute.label, /末分钟与常规收盘价不同/);
 });
 
 test("only a matching, witnessed close confirms the regular session, including a US early close and uninterrupted noon", () => {
@@ -109,6 +194,23 @@ test("a gap in MSOX probes the backup without splicing provider rows or borrowin
     assert.equal(incomplete.source, usMinuteSources.sina);
     assert.deepEqual(incomplete.candles.map(row => row.volume), [321, 321]);
   }
+});
+
+test("an explicit no-trade backup can explain a primary gap without borrowing its candles", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(date + "T14:34:00Z") });
+  t.mock.method(globalThis, "fetch", async url => {
+    if (String(url).includes("getMinK")) return Response.json([sina(date + " 09:31:00", 321), sina(date + " 09:33:00", 321)]);
+    if (String(url).includes("searchapi.")) return Response.json({ QuotationCodeTable: { Data: [
+      { Classify: "UsStock", Code: "THIN", MktNum: "107", QuoteID: "107.THIN" },
+    ] } });
+    return Response.json({ data: { code: "THIN", market: 107, klines: [
+      "2026-12-21 22:31,10,10,11,9,100,1000", "2026-12-21 22:32,10,10,10,10,0,0", "2026-12-21 22:33,10,10,11,9,100,1000",
+    ] } });
+  });
+  const selected = await loadUSMinutes("THIN", new AbortController().signal);
+  assert.equal(selected.source, usMinuteSources.eastmoney);
+  assert.deepEqual(selected.noTradeMinutes, ["09:32"]);
+  assert.deepEqual(selected.candles.map(row => row.volume), [100, 100]);
 });
 
 test("US regular price is isolated from the latest extended tick, including canceled LNOK prints", () => {

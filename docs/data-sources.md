@@ -19,10 +19,10 @@ TrendSight 使用公开可访问的数据接口。代码保留少量带来源的
 
 ### 美股价格、权益与时段
 
-[MSOX 发行人资料](https://advisorshares.com/etfs/MSOX/)列出的上市地为 NYSE Arca。按 [NYSE Arca 官方收盘价规则](https://www.nyse.com/data-insights/product-innovation-nyse-arca-official-closing-price-calculation)，ETF 官方收盘价可能与末笔成交不同。报价与日 K 可能同源。服务未自动订阅交易所收盘文件，可选导入[已核实的公开记录](data-formats.md#美股日-k-和权益事件)。MSOX 美东 2026-12-22 已登记为待核验，未预设任何正确价格。
+[MSOX 发行人资料](https://advisorshares.com/etfs/MSOX/)列出的上市地为 NYSE Arca。按 [NYSE Arca 官方收盘价规则](https://www.nyse.com/data-insights/product-innovation-nyse-arca-official-closing-price-calculation)，ETF 官方收盘价可能与末笔成交不同。报价与日 K 可能同源。服务未自动订阅交易所收盘文件，可选导入[已核实的公开记录](data-formats.md#美股日-k-和权益事件)。MSOX 美东 2026-12-22 的登记仅校验记录的交易所，不预设价格或强制隔离。外部历史行情页用于人工对照。
 
 - 新浪常规时段延时报价用字段 25 的美东时间，成交额优先用字段 30，缺失时以价格乘股数估算。字段 21、24、27 用于扩展价格、时刻和成交量核对，只展示上游最近一条可识别的夜盘、盘前或盘后报价。日 K 备用价只标日期。页面列出的时间差是采集时数据的年龄，不能当作供应商固定延迟。
-- [美股分钟源](../web/app/lib/usMinuteMarket.ts)优先请求新浪 `US_MinKService.getMinK?type=1`，使用美东分钟末。请求失败、无可用分钟或从 09:31 起有缺口时，再核对东方财富美股代码及市场编号，取不复权分钟并将北京时间转换为纽约当地分钟末。每源预算 1.9 秒，非空分钟结果按证券复用 10 秒。只取一个来源的整段记录，与常规报价不同日时不合并。残缺序列只展示，扩展报价不补分钟，不参与常规盘估值。
+- [美股分钟源](../web/app/lib/usMinuteMarket.ts)优先请求新浪 `US_MinKService.getMinK?type=1`，使用美东分钟末。请求失败、无可用分钟、明确零成交或从 09:31 起有缺口时，再核对东方财富美股代码及市场编号，取不复权分钟并将北京时间转换为纽约当地分钟末。每源预算 1.9 秒，只取一个来源的整段记录，与常规报价不同日时不合并。明确零成交与未返回分列，均不补造 K。非空分钟通常复用 10 秒，盘后历史缺口按[缓存与重试](architecture.md#行情缓存与重试)降频。扩展报价不参与常规盘估值。
 - [美股复权源](../web/app/lib/usCorporateActions.ts)并行请求新浪 `<代码>_qfq.js`，预算 3.5 秒。按相邻区间的乘数与偏移量推算每旧股派现和换股比，图表按[比例折算](data-formats.md#美股日-k-和权益事件)。上游可能遗漏或迟报，因子不是券商分配流水。按证券及除息日优先采用有依据的交易所更正，避免后续补录重复计现。
 - [Cboe BZX 2026-12-21 更正](https://www.cboe.com/us/equities/notices/newlistings/)记录 LNOK 每旧股分配 3.77718462 美元。[更正表](../web/app/lib/corporateActions.ts)与[已撤销时段过滤](../web/app/lib/usMinuteSession.ts)只覆盖已登记事件，不保证自动跟踪全部交易所通知。历史权益还原不能证明当时已取得更正。
 - [美股分时说明](../web/app/components/USSessionQuotes.tsx)对已核对的少数 ETF 列底层标的、单日目标倍数和发行人资料链接。[基金资料表](../web/app/lib/usMinuteSession.ts)含 LNOK、NVDU、NVDD、TSLL、TSLS、SOXL、SOXS、TQQQ。个股财务页对这 8 只展示基金目标和发行人链接，跳过企业 SEC Company Facts 请求，不借用底层公司报表。缺资料不推断，单日倍数不外推到多日。

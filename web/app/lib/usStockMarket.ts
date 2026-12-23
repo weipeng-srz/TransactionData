@@ -11,6 +11,7 @@ const maxResponseBytes = 12 * 1024 * 1024;
 
 export type USDailyRow = {
   date: string;
+  rawPriceDigits?: string;
   open: number;
   high: number;
   low: number;
@@ -48,7 +49,12 @@ export function parseUSDailyResponse(body: string): USDailyRow[] {
     const close = positiveNumber(item.c);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !open || !high || !low || !close) return [];
     const volume = nonNegativeNumber(item.v);
-    return [{ date, open, high, low, close, volume, amount: nonNegativeNumber(item.a) || close * volume }];
+    // Save the source scale before the CSV writer pads raw prices to four places.
+    // JSON numbers lack reliable trailing zeros. Only trust explicit decimal strings.
+    const digits = [item.o, item.h, item.l, item.c].map(value =>
+      typeof value === "string" && /^\d+\.\d{2,3}$/.test(value) ? value.split(".")[1].length : 4);
+    return [{ date, open, high, low, close, volume, amount: nonNegativeNumber(item.a) || close * volume,
+      ...(digits.some(n => n < 4) ? { rawPriceDigits: digits.join("/") } : {}) }];
   });
 }
 
@@ -91,9 +97,10 @@ export async function fetchUSMarketCsv(input: unknown): Promise<string> {
   const pending = [...adjustments.values()].some(item => item.uncertain);
   const adjusted = [...adjustments.values()].some(item => item.factor !== 1);
   const basis = pending ? "新浪美股日K · 权益待核验" : adjusted ? "新浪美股日K · 前复权" : "新浪美股日K";
-  const contexts = rows.map(({ date }) => {
+  const contexts = rows.map(({ date, rawPriceDigits }) => {
     const { factor, action, uncertain } = adjustments.get(date)!;
     return ["#DAY", `交易日期=${date}`, `前复权因子=${factor}`,
+      ...(rawPriceDigits ? [`原始OHLC小数位=${rawPriceDigits}`] : []),
       ...(action ? [`旧股派现=${action.cash}`, `新旧股比=${action.ratio}`, `权益来源=${action.source}`] : []),
       ...(uncertain ? ["权益待核验=1"] : [])];
   });

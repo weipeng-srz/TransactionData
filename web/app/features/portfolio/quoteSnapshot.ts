@@ -50,9 +50,13 @@ export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: Portfoli
   const source = unavailable ? snapshot.minuteSource : snapshot.minuteSource || snapshot.source;
   const retained = quote.minuteSignals?.date === snapshot.date && (!quote.code || quote.code === snapshot.code)
     ? quote.minuteSignals : undefined;
-  const incoming = snapshot.date && snapshot.minuteStatus !== "error" && snapshot.minuteStatus !== "empty" && snapshot.minuteCandles?.length
+  const hasMinutes = snapshot.minuteCandles?.length || ("noTradeMinutes" in snapshot && snapshot.noTradeMinutes?.length);
+  const incoming = snapshot.date && snapshot.minuteStatus !== "error" && snapshot.minuteStatus !== "empty" && hasMinutes
     ? inspectMinuteSignals({ ...snapshot, source }, market, retained) : undefined;
-  const preserveClose = retained?.closed && incoming && !incoming.closed;
+  const correctedTrade = market === "US" && !unavailable && snapshot.quoteKind === "delayed" && next.fetchedAt === snapshot.fetchedAt
+    && incoming && incoming.lastTime === retained?.lastTime && snapshot.time === incoming.lastTime + ":00"
+    && incoming.candles.at(-1)?.close.toFixed(4) !== snapshot.price.toFixed(4);
+  const preserveClose = retained?.closed && incoming && !incoming.closed && !correctedTrade;
   const status = snapshot.minuteStatus === "error" ? "error" : incoming?.minuteIssue
     ?? (preserveClose ? "regressed" : incoming?.count ? "ready" : "empty");
   return {

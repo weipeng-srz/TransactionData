@@ -8,6 +8,7 @@ export type TradeSession = "开盘集合竞价" | "连续竞价" | "收盘集合
 
 export type DailyContext = {
   date: string;
+  rawPriceDigits?: Record<"open" | "high" | "low" | "close", number>;
   action?: CorporateAction;
   actionUnverified?: boolean;
   adjustmentFactor?: number;
@@ -225,8 +226,11 @@ export function parseMarketCsv(content: string): ParsedDataset {
         const factor = Number(values.get("前复权因子"));
         const shares = Number(values.get("流通A股本(股)"));
         const action = readCorporateAction(date, values);
+        const digits = values.get("原始OHLC小数位");
+        const [open, high, low, close] = digits && /^[234](\/[234]){3}$/.test(digits) ? digits.split("/").map(Number) : [];
         dailyContexts.set(date, {
           date,
+          ...(open ? { rawPriceDigits: { open, high, low, close } } : {}),
           ...(action ? { action } : {}),
           ...(values.has("权益待核验") || (values.has("权益来源") && !action) ? { actionUnverified: true } : {}),
           adjustmentFactor: Number.isFinite(factor) && factor > 0 ? factor : undefined,

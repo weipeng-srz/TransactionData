@@ -1,20 +1,31 @@
 import { CN_CLOSING_AUCTION_START_MINUTE, clockMinuteOfDay, cnTradingMinuteOffset } from "./cnTradingSession.ts";
 import type { RealtimeMinuteCandle, RealtimeSnapshot } from "./realtimeMarket.ts";
 import type { StockMarket } from "./security.ts";
-import { nextUSClose, usMinuteSource } from "./usMinuteSession.ts";
+import { nextUSClose, usMinuteOffset, usMinuteSource } from "./usMinuteSession.ts";
 
 export const minuteIssueLabels = {
   error: "分钟 K 拉取失败",
   empty: "本次未取得分钟 K",
   gap: "分钟 K 有缺口",
+  "no-trade": "分钟源明确报零成交，未补造 K 线",
   regressed: "分钟 K 时点倒退",
   delayed: "分钟 K 延迟",
 };
 export type MinuteIssue = keyof typeof minuteIssueLabels;
 
 type MinuteInput = Pick<RealtimeSnapshot, "date" | "minuteCandles" | "fetchedAt">
-  & Partial<Pick<RealtimeSnapshot, "time" | "minuteStatus" | "minuteSource" | "minuteFetchedAt">>;
+  & Partial<Pick<RealtimeSnapshot, "time" | "minuteStatus" | "minuteSource" | "minuteFetchedAt" | "noTradeMinutes">>;
 type PriorMinutes = { date: string; firstTime?: string; lastTime: string; minuteFetchedAt?: string };
+
+export function minuteIssueText(issue: MinuteIssue, market: StockMarket) {
+  return market === "US" && issue === "gap" ? "分钟 K 有缺口，缺失时段是否成交未知" : minuteIssueLabels[issue];
+}
+
+export function realtimePollDelay(market: StockMarket, status?: string, quoteStale = false, minutesStale = false) {
+  if (quoteStale) return 3_000;
+  if (market === "US" && status && ["盘后", "夜盘时段", "盘前", "休市", "最近收盘"].includes(status)) return 15_000;
+  return minutesStale ? 3_000 : status === "交易中" ? 1_000 : 15_000;
+}
 
 // Both providers label minute ends. CN lunch is not a gap, and the closing
 // auction can report a single 15:00 print after the last continuous minute.
@@ -30,9 +41,21 @@ export function hasMinuteGap(candles: readonly RealtimeMinuteCandle[], market: S
   return false;
 }
 
+// An explicitly empty interval accounts for a minute, but never counts as a
+// signal bar. Use the same coverage test for provider selection and display.
+export function usMinuteCoverage(date: string, candles: readonly RealtimeMinuteCandle[], zero: readonly string[]) {
+  if (!zero.length) return { through: candles.at(-1)?.time ?? "", gap: hasMinuteGap(candles, "US") };
+  const seen = new Set([...candles.map(bar => bar.time), ...zero]);
+  let through = "";
+  for (const time of seen) if (time > through) through = time;
+  return { through, gap: usMinuteOffset(date, through) !== seen.size };
+}
+
 export function minuteRefreshIssue(input: MinuteInput, market: StockMarket, prior?: PriorMinutes): MinuteIssue | undefined {
   if (input.minuteStatus === "error") return "error";
-  const last = input.minuteCandles?.at(-1)?.time;
+  const zero = market === "US" ? input.noTradeMinutes : undefined;
+  const coverage = zero?.length ? usMinuteCoverage(input.date, input.minuteCandles, zero) : undefined;
+  const last = coverage?.through ?? input.minuteCandles?.at(-1)?.time;
   if (!last || input.minuteStatus === "empty" || !input.date) return "empty";
   if (market === "US" && (input.minuteStatus !== "ready" || !usMinuteSource(input.minuteSource))) return "error";
   const stamp = Date.parse(input.minuteFetchedAt || input.fetchedAt);
@@ -41,18 +64,19 @@ export function minuteRefreshIssue(input: MinuteInput, market: StockMarket, prio
     || (prior.minuteFetchedAt && stamp < Date.parse(prior.minuteFetchedAt)))) return "regressed";
   // A later last bar alone cannot prove that the provider kept the opening
   // history. A single mid-session print is not an established range.
-  if (prior?.date === input.date && prior.firstTime && (prior.firstTime === "09:31" || prior.firstTime < prior.lastTime)
+  if (!coverage && prior?.date === input.date && prior.firstTime && (prior.firstTime === "09:31" || prior.firstTime < prior.lastTime)
     && input.minuteCandles[0].time > prior.firstTime) return "gap";
-  if (hasMinuteGap(input.minuteCandles, market)) return "gap";
+  if (coverage?.gap ?? hasMinuteGap(input.minuteCandles, market)) return "gap";
 
   // Compare with the observed regular quote, not wall time. A delayed US
   // quote and a similarly delayed minute series can still agree.
   const close = market === "US" ? nextUSClose(input.date) : "15:00";
-  if (!close || !input.time) return;
+  if (!close || !input.time) return coverage ? "no-trade" : undefined;
   const time = input.time.slice(0, 5);
-  if (time >= close && last < close) return "delayed";
+  if (time >= close && last < close) return coverage ? "gap" : "delayed";
   const quoteMinute = market === "US" ? clockMinuteOfDay(time)
     : time > "11:30" && time < "13:00" ? 120 : cnTradingMinuteOffset(time);
   const lastMinute = market === "US" ? clockMinuteOfDay(last) : cnTradingMinuteOffset(last);
   if (quoteMinute != null && lastMinute != null && quoteMinute - lastMinute > 2) return "delayed";
+  if (coverage) return "no-trade";
 }

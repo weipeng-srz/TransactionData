@@ -40,6 +40,7 @@ export type RealtimeSnapshot = {
   bids: OrderBookLevel[];
   asks: OrderBookLevel[];
   minuteCandles: RealtimeMinuteCandle[];
+  noTradeMinutes?: string[];
   minuteStatus?: "ready" | "empty" | "error";
   minuteSource?: string;
   minuteFetchedAt?: string;

@@ -2,14 +2,15 @@ import { clockMinuteOfDay } from "./cnTradingSession.ts";
 import { parseCsvRecords } from "./csv.ts";
 import type { CorporateAction } from "./corporateActions.ts";
 import { equitySessionClose, getHoldingDailySession, isObservedRegularClose, previousEquitySessions } from "./equitySessions.ts";
-import { aggregateCandles, type Candle, type ParsedDataset } from "./market.ts";
+import { aggregateCandles, type Candle, type DailyContext, type ParsedDataset } from "./market.ts";
 import { exchangeClock, wasQuoteObserved, type QuoteEvidence } from "./quoteEvidence.ts";
 import type { StockMarket } from "./security.ts";
-import { disputedUSClose, officialUSCloses, reviewUSCloseEvidence } from "./usCloseEvidence.ts";
+import { disputedUSClose, matchesUSDailyPrice, officialUSCloses, reviewUSCloseEvidence } from "./usCloseEvidence.ts";
 
 export { getHoldingDailySession };
 
-type DailyBar = Pick<Candle, "date" | "open" | "high" | "low" | "close"> & { volume?: number; factor?: number };
+type DailyBar = Pick<Candle, "date" | "open" | "high" | "low" | "close">
+  & { volume?: number; factor?: number; rawPriceDigits?: DailyContext["rawPriceDigits"] };
 type EquitySession = NonNullable<ReturnType<typeof getHoldingDailySession>>;
 type PriceBasis = "不复权" | "待核验";
 
@@ -86,6 +87,7 @@ export function readHoldingDailyHistory(
     return isValidBar(bar) && day?.length === 4 && new Set(day).size === 4;
   }).map((candle) => [candle.date, {
     date: candle.date, open: candle.open, high: candle.high, low: candle.low, close: candle.close, volume: candle.volume,
+    ...(usRawColumn ? { rawPriceDigits: dataset.dailyContexts[candle.date]?.rawPriceDigits } : {}),
     factor: cnRawColumn || usRawColumn ? dataset.dailyContexts[candle.date]?.adjustmentFactor : undefined,
   }]));
   const contexts = Object.values(dataset.dailyContexts);
@@ -131,7 +133,8 @@ function closeFromIndependentBars(history: HoldingDailyHistory | undefined, quot
     || reviewUSCloseEvidence(history, quote, session.date, session.closeTime, asOf)?.conflict)) return false;
   return (["open", "high", "low", "close"] as const).every((field) => {
     const value = field === "close" ? quote.price : quote[field];
-    return value != null && Math.abs(value - bar[field]) < 0.00011;
+    return value != null && (market === "US" ? matchesUSDailyPrice(value, bar[field], bar.rawPriceDigits?.[field], field)
+      : Math.abs(value - bar[field]) < 0.00011);
   });
 }
 

@@ -6,7 +6,7 @@ import { describeQuote, exchangeClock } from "../../lib/quoteEvidence.ts";
 import type { StockMarket } from "../../lib/security.ts";
 import type { PortfolioQuote } from "./types.ts";
 import { usMinuteSource, usMinuteSources } from "../../lib/usMinuteSession.ts";
-import { minuteIssueLabels } from "../../lib/minuteQuality.ts";
+import { minuteIssueText } from "../../lib/minuteQuality.ts";
 
 type FeedState = "loading" | "failed" | "not-covered" | "delayed" | "empty" | "ready" | "pending" | "close" | "unavailable" | "insufficient";
 
@@ -70,19 +70,22 @@ export function describePortfolioFeeds(quote: PortfolioQuote | undefined, market
   else if (minuteFetch?.status === "empty") minuteStatus = { ...minuteStatus, state: minute?.count ? "delayed" : "unavailable",
     label: minute?.count ? "分钟 K 延迟，保留旧值" : "本次未取得分钟 K" };
   else if (minuteFetch && minuteFetch.status !== "ready") {
-    minuteStatus = { ...minuteStatus, state: minuteFetch.status === "gap" ? "insufficient" : "delayed",
-      label: minuteIssueLabels[minuteFetch.status] + (minute?.count && !minute.minuteIssue ? " · 保留旧值" : "") };
+    minuteStatus = { ...minuteStatus, state: minuteFetch.status === "gap" || minuteFetch.status === "no-trade" ? "insufficient" : "delayed",
+      label: minuteIssueText(minuteFetch.status, market) + (minute?.count && !minute.minuteIssue ? " · 保留旧值" : "") };
   } else if (minute?.count && session && (minute.date < session.date
     || (clock.date === session.date && !minute.closed && currentOffset != null && (minuteOffset == null || currentOffset - minuteOffset > 2))
     || (clock.date === session.date && session.localTime > session.closeTime && !minute.closed))) {
     minuteStatus = { ...minuteStatus, state: "delayed", label: "分钟 K 延迟或待核验" };
   } else if (minute?.count) minuteStatus = { ...minuteStatus, state: minute.closed ? "close" : "ready", label: minute.closed ? "分钟 K 已确认至收盘" : "分钟 K 已更新" };
   if ((minuteFetch && minuteFetch.status !== "ready") || minuteStatus.state === "failed") {
-    minuteStatus.finality = (minute?.count ? "快照已过期" : "无可定稿数据") + " · 暂停分钟 B/S 判断";
+    minuteStatus.finality = (minute?.minuteIssue === "no-trade" ? "有量分钟不连续" : minute?.count ? "快照已过期" : "无可定稿数据") + " · 暂停分钟 B/S 判断";
   }
 
   const history = quote?.dailyHistory;
   const review = reviewDailyClose(history, quote ?? null, market, now);
+  if (review.verified && review.evidence?.minuteDiffers && minuteFetch?.status === "ready") {
+    minuteStatus = { ...minuteStatus, state: "pending", label: "末分钟与常规收盘价不同", finality: "仅分钟末根待核验" };
+  }
   let dailyStatus: FeedStatus = {
     state: "loading", label: "日 K 加载中", dataTime: history?.dataAt || "",
     updatedAt: history?.updatedAt || "", source: history?.source || "",

@@ -24,6 +24,7 @@ export function reviewDailyClose(
   const reason = !session ? "交易日历待补充"
     : evidence?.conflict ? "收盘价冲突，暂停破位与突破判断"
     : !postClose ? `常规时段尚未收盘（${session.closeTime.slice(0, 5)}）`
+    : verified && evidence?.rounded ? "开高低收在日 K 来源精度内相符，估值采用常规收盘报价"
     : verified && evidence ? (evidence.official ? "官方收盘价与报价、原始日 K 一致" : "常规报价与原始日 K 开高低收一致")
     : verified ? market === "CN" && quote && quote.time > "15:00:00"
       ? "15:00 分钟收价与后续报价一致，独立原始日 K 开高低收已核对"

@@ -43,7 +43,7 @@ export type SignalSeries = {
 
 type SignalBar = { date: string; time: string; close: number; guide: GuidePoint | null; provisional: boolean };
 type MinuteSignalInput = Pick<RealtimeSnapshot, "date" | "fetchedAt" | "minuteCandles" | "source">
-  & Partial<Pick<RealtimeSnapshot, "time" | "price" | "minuteSource" | "minuteFetchedAt" | "minuteStatus" | "quoteKind">>;
+  & Partial<Pick<RealtimeSnapshot, "time" | "price" | "minuteSource" | "minuteFetchedAt" | "minuteStatus" | "quoteKind" | "noTradeMinutes">>;
 export type MinuteSignalSeries = SignalSeries & { analysis: RealtimeSignalAnalysis; candles: RealtimeSnapshot["minuteCandles"] };
 
 export const signalStateLabels: Record<SignalState, string> = {

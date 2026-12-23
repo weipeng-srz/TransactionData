@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { reviewDailyClose, reviewedDailyBars } from "../app/lib/dailyCloseReview.ts";
-import { officialUSCloses } from "../app/lib/usCloseEvidence.ts";
+import { matchesUSDailyPrice, officialUSCloses } from "../app/lib/usCloseEvidence.ts";
 import { buildHoldingDailyLevels, readHoldingDailyHistory, verifyHoldingDailyClose } from "../app/lib/holdingDailyLevels.ts";
 import { isCurrentRiskQuote } from "../app/lib/researchWindows.ts";
 import { reviewPortfolioPrices } from "../app/features/portfolio/reviewPrices.ts";
@@ -31,7 +31,74 @@ const owner = { [key]: { code: "MSOX", market: "US", currency: "USD", cost: .6, 
 // Synthetic exchange evidence exercises the resolution path. No official price is asserted here.
 const record = { code: "MSOX", date, venue: "NYSE Arca", price: .48, publishedAt: date + "T21:01:00Z", reference: "test-only, synthetic notice" };
 
-test("MSOX and unregistered symbols isolate conflicting raw closes before computing any breach", () => {
+test("regular closes price all four holdings independently of final trades and source rounding", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: now.getTime() });
+  const cases = [
+    ["BE", 207.01, 207, 210.72, 201.42, 207.22, 197.44, "201.42", "207.22", "197.44", "207.01"],
+    ["ANT", 137.85, 137.51, 148.5, 143.515, 146.5, 135.12, "143.51", "146.50", "135.12", "137.85"],
+    ["SOXL", 38.15, 38.195, 44.24, 37.95, 38.58, 35.81, "37.95", "38.58", "35.81", "38.15"],
+    ["MSOX", .4778, .4774, .5901, .591, .6112, .476, "0.59", "0.61", "0.48", "0.48"],
+  ];
+  const holdings = {}, quotes = {};
+  t.mock.method(globalThis, "fetch", async url => {
+    if (!String(url).includes("getDailyK")) return new Response("", { status: 503 });
+    const [o, h, l, c] = cases.find(([symbol]) => symbol === new URL(url).searchParams.get("symbol")).slice(-4);
+    return Response.json([{ d: date, o, h, l, c, v: 10000 }]);
+  });
+  for (const [code, price, last, previousClose, open, high, low] of cases) {
+    const csv = await fetchUSMarketCsv({ code, days: 20 });
+    const dailyHistory = readHoldingDailyHistory(parseMarketCsv(csv), code, "US", "fixture", now.toISOString(), csv);
+    const daily = dailyHistory.bars.get(date);
+    const snapshot = { ...quote, code, price, previousClose, open, high, low,
+      minuteCandles: [{ time: "16:00", open: last, high: last, low: last, close: last, volume: 1, amount: last }] };
+    const review = reviewDailyClose(dailyHistory, snapshot, "US", now);
+    assert.equal(review.verified, true, code + " " + review.reason);
+    assert.equal(review.conflict, false);
+    assert.equal(review.evidence.official, undefined);
+    assert.equal(review.evidence.minuteDiffers, true);
+    assert.equal(review.evidence.rounded, code === "MSOX" || code === "ANT");
+    assert.match(review.reason, /末分钟与收盘价不同/);
+    assert.equal(reviewedDailyBars([daily], dailyHistory, "US", review)[0].provisional, undefined);
+    assert.equal(buildHoldingDailyLevels(dailyHistory, snapshot, "US", now).comparisonQuote?.price, price);
+    const id = "US:" + code;
+    holdings[id] = { ...owner[key], code };
+    quotes[id] = { ...applyPortfolioSnapshot({}, snapshot, "US"), dailyHistory, candles: [daily], dailyFetch: "ready", partial: true };
+    if (code === "MSOX") {
+      assert.equal(daily.close, .48);
+      assert.match(review.reason, /来源精度/);
+      const withOfficial = { ...dailyHistory, officialCloses: [{ ...record, price }] };
+      assert.equal(reviewDailyClose(withOfficial, snapshot, "US", now).verified, true);
+      assert.equal(reviewDailyClose(withOfficial, { ...snapshot, price: .4779 }, "US", now).conflict, true);
+      assert.equal(reviewDailyClose(dailyHistory, { ...snapshot, high: .6151 }, "US", now).verified, false);
+    }
+  }
+  const rows = reviewPortfolioPrices(quotes, holdings, now);
+  for (const [code, price] of cases) {
+    const row = rows["US:" + code];
+    assert.equal(row.price, price);
+    assert.equal(describePortfolioFeeds(row, "US", now).daily.state, "close");
+    assert.equal(currentMinuteSignals(row), undefined, "a gap still pauses minute signals");
+  }
+  const day = recordPortfolioEarnings({ version: 1, days: [] }, holdings, rows, now).days[0];
+  assert.equal(day.status, "estimated");
+  assert.equal(day.priced, 4);
+  assert.ok(Math.abs(day.profit - cases.reduce((sum, [,price,,previous]) => sum + (price - previous) * 10, 0)) < 1e-8);
+});
+
+test("sub-dollar rounding depends on the reported scale and never on the last trade or UI formatting", () => {
+  for (const price of [.475, .4778, .4849]) assert.equal(matchesUSDailyPrice(price, .48, 2), true);
+  for (const price of [.4749, .485, .501]) assert.equal(matchesUSDailyPrice(price, .48, 2), false);
+  for (const digits of [undefined, 1, 3, 4]) assert.equal(matchesUSDailyPrice(.4778, .48, digits), false);
+  assert.equal(matchesUSDailyPrice(.4778, .478, 3), true);
+  assert.equal(matchesUSDailyPrice(207.011, 207.01, 2), false);
+  assert.equal(matchesUSDailyPrice(143.5151, 143.51, 2, "open"), false);
+  const missing = reviewDailyClose(undefined, quote, "US", now);
+  assert.equal(missing.conflict, false);
+  assert.equal(missing.pendingUSClose, true);
+  assert.equal(missing.verified, false);
+});
+
+test("without source precision, conflicting raw closes are isolated before computing any breach", () => {
   for (const code of ["MSOX", "TEST"]) {
     const raw = { ...quote, code };
     const day = { ...history, code };
@@ -86,9 +153,10 @@ test("portfolio isolates conflicting estimates, stale decisions and signal write
   const next = { ...raw, date: "2026-12-23", time: "09:32:00", fetchedAt: tomorrow.toISOString(),
     price: .49, previousClose: .48, minuteCandles: [], minuteSignals: undefined };
   assert.equal(reviewPortfolioPrices({ [key]: next }, owner, tomorrow)[key].price, .49);
-  const review = reviewDailyClose(history, next, "US", tomorrow);
-  assert.equal(reviewedDailyBars([prior, bar], history, "US", review)[1].provisional, true);
-  assert.equal(buildHoldingDailyLevels(history, next, "US", tomorrow).previousLow, null);
+  const unresolved = { ...history, officialCloses: [{ ...record, price: .501 }] };
+  const review = reviewDailyClose(unresolved, next, "US", tomorrow);
+  assert.equal(reviewedDailyBars([prior, bar], unresolved, "US", review)[1].provisional, true);
+  assert.equal(buildHoldingDailyLevels(unresolved, next, "US", tomorrow).previousLow, null);
 });
 
 test("15:59, failed refreshes, future timestamps and daily fallbacks cannot certify a US close", () => {
@@ -108,9 +176,9 @@ test("15:59, failed refreshes, future timestamps and daily fallbacks cannot cert
   assert.equal(isCurrentRiskQuote(matched, "US", now, date), true);
 });
 
-test("only dated, symbol-specific official records can resolve a registered dispute, never the last minute alone", () => {
+test("a known listing validates notices without requiring a notice for an otherwise matching close", () => {
   const matched = { ...quote, price: .48, minuteCandles: [] };
-  assert.equal(reviewDailyClose(history, matched, "US", now).conflict, true);
+  assert.equal(reviewDailyClose(history, matched, "US", now).verified, true);
   for (const change of [{ code: "AAPL" }, { venue: "Nasdaq" }, { reference: "" }, { price: 0 }, { date: "2026-12-25" },
     { publishedAt: date + "T20:59:59Z" }, { publishedAt: date + "T21:05:00Z" }]) {
     assert.deepEqual(officialUSCloses(JSON.stringify([{ ...record, ...change }]), "MSOX", history.observedAt), []);
@@ -150,7 +218,9 @@ test("operator-provided records survive CSV transport without leaking other symb
   assert.doesNotMatch(unknown, /官方收盘记录/);
   const later = new Date("2026-12-23T15:30:00Z");
   const batch = { market: "US", target: date };
-  assert.equal(candidateResult(batch, "MSOX", unknown, null, later), null);
+  assert.equal(candidateResult(batch, "MSOX", unknown, null, later).close, .48);
+  process.env.US_OFFICIAL_CLOSES = JSON.stringify([{ ...record, price: .501 }]);
+  assert.equal(candidateResult(batch, "MSOX", await fetchUSMarketCsv(request), null, later), null);
   process.env.US_OFFICIAL_CLOSES = JSON.stringify([{ ...record, privateField: "not-for-display" }, { ...record, code: "XYZ" }]);
   const csv = await fetchUSMarketCsv(request);
   assert.doesNotMatch(csv, /XYZ|not-for-display/);

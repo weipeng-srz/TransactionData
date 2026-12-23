@@ -72,7 +72,7 @@ function updateView(previous: RealtimeView | undefined, incoming: PortfolioRealt
   } : undefined) : "error";
   // A first response with gaps is display-only. Its end time must not block
   // a subsequent complete series that ends a little earlier.
-  const partial = minuteIssue === "gap" || minuteIssue === "delayed" ? incoming : null;
+  const partial = minuteIssue === "gap" || minuteIssue === "delayed" || minuteIssue === "no-trade" ? incoming : null;
   const minutes = minuteIssue ? good ?? partial ?? sameDay : incoming;
   const minutesStale = Boolean(minuteIssue && (minutes || !incoming || incoming.minuteStatus));
   return {

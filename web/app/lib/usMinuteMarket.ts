@@ -1,10 +1,11 @@
 import { exchangeClock } from "./quoteEvidence.ts";
-import { hasMinuteGap } from "./minuteQuality.ts";
+import { hasMinuteGap, usMinuteCoverage } from "./minuteQuality.ts";
+import { clockMinuteOfDay } from "./cnTradingSession.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import type { RealtimeMinuteCandle, RealtimeSnapshot } from "./realtimeMarket.ts";
-import { usableUSMinute, usMinuteSources } from "./usMinuteSession.ts";
+import { nextUSClose, usableUSMinute, usMinuteOffset, usMinuteSources } from "./usMinuteSession.ts";
 
-type USMinuteResult = { source: string; date: string; candles: RealtimeMinuteCandle[]; fetchedAt: string };
+type USMinuteResult = { source: string; date: string; candles: RealtimeMinuteCandle[]; noTradeMinutes: string[]; fetchedAt: string };
 type MinuteRow = { date: string; time: string; values: number[] };
 const locations = new Map<string, { id: string; until: number }>();
 const completed = new Map<string, USMinuteResult>();
@@ -43,19 +44,34 @@ async function eastmoneyId(code: string, signal: AbortSignal) {
 function selectSession(rows: MinuteRow[], source: string, now: Date) {
   const local = exchangeClock("US", now);
   const candles = new Map<string, RealtimeMinuteCandle>();
+  const noTrade = new Set<string>();
   let date = "";
   for (const row of rows) {
     if (row.date < date) continue;
     const [open, close, high, low, volume, amount] = row.values;
     const bar = { time: row.time, open, close, high, low, volume, amount };
-    if (!usableUSMinute(row.date, bar, local)) continue;
+    const zero = volume === 0 && amount === 0 && usMinuteOffset(row.date, row.time) != null
+      && row.date + " " + row.time + ":00" <= local.date + " " + local.time;
+    if (!zero && !usableUSMinute(row.date, bar, local)) continue;
     if (date !== row.date) {
       candles.clear();
+      noTrade.clear();
       date = row.date;
     }
+    // A positive print supersedes a zero-volume placeholder. Never synthesize a candle.
+    if (zero) {
+      if (!candles.has(row.time)) noTrade.add(row.time);
+      continue;
+    }
+    noTrade.delete(row.time);
     candles.set(bar.time, bar);
   }
-  return { date, source, fetchedAt: now.toISOString(), candles: [...candles.values()].sort((a, b) => a.time.localeCompare(b.time)) };
+  return { date, source, fetchedAt: now.toISOString(), noTradeMinutes: [...noTrade].sort(),
+    candles: [...candles.values()].sort((a, b) => a.time.localeCompare(b.time)) };
+}
+
+function minuteNumber(value: unknown) {
+  return typeof value === "number" || (typeof value === "string" && value.trim()) ? Number(value) : NaN;
 }
 
 export function parseSinaUSMinutes(body: string, now = new Date()) {
@@ -67,7 +83,7 @@ export function parseSinaUSMinutes(body: string, now = new Date()) {
   // Sina labels minute ends in New York time, spanning multiple sessions.
   return selectSession(rows.flatMap((row) => {
     if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:00$/.test(row?.d)) return [];
-    return [{ date: row.d.slice(0, 10), time: row.d.slice(11, 16), values: [row.o, row.c, row.h, row.l, row.v, row.a].map(Number) }];
+    return [{ date: row.d.slice(0, 10), time: row.d.slice(11, 16), values: [row.o, row.c, row.h, row.l, row.v, row.a].map(minuteNumber) }];
   }), usMinuteSources.sina, now);
 }
 
@@ -85,7 +101,7 @@ export function parseEastmoneyUSMinutes(
     const epoch = Date.parse(label.replace(" ", "T") + ":00+08:00");
     if (!Number.isFinite(epoch) || new Date(epoch + 8 * 3_600_000).toISOString().slice(0, 16).replace("T", " ") !== label) return [];
     const stamp = exchangeClock("US", new Date(epoch));
-    return [{ date: stamp.date, time: stamp.time.slice(0, 5), values: fields.slice(0, 6).map(Number) }];
+    return [{ date: stamp.date, time: stamp.time.slice(0, 5), values: fields.slice(0, 6).map(minuteNumber) }];
   }), usMinuteSources.eastmoney, now);
 }
 
@@ -109,22 +125,40 @@ async function fetchUSMinutes(code: string, source: "sina" | "eastmoney", signal
   }
 }
 
+function reuseUSMinutes(prior: USMinuteResult, now: Date) {
+  const fetched = new Date(prior.fetchedAt);
+  const age = now.getTime() - fetched.getTime();
+  if (age < 0 || age >= 300_000) return false;
+  const local = exchangeClock("US", now);
+  if (local.date > prior.date && nextUSClose(local.date) && local.time >= "09:30:00") return false;
+  if (age < 10_000) return true;
+  const close = nextUSClose(prior.date);
+  if (!close || (!prior.noTradeMinutes.length && prior.candles.at(-1)?.time === close && !hasMinuteGap(prior.candles, "US"))) return false;
+  const stamp = exchangeClock("US", fetched);
+  // Allow the initial closing prints to settle before backing off on historical gaps.
+  return stamp.date > prior.date || (stamp.date === prior.date && clockMinuteOfDay(stamp.time)! > clockMinuteOfDay(close)!);
+}
+
 export async function loadUSMinutes(code: string, signal: AbortSignal) {
   signal.throwIfAborted();
   const prior = completed.get(code);
-  if (prior && Date.now() - Date.parse(prior.fetchedAt) < 10_000) return prior;
+  if (prior && reuseUSMinutes(prior, new Date())) return prior;
   let last: USMinuteResult | undefined;
+  let lastThrough = "";
   for (const source of ["sina", "eastmoney"] as const) {
     const result = await fetchUSMinutes(code, source, signal).catch(() => undefined);
     signal.throwIfAborted();
     if (!result || (last?.date && result.date < last.date)) continue;
     // Preserve the primary series for display if neither provider can
     // supply a continuous session. Never fill individual bars across feeds.
-    const gap = hasMinuteGap(result.candles, "US");
-    if (!last || result.date > last.date || !gap) last = result;
-    if (result.candles.length && !gap) break;
+    const { through, gap } = usMinuteCoverage(result.date, result.candles, result.noTradeMinutes);
+    if (!last || result.date > last.date || (!gap && through >= lastThrough && result.candles.length >= last.candles.length)) {
+      last = result;
+      lastThrough = through;
+    }
+    if (result.candles.length && !gap && !result.noTradeMinutes.length) break;
   }
-  if (last?.candles.length) {
+  if (last && (last.candles.length || last.noTradeMinutes.length)) {
     if (completed.size >= 128) completed.delete(completed.keys().next().value!);
     completed.set(code, last);
   }
@@ -133,9 +167,10 @@ export async function loadUSMinutes(code: string, signal: AbortSignal) {
 
 export function combineUSMinutes(quote: RealtimeSnapshot, minutes?: USMinuteResult): RealtimeSnapshot {
   // Do not join the opening minutes of a new day to the previous regular close.
-  const ready = minutes && minutes.date === quote.date && minutes.candles.length > 0;
+  const ready = minutes && minutes.date === quote.date && (minutes.candles.length > 0 || minutes.noTradeMinutes.length > 0);
   return { ...quote, minuteSource: minutes?.source ?? usMinuteSources.unavailable,
     minuteStatus: ready ? "ready" : minutes ? "empty" : "error",
     minuteFetchedAt: minutes?.fetchedAt,
+    noTradeMinutes: ready ? minutes.noTradeMinutes : undefined,
     minuteCandles: ready ? minutes.candles : [] };
 }
