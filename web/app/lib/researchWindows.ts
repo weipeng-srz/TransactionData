@@ -21,7 +21,7 @@ export function newsAgeDays(publishedAt: string, cutoff: string) {
   return age >= 0 && age <= 14 && new Date(day).toISOString().startsWith(day) ? age : null;
 }
 
-export function isCurrentRiskQuote(quote: QuoteEvidence, market: StockMarket, now = new Date()) {
+export function isCurrentRiskQuote(quote: QuoteEvidence, market: StockMarket, now = new Date(), verifiedDate = "") {
   const evidence = describeQuote(quote, market, "", now);
   if (!["available", "delayed", "close"].includes(evidence.kind) || !wasQuoteObserved(quote, market)) return false;
   const close = equitySessionClose(market, quote.date);
@@ -30,7 +30,7 @@ export function isCurrentRiskQuote(quote: QuoteEvidence, market: StockMarket, no
   const clock = exchangeClock(market, now);
   if (clock.time < time) return false;
   if (market === "CN") return true;
-  if (clock.time >= close && time === close) return true;
+  if (clock.time >= close) return time === close && verifiedDate === quote.date;
   // Allow the US provider's delayed regular-session feed, but never reuse it indefinitely.
   const minutes = (value: string) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
   return minutes(clock.time) - minutes(time) <= 20;

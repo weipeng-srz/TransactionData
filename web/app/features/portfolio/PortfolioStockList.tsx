@@ -135,7 +135,7 @@ function PortfolioRow({ stock, quote, holding, review, newestDate, view, holding
         <span className={styles.stockIdentityText}><strong>{stock.name}</strong><small>{stock.code} · {marketOf(stock) === "US" ? "美股" : "A股"}</small><em className={styles.quoteStatus} data-kind={evidence.kind}>{feeds.quote.label}</em></span>
       </button>
       <div className={styles.priceCell}>
-        {quote.price != null ? <strong>{formatNumber(quote.price, quote.price >= 100 ? 2 : 3)}</strong>
+        {quote.price != null ? <strong>{formatNumber(quote.price, currency === "USD" && quote.price < 1 ? 4 : quote.price >= 100 ? 2 : 3)}</strong>
           : quote.status === "error" ? <button className={styles.retryLink} type="button" onClick={onRetry}>重试行情</button> : <strong>—</strong>}
         <span className={tone}>{quote.priceReview?.result ? `理论总回报 ${signedPercent(quote.priceReview.result.totalPct)}`
           : quote.change == null || quote.changePct == null ? "—" : `${quote.change >= 0 ? "+" : ""}${formatNumber(quote.change, 3)}  ${signedPercent(quote.changePct)}`}</span>

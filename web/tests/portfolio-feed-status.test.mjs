@@ -32,6 +32,17 @@ test("separates initial A-share loading, uncovered US minutes, and pending daily
   assert.equal(daily.source, "日 K 源");
 });
 
+test("the 14:57 minute and an instantaneous quote at 14:57:00 belong to different CN sessions", () => {
+  const now = new Date("2026-12-07T06:57:00Z");
+  const feeds = describePortfolioFeeds({
+    ...closeQuote, time: "14:57:00", fetchedAt: now.toISOString(),
+    minuteSignals: { count: 1, date: closeQuote.date, lastTime: "14:57", closed: false },
+  }, "CN", now);
+  assert.equal(feeds.quote.session, "收盘集合竞价");
+  assert.equal(feeds.minute.session, "14:56–14:57 连续竞价");
+  assert.equal(feeds.minute.finality, "尾根未定稿");
+});
+
 test("requires post-close observation and matching daily OHLC before showing a finalized day", () => {
   const bars = new Map([[closeQuote.date, { open: 65, high: 66, low: 62, close: 62.89 }]]);
   const dailyHistory = { ...closeQuote.dailyHistory, dataAt: closeQuote.date, bars, observedAt: "2026-12-07 15:01:00" };

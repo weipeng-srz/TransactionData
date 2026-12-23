@@ -249,7 +249,7 @@ function MarketChart({
       context.lineTo(left + plotWidth, y + 0.5);
       context.stroke();
       const value = priceMax - ((priceMax - priceMin) / 5) * step;
-      context.fillText(value.toFixed(3), left + plotWidth + 9, y + 4);
+      context.fillText(value.toFixed(value < 1 ? 4 : 3), left + plotWidth + 9, y + 4);
     }
     for (let step = 0; step <= 6; step += 1) {
       const x = left + (plotWidth / 6) * step;
@@ -581,7 +581,7 @@ function MarketChart({
     context.fillStyle = colors.contrast;
     context.textAlign = "center";
     context.font = "700 10px ui-monospace, SFMono-Regular, Menlo, monospace";
-    context.fillText(last.close.toFixed(3), left + plotWidth + 35, lastY + 3.5);
+    context.fillText(last.close.toFixed(last.close < 1 ? 4 : 3), left + plotWidth + 35, lastY + 3.5);
 
     if (hover && hover.rangeEpoch === rangeEpoch && hover.index >= range.from && hover.index <= range.to) {
       const localIndex = hover.index - range.from;
@@ -645,6 +645,7 @@ function MarketChart({
     && hover.index <= range.to
     ? candles[hover.index]
     : null;
+  const hoverDigits = hoveredCandle && hoveredCandle.close < 1 ? 4 : 3;
   const hoveredGuide = hover ? indicators.guidePoints[hover.index] : null;
   const hoveredEvent = hoveredCandle ? eventsByDate.get(hoveredCandle.date)?.[0] : null;
   const hoverTone = hoveredCandle?.change && hoveredCandle.change !== 0
@@ -804,18 +805,18 @@ function MarketChart({
                 <small>{hoveredCandle.time ? "分时 K 线明细" : "日 K 明细"}</small>
               </div>
               <div>
-                <strong>{formatNumber(hoveredCandle.close, 3)}</strong>
-                <em className={hoverTone}>{hoveredCandle.change >= 0 ? "+" : ""}{formatNumber(hoveredCandle.change, 3)} · {hoveredCandle.changePct >= 0 ? "+" : ""}{formatNumber(hoveredCandle.changePct, 2)}%</em>
+                <strong>{formatNumber(hoveredCandle.close, hoverDigits)}</strong>
+                <em className={hoverTone}>{hoveredCandle.change >= 0 ? "+" : ""}{formatNumber(hoveredCandle.change, hoverDigits)} · {hoveredCandle.changePct >= 0 ? "+" : ""}{formatNumber(hoveredCandle.changePct, 2)}%</em>
               </div>
             </header>
             <dl className="chart-day-stats">
-              <div><dt>开盘</dt><dd>{formatNumber(hoveredCandle.open, 3)}</dd></div>
-              <div><dt>最高</dt><dd>{formatNumber(hoveredCandle.high, 3)}</dd></div>
-              <div><dt>最低</dt><dd>{formatNumber(hoveredCandle.low, 3)}</dd></div>
-              <div><dt>收盘</dt><dd>{formatNumber(hoveredCandle.close, 3)}</dd></div>
+              <div><dt>开盘</dt><dd>{formatNumber(hoveredCandle.open, hoverDigits)}</dd></div>
+              <div><dt>最高</dt><dd>{formatNumber(hoveredCandle.high, hoverDigits)}</dd></div>
+              <div><dt>最低</dt><dd>{formatNumber(hoveredCandle.low, hoverDigits)}</dd></div>
+              <div><dt>收盘</dt><dd>{formatNumber(hoveredCandle.close, hoverDigits)}</dd></div>
               <div><dt>成交量</dt><dd>{compactNumber(hoveredCandle.volume)}</dd></div>
               <div><dt>成交额</dt><dd>{compactNumber(hoveredCandle.amount)}</dd></div>
-              <div><dt>均价</dt><dd>{formatNumber(hoveredCandle.vwap, 3)}</dd></div>
+              <div><dt>均价</dt><dd>{formatNumber(hoveredCandle.vwap, hoverDigits)}</dd></div>
               <div><dt>换手率</dt><dd>{hoveredCandle.turnoverPct == null ? "—" : `${formatNumber(hoveredCandle.turnoverPct, 2)}%`}</dd></div>
             </dl>
             {!hoveredCandle.time ? (

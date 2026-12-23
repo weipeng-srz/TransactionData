@@ -1,4 +1,5 @@
 import { exchangeClock, preferIncomingQuote } from "./quoteEvidence.ts";
+import { minuteRefreshIssue, type MinuteIssue } from "./minuteQuality.ts";
 import type { PortfolioRealtimeSnapshot, RealtimeSnapshot } from "./realtimeMarket.ts";
 import { marketOf, stockStorageKey, type StockMarket } from "./security.ts";
 import { visibleCnMinute } from "./signalEvidence.ts";
@@ -9,6 +10,8 @@ export type RealtimeView = {
   minutes: PortfolioRealtimeSnapshot | null;
   quoteStale: boolean;
   minutesStale: boolean;
+  minuteIssue?: MinuteIssue;
+  partialMinutes?: boolean;
   issue: string;
 };
 type Listener = (view: RealtimeView, incoming: PortfolioRealtimeSnapshot | null, startedAt: number) => void;
@@ -54,7 +57,7 @@ async function fetchSnapshot(stock: Security, signal: AbortSignal, fetchImpl: ty
 }
 
 // Keep the two original observations separate. A quote must never re-date old minute bars or confirm their close.
-function updateView(previous: RealtimeView | undefined, incoming: PortfolioRealtimeSnapshot | null, issue: string): RealtimeView {
+function updateView(previous: RealtimeView | undefined, incoming: PortfolioRealtimeSnapshot | null, issue: string, market: StockMarket): RealtimeView {
   const quoteStale = !incoming || "quoteUnavailable" in incoming;
   const lastQuote = previous?.quote ?? null;
   const changedDay = incoming && lastQuote && incoming.date !== lastQuote.date;
@@ -62,13 +65,19 @@ function updateView(previous: RealtimeView | undefined, incoming: PortfolioRealt
   const retained = previous?.minutes;
   const day = quote?.date || incoming?.date || retained?.date;
   const sameDay = retained?.date === day ? retained ?? null : null;
-  const current = incoming && incoming.minuteStatus !== "error" && incoming.minuteCandles.length
-    && (!quote || incoming.date === quote.date)
-    && (!sameDay || (incoming.minuteCandles.at(-1)?.time ?? "") >= (sameDay.minuteCandles.at(-1)?.time ?? ""))
-    ? incoming : null;
+  const good = previous?.partialMinutes ? null : sameDay;
+  const minuteIssue = incoming ? minuteRefreshIssue(incoming, market, good ? {
+    date: good.date, firstTime: good.minuteCandles[0].time, lastTime: good.minuteCandles.at(-1)!.time,
+    minuteFetchedAt: "minuteFetchedAt" in good && good.minuteFetchedAt || good.fetchedAt,
+  } : undefined) : "error";
+  // A first response with gaps is display-only. Its end time must not block
+  // a subsequent complete series that ends a little earlier.
+  const partial = minuteIssue === "gap" || minuteIssue === "delayed" ? incoming : null;
+  const minutes = minuteIssue ? good ?? partial ?? sameDay : incoming;
+  const minutesStale = Boolean(minuteIssue && (minutes || !incoming || incoming.minuteStatus));
   return {
-    quote, minutes: current ?? sameDay, quoteStale,
-    minutesStale: !current && Boolean(sameDay || incoming?.minuteStatus === "error"),
+    quote, minutes, quoteStale, minutesStale, minuteIssue: minutesStale ? minuteIssue : undefined,
+    partialMinutes: Boolean(minuteIssue && minutes && !good),
     issue: issue || (quoteStale ? "报价未取得" : ""),
   };
 }
@@ -83,7 +92,7 @@ export function createRealtimeFeed(fetchImpl: typeof fetch = fetch, timeoutMs = 
     const controller = new AbortController();
     const startedAt = Date.now();
     const publish = (incoming: PortfolioRealtimeSnapshot | null, issue = "") => {
-      const view = updateView(cache.get(key), incoming, issue);
+      const view = updateView(cache.get(key), incoming, issue, marketOf(stock));
       cache.delete(key);
       cache.set(key, view);
       if (cache.size > 128) cache.delete(cache.keys().next().value!);
@@ -121,7 +130,7 @@ export function createRealtimeFeed(fetchImpl: typeof fetch = fetch, timeoutMs = 
       const cached = cache.get(stockStorageKey(stock));
       if (!cached) return;
       // Even a recent cache hit is display-only until the next successful observation.
-      return { ...cached, quoteStale: true, minutesStale: Boolean(cached.minutes), issue: cached.issue || "正在核验上次快照" };
+      return { ...cached, quoteStale: true, minutesStale: true, issue: cached.issue || "正在核验上次快照" };
     },
     subscribe(stock: Security, listener: Listener) {
       const key = stockStorageKey(stock);

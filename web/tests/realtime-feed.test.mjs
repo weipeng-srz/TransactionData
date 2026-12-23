@@ -2,7 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createRealtimeFeed } from "../app/lib/realtimeFeed.ts";
 import { fetchRealtimeSnapshot, fetchPortfolioMinuteFallback } from "../app/lib/realtimeMarket.ts";
-import { applyPortfolioSnapshot } from "../app/features/portfolio/quoteSnapshot.ts";
+import { applyPortfolioSnapshot, currentMinuteSignals } from "../app/features/portfolio/quoteSnapshot.ts";
+import { buildSignalObservation } from "../app/lib/holdingSignalTimeline.ts";
+import { inspectMinuteSignals } from "../app/lib/signalEvidence.ts";
+import { describePortfolioFeeds } from "../app/features/portfolio/portfolioFeedStatus.ts";
+import { usMinuteSources } from "../app/lib/usMinuteSession.ts";
 
 const stock = { market: "CN", code: "600410" };
 const first = {
@@ -186,4 +190,141 @@ test("an impossible future bar cannot prevent the shared cache accepting the nex
   await request(feed);
   assert.equal(latest.minutesStale, false);
   assert.equal(latest.minutes.minuteCandles.at(-1).time, "14:33");
+});
+
+test("failed, empty, regressed and incomplete minutes keep one same-session chart without new B/S observations", async () => {
+  for (const [market, code, hour] of [["CN", "002156", "02"], ["CN", "002192", "02"], ["US", "MSOX", "15"]]) {
+    const bars = Array.from({ length: 45 }, (_, i) => {
+      const close = 10 + i / 100;
+      const time = i < 29 ? "09:" + (31 + i) : "10:" + String(i - 29).padStart(2, "0");
+      return { time, open: close - .01, close, high: close + .02, low: close - .02, volume: 1000, amount: close * 1000 };
+    });
+    const quote = (minute, overrides = {}) => ({
+      ...first, code, market, time: "10:" + minute + ":00", fetchedAt: first.date + "T" + hour + ":" + minute + ":05.000Z",
+      minuteSource: market === "US" ? usMinuteSources.sina : "新浪分钟 K", minuteCandles: bars.slice(0, 29 + minute),
+      ...overrides,
+    });
+    const original = quote(10);
+    let response = original;
+    const feed = createRealtimeFeed(async () => ok(response));
+    let view;
+    feed.subscribe({ market, code }, (value) => { view = value; });
+    let holding = {};
+    const receive = async () => {
+      const input = await feed.request({ market, code }, new AbortController().signal);
+      holding = applyPortfolioSnapshot(holding, input, market);
+    };
+    const observation = () => buildSignalObservation(code, "1m", currentMinuteSignals(holding));
+    await receive();
+    const prior = holding.minuteSignals;
+    assert.ok(prior.analysis.signalCount > 0);
+    assert.ok(observation());
+    for (const [issue, snapshot] of [
+      ["error", quote(11, { minuteCandles: [], minuteStatus: "error" })],
+      ["empty", quote(12, { minuteCandles: [], minuteStatus: "empty" })],
+      ["regressed", quote(13, { minuteCandles: bars.slice(0, 38) })],
+      ["regressed", quote(14, { minuteFetchedAt: first.date + "T" + hour + ":09:05.000Z" })],
+      ["gap", quote(15, { minuteCandles: bars.filter(row => row.time !== "10:11") })],
+      ["delayed", quote(16, { minuteCandles: bars.slice(0, 40) })],
+    ]) {
+      response = snapshot;
+      await receive();
+      assert.equal(view.minutesStale, true);
+      assert.equal(view.minuteIssue, issue);
+      assert.equal(view.minutes, original);
+      assert.equal(view.quote.fetchedAt, snapshot.fetchedAt);
+      assert.equal(view.quoteStale, false);
+      assert.equal(holding.minuteSignals, prior);
+      assert.equal(holding.minuteFetch.status, issue);
+      assert.equal(observation(), undefined);
+      const status = describePortfolioFeeds(holding, market, new Date(snapshot.fetchedAt));
+      assert.match(status.minute.finality, /过期.*暂停分钟 B\/S/);
+      assert.equal(status.minute.updatedAt, original.fetchedAt);
+      assert.equal(holding.fetchedAt, snapshot.fetchedAt);
+    }
+    const cached = feed.read({ market, code });
+    const paused = inspectMinuteSignals(cached.minutes, market, undefined, cached.minutesStale);
+    assert.equal(paused.analysis.signalCount, 0);
+    assert.equal(paused.candles.length, prior.count);
+    response = quote(17);
+    await receive();
+    assert.equal(view.minutesStale, false);
+    assert.equal(view.minutes, response);
+    assert.equal(holding.minuteSignals.lastTime, "10:15");
+    assert.equal(observation().observedAt, response.fetchedAt);
+    response = quote(18, { date: "2026-12-18", fetchedAt: "2026-12-18T" + hour + ":18:05.000Z", minuteCandles: [], minuteStatus: "error" });
+    await receive();
+    assert.equal(view.minutes, null);
+    assert.equal(holding.minuteSignals, undefined);
+    assert.equal(observation(), undefined);
+  }
+});
+
+test("empty or gapped CN primary can use a complete Eastmoney series independently of Tencent", async (t) => {
+  const fields = Array(33).fill("");
+  Object.assign(fields, { 1: "12", 2: "13", 3: "12", 30: first.date, 31: "14:32:01" });
+  let primary = [];
+  const hosts = [];
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const host = new URL(input).hostname;
+    hosts.push(host);
+    if (host === "hq.sinajs.cn") return new Response('var hq_str_sz002192="' + fields.join(",") + '";');
+    if (host === "quotes.sina.cn") return Response.json(primary);
+    if (host.includes("eastmoney")) return Response.json({ data: { klines: ["14:30", "14:31", "14:32"].map(time =>
+      first.date + " " + time + ",12,12,12,12,100,120000") } });
+    return new Response("", { status: 503 });
+  });
+  for (const times of [[], ["14:30", "14:32"]]) {
+    primary = times.map(time => ({ day: first.date + " " + time + ":00", open: 12, close: 12, high: 12, low: 12, volume: 200, amount: 2400 }));
+    const response = await fetchRealtimeSnapshot("002192");
+    assert.match(response.source, /新浪/);
+    assert.equal(response.minuteSource, "东方财富分钟 K");
+    assert.deepEqual(response.minuteCandles.map(row => row.volume), [10000, 10000, 10000]);
+  }
+  assert.equal(hosts.includes("qt.gtimg.cn"), false);
+});
+
+test("intraday partial responses remain visible until complete, then never displace a healthy opening history", async () => {
+  const bars = (times) => times.map(time => ({ ...first.minuteCandles[0], time }));
+  const queue = [
+    ["09:31", "09:33"], ["09:31", "09:33", "09:34"], ["09:31", "09:32", "09:33", "09:34"],
+    ["09:33", "09:34", "09:35"], ["14:00", "14:01"],
+  ].map((times, index) => ({
+    ...first, time: times.at(-1) + ":0" + index, minuteCandles: bars(times),
+    fetchedAt: first.date + (index === 4 ? "T06:01:01Z" : "T01:34:0" + index + "Z"),
+  }));
+  const feed = createRealtimeFeed(async () => ok(queue.shift()));
+  let view;
+  feed.subscribe(stock, (value) => { view = value; });
+  let prior = {};
+  for (const [lastTime, status] of [["09:33", "gap"], ["09:34", "gap"], ["09:34", "ready"], ["09:34", "gap"], ["09:34", "gap"]]) {
+    prior = applyPortfolioSnapshot(prior, await request(feed), "CN");
+    assert.equal(view.minutes.minuteCandles.at(-1).time, lastTime);
+    assert.equal(prior.minuteSignals.lastTime, lastTime);
+    assert.equal(prior.minuteFetch.status, status);
+    assert.equal(view.minutesStale, status !== "ready");
+    assert.equal(Boolean(currentMinuteSignals(prior)), status === "ready");
+    assert.equal(prior.minuteSignals.candles[0].time, "09:31");
+  }
+});
+
+test("US minute source errors and empty sessions are distinct from a clean quote or planned non-coverage", async () => {
+  const us = { market: "US", code: "MSOX" };
+  for (const [minuteStatus, state] of [["error", "failed"], ["empty", "unavailable"]]) {
+    const data = { ...first, ...us, time: "10:00:00", fetchedAt: first.date + "T15:00:15Z",
+      minuteCandles: [], minuteStatus, minuteSource: usMinuteSources.unavailable };
+    const feed = createRealtimeFeed(async () => ok(data));
+    let view;
+    feed.subscribe(us, (value) => { view = value; });
+    const incoming = await feed.request(us, new AbortController().signal);
+    const holding = applyPortfolioSnapshot({}, incoming, "US");
+    assert.equal(view.minutesStale, true);
+    assert.equal(view.minutes, null);
+    assert.equal(view.minuteIssue, minuteStatus);
+    assert.equal(view.quoteStale, false);
+    assert.equal(currentMinuteSignals(holding), undefined);
+    const status = describePortfolioFeeds(holding, "US", new Date(data.fetchedAt));
+    assert.equal(status.minute.state, state);
+    assert.match(status.minute.finality, /暂停分钟 B\/S/);
+  }
 });

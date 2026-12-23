@@ -4,6 +4,7 @@ import { lookupUSStock } from "./usStockLookup.ts";
 import { adjustUSDailyRows, fetchUSActions } from "./usCorporateActions.ts";
 import { exchangeCorrections } from "./corporateActions.ts";
 import { dailyReviewSession } from "./holdingDailyLevels.ts";
+import { officialUSCloses } from "./usCloseEvidence.ts";
 
 const dailyEndpoint = "https://stock.finance.sina.com.cn/usstock/api/jsonp.php/var%20_trendsight=/US_MinKService.getDailyK";
 const maxResponseBytes = 12 * 1024 * 1024;
@@ -106,6 +107,8 @@ export async function fetchUSMarketCsv(input: unknown): Promise<string> {
     contexts.push(["#DAY", `交易日期=${action.date}`, `旧股派现=${action.cash}`, `新旧股比=${action.ratio}`, `权益来源=${action.source}`]);
   }
   const fetchedAt = now.toLocaleString("sv-SE", { timeZone: "America/New_York", hour12: false }).replace("T", " ");
+  const official = officialUSCloses(typeof process === "undefined" ? undefined : process.env?.US_OFFICIAL_CLOSES, code, fetchedAt)
+    .filter(record => rows.some(row => row.date === record.date));
   const metadata = [
     `股票代码=${code}`,
     `股票名称=${identity.name}`,
@@ -118,6 +121,7 @@ export async function fetchUSMarketCsv(input: unknown): Promise<string> {
     "成交时间精度=日线拆分展示",
     `数据截止=${rows.at(-1)?.date ?? ""}`,
     `采集时间=${fetchedAt}`,
+    ...(official.length ? [`官方收盘记录=${JSON.stringify(official)}`] : []),
   ];
   const header = ["交易日期", "成交时间", "股票代码", "股票名称", "性质", "成交价格(元)", "成交量(股)", "成交金额(元)", "前复权成交价格(元)", "前复权因子", "交易时段", "数据级别", "原始成交价格(元)"];
   const sessions = [

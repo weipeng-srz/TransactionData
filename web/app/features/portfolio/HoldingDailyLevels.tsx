@@ -36,7 +36,7 @@ export default function HoldingDailyLevels({ levels, market, turnover, history, 
         <dt>{label}</dt>
         <dd>
           {level ? <>
-            <strong>{currency}{formatNumber(level.price, 2)}</strong>
+            <strong>{currency}{formatNumber(level.price, market === "US" && level.price < 1 ? 4 : 2)}</strong>
             <time dateTime={level.date}>形成于 {level.date}</time>
             {level.distancePct != null ? <span>距关键位 {signedPercent(level.distancePct)}</span> : <span>现价待核验</span>}
             {level.crossing ? <span className={styles.crossing}>

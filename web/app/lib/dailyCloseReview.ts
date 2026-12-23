@@ -5,6 +5,7 @@ import { parseMarketCsv, type Candle } from "./market.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import type { StockMarket } from "./security.ts";
+import { disputedUSClose, reviewUSCloseEvidence } from "./usCloseEvidence.ts";
 
 export function reviewDailyClose(
   history: HoldingDailyHistory | undefined, quote: HoldingLevelQuote | null, market: StockMarket, now = new Date(),
@@ -13,8 +14,17 @@ export function reviewDailyClose(
   const target = session ? `${session.date} ${session.closeTime}` : "";
   const postClose = Boolean(session && `${session.localDate} ${session.localTime}` >= target);
   const verified = postClose && verifyHoldingDailyClose(history, quote, market, now);
+  const asOf = session ? session.localDate + " " + session.localTime : "";
+  const previous = quote?.date || history?.dataAt;
+  const previousClose = market === "US" && session && previous && previous < session.date && equitySessionClose("US", previous);
+  // Opening another session must not unblock a retained, disputed quote.
+  const prior = previous && previousClose ? reviewUSCloseEvidence(history, quote, previous, previousClose, asOf) : undefined;
+  const evidence = prior?.conflict ? prior : market === "US" && session
+    ? reviewUSCloseEvidence(history, quote, session.date, session.closeTime, asOf) : undefined;
   const reason = !session ? "交易日历待补充"
+    : evidence?.conflict ? "收盘价冲突，暂停破位与突破判断"
     : !postClose ? `常规时段尚未收盘（${session.closeTime.slice(0, 5)}）`
+    : verified && evidence ? (evidence.official ? "官方收盘价与报价、原始日 K 一致" : "常规报价与原始日 K 开高低收一致")
     : verified ? market === "CN" && quote && quote.time > "15:00:00"
       ? "15:00 分钟收价与后续报价一致，独立原始日 K 开高低收已核对"
       : "收盘报价与独立日 K 开高低收一致"
@@ -25,7 +35,11 @@ export function reviewDailyClose(
       ? `等待独立的 ${session.closeTime.slice(0, 5)} 常规收盘报价`
     : !(quote.volume && quote.volume > 0) ? "收盘报价缺有效成交量"
     : "开高低收或采集时点未通过核验";
-  return { date: session?.date ?? "", postClose, verified, reason };
+  const conflict = evidence?.conflict ?? false;
+  const pendingUSClose = market === "US" && postClose && !verified
+    && (quote?.date === session?.date || history?.dataAt === session?.date);
+  return { date: session?.date ?? "", postClose, verified, conflict, pendingUSClose, evidence,
+    reason: evidence ? reason + " · " + evidence.detail : reason };
 }
 
 // Only the last opened session can require a live close quote. Never promote a
@@ -33,6 +47,11 @@ export function reviewDailyClose(
 export function reviewedDailyBars(
   candles: Candle[], history: HoldingDailyHistory | undefined, market: StockMarket, review: ReturnType<typeof reviewDailyClose>,
 ) {
+  if (market === "US" && history) {
+    const disputed = (bar: Candle) => disputedUSClose(history, bar.date)
+      || (review.conflict && bar.date === review.evidence?.date);
+    if (candles.some(disputed)) candles = candles.map(bar => disputed(bar) ? { ...bar, provisional: true } : bar);
+  }
   const last = candles.at(-1);
   if (!last || last.provisional) return candles;
   const close = equitySessionClose(market, last.date);

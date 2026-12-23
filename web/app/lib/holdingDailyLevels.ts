@@ -5,6 +5,7 @@ import { equitySessionClose, getHoldingDailySession, isObservedRegularClose, pre
 import { aggregateCandles, type Candle, type ParsedDataset } from "./market.ts";
 import { exchangeClock, wasQuoteObserved, type QuoteEvidence } from "./quoteEvidence.ts";
 import type { StockMarket } from "./security.ts";
+import { disputedUSClose, officialUSCloses, reviewUSCloseEvidence } from "./usCloseEvidence.ts";
 
 export { getHoldingDailySession };
 
@@ -13,6 +14,8 @@ type EquitySession = NonNullable<ReturnType<typeof getHoldingDailySession>>;
 type PriceBasis = "不复权" | "待核验";
 
 export type HoldingDailyHistory = {
+  code?: string;
+  officialCloses?: ReturnType<typeof officialUSCloses>;
   liveContext?: { date: string; factor: number; listedAShares: number };
   actions?: CorporateAction[];
   unverifiedDates?: string[];
@@ -91,7 +94,11 @@ export function readHoldingDailyHistory(
     ? { date: extra.date, factor: extra.adjustmentFactor, listedAShares: extra.listedAShares } : undefined;
   const actions = usRawColumn ? contexts.flatMap(item => item.action ? [item.action] : []) : [];
   const unverifiedDates = contexts.filter(item => item.actionUnverified).map(item => item.date);
-  return { bars, priceBasis, source, dataAt: candles.at(-1)?.date ?? "", updatedAt, observedAt: csvObservedAt(csv, market),
+  const observedAt = csvObservedAt(csv, market);
+  const records = market === "US" && csv.includes("官方收盘记录=")
+    ? parseCsvRecords(csv.split(/\r?\n/, 1)[0])[0]?.find(cell => cell.startsWith("官方收盘记录=")) : undefined;
+  return { bars, priceBasis, source, dataAt: candles.at(-1)?.date ?? "", updatedAt, observedAt,
+    ...(market === "US" ? { code, officialCloses: officialUSCloses(records?.slice("官方收盘记录=".length), code, observedAt) } : {}),
     covered: dailyAggregate, actions, unverifiedDates, liveContext };
 }
 
@@ -120,6 +127,8 @@ function closeFromIndependentBars(history: HoldingDailyHistory | undefined, quot
   if (`${fetched.date} ${fetched.time}` > asOf) return false;
   const bar = history.bars.get(session.date);
   if (!bar) return false;
+  if (market === "US" && ((quote.code && history.code && quote.code !== history.code)
+    || reviewUSCloseEvidence(history, quote, session.date, session.closeTime, asOf)?.conflict)) return false;
   return (["open", "high", "low", "close"] as const).every((field) => {
     const value = field === "close" ? quote.price : quote[field];
     return value != null && Math.abs(value - bar[field]) < 0.00011;
@@ -196,9 +205,14 @@ export function buildHoldingDailyLevels(
   const session = getHoldingDailySession(market, now);
   const currentQuote = session && usableQuote(quote, session, market) ? quote : null;
   const closed = !!session && closeFromIndependentBars(history, currentQuote, session, market);
+  const afterUSClose = market === "US" && session
+    && (session.localDate > session.date || session.localTime >= session.closeTime);
+  const conflict = afterUSClose && !closed && reviewUSCloseEvidence(history, quote, session.date, session.closeTime,
+    session.localDate + " " + session.localTime)?.conflict;
   const bars = session && history?.priceBasis === "不复权"
     ? previousEquitySessions(market, session.date, 20).map((date) => {
       const closeTime = equitySessionClose(market, date);
+      if (market === "US" && disputedUSClose(history, date)) return undefined;
       return closeTime && history.observedAt >= `${date} ${closeTime}` ? history.bars.get(date) : undefined;
     })
     : [];
@@ -225,7 +239,9 @@ export function buildHoldingDailyLevels(
     && Math.abs(eventReference - previous.close * currentFactor / previous.factor) < 0.0001
     && (!previousCloseMismatch || Math.abs(currentQuote.previousClose - eventReference) <= 0.0101);
   const unresolved = history?.unverifiedDates?.some(date => session && date <= session.date && date >= (bars.at(-1)?.date ?? ""));
-  const priceIssue = !currentQuote ? "报价时点或成交量待核验"
+  const priceIssue = conflict ? "收盘价冲突，暂停关键位判断"
+    : afterUSClose && !closed ? "收盘报价与原始日 K 待核验"
+    : !currentQuote ? "报价时点或成交量待核验"
     : unresolved || currentQuote.priceReview?.issue || ((event || exRights || previousCloseMismatch) && !matchedEvent) ? "除权或昨收口径待核实"
     : currentQuote.previousClose == null || (market === "CN" && (!currentFactor || !previous?.factor)) ? "复权口径待核实" : "";
   const comparisonQuote = priceIssue ? null : currentQuote;

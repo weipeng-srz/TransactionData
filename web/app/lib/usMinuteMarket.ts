@@ -1,4 +1,5 @@
 import { exchangeClock } from "./quoteEvidence.ts";
+import { hasMinuteGap } from "./minuteQuality.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import type { RealtimeMinuteCandle, RealtimeSnapshot } from "./realtimeMarket.ts";
 import { usableUSMinute, usMinuteSources } from "./usMinuteSession.ts";
@@ -116,12 +117,16 @@ export async function loadUSMinutes(code: string, signal: AbortSignal) {
   for (const source of ["sina", "eastmoney"] as const) {
     const result = await fetchUSMinutes(code, source, signal).catch(() => undefined);
     signal.throwIfAborted();
-    if (result?.candles.length) {
-      if (completed.size >= 128) completed.delete(completed.keys().next().value!);
-      completed.set(code, result);
-      return result;
-    }
-    if (result) last = result;
+    if (!result || (last?.date && result.date < last.date)) continue;
+    // Preserve the primary series for display if neither provider can
+    // supply a continuous session. Never fill individual bars across feeds.
+    const gap = hasMinuteGap(result.candles, "US");
+    if (!last || result.date > last.date || !gap) last = result;
+    if (result.candles.length && !gap) break;
+  }
+  if (last?.candles.length) {
+    if (completed.size >= 128) completed.delete(completed.keys().next().value!);
+    completed.set(code, last);
   }
   return last;
 }

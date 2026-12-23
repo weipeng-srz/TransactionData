@@ -1,4 +1,5 @@
 import { equitySessionClose } from "./equitySessions.ts";
+import { disputedUSClose } from "./usCloseEvidence.ts";
 import { readHoldingDailyHistory, verifyHoldingDailyClose } from "./holdingDailyLevels.ts";
 import { parseMarketCsv } from "./market.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
@@ -63,6 +64,7 @@ export function candidateResult(batch: CandidateBatch, code: string, csv: string
   if (history.priceBasis !== "不复权" || history.unverifiedDates?.includes(target) || history.observedAt < target + " " + close
     || history.observedAt > clock.date + " " + clock.time || history.dataAt > clock.date) return null;
   const bar = history.bars.get(target);
+  if (market === "US" && disputedUSClose(history, target)) return null;
   if (!bar || !bar.volume || bar.volume < 0) return null;
   if (target === clock.date && (quote?.code !== code || !verifyHoldingDailyClose(history, quote, market, now))) return null;
   return { open: bar.open, close: bar.close, verifiedAt: now.toISOString() };

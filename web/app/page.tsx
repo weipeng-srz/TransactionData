@@ -489,11 +489,12 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
       setRealtimeEvidence((previous) => {
         const prior = previous?.key === key ? previous : null;
         const bars = view.minutes;
-        const minutes = !bars ? null : prior?.view.minutes === bars ? prior.minutes : inspectMinuteSignals({
+        const minutes = !bars ? null : prior?.view.minutes === bars && view.minutesStale ? prior.minutes : inspectMinuteSignals({
           ...bars, source: "quoteUnavailable" in bars ? bars.minuteSource : bars.minuteSource || bars.source,
-        }, selectedMarket, prior?.minutes ?? undefined);
-        const preserveClose = prior?.minutes?.closed && minutes && minutes.date === prior.minutes.date && !minutes.closed;
-        return { key, view, minutes: preserveClose ? prior.minutes : minutes };
+        }, selectedMarket, prior?.minutes ?? undefined, view.minutesStale);
+        // The feed already retains a stale curve. A fresh correction must
+        // requalify for finality even when an earlier response was closed.
+        return { key, view, minutes };
       });
       setRealtimeLoad(view.quoteStale
         ? { phase: "error", detail: `${view.issue} · 自动重试中` }
@@ -553,8 +554,9 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   useEffect(() => { reportTelemetry("app_loaded", performance.now()); }, []);
 
   const liveQuote = realtimeSnapshot?.code === selectedCode ? realtimeSnapshot : null;
-  const closeReview = useMemo(() => reviewDailyClose(dataset.dailyHistory, liveQuote, selectedMarket),
-    [dataset.dailyHistory, liveQuote, selectedMarket]);
+  const closeReview = useMemo(() => reviewDailyClose(dataset.dailyHistory,
+    liveQuote ?? (displaySnapshot ? { ...displaySnapshot, quoteRefreshFailed: true } : null), selectedMarket),
+    [dataset.dailyHistory, liveQuote, displaySnapshot, selectedMarket]);
   const verifiedDate = closeReview.verified ? closeReview.date : "";
   useEffect(() => {
     const history = dataset.dailyHistory;
@@ -654,7 +656,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     ? rawDailyQuote(dataset.dailyHistory, latestDaily?.date ?? "", priorDaily?.date)
     : { ...latestDaily, price: latestDaily?.close ?? null, date: latestDaily?.date ?? "", previousClose: priorDaily?.close ?? null };
   const priceReview = isDemo ? undefined : reviewPrice(selectedCode, selectedMarket, displaySnapshot ?? dailyQuote, dataset.dailyHistory, currentHolding ?? undefined);
-  const pricePending = Boolean(dataset.priceBasis?.includes("待核验") || priceReview?.issue
+  const pricePending = Boolean(closeReview.conflict || closeReview.pendingUSClose || dataset.priceBasis?.includes("待核验") || priceReview?.issue
     || (priceReview?.action && !dataset.dailyHistory?.bars.has(priceReview.action.date)));
   const dailyIndicators = useMemo(() => {
     const study = calculateIndicators(dailyCandles, { version: bsVersion, benchmark: benchmarkCandles });
@@ -774,7 +776,8 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     date: latestDaily.date, time: "", price: latestDaily.close, previousClose: dailyCandles.at(-2)?.close ?? null,
     source: marketSourceLabel, quoteKind: dailySignalSeries.closed ? "daily-close" : "daily-bar",
   } : undefined), selectedMarket);
-  const closeQuoteLabel = closeDate && closeDate === closeReview.date && !staleQuote
+  const closeQuoteLabel = closeReview.conflict ? "收盘价冲突 · 仅供核对"
+    : closeDate && closeDate === closeReview.date && !staleQuote
     ? selectedMarket === "US" ? "常规收盘报价已到（延时源）" : "收盘报价已到"
     : quoteEvidence.kind === "close" && !closeDate && liveQuote && !liveQuote.quoteKind ? "收盘时刻待核验" : quoteEvidence.label;
   const sidebarChangePct = priceReview?.result?.totalPct ?? displaySnapshot?.changePct ?? dailyQuote.changePct ?? null;
@@ -1326,8 +1329,8 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
         name={selectedName || selectedCode} code={selectedCode} market={marketLabel(selectedMarket)}
         status={`${closeQuoteLabel} · ${sidebarMarketStatus}`} quoteStamp={quoteEvidence.stamp} navigation={navigation} source={displaySnapshot?.source ?? marketSourceLabel} dataLevel={dataset.dataLevel}
         dateRange={`${firstRow?.date ?? "—"} → ${lastRow?.date ?? "—"}`}
-        price={displayPrice == null ? "—" : `${currencySymbol(selectedIdentity.currency)}${formatNumber(displayPrice, 3)}`}
-        change={priceReview?.result ? `含现金理论总回报 ${formatNumber(priceReview.result.totalPct, 2)}%` : priceReview?.issue || (sidebarChangePct == null ? "等待行情" : `${displayChange >= 0 ? "+" : ""}${formatNumber(displayChange, 3)} · ${sidebarChangePct >= 0 ? "+" : ""}${formatNumber(sidebarChangePct, 2)}%${selectedMarket === "US" ? " · 延时报价" : ""}`)}
+        price={displayPrice == null || closeReview.conflict ? "—" : `${currencySymbol(selectedIdentity.currency)}${formatNumber(displayPrice, selectedMarket === "US" && displayPrice < 1 ? 4 : 3)}`}
+        change={closeReview.conflict ? "涨跌待核验" : priceReview?.result ? `含现金理论总回报 ${formatNumber(priceReview.result.totalPct, 2)}%` : priceReview?.issue || (sidebarChangePct == null ? "等待行情" : `${displayChange >= 0 ? "+" : ""}${formatNumber(displayChange, 3)} · ${sidebarChangePct >= 0 ? "+" : ""}${formatNumber(sidebarChangePct, 2)}%${selectedMarket === "US" ? " · 延时报价" : ""}`)}
         direction={directionClass} viewMode={viewMode} onViewModeChange={changeViewMode}
         onBack={onBackHome} onRefresh={() => void fetchStockData(stockRouteKey(selectedIdentity))} onShare={() => void copyWorkspaceLink()} busy={busy}
         stats={[
@@ -1362,7 +1365,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
       }} />}
       {shareNotice?.tab === stockView && <p className="study-note" role="status">{shareNotice.text}</p>}
       {workspaceNotice && <p className="study-note" role="status">{workspaceNotice}</p>}
-      {priceReview && <PriceReviewNote review={priceReview} />}
+      {priceReview && !closeReview.conflict && <PriceReviewNote review={priceReview} />}
       {selectedMarket === "US" && dataset.adjustmentSource && <details className="study-note">
         <summary>{dataset.priceBasis} · 复权源 {dataset.adjustmentSource} · 已识别 {dataset.dailyHistory?.actions?.length ?? 0} 项权益事件</summary>
         <p>日 K 按比例折算，报价保留交易时原价。数据源可能延迟或遗漏分配，未识别事件不代表没有分配。</p>
@@ -1370,12 +1373,15 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
           {item.date} · 每旧股换 {Number(item.ratio.toFixed(8))} 股 · 派现 {item.cash} USD · {item.source}
         </div>)}
       </details>}
-      {pricePending && <p className="study-note" role="status">权益或价格口径无法核对，暂停日线信号、评分、持仓参考和回测。</p>}
+      {closeReview.conflict ? <p className="study-note" role="alert">{closeReview.evidence?.date} 美东 · 日 K 未定稿 · {closeReview.reason}。
+        暂停估值、B/S、评分和回测。{reviewFailed && "上次复核失败，保留旧行情。"}</p>
+        : pricePending && !closeReview.pendingUSClose && <p className="study-note" role="status">权益或价格口径无法核对，暂停日线信号、评分、持仓参考和回测。</p>}
       {dataset.dailyHistory?.covered && closeReview.verified && <p className="study-note">{verifiedDate} 日 K 已定稿 · {closeReview.reason}</p>}
-      {dataset.dailyHistory?.covered && !closeReview.verified && (latestDaily?.provisional || closeReview.postClose) && (
+      {dataset.dailyHistory?.covered && !closeReview.verified && !closeReview.conflict && (latestDaily?.provisional || closeReview.postClose) && (
         <p className="study-note">{closeReview.date || latestDaily?.date} 日 K 未定稿 · {closeReview.reason}。
           {reviewFailed ? "上次复核失败，保留旧行情。" : null}
-          风控与回测仅使用截至 {dailyCandles.at(latestDaily?.provisional ? -2 : -1)?.date || "暂无"} 的完整日线。</p>
+          {closeReview.pendingUSClose ? "报价仅供核对，暂停 B/S、评分、风控与回测。" :
+            `风控与回测仅使用截至 ${dailyCandles.at(latestDaily?.provisional ? -2 : -1)?.date || "暂无"} 的完整日线。`}</p>
       )}
       <details className={workspaceStyles.sources} open={Boolean(error) || fetchingStock}>
         <summary>数据来源与连接状态 · {requestsReady}/{sources.length} 请求成功 · {newsWindow.summary}</summary>
@@ -1563,7 +1569,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
           />
           {hoverIndex != null && selectedCandle && <div className="study-note">{selectedCandle.key} · 收 {selectedCandle.close} · {currentIndicator.guide?.reasons.join("、") || klineConclusion?.summary || "暂无信号依据"}</div>}
 
-          <HoldingRiskSummary plan={holdingRiskPlan} currentPrice={liveQuote && realtimeLoad.phase === "success" && isCurrentRiskQuote(liveQuote, selectedMarket) ? liveQuote.price : null} />
+          <HoldingRiskSummary plan={holdingRiskPlan} currentPrice={liveQuote && realtimeLoad.phase === "success" && isCurrentRiskQuote(liveQuote, selectedMarket, new Date(), verifiedDate) ? liveQuote.price : null} />
           <div className="chart-footer-controls">
             <div className="segmented compact" aria-label="副图指标">
               {lowerIndicators.map((indicator) => (
@@ -1742,7 +1748,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
             key={`${selectedCode}-${currentHolding?.updatedAt ?? "new"}`}
             code={selectedCode}
             name={selectedName}
-            currentPrice={priceReview?.issue ? null : displayPrice}
+            currentPrice={closeReview.conflict || priceReview?.issue ? null : displayPrice}
             quoteStamp={[closeQuoteLabel, quoteEvidence.stamp].filter(Boolean).join(" · ")}
             holding={currentHolding}
             currency={selectedIdentity.currency}
@@ -1780,6 +1786,9 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
             {dailySignalSeries.records.map((signal) => <SignalInspection key={signal.key} signal={signal} currency={selectedIdentity.currency} source={dailySignalSeries.source} />)}
           </details> : null}
           <RealtimeTradingPanel snapshot={displaySnapshot} priceReview={priceReview} minuteSignals={activeRealtime?.minutes} minutesStale={activeRealtime?.view.minutesStale} lastDailyDate={latestDaily?.date}
+            minuteIssue={activeRealtime?.view.minuteIssue}
+            signalPauseReason={closeReview.conflict ? "收盘价冲突"
+              : closeReview.pendingUSClose ? "等待收盘价核验" : undefined}
             minuteDaily={liveQuote && dataset.priceBasis === "前复权" && marketLoad.phase === "success" && realtimeLoad.phase === "success" ? {
               candles: dailyCandles, factorOn: (date: string) => dataset.dailyContexts[date]?.adjustmentFactor,
               quoteDate: liveQuote.date, previousClose: liveQuote.previousClose,

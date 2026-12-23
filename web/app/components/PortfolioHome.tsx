@@ -58,7 +58,7 @@ import HoldingSyncReceipt from "../features/portfolio/HoldingSyncReceipt";
 import { useHoldingsSync } from "../hooks/useHoldingsSync";
 import { buildQuoteCoverage, buildSessionProfits, exchangeClock, preferIncomingQuote } from "../lib/quoteEvidence";
 import { confirmedSignals, inspectDailySignals } from "../lib/signalEvidence";
-import { applyPortfolioSnapshot } from "../features/portfolio/quoteSnapshot";
+import { applyPortfolioSnapshot, currentMinuteSignals } from "../features/portfolio/quoteSnapshot";
 import { readCachedPortfolioDailyHistory } from "../features/portfolio/cachedDailyHistory";
 import { describePortfolioFeeds } from "../features/portfolio/portfolioFeedStatus";
 import { buildHoldingRowEvidence, matchesHoldingFilter, filterHoldingLevels, type HoldingQuickFilter } from "../features/portfolio/holdingRowEvidence";
@@ -187,6 +187,7 @@ function loadPortfolioBenchmark(market: StockMarket): Promise<PortfolioBenchmark
 
 const portfolioViews = ["watchlist", "holdings", "earnings", "review"] as const;
 const portfolioAnchors = { watchlist: "watchlist", "portfolio-overview": "holdings", "holding-signals": "holdings", "portfolio-decisions": "review" } as const;
+const pausedModels = { score: null, prediction: null, predictionStatus: "error" } as const;
 
 function receiveRealtime(quote: PortfolioQuote, snapshot: PortfolioRealtimeSnapshot, market: StockMarket): PortfolioQuote {
   const next = applyPortfolioSnapshot(quote, snapshot, market);
@@ -200,7 +201,7 @@ function receiveRealtime(quote: PortfolioQuote, snapshot: PortfolioRealtimeSnaps
   return {
     ...next,
     ...(reviewChanged ? dailySignalState(next, next.candles, calculateIndicators(next.candles).guidePoints, market, history, now) : {}),
-    partial: !next.candles.length || next.minuteFetch?.status === "error" || next.realtimeFetch === "error",
+    partial: !next.candles.length || next.minuteFetch?.status !== "ready" || next.realtimeFetch === "error",
   };
 }
 
@@ -208,6 +209,9 @@ function dailySignalState(quote: PortfolioQuote, candles: Candle[], guides: read
   market: StockMarket, history: HoldingDailyHistory, now: Date) {
   if (history.unverifiedDates?.length) return { dailySignals: undefined, technicalSignal: null };
   const review = reviewDailyClose(history, quote, market, now);
+  if (review.conflict || review.pendingUSClose) {
+    return { ...pausedModels, dailySignals: undefined, technicalSignal: null };
+  }
   const bars = reviewedDailyBars(candles, history, market, review);
   const dailySignals = inspectDailySignals(bars, guides, market, quote, history.source, quote.dailySignals, now, review.verified);
   const latest = confirmedSignals(dailySignals)[0];
@@ -506,6 +510,13 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
     try {
       const now = new Date();
       const review = reviewDailyClose(marketResult.value.history, realtime, market, now);
+      // Never store a model run based on a disputed price. A later daily-only
+      // correction could otherwise make those results visible again.
+      if (review.conflict || review.pendingUSClose) {
+        setQuotes((current) => current[key]?.dailyRequestedAt === requestedAt
+          ? { ...current, [key]: { ...current[key], ...pausedModels } } : current);
+        return;
+      }
       const signalBars = reviewedDailyBars(candles, marketResult.value.history, market, review);
       const score = buildStockScore({
         candles: signalBars,
@@ -919,7 +930,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
   const observations = useMemo(() => holdingStocks.flatMap((stock) => {
     const key = stockStorageKey(stock);
     const quote = quotes[key];
-    const minute = buildSignalObservation(key, "1m", quote?.minuteSignals);
+    const minute = buildSignalObservation(key, "1m", currentMinuteSignals(quote));
     const daily = buildSignalObservation(key, "1d", quote?.dailySignals);
     return [minute, daily].filter((entry) => entry !== undefined);
   }), [holdingStocks, quotes]);

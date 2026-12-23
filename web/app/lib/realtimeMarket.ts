@@ -1,4 +1,5 @@
 import { exchangeClock } from "./quoteEvidence.ts";
+import { minuteRefreshIssue } from "./minuteQuality.ts";
 
 const minuteEndpoint = "https://quotes.sina.cn/cn/api/jsonp_v2.php/ticklens=/CN_MarketDataService.getKLineData";
 const quoteEndpoint = "https://hq.sinajs.cn/list=";
@@ -90,7 +91,7 @@ async function fetchRealtimeSnapshotWithFallback(normalized: string): Promise<Re
     try {
       primary = await fetchSinaSnapshot(normalized);
       sinaUnavailableUntil = 0;
-      if (primary.minuteStatus !== "error") return primary;
+      if (!minuteRefreshIssue(primary, "CN")) return primary;
     } catch (reason) {
       primaryError = reason;
       const message = errorMessage(reason);
@@ -99,13 +100,17 @@ async function fetchRealtimeSnapshotWithFallback(normalized: string): Promise<Re
   }
 
   try {
-    const fallback = await fetchFallbackSnapshot(normalized);
-    if (!primary) return fallback;
-    if (fallback.date !== primary.date || fallback.minuteStatus !== "ready") return primary;
-    return {
-      ...primary, minuteCandles: fallback.minuteCandles, minuteStatus: "ready",
-      minuteSource: fallback.minuteSource, minuteFetchedAt: fallback.minuteFetchedAt ?? fallback.fetchedAt,
+    if (!primary) return await fetchFallbackSnapshot(normalized);
+    // A minute outage does not require another quote. Use one complete
+    // same-day series, even if the backup quote provider is unavailable.
+    const backup = await fetchEastmoneyMinuteBars(normalized, /^[569]/.test(normalized)).then(timestampResponse);
+    const date = primary.date;
+    const fallback: RealtimeSnapshot = {
+      ...primary, minuteStatus: "ready", minuteSource: "东方财富分钟 K", minuteFetchedAt: backup.fetchedAt,
+      minuteCandles: backup.value.filter((bar) => bar.time.startsWith(date + " "))
+        .map((bar) => ({ ...bar, time: bar.time.slice(11, 16) })),
     };
+    return minuteRefreshIssue(fallback, "CN") ? primary : fallback;
   } catch (fallbackError) {
     if (primary) return primary;
     throw new Error(`实时行情主备服务均不可用：主源 ${errorMessage(primaryError)}；备用源 ${errorMessage(fallbackError)}`);

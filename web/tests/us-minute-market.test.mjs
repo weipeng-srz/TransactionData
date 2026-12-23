@@ -7,7 +7,7 @@ import { auditSignalObservation, describeSignalCoverage } from "../app/lib/holdi
 import { parseSignalObservations } from "../app/lib/holdingSignalStore.ts";
 import { buildSignalObservation } from "../app/lib/holdingSignalTimeline.ts";
 import { inspectMinuteSignals } from "../app/lib/signalEvidence.ts";
-import { combineUSMinutes, parseEastmoneyUSMinutes, parseSinaUSMinutes } from "../app/lib/usMinuteMarket.ts";
+import { combineUSMinutes, loadUSMinutes, parseEastmoneyUSMinutes, parseSinaUSMinutes } from "../app/lib/usMinuteMarket.ts";
 import { extendedQuote, usDataAge, usMinuteSources } from "../app/lib/usMinuteSession.ts";
 import { parseUSQuoteResponse, usMarketStatus } from "../app/lib/usStockRealtime.ts";
 
@@ -73,15 +73,42 @@ test("only a matching, witnessed close confirms the regular session, including a
 
 test("portfolio does not manufacture signal coverage across gaps, stale or missing sources", () => {
   const current = applyPortfolioSnapshot({}, snap, "US");
-  assert.equal(describePortfolioFeeds(current, "US", now).minute.state, "close");
+  assert.equal(describePortfolioFeeds(current, "US", now).minute.state, "pending", "wait for the raw day bar before publishing a close");
+  const day = { date, open: 10, high: 11, low: 9, close: 10, volume: 5000 };
+  const dailyHistory = { code: "AAPL", dataAt: date, priceBasis: "不复权", bars: new Map([[date, day]]), observedAt: date + " 16:00:02" };
+  assert.equal(describePortfolioFeeds({ ...current, ...day, dailyHistory }, "US", now).minute.state, "close");
   const partial = applyPortfolioSnapshot({}, { ...snap, minuteCandles: [bar("09:31"), bar("09:33")] }, "US");
   assert.equal(partial.minuteSignals.count, 2);
-  assert.equal(partial.minuteSignals.evaluatedBars.length, 1);
-  assert.equal(partial.minuteSignals.evaluatedBars[0].provisional, true);
+  assert.deepEqual(partial.minuteSignals.evaluatedBars, []);
+  assert.equal(buildSignalObservation("US:AAPL", "1m", partial.minuteSignals), undefined);
   assert.equal(describePortfolioFeeds(partial, "US", now).minute.state, "insufficient");
   const failed = applyPortfolioSnapshot(current, { ...snap, fetchedAt: date + "T21:02:00.000Z", minuteStatus: "error" }, "US");
   assert.equal(failed.minuteSignals, current.minuteSignals);
   assert.equal(describePortfolioFeeds(failed, "US", now).minute.state, "failed");
+});
+
+test("a gap in MSOX probes the backup without splicing provider rows or borrowing another trading day", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: now.getTime() });
+  let backup = ["2026-12-21 22:31", "2026-12-21 22:32", "2026-12-21 22:33"];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const host = new URL(url).hostname;
+    if (host.includes("sina.")) return Response.json([sina(date + " 09:31:00", 321), sina(date + " 09:33:00", 321)]);
+    if (host.includes("searchapi.")) return Response.json({ QuotationCodeTable: { Data: [
+      { Classify: "UsStock", Code: "MSOX", MktNum: "107", QuoteID: "107.MSOX" },
+    ] } });
+    return Response.json({ data: { code: "MSOX", market: 107, klines: backup.map(stamp => stamp + ",10,10,11,9,100,1000") } });
+  });
+  const request = () => loadUSMinutes("MSOX", new AbortController().signal);
+  const complete = await request();
+  assert.equal(complete.source, usMinuteSources.eastmoney);
+  assert.deepEqual(complete.candles, session(3));
+  for (const alternate of [["2026-12-21 22:32"], ["2026-12-18 22:31"]]) {
+    backup = alternate;
+    t.mock.timers.tick(11_000);
+    const incomplete = await request();
+    assert.equal(incomplete.source, usMinuteSources.sina);
+    assert.deepEqual(incomplete.candles.map(row => row.volume), [321, 321]);
+  }
 });
 
 test("US regular price is isolated from the latest extended tick, including canceled LNOK prints", () => {

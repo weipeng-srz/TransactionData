@@ -3,6 +3,8 @@ import { currencyOf, marketOf, stockStorageKey, type StockMarket } from "./secur
 import type { StockHoldings } from "./holdings.ts";
 
 export type QuoteEvidence = {
+  code?: string;
+  minuteSource?: string;
   minuteCandles?: readonly { time: string; close: number; volume: number }[];
   minuteStatus?: "ready" | "empty" | "error";
   minuteFetchedAt?: string;

@@ -292,3 +292,81 @@ test("a known leveraged ETF shows its objective and omits the corporate financia
   assert.match(page.text(), /NOK · Nokia ADR/);
   assert.match(page.text(), /defianceetfs.com\/lnok/);
 });
+
+test("a post-close price conflict blocks the stock workbench and a failed refresh cannot silently clear it", async context => {
+  context.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-22T21:05:00Z") });
+  let fail = false;
+  const ticker = "MSOX";
+  const realtimeFeed = libraries["./lib/realtimeFeed"].createRealtimeFeed(async () => {
+    if (fail) throw new Error("行情断线");
+    return jsonResponse({ code: ticker, market: "US", quoteKind: "delayed", price: .4778, previousClose: .5901,
+      open: .591, high: .6112, low: .476, change: -.1123, changePct: -19.03, volume: 3739788, amount: 1957448,
+      date: "2026-12-22", time: "16:00:00", fetchedAt: "2026-12-22T21:03:00Z", marketStatus: "盘后",
+      source: "fixture", minuteStatus: "error", minuteCandles: [], bids: [], asks: [] });
+  });
+  const fixture = [
+    "#META,价格口径=新浪美股日K,成交数据级别=日K聚合,采集时间=2026-12-22 16:03:00",
+    "交易日期,成交时间,股票代码,成交价格(元),成交量(股),成交金额(元),数据级别",
+    ...["09:30:00", "11:00:00", "14:00:00", "16:00:00"].map((stamp, i) =>
+      ["2026-12-22", stamp, ticker, [.59, .48, .61, .48][i], 2500, 1250, "日K聚合"].join(",")),
+  ].join("\n");
+  const page = harness({ realtimeFeed, fetchImpl(endpoint) {
+    if (endpoint.includes("lookup")) return jsonResponse({ code: ticker, name: ticker, market: "US" });
+    if (endpoint.includes("news")) return textResponse("code,title,publishedAt\nMSOX,News,2026-12-22");
+    if (endpoint.includes("financials")) return textResponse("{}");
+    return textResponse(fixture);
+  } });
+  context.after(page.unmount);
+  await page.settle();
+  const verify = () => {
+    const header = page.find("./components/StockWorkspaceHeader").props;
+    assert.match(header.status, /收盘价冲突/);
+    assert.equal(header.price, "—");
+    assert.match(page.text(), /0\.4778.*0\.4800.*NYSE Arca 官方收盘价待核验/);
+    assert.match(page.text(), /"signalPauseReason":"收盘价冲突"/);
+    assert.doesNotMatch(page.text(), /日 K 已定稿/);
+    assert.equal(page.find("./components/HoldingProfitCard").props.currentPrice, null);
+    assert.equal(page.find("./components/HoldingRiskSummary").props.plan, null);
+    assert.equal(page.find("./components/StockScoreCard"), undefined);
+  };
+  await realtimeFeed.request({ market: "US", code: ticker }, new AbortController().signal);
+  await page.settle();
+  verify();
+  fail = true;
+  await assert.rejects(realtimeFeed.request({ market: "US", code: ticker }, new AbortController().signal));
+  await page.settle();
+  verify();
+});
+
+test("fresh corrected minute data invalidates a previously confirmed closing bar in stock view", async context => {
+  context.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-20T20:05:00Z") });
+  const { usMinuteSources } = await import("../app/lib/usMinuteSession.ts");
+  let close = 201;
+  const realtimeFeed = libraries["./lib/realtimeFeed"].createRealtimeFeed(async () => jsonResponse({
+    code: "AAPL", market: "US", quoteKind: "delayed", price: 201, previousClose: 200,
+    open: 201, high: 202, low: 200, change: 1, changePct: .5, volume: 50000, amount: 10050000,
+    date: "2026-10-20", time: "16:00:00", fetchedAt: new Date().toISOString(), marketStatus: "盘后",
+    source: "fixture", minuteSource: usMinuteSources.sina, minuteFetchedAt: new Date().toISOString(),
+    minuteStatus: "ready", bids: [], asks: [], minuteCandles: Array.from({ length: 390 }, (_, i) => {
+      const minute = 571 + i;
+      const time = String(Math.floor(minute / 60)).padStart(2, "0") + ":" + String(minute % 60).padStart(2, "0");
+      return { time, open: 201, high: 202, low: 200, close: i === 389 ? close : 201, volume: 100, amount: 20100 };
+    }),
+  }));
+  const page = harness({ realtimeFeed });
+  context.after(page.unmount);
+  await page.settle();
+  for (const price of [201, 200.95, 201]) {
+    context.mock.timers.tick(1000);
+    close = price;
+    await realtimeFeed.request({ market: "US", code: "AAPL" }, new AbortController().signal);
+    await page.settle();
+    let minutes;
+    JSON.parse(page.text(), (key, value) => {
+      if (key === "minuteSignals") minutes = value;
+      return value;
+    });
+    assert.equal(minutes.closed, price === 201);
+    assert.equal(minutes.candles.at(-1).close, price);
+  }
+});

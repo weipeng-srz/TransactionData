@@ -15,7 +15,7 @@ export default function USSessionQuotes({ quote }: { quote: RealtimeSnapshot }) 
       const regular = session === "常规盘";
       const item = regular ? quote : ext?.session === session ? ext : undefined;
       return <div className="orderbook-heading" key={session}><div>
-        <strong>{session === "夜盘时段" ? "夜盘（暗盘）" : session} · {item ? "$" + item.price.toFixed(3) : "未覆盖"}</strong>
+        <strong>{session === "夜盘时段" ? "夜盘（暗盘）" : session} · {item ? "$" + item.price.toFixed(item.price < 1 ? 4 : 3) : "未覆盖"}</strong>
         {item && <>
           <span>{item.date} {item.time || "无时间"} · {regular ? quote.source : "新浪扩展报价"}</span>
           <span>{usDataAge(item.date, item.time, quote.fetchedAt)}</span>

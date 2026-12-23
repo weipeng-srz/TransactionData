@@ -6,6 +6,7 @@ import { stockStorageKey, type StockMarket } from "../../lib/security.ts";
 import { confirmedSignals } from "../../lib/signalEvidence.ts";
 import type { WatchlistStock } from "../../lib/watchlist.ts";
 import { describePortfolioFeeds } from "./portfolioFeedStatus.ts";
+import { currentMinuteSignals } from "./quoteSnapshot.ts";
 import type { PortfolioQuote } from "./types.ts";
 
 export type HoldingQuickFilter = "all" | "recent" | "data" | HoldingLevelKey;
@@ -27,7 +28,8 @@ export function reviewHoldingMinute(signal: Parameters<typeof reviewMinuteSignal
 export function buildHoldingRowEvidence(quote: PortfolioQuote, market: StockMarket, saved: HoldingSignalHighlights | undefined, now: Date) {
   const levels = buildHoldingDailyLevels(quote.dailyHistory, quote, market, now);
   const feeds = describePortfolioFeeds(quote, market, now);
-  const live = confirmedSignals(quote.minuteSignals).find((record) => record.side === "B" || record.side === "S");
+  const live = confirmedSignals(currentMinuteSignals(quote))
+    .find((record) => record.side === "B" || record.side === "S");
   const archived = saved?.latest?.record;
   const latest = live && (!archived || `${live.date} ${live.time}` >= `${archived.date} ${archived.time}`) ? live : archived;
   const minuteReview = latest && ["ready", "close"].includes(feeds.minute.state) ? reviewHoldingMinute(latest, quote, market) : null;
@@ -57,7 +59,7 @@ export function matchesHoldingFilter(evidence: HoldingRowEvidence, filter: Holdi
   const afterClose = session && (session.localDate > session.date || session.localTime >= session.closeTime);
   const regularUsDelay = market === "US" && feeds.quote.label === "延时报价";
   // Planned non-coverage stays visible on the row, separate from a failed update.
-  return (!regularUsDelay && abnormal(feeds.quote.state)) || abnormal(feeds.minute.state) || abnormal(feeds.daily.state)
+  return (!regularUsDelay && abnormal(feeds.quote.state)) || abnormal(feeds.minute.state) || feeds.minute.state === "insufficient" || abnormal(feeds.daily.state)
     || Boolean(afterClose && feeds.daily.state === "pending");
 }
 

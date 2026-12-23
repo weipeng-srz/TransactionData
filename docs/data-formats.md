@@ -42,6 +42,8 @@ Web 页面通过同域 API 获取数据。历史行情、成交下载和新闻�
 `POST /api/us-stock-data` 在兼容原始 `成交价格(元)` 列的同时提供 `原始成交价格(元)`、`前复权成交价格(元)`，币种以 `#META` 的 USD 为准。原始 OHLC 用于核对收盘，图表按日因子折算。旧版「新浪美股日K」两列相同的文件仍可读。新文件另有以下证据。
 
 - `#META` 的 `复权源`、`价格口径` 分别说明数据来源和行情可比性。源未取得时不能推断期间没有权益事件。
+- 可选 `#META` 字段 `官方收盘记录=` 后跟 JSON 数组，按 CSV 规则转义。服务端变量 `US_OFFICIAL_CLOSES` 使用同一数组格式。每项含 `code`（证券代码）、`date`（美东交易日 YYYY-MM-DD）、`venue`（上市交易所）、`price`（正数，不复权美元，最多四位小数）、`publishedAt`（UTC，YYYY-MM-DDTHH:mm:ssZ）和 `reference`（公开出处或公告号，1–160 字符）。发布须在该交易日收盘至采集之间。只输出对应代码和本次日 K 覆盖日期的有效记录。同日多条有效记录全部弃用。更正时替换原记录。
+- [记录校验](../web/app/lib/usCloseEvidence.ts)接受 NYSE、NYSE Arca、NYSE American、Nasdaq、Cboe BZX。部署方须先核实证券上市地、原文和发布时刻。程序校验格式和已登记争议的交易所，无法验证原文真伪。字段会随行情下发，禁止填入凭据或私有链接。
 - `#DAY` 含 `交易日期`、`前复权因子`。事件日附 `旧股派现`、`新旧股比` 和 `权益来源`，无法解释的跳空等情况附 `权益待核验=1`。日 K 落后时，已生效的美股事件可单独写入没有价格行的 `#DAY`，开盘前不提前使用当日事件。缺事件日日 K 时，按原始前收和该事件折算关键位，暂停依赖完整复权序列的日线分析。解析结果见 [DailyContext](../web/app/lib/market.ts)。
 - 令原始前收为 P、现价为 Q、每旧股现金为 C、每旧股换得股数为 R。原始涨跌为 Q/P − 1，除权参考价为 (P − C)/R，复权涨跌为 Q/参考价 − 1，税前理论总回报为 (Q×R + C)/P − 1。事件仅累乘到事件前各日的因子，乘数为 P/参考价。已调整的报价昨收不得再次扣现，详见 [权益核验](../web/app/lib/corporateActions.ts)。
 
@@ -105,6 +107,10 @@ CSV 字段保持兼容。[事件列表](../web/app/lib/newsEvents.ts)按证券�
 
 A 股实时报价响应可带 `minuteStatus` 和 `minuteSource`。当报价可用时，`error` 表示分钟读取失败，`empty` 表示本次无对应报价日的分钟条目，`ready` 表示已取得条目。持仓的日 K 定稿由日 K 采集时点和独立收盘报价核验。沪深报价时刻晚于 15:00 时，仅在同一响应有可核对的 `minuteFetchedAt`、`minuteStatus=ready` 及同价有量的 15:00 尾根时允许核验。在日 K 图注明 15:00 收盘，报价展示实际时刻。
 
+沪深 `minuteCandles[].time` 表示北京时间的分钟末。14:57 栏覆盖 14:56–14:57，14:57:00 的 L1 切片按实际时刻另判。竞价汇总只取 14:58、14:59、15:00 标签中实际有量的记录，不补缺失栏。
+
+接口的 `ready` 不保证分钟连续。[分钟检查](../web/app/lib/minuteQuality.ts)在内存中区分 `error`、`empty`、`gap`、`regressed`、`delayed`。后两者分别指末根或采集时刻倒退，以及比同次报价落后超过两个交易分钟或收盘报价已到仍缺尾根。沿用曲线时保留原 `minuteFetchedAt`，报价和分钟共同可见的 `observedAt` 取两者采集时间的较晚值。
+
 选股候选可带 `riskEvidence: { raw, penalty, factors }`，三项分别为压缩前风险分、机会分扣减和带数值的风险贡献。A 股候选的 `limitStatus` 携带池日期和状态，状态为 `sealed`、`below-limit`、`not-listed` 或 `unknown`。
 
 ## 个人数据同步契约
@@ -128,7 +134,7 @@ A 股实时报价响应可带 `minuteStatus` 和 `minuteSource`。当报价可�
 
 ### 持仓信号时间线
 
-- `POST /api/holding-signals` 接收 `{ userId, observations }`。空批次初始化账户覆盖起点 `startedAt`。每组观察带证券键、周期 `1m` 或 `1d`、观察时点、数据源以及实际评估过的 K 线。分钟 K 线按交易所本地日期和分钟标识，日 K 使用交易日。已评估而规则不再出现用 `signal: null` 表达，缺失的 K 线不提交。
+- `POST /api/holding-signals` 接收 `{ userId, observations }`。空批次初始化账户覆盖起点 `startedAt`。每组观察带证券键、周期 `1m` 或 `1d`、观察时点、数据源以及实际评估过的 K 线。分钟 K 线按交易所本地日期和分钟标识，日 K 使用交易日。已评估而规则不再出现用 `signal: null` 表达。分钟异常时跳过该证券本批 `1m` 观察，避免把未评估误记为撤销。
 - 观察可带本机入队时间 `availableAt`（UTC ISO 字符串，含毫秒）与重传标志 `retried`。服务端生成 `receivedAt`，不采信客户端接收时间。`availableAt` 超出观察至接收区间时置空。实质变更在原 `changes` JSON 中保留上述字段与 `backfill`，`initial` 为初始化补录、`gap` 为已知缺口补采。旧记录缺证据保持未知。
 - `GET /api/holding-signals?userId=...` 返回账本状态、交易日覆盖和 `records`。每页最多 150 条，后续查询携带 `before=next` 和同一分页 `version`。记录包含 K 线时点、触发价、依据、状态历史、固定的 `firstConfirmedAt` 和独立的 `lastReviewedAt`。缺失触发价或无法核实的时间用 `null`。只有观察记录的实质变更影响未读条数。
 - `scope=today` 按各自市场交易日筛选，`overview=1` 返回状态和每只持仓的已存档摘要。覆盖由 [holdingSignalCoverage.ts](../web/app/lib/holdingSignalCoverage.ts) 根据已评估 K 线计算。CSV 沿同一游标读取匹配记录，保留覆盖间隔，附首次确认的本机可用、账户接收、分段延迟毫秒、重传次数、撤回次数及补录依据。

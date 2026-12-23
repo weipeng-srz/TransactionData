@@ -19,6 +19,7 @@ import type { RealtimeMinuteCandle, RealtimeSnapshot } from "../lib/realtimeMark
 import type { RealtimeGuidePoint } from "../lib/realtimeSignals";
 import { formatGuide, guideSymbol } from "../lib/market";
 import { inspectMinuteSignals, type MinuteSignalSeries } from "../lib/signalEvidence";
+import { minuteIssueLabels, type MinuteIssue } from "../lib/minuteQuality";
 import { describeQuote, exchangeClock } from "../lib/quoteEvidence";
 import { usDataAge } from "../lib/usMinuteSession";
 import USSessionQuotes from "./USSessionQuotes";
@@ -31,8 +32,11 @@ import type { StockMarket } from "../lib/security";
 import {
   CN_CLOSING_AUCTION_START_MINUTE,
   CN_TRADING_MINUTES,
+  cnClosingAuction,
   cnTradingMinuteOffset,
   cnTradingMinutePhase,
+  describeCnMinuteBar,
+  type CnMinuteReview,
 } from "../lib/cnTradingSession";
 
 type LoadState = { phase: "idle" | "loading" | "success" | "error"; detail: string };
@@ -58,6 +62,8 @@ export default function RealtimeTradingPanel({
   market = "CN",
   minuteSignals,
   minutesStale = false,
+  minuteIssue,
+  signalPauseReason,
   minuteDaily,
   priceReview,
   lastDailyDate,
@@ -68,6 +74,8 @@ export default function RealtimeTradingPanel({
   market?: StockMarket;
   minuteSignals?: MinuteSignalSeries | null;
   minutesStale?: boolean;
+  minuteIssue?: MinuteIssue;
+  signalPauseReason?: string;
   minuteDaily?: MinuteDailyInput;
   priceReview?: import("../lib/corporateActions").PriceReview;
   lastDailyDate?: string;
@@ -83,14 +91,32 @@ export default function RealtimeTradingPanel({
     return bid + ask ? ((bid - ask) / (bid + ask)) * 100 : 0;
   }, [snapshot]);
   const series = useMemo(
-    () => minuteSignals !== undefined ? minuteSignals : snapshot ? inspectMinuteSignals(snapshot, market) : null,
-    [market, minuteSignals, snapshot],
+    () => minuteSignals !== undefined ? minuteSignals : snapshot ? inspectMinuteSignals(snapshot, market, undefined, minutesStale || Boolean(signalPauseReason)) : null,
+    [market, minuteSignals, snapshot, minutesStale, signalPauseReason],
   );
   const quote = snapshot ? describeQuote(snapshot, market) : null;
   const coverage = market === "US" ? snapshot?.minuteStatus === "error" ? "美股分钟源请求失败" : "暂无与报价同日的常规盘分钟 K" : "分钟数据暂不可用";
-  const partialUS = market === "US" && series && (series.evaluatedBars?.length ?? 0) < series.count;
+  const issue = minuteIssue ?? series?.minuteIssue;
+  const paused = Boolean(minutesStale || issue || signalPauseReason);
+  const pauseNotice = paused && <p role="status">{[
+    issue && minuteIssueLabels[issue],
+    (minutesStale || issue) && series?.count ? "分时快照已过期" : "",
+    signalPauseReason,
+    minutesStale ? "暂停分钟 B/S 判断，正在重试" : "暂停分钟 B/S 判断",
+  ].filter(Boolean).join(" · ")}</p>;
+  const digits = market === "US" && snapshot && snapshot.price < 1 ? 4 : 3;
   const direction = (snapshot?.change ?? 0) >= 0 ? "is-up" : "is-down";
   const quoteStale = load.phase === "error";
+  const lastMinute = series?.candles.at(-1);
+  const closed = Boolean(series?.closed && !quoteStale && !paused && lastMinute && lastMinute.volume > 0);
+  const minuteStamp = series?.minuteFetchedAt || snapshot?.minuteFetchedAt || snapshot?.fetchedAt;
+  const clock = minuteStamp && Number.isFinite(Date.parse(minuteStamp))
+    ? exchangeClock(market, new Date(minuteStamp)) : undefined;
+  const cnReview: CnMinuteReview = {
+    closed, stale: Boolean(minutesStale || issue),
+    observedTime: clock && clock.date === series?.date ? clock.time : undefined,
+  };
+  const lastCnBar = market === "CN" && lastMinute ? describeCnMinuteBar(lastMinute, false, cnReview) : "";
   const live = !quoteStale && snapshot?.marketStatus === "交易中";
   const refreshLabel = quoteStale || minutesStale ? "3 秒自动重试" : live ? "1 秒自动刷新" : "15 秒更新快照";
   const { code, name, date, previousClose, marketStatus } = snapshot ?? {};
@@ -181,7 +207,7 @@ export default function RealtimeTradingPanel({
         </div>
       </header>
       {snapshot && market === "CN" && <p className="realtime-export-info">
-        {snapshot.date} 北京时间 · 分钟 K 截至 {series?.candles.at(-1)?.time || "未覆盖"} · 报价快照 {snapshot.time || "未知"}（五档为挂单量） · L1 {exportMetadata?.cutoff || "准备后显示截止时刻"}
+        {snapshot.date} 北京时间 · 分钟 K 按结束时间标记 · {lastCnBar || "未覆盖"} · 报价快照 {snapshot.time || "未知"}（五档为挂单量） · L1 {exportMetadata?.cutoff || "准备后显示截止时刻"}
       </p>}
       {snapshot && market === "CN" && <LevelOneFlow
         key={snapshotKey} metadata={exportMetadata} loading={exportLoading} stale={exportStale}
@@ -191,28 +217,28 @@ export default function RealtimeTradingPanel({
       />}
       {snapshot && market === "CN" && <StockFlowEvidence
         key={`flow-${snapshotKey}`} code={snapshot.code} date={snapshot.date}
-        candles={series?.date === snapshot.date ? series.candles : []} stale={Boolean(minutesStale)}
+        candles={series?.date === snapshot.date ? series.candles : []} stale={Boolean(minutesStale || issue)}
         flow={exportMetadata?.flow} staleFlow={exportStale}
       />}
       {snapshot ? (
         <div className="realtime-layout">
           <section className="realtime-chart-card">
             <div className="realtime-quote-strip">
-              <RealtimeMetric label="今开" value={snapshot.open.toFixed(3)} />
-              <RealtimeMetric label="最高" value={snapshot.high.toFixed(3)} />
-              <RealtimeMetric label="最低" value={snapshot.low.toFixed(3)} />
+              <RealtimeMetric label="今开" value={snapshot.open.toFixed(digits)} />
+              <RealtimeMetric label="最高" value={snapshot.high.toFixed(digits)} />
+              <RealtimeMetric label="最低" value={snapshot.low.toFixed(digits)} />
               <RealtimeMetric label="成交量" value={compact(snapshot.volume)} />
               <RealtimeMetric label="成交额" value={(snapshot.amountEstimated ? "估算 " : "") + compact(snapshot.amount)} />
             </div>
+            {pauseNotice}
             {series?.count ? <>
               <div className="realtime-signal-bar">
-                <span>分钟信号 · 最后有效 K 线 {series.date} {series.lastTime}</span>
-                {market === "US" ? <small>{series.source} · {usDataAge(series.date, series.lastTime, series.observedAt || snapshot.fetchedAt)}
-                  {series.closed ? " · 收盘已核对" : " · 下一根确认，末根待核对收盘价"}</small>
-                  : series.closed ? <small>15:00 收盘 K 线已核对</small> : <small>盘中下一根有效 K 线到达后确认。15:00 收盘 K 线在收盘快照与分钟收价一致后确认。</small>}
+                <span>分钟信号 · {series.date} {lastCnBar || series.lastTime}</span>
+                {market === "US" ? <small>{series.source} · {usDataAge(series.date, series.lastTime, series.minuteFetchedAt || series.observedAt || snapshot.fetchedAt)}
+                  {closed ? " · 收盘已核对" : " · 下一根确认，末根待核对收盘价"}</small>
+                  : closed ? <small>15:00 收盘 K 线已核对</small> : <small>下一根有效 K 线确认前一根。15:00 末根需有成交量，且收盘后报价与分钟收价一致。</small>}
               </div>
-              {partialUS && <p role="status">分钟数据有缺口，图中只显示实有记录。B/S 只评估开盘起连续的 {series.evaluatedBars?.length ?? 0} 根。</p>}
-              {minutesStale ? <p role="status">分时快照已过期 · 暂停信号复核，正在重试</p> : series.records.length ? <>
+              {paused ? null : series.records.length ? <>
                 <SignalInspection signal={series.records[0]} source={series.source} currency={market === "US" ? "USD" : "CNY"}
                   minuteSeries={series} minuteReview={reviewMinuteSignal(series.records[0], series, market, minuteDaily)} />
                 {series.records.length > 1 ? <details>
@@ -224,11 +250,12 @@ export default function RealtimeTradingPanel({
               <MinuteCandlestickChart
                 key={`${snapshot.code}-${snapshot.date}`}
                 candles={series.candles}
+                cnReview={cnReview}
                 previousClose={priceReview?.result?.reference ?? snapshot.previousClose}
                 priceReview={priceReview}
-                guidePoints={series.analysis.guidePoints}
+                guidePoints={paused ? [] : series.analysis.guidePoints}
                 market={market}
-                quote={{ price: snapshot.price, change: snapshot.change, changePct: snapshot.changePct, time: snapshot.time, marketStatus: quoteStale ? "过期快照" : market === "US" ? "常规盘" : snapshot.marketStatus }}
+                quote={{ price: snapshot.price, change: snapshot.change, changePct: snapshot.changePct, time: snapshot.time, marketStatus: quoteStale ? "过期快照" : signalPauseReason ? "待核验报价" : market === "US" ? "常规盘" : snapshot.marketStatus }}
               />
             </> : <div className="realtime-empty">
               <strong>{coverage}</strong>
@@ -237,7 +264,9 @@ export default function RealtimeTradingPanel({
             <div className="realtime-chart-footer">
               {series?.count ? <span>1 分钟 K 线 · {series.count} 根{market === "CN" ? " · 可下载当日 L1 成交明细" : ""}</span> : null}
               {series?.count ? <span>{market === "CN" ? "固定四小时交易轴 · 悬停、点按或方向键定位" : "普通滚轮滚页面 · Ctrl/⌘ + 滚轮缩放 · Shift + 滚轮/横拖平移"}</span> : null}
-              <span>{snapshot.source} · 获取 {market === "US" && Number.isFinite(Date.parse(snapshot.fetchedAt))
+              {series?.count && clock && (minutesStale || issue || minuteStamp !== snapshot.fetchedAt)
+                ? <span>分钟采集 {clock.date} {clock.time} {market === "US" ? "美东时间" : "北京时间"}</span> : null}
+              <span>{snapshot.source} · 报价获取 {market === "US" && Number.isFinite(Date.parse(snapshot.fetchedAt))
                 ? exchangeClock("US", new Date(snapshot.fetchedAt)).time + " 美东时间" : formatFetchedAt(snapshot.fetchedAt)}</span>
             </div>
           </section>
@@ -266,8 +295,9 @@ export default function RealtimeTradingPanel({
         <div className={`realtime-empty is-${load.phase}`}>
           <strong>{load.phase === "loading" ? "正在获取当前交易日实时行情" : load.phase === "error" ? "实时行情暂不可用" : "查询股票后显示实时行情"}</strong>
           <p>{load.detail}</p>
+          {pauseNotice}
           {series?.count ? <p>{minutesStale ? "过期分时快照" : "已单独取得分钟 K"} · {series.source} · 截至 {series.date} {series.lastTime}
-            · {series.count} 根 · 末根收价 {series.candles.at(-1)?.close.toFixed(3)}，独立报价待核验</p> : null}
+            · {series.count} 根 · 末根收价 {series.candles.at(-1)?.close.toFixed(digits)}，独立报价待核验</p> : null}
           {market === "US" ? <p>{coverage} · 已支持日 K · 最后一根有效日 K {lastDailyDate || "待取得"}</p> : null}
         </div>
       )}
@@ -277,6 +307,7 @@ export default function RealtimeTradingPanel({
 
 function MinuteCandlestickChart({
   candles,
+  cnReview,
   previousClose,
   priceReview,
   guidePoints,
@@ -284,6 +315,7 @@ function MinuteCandlestickChart({
   market,
 }: {
   candles: RealtimeMinuteCandle[];
+  cnReview: CnMinuteReview;
   previousClose: number;
   priceReview?: import("../lib/corporateActions").PriceReview;
   guidePoints: Array<RealtimeGuidePoint | null>;
@@ -310,6 +342,7 @@ function MinuteCandlestickChart({
   const [range, setRange] = useState(() => rangeForLatest(candles.length, 120));
   const [isDragging, setIsDragging] = useState(false);
   const fixedCnSession = market === "CN";
+  const priceDigits = !fixedCnSession && quote.price < 1 ? 4 : 3;
   const visibleEntries = useMemo<MinuteChartEntry[]>(() => {
     if (fixedCnSession) {
       return candles.flatMap((candle, index) => {
@@ -334,15 +367,14 @@ function MinuteCandlestickChart({
   );
   const hoveredCandle = hover ? candles[hover.index] : null;
   const hoveredGuide = hover ? guidePoints[hover.index] : null;
-  const closingAuctionCandles = useMemo(
-    () => fixedCnSession ? candles.filter((candle) => cnTradingMinutePhase(candle.time) === "closing-auction") : [],
-    [candles, fixedCnSession],
+  const closingAuction = useMemo(
+    () => cnClosingAuction(fixedCnSession ? candles : [], cnReview.closed, cnReview.stale),
+    [candles, cnReview.closed, cnReview.stale, fixedCnSession],
   );
   const postMarketCandles = useMemo(
     () => fixedCnSession ? candles.filter((candle) => cnTradingMinutePhase(candle.time) === "post-market") : [],
     [candles, fixedCnSession],
   );
-  const closingAuction = useMemo(() => summarizeMinuteWindow(closingAuctionCandles), [closingAuctionCandles]);
   const postMarket = useMemo(() => summarizeMinuteWindow(postMarketCandles), [postMarketCandles]);
 
   useEffect(() => {
@@ -453,7 +485,7 @@ function MinuteCandlestickChart({
       context.stroke();
       context.fillStyle = text;
       context.textAlign = "right";
-      context.fillText(tickPrice.toFixed(3), left - 13, lineY + 4);
+      context.fillText(tickPrice.toFixed(priceDigits), left - 13, lineY + 4);
       context.fillStyle = Math.abs(tickChangePct) < 0.005 ? text : tickChangePct > 0 ? up : down;
       context.textAlign = "left";
       context.fillText(`${tickChangePct > 0 ? "+" : ""}${tickChangePct.toFixed(2)}%`, plotRight + 13, lineY + 4);
@@ -501,7 +533,7 @@ function MinuteCandlestickChart({
     context.fillStyle = quoteColor;
     context.font = "700 10px ui-monospace, Menlo, monospace";
     context.textAlign = "right";
-    context.fillText(quote.price.toFixed(3), quoteLeftBadgeX + quoteLeftBadgeWidth - 7, quoteY + 4);
+    context.fillText(quote.price.toFixed(priceDigits), quoteLeftBadgeX + quoteLeftBadgeWidth - 7, quoteY + 4);
     context.textAlign = "left";
     context.fillText(`${quote.changePct > 0 ? "+" : ""}${quote.changePct.toFixed(2)}%`, quoteRightBadgeX + 7, quoteY + 4);
 
@@ -612,11 +644,11 @@ function MinuteCandlestickChart({
       context.fillStyle = accent;
       context.textAlign = "right";
       context.font = "700 10px ui-monospace, Menlo, monospace";
-      context.fillText(hover.price.toFixed(3), leftBadgeX + leftBadgeWidth - 7, hover.y + 4);
+      context.fillText(hover.price.toFixed(priceDigits), leftBadgeX + leftBadgeWidth - 7, hover.y + 4);
       context.textAlign = "left";
       context.fillText(`${hoverChangePct > 0 ? "+" : ""}${hoverChangePct.toFixed(2)}%`, rightBadgeX + 7, hover.y + 4);
     }
-  }, [candles, fixedCnSession, hover, plot, previousClose, quote.change, quote.changePct, quote.price, referenceLabel, size, visibleCandles, visibleEntries, visibleGuides]);
+  }, [candles, fixedCnSession, hover, plot, previousClose, priceDigits, quote.change, quote.changePct, quote.price, referenceLabel, size, visibleCandles, visibleEntries, visibleGuides]);
 
   const pointFromIndex = (index: number): HoverPoint => {
     const candle = candles[index];
@@ -669,19 +701,19 @@ function MinuteCandlestickChart({
       <div className={`realtime-canvas-wrap ${fixedCnSession ? "is-fixed-session" : ""} ${isDragging ? "is-dragging" : ""}`} ref={wrapRef}>
         <div
           className="realtime-chart-quote"
-          aria-label={`最新价 ${quote.price.toFixed(3)}，涨跌 ${quote.change >= 0 ? "+" : ""}${quote.change.toFixed(3)}，涨跌幅 ${quote.changePct >= 0 ? "+" : ""}${quote.changePct.toFixed(2)}%`}
+          aria-label={`最新价 ${quote.price.toFixed(priceDigits)}，涨跌 ${quote.change >= 0 ? "+" : ""}${quote.change.toFixed(priceDigits)}，涨跌幅 ${quote.changePct >= 0 ? "+" : ""}${quote.changePct.toFixed(2)}%`}
         >
           <span>{quote.marketStatus} · {quote.time}{priceReview?.result ? " · 复权" : priceReview?.issue ? " · 原始" : ""}</span>
-          <strong className={quoteDirection}>{quote.price.toFixed(3)}</strong>
-          <em className={quoteDirection}>{quote.change >= 0 ? "+" : ""}{quote.change.toFixed(3)} · {quote.changePct >= 0 ? "+" : ""}{quote.changePct.toFixed(2)}%</em>
+          <strong className={quoteDirection}>{quote.price.toFixed(priceDigits)}</strong>
+          <em className={quoteDirection}>{quote.change >= 0 ? "+" : ""}{quote.change.toFixed(priceDigits)} · {quote.changePct >= 0 ? "+" : ""}{quote.changePct.toFixed(2)}%</em>
         </div>
         <canvas
         ref={canvasRef}
         role="img"
         tabIndex={0}
         aria-label={fixedCnSession
-          ? `A股当前交易日固定四小时1分钟K线，09:30至11:30、13:00至15:00，最新价${quote.price.toFixed(3)}，涨跌幅${quote.changePct >= 0 ? "+" : ""}${quote.changePct.toFixed(2)}%，交易时段共${visibleCandles.length}根；尾盘竞价${closingAuction.count}根，15点至16点盘后${postMarket.count}根；可悬停、点按或用左右方向键查看`
-          : `当前交易日1分钟K线，最新价${quote.price.toFixed(3)}，涨跌幅${quote.changePct >= 0 ? "+" : ""}${quote.changePct.toFixed(2)}%，共${candles.length}根，当前显示第${range.from + 1}至${range.to + 1}根；按住 Ctrl 或 Command 并滚轮缩放，Shift 加滚轮或横向拖动平移，也可用键盘操作`}
+          ? `A股当前交易日固定四小时1分钟K线，09:30至11:30、13:00至15:00，最新价${quote.price.toFixed(priceDigits)}，涨跌幅${quote.changePct >= 0 ? "+" : ""}${quote.changePct.toFixed(2)}%，交易时段共${visibleCandles.length}根；尾盘竞价${closingAuction.status}，15点至16点盘后${postMarket.count}根；可悬停、点按或用左右方向键查看`
+          : `当前交易日1分钟K线，最新价${quote.price.toFixed(priceDigits)}，涨跌幅${quote.changePct >= 0 ? "+" : ""}${quote.changePct.toFixed(2)}%，共${candles.length}根，当前显示第${range.from + 1}至${range.to + 1}根；按住 Ctrl 或 Command 并滚轮缩放，Shift 加滚轮或横向拖动平移，也可用键盘操作`}
         style={{ touchAction: "pan-y pinch-zoom" }}
         onPointerDown={(event) => {
           if (event.pointerType === "mouse" && event.button !== 0) return;
@@ -799,8 +831,9 @@ function MinuteCandlestickChart({
               top: Math.min(size.height - 176, Math.max(plot.top + 8, hover.y - 48)),
             }}
           >
-            <header><strong>{hoveredCandle.time}</strong><span className={hoveredChange >= 0 ? "is-up" : "is-down"}>{hoveredChange >= 0 ? "+" : ""}{hoveredChange.toFixed(3)} · {hoveredChangePct >= 0 ? "+" : ""}{hoveredChangePct.toFixed(2)}%</span></header>
-            <div><span>开 <b>{hoveredCandle.open.toFixed(3)}</b></span><span>高 <b>{hoveredCandle.high.toFixed(3)}</b></span><span>低 <b>{hoveredCandle.low.toFixed(3)}</b></span><span>收 <b>{hoveredCandle.close.toFixed(3)}</b></span></div>
+            <header><strong>{hoveredCandle.time}</strong><span className={hoveredChange >= 0 ? "is-up" : "is-down"}>{hoveredChange >= 0 ? "+" : ""}{hoveredChange.toFixed(priceDigits)} · {hoveredChangePct >= 0 ? "+" : ""}{hoveredChangePct.toFixed(2)}%</span></header>
+            {fixedCnSession && <p>{describeCnMinuteBar(hoveredCandle, hover.index < candles.length - 1, cnReview)}</p>}
+            <div><span>开 <b>{hoveredCandle.open.toFixed(priceDigits)}</b></span><span>高 <b>{hoveredCandle.high.toFixed(priceDigits)}</b></span><span>低 <b>{hoveredCandle.low.toFixed(priceDigits)}</b></span><span>收 <b>{hoveredCandle.close.toFixed(priceDigits)}</b></span></div>
             <footer><span>量 {compact(hoveredCandle.volume)}</span><span>额 {market === "US" && !hoveredCandle.amount ? "未提供" : compact(hoveredCandle.amount)}</span></footer>
             {hoveredGuide ? <p className={hoveredGuide.confidence === "watch" ? "" : hoveredGuide.type === "buy" ? "is-up" : "is-down"} style={hoveredGuide.confidence === "watch" ? { color: "var(--apple-warning)" } : undefined}><b>{formatGuide(hoveredGuide)}</b> {hoveredGuide.reasons.join(" · ")}{hoveredGuide.provisional ? " · 形成中" : hoveredGuide.confidence === "watch" ? " · 观察" : " · 已确认"}</p> : null}
           </div>
@@ -811,7 +844,7 @@ function MinuteCandlestickChart({
           <div className="realtime-chart-control-dock is-session-fixed">
             <div className="realtime-session-dock" aria-label="A股固定四小时交易轴">
               <span><i className="is-morning" />上午 09:30–11:30</span>
-              <span><i className="is-afternoon" />下午 13:00–15:00</span>
+              <span><i className="is-afternoon" />下午连续竞价 13:00–14:57</span>
               <span><i className="is-auction" />尾盘竞价 14:57–15:00</span>
               <strong>固定 240 分钟 · 不缩放</strong>
             </div>
@@ -819,8 +852,12 @@ function MinuteCandlestickChart({
           <div className="realtime-session-summary" aria-label="尾盘竞价和15点至16点盘后交易情况">
             <article className="is-auction">
               <span>尾盘竞价 · 14:57–15:00</span>
-              <strong>{closingAuction.last ? closingAuction.last.close.toFixed(3) : "尚无成交"}</strong>
-              <small>{closingAuction.count ? `${closingAuction.count} 根分钟 K · 量 ${compact(closingAuction.volume)} · 额 ${compact(closingAuction.amount)}` : "等待数据源返回竞价成交"}</small>
+              <strong>{closingAuction.price != null && `${closingAuction.price.toFixed(3)} · `}{closingAuction.status}</strong>
+              <small>{closingAuction.volume != null
+                ? `${closingAuction.count} 根有量 K · 量 ${compact(closingAuction.volume)} · 额 ${closingAuction.amount == null ? "未提供" : compact(closingAuction.amount)}`
+                : candles.at(-1)?.time === "14:57"
+                  ? describeCnMinuteBar(candles[candles.length - 1], false, cnReview)
+                  : "14:57 栏属连续竞价，15:00 核验后统计"}</small>
             </article>
             <article className="is-post-market">
               <span>盘后观察 · 15:00–16:00</span>
@@ -873,7 +910,8 @@ function calculatePlot(
     if (!fixedSession) return left + ((index + 0.5) / Math.max(candles.length, 1)) * plotWidth;
     const halfMinute = plotWidth / CN_TRADING_MINUTES / 2;
     const raw = left + ((sessionMinuteOffsets[index] ?? 0) / CN_TRADING_MINUTES) * plotWidth;
-    return Math.max(left + halfMinute, Math.min(left + plotWidth - halfMinute, raw));
+    // Centre each bar inside its interval, left of its end label.
+    return Math.max(left + halfMinute, Math.min(left + plotWidth - halfMinute, raw - halfMinute));
   };
   const y = (price: number) => top + ((max - price) / Math.max(max - min, 0.0001)) * (priceBottom - top);
   return { left, right, top, priceBottom, volumeTop, bottom, plotWidth, min, max, x, y };

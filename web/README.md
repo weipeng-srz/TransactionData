@@ -56,6 +56,8 @@ pnpm dev
 ## 数据与维护边界
 
 - 行情、财务、新闻经同域 API 获取；A 股与美股端点分开，响应约定见 [数据格式](../docs/data-formats.md)。
+- 分钟 K 以结束时间标记，沪深 14:57 分钟栏仍属连续竞价。分钟源异常时保留同证券同交易日的合格快照，仅供查看。修改此链路后运行 `node --experimental-strip-types --test tests/realtime-feed.test.mjs tests/cn-trading-session.test.mjs tests/realtime-chart-presentation.test.mjs tests/minute-evidence-clock.test.mjs tests/us-minute-market.test.mjs`。
+- 美股出现收盘价冲突时，核对[官方收盘记录格式](../docs/data-formats.md#美股日-k-和权益事件)。可选服务端变量 `US_OFFICIAL_CLOSES` 只接收已人工核实、可公开的交易所记录。未配置时仍执行冲突隔离。运行 `node --experimental-strip-types --test tests/us-close-evidence.test.mjs tests/stock-page-lifecycle.test.mjs` 检查。
 - 账户资料、密码哈希、会话和个人工作区数据保存到 D1。`accountStorage` 是内存门面，通过 `/api/account-data` 按用户与数据键持久化；不把私人数据写入 Local Storage。
 - `middleware.ts` 与 `accessPolicy.ts` 保护非公开页面和接口。账户数据写入校验用户、逐键版本与幂等请求 ID；冲突不会覆盖其他窗口的保存。
 - `/api/telemetry` 对访客开放，只接收白名单事件的每日次数/耗时，不收集证券查询或个人研究内容；其他账户接口仍需登录。

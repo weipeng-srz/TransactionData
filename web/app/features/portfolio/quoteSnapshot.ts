@@ -4,6 +4,11 @@ import type { StockMarket } from "../../lib/security.ts";
 import { inspectMinuteSignals, minuteObservedAt } from "../../lib/signalEvidence.ts";
 import type { PortfolioQuote } from "./types.ts";
 
+// The retained series is evidence for display, never a new observation.
+export function currentMinuteSignals(quote?: PortfolioQuote) {
+  return quote?.minuteFetch?.status === "ready" ? quote.minuteSignals : undefined;
+}
+
 export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: PortfolioRealtimeSnapshot, market: StockMarket): PortfolioQuote {
   const newerQuote = !quote.fetchedAt || snapshot.fetchedAt > quote.fetchedAt
     || (snapshot.fetchedAt === quote.fetchedAt && quote.realtimeFetch !== "ready");
@@ -13,6 +18,7 @@ export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: Portfoli
     quoteRefreshFailed: true, realtimeFetch: "error", error: "实时行情暂不可用",
   } : newerQuote && !unavailable && preferIncomingQuote(quote, snapshot) ? {
     ...quote,
+    code: snapshot.code,
     status: "ready",
     price: snapshot.price,
     previousClose: snapshot.previousClose,
@@ -31,6 +37,7 @@ export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: Portfoli
     quoteKind: snapshot.quoteKind,
     // These belong to this quote response only. Never use retained chart data to verify a newer close.
     minuteCandles: snapshot.minuteCandles,
+    minuteSource: snapshot.minuteSource,
     minuteStatus: snapshot.minuteStatus,
     minuteFetchedAt: snapshot.minuteFetchedAt,
     quoteRefreshFailed: false,
@@ -39,20 +46,20 @@ export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: Portfoli
   } : quote;
 
   const minuteAt = minuteObservedAt(snapshot);
-  if ((market === "US" && (!snapshot.minuteStatus || !snapshot.minuteSource))
-    || (quote.minuteFetch && Date.parse(minuteAt) <= Date.parse(quote.minuteFetch.updatedAt))) return next;
+  if (quote.minuteFetch && Date.parse(minuteAt) <= Date.parse(quote.minuteFetch.updatedAt)) return next;
   const source = unavailable ? snapshot.minuteSource : snapshot.minuteSource || snapshot.source;
-  const incoming = snapshot.date && snapshot.minuteStatus !== "error" && snapshot.minuteCandles?.length
-    ? inspectMinuteSignals({ ...snapshot, source }, market, quote.minuteSignals) : undefined;
-  const retained = quote.minuteSignals;
-  const fresh = incoming?.count && (!retained?.count
-    || `${incoming.date} ${incoming.lastTime}` >= `${retained.date} ${retained.lastTime}`);
-  const preserveClose = retained?.closed && incoming && retained.date === incoming.date && !incoming.closed;
+  const retained = quote.minuteSignals?.date === snapshot.date && (!quote.code || quote.code === snapshot.code)
+    ? quote.minuteSignals : undefined;
+  const incoming = snapshot.date && snapshot.minuteStatus !== "error" && snapshot.minuteStatus !== "empty" && snapshot.minuteCandles?.length
+    ? inspectMinuteSignals({ ...snapshot, source }, market, retained) : undefined;
+  const preserveClose = retained?.closed && incoming && !incoming.closed;
+  const status = snapshot.minuteStatus === "error" ? "error" : incoming?.minuteIssue
+    ?? (preserveClose ? "regressed" : incoming?.count ? "ready" : "empty");
   return {
     ...next,
-    minuteSignals: fresh && !preserveClose ? incoming : retained,
+    minuteSignals: status === "ready" || (retained?.minuteIssue && incoming?.count) ? incoming : retained ?? incoming,
     minuteFetch: {
-      status: snapshot.minuteStatus === "error" ? "error" : fresh ? "ready" : "empty",
+      status,
       updatedAt: minuteAt,
       source,
     },
