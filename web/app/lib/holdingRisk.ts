@@ -23,6 +23,7 @@ export type HoldingRiskPlan = {
   support: number | null;
   resistance: number | null;
   stopLoss: number | null;
+  stopInvalidAtClose: boolean;
   takeProfit: number | null;
   stopLossPct: number | null;
   takeProfitPct: number | null;
@@ -67,7 +68,7 @@ export function buildHoldingRiskPlan({
     code, market, cost: holding.cost, shares: holding.shares,
     asOf: completed.at(-1)?.date ?? "", priceBasis, chartAdjustmentFactor: null,
     state: "unavailable", reason: "", atr: null, support: null, resistance: null,
-    stopLoss: null, takeProfit: null, stopLossPct: null, takeProfitPct: null,
+    stopLoss: null, stopInvalidAtClose: false, takeProfit: null, stopLossPct: null, takeProfitPct: null,
     riskRewardRatio: null, lines: [],
   };
   // The provider's forward-adjusted series can retain a non-unit latest factor.
@@ -100,6 +101,9 @@ export function buildHoldingRiskPlan({
     ? Math.min(holding.cost + 3 * atr, resistance)
     : holding.cost + 3 * atr;
   const risk = holding.cost - stopLoss;
+  // A cost-based stop may already be above the latest completed close.
+  // Compare raw prices and keep the level for historical review only.
+  const stopInvalidAtClose = recent[recent.length - 1].close * factor <= stopLoss;
   return {
     ...base,
     state: "ready",
@@ -108,22 +112,33 @@ export function buildHoldingRiskPlan({
     support,
     resistance,
     stopLoss,
+    stopInvalidAtClose,
     takeProfit,
     stopLossPct: (stopLoss / holding.cost - 1) * 100,
     takeProfitPct: (takeProfit / holding.cost - 1) * 100,
     riskRewardRatio: (takeProfit - holding.cost) / risk,
     lines: [
       { kind: "cost", label: "持仓成本", price: holding.cost / factor },
-      { kind: "take-profit", label: "建议止盈", price: takeProfit / factor },
-      { kind: "stop-loss", label: "建议止损", price: stopLoss / factor },
+      { kind: "take-profit", label: "止盈参考", price: takeProfit / factor },
+      { kind: "stop-loss", label: stopInvalidAtClose ? "止损已失效" : "止损参考", price: stopLoss / factor },
     ],
   };
 }
 
-export function holdingRiskStatus(plan: HoldingRiskPlan, currentPrice: number | null): { label: string; tone: "neutral" | "profit" | "risk" } {
+export function holdingRiskStatus(plan: HoldingRiskPlan, currentPrice: number | null): { label: string; tone: "neutral" | "profit" | "risk"; stopInvalid?: boolean } {
   if (plan.state !== "ready") return { label: "待补充行情", tone: "neutral" };
+  if (plan.stopInvalidAtClose) return { label: `${plan.asOf} 收盘时止损参考已失效`, tone: "risk", stopInvalid: true };
   if (currentPrice == null || !Number.isFinite(currentPrice) || currentPrice <= 0) return { label: "等待有效现价", tone: "neutral" };
-  if (plan.stopLoss != null && currentPrice <= plan.stopLoss) return { label: "已触及止损参考位", tone: "risk" };
+  if (plan.stopLoss != null && currentPrice <= plan.stopLoss) return { label: "现价已触及或跌破止损位，原参考已失效", tone: "risk", stopInvalid: true };
   if (plan.takeProfit != null && currentPrice >= plan.takeProfit) return { label: "已触及止盈参考位", tone: "profit" };
   return { label: "现价位于参考区间内", tone: "neutral" };
+}
+
+/** Use the same quote gate as the summary without moving or recalculating the chart levels. */
+export function holdingRiskChartPlan(plan: HoldingRiskPlan | null, currentPrice: number | null): HoldingRiskPlan | null {
+  if (!plan || plan.stopInvalidAtClose || !holdingRiskStatus(plan, currentPrice).stopInvalid) return plan;
+  return {
+    ...plan,
+    lines: plan.lines.map(line => line.kind === "stop-loss" ? { ...line, label: "止损已失效" } : line),
+  };
 }

@@ -10,7 +10,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    return new Response(await fetchUSNewsCsv(code, limit), { headers: { "Content-Type": "text/csv; charset=utf-8", "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=900", "X-TrendSight-Market": "US" } });
+    return new Response(await fetchUSNewsCsv(code, limit, request.signal), { headers: { "Content-Type": "text/csv; charset=utf-8", "Cache-Control": "public, max-age=60, s-maxage=60, must-revalidate", "X-TrendSight-Market": "US" } });
   } catch (reason) {
     return Response.json({ error: reason instanceof Error ? reason.message : "获取美股新闻失败" }, { status: 502, headers: { "Cache-Control": "no-store" } });
   }

@@ -66,6 +66,15 @@ pnpm dev
 - 预测、评分与回测口径见 [功能研究地图](../docs/feature-research-map.md) 和 [领域约束](../docs/ai/domain-invariants.md)，不要把历史报告结论当成当前模型保证。
 - 个股日 K 的 V3 是手动选择的研究版。运行 `node --experimental-strip-types --test tests/bs-signal-v3.test.mjs` 可检查定稿、信号分级及样本切分。离线重跑 `node --experimental-strip-types scripts/validate-bs-daily.mjs` 需额外的[清单和行情缓存](../docs/ai/verification.md#研究脚本不是日常回归测试)，不联网、不写模型。
 
+### 故障恢复与数据截止回归
+
+从 `web/` 运行下列测试，浏览器场景见[验证指南](../docs/ai/verification.md#按功能选组)。选股断点只在本次登录会话短期有效。持仓逐只重试和分钟回放不需要新增数据库表。
+
+```bash
+node --experimental-strip-types --test tests/{screener-checkpoint,screener-request-lifecycle,portfolio-coverage,portfolio-return-coverage,minute-replay-ui}.test.mjs
+node --experimental-strip-types --test tests/{stock-page-lifecycle,us-minute-market,us-stock-news,news-events,next-day-prediction,holding-risk}.test.mjs
+```
+
 ## 数据库与托管
 
 持仓页展示逐只行情时点、按市场交易日的浮动盈亏和持仓信号。展开时间线可按周期、未读、方向反转与收盘确认筛选、分页及导出。首次确认和最近复核独立记录，采集覆盖按实际核验的 K 线计算。账本通过 `/api/holding-signals` 保存到 D1。

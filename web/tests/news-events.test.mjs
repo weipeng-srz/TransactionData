@@ -4,6 +4,10 @@ import { compareAnnouncementToSignal, parseCninfoAnnouncements } from "../app/li
 import { aggregateCandles, createDemoDataset } from "../app/lib/market.ts";
 import { parseNewsCsv } from "../app/lib/news.ts";
 import { groupNewsEvents } from "../app/lib/newsEvents.ts";
+import { buildChartEvents } from "../app/lib/research.ts";
+import { buildEventStudies } from "../app/lib/advancedResearch.ts";
+import { fetchRemoteNewsCsv } from "../app/lib/remoteNews.ts";
+import { newsAtCutoff } from "../app/lib/predictionNews.ts";
 import { buildNextDayPrediction } from "../app/lib/nextDayPrediction.ts";
 import { buildPortfolioWorkbenchDigest } from "../app/lib/portfolioWorkbench.ts";
 
@@ -43,7 +47,7 @@ test("event presentation and a sentiment filter cannot assign a later revision t
   const candles = aggregateCandles(data.rows, data.codes[0], "1d");
   const yesterday = candles.at(-2).date;
   const today = candles.at(-1).date;
-  const { items } = news([[proposed, pdf, yesterday], [`关于${deal}终止的公告`, "https://example.com/update", today, -1]]);
+  const { items } = news([[proposed, pdf, yesterday + " 14:00:00"], [`关于${deal}终止的公告`, "https://example.com/update", today + " 14:00:00", -1]]);
   const before = structuredClone(items);
   const [event] = groupNewsEvents(items);
   assert.equal(event.stage, "涉及终止或撤回");
@@ -117,4 +121,92 @@ test("a later repost cannot supply the original time, and today's scheduled rele
     assert.equal(feed.items[0].publishedAt, null);
     assert.equal(feed.items[0].disclosures, undefined);
   }
+});
+
+test("three same-day buyback headlines become one chart and study event with all original publications", async (context) => {
+  const publications = [
+    ["亨通光电：累计回购213万股，成交总金额8237.94万元", "18:23:03"],
+    ["亨通光电(600487.SH)：已累计回购213万股股份", "18:12:24"],
+    ["亨通光电：已累计回购213万股 支付金额8237.94万元", "18:12:16"],
+  ];
+  const rows = publications.map(([title, time], index) => ({
+    Art_Title: title, Art_Url: "https://example.test/" + index, Author: "媒体" + index, Art_ShowTime: "2026-12-23 " + time,
+  }));
+  context.mock.method(globalThis, "fetch", async (input) => {
+    const url = new URL(input);
+    if (url.hostname === "searchapi.eastmoney.com") {
+      return Response.json({ QuotationCodeTable: { Data: [{ Code: "600487", Name: "亨通光电", Classify: "AStock", QuoteID: "1.600487" }] } });
+    }
+    if (url.hostname === "search.sina.com.cn") return new Response("", { status: 429 });
+    assert.equal(url.hostname, "np-listapi.eastmoney.com");
+    return Response.json({ code: 1, data: { list: [...rows, rows[0], { ...rows[0], Art_ShowTime: "2026-12-22 11:05:18" }] } });
+  });
+  const { items, summary } = parseNewsCsv(await fetchRemoteNewsCsv("600487", 30));
+  assert.equal(summary.total, 2, "a different publication day remains distinct, even with the same headline and URL");
+  const [latest] = items;
+  assert.equal(latest.duplicateCount, 3);
+  assert.equal(latest.reports.length, 3);
+  assert.equal(groupNewsEvents(items)[0].sources.length, 3);
+  for (const input of [items, items.flatMap((item) => item.reports ?? [item])]) {
+    const chart = buildChartEvents(input, {}, "600487");
+    assert.deepEqual(chart.map(event => event.date), ["2026-12-22", "2026-12-23"]);
+    const studies = buildEventStudies(chart, [{ date: "2026-12-23", close: 40 }, { date: "2026-12-24", close: 44 }]);
+    assert.equal(studies.length, 1);
+    assert.equal(studies[0].category, "回购");
+    assert.ok(Math.abs(studies[0].onePeriod - 10) < 1e-8);
+    assert.deepEqual(studies[0].sources.map(s => s.publishedAt), ["2026-12-23 18:12:16", "2026-12-23 18:12:24", "2026-12-23 18:23:03"]);
+  }
+});
+
+test("a buyback key respects share units, issuer, as-of date, stages, conflicting amounts and historical availability", () => {
+  const execution = "测试公司：累计回购213万股";
+  const missing = [execution, "https://example.test/b", "2026-06-29 11:00:00"];
+  const amount = [execution + "耗资100万元", "https://example.test/a", "2026-06-29 10:00:00"];
+  const conflict = [execution + "耗资200万元", "https://example.test/c", "2026-06-29 16:00:00"];
+  const same = ["测试公司(600000.SH)：已累计回购公司股份2130000股支付金额1000000元", "https://example.test/d"];
+  const { items } = news([missing, amount, same]);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].sources.length, 3);
+  const isolated = news([
+    missing,
+    ["测试公司：首次回购213万股", "https://example.test/first"],
+    ["测试公司：拟回购213万股", "https://example.test/plan"],
+    ["测试公司：累计回购213股", "https://example.test/small"],
+    ["测试公司：截至6月20日累计回购213万股", "https://example.test/day20"],
+    ["测试公司：截至6月21日累计回购213万股", "https://example.test/day21"],
+    ["测试公司：累计回购213万股并完成注销", "https://example.test/cancel"],
+  ]).items;
+  assert.equal(isolated.length, 7);
+  assert.equal(groupNewsEvents([...isolated, { ...isolated[0], code: "000001" }]).length, 8);
+  const conflictItems = news([amount, missing, conflict]).items;
+  assert.equal(conflictItems.length, 3);
+  for (const input of [conflictItems, conflictItems.toReversed()]) {
+    assert.equal(groupNewsEvents(input).length, 3);
+    assert.equal(buildChartEvents(input, {}, code).length, 3);
+    const cutoff = newsAtCutoff(input, "CN", "2026-06-29", "15:00:00");
+    assert.equal(cutoff.length, 1);
+    assert.equal(cutoff[0].duplicateCount, 2, "the later conflict cannot rewrite the earlier grouping");
+  }
+});
+
+test("study dates and stages stay distinct even when the news timeline links one deal", () => {
+  const { items } = news([
+    [proposed, pdf, "2026-06-29 08:00:00"],
+    [approved, "https://example.test/approved", "2026-06-29 14:00:00"],
+    [approved, "https://example.test/reprint", "2026-06-30 09:00:00"],
+  ]);
+  assert.equal(groupNewsEvents(items).length, 1);
+  assert.deepEqual(buildChartEvents(items, {}, code).map(event => event.date), ["2026-06-29", "2026-06-29", "2026-06-30"]);
+});
+
+test("share units compare exactly without rounding fractional shares or dropping a decimal", () => {
+  const { items } = news([
+    ["测试公司：累计回购8.13万股", "https://example.test/decimal"],
+    ["测试公司：累计回购81300股", "https://example.test/shares"],
+    ["测试公司：累计回购0.000813亿股", "https://example.test/hundred-million"],
+    ["测试公司：累计回购8.13001万股", "https://example.test/imprecise"],
+    ["测试公司：累计回购813万股", "https://example.test/large"],
+  ]);
+  assert.equal(items.length, 3);
+  assert.deepEqual(items.map(item => item.duplicateCount).sort(), [1, 1, 3]);
 });

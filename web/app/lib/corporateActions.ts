@@ -63,6 +63,7 @@ export type PriceReview = {
   price: number;
   issue: string;
   splitPending: boolean;
+  valuationBlocked: boolean;
 };
 
 export function reviewPrice(
@@ -77,7 +78,10 @@ export function reviewPrice(
   const updated = holding && Number.isFinite(Date.parse(holding.updatedAt)) ? exchangeClock(market, new Date(holding.updatedAt)).date : "";
   const splitPending = Boolean(updated && actions.some(item => item.ratio !== 1 && item.date > updated && item.date <= date));
   const unresolved = updated && history?.unverifiedDates?.some(day => day > updated && day <= date);
-  const issue = splitPending ? "拆合股后请对账股数和成本，暂停持仓估值" : unresolved ? "持仓期间权益事件待核验，暂停估值" : "";
+  // Only an unknown share basis prevents multiplying the raw price by recorded shares.
+  // A mismatch in yesterday's reference price invalidates returns independently.
+  const valuationBlocked = splitPending || Boolean(unresolved);
+  const issue = splitPending ? "拆合股后请对账股数和成本，暂停持仓估值" : unresolved ? "持仓期间股数口径待核验，暂停持仓估值" : "";
   const previous = history?.bars.get(previousEquitySessions(market, date, 1)[0]);
   const currentFactor = history?.bars.get(date)?.factor ?? (history?.liveContext?.date === date ? history.liveContext.factor : undefined);
   const factorChanged = previous?.factor && currentFactor && previous.factor !== currentFactor;
@@ -85,16 +89,17 @@ export function reviewPrice(
   const gap = previousClose && Math.abs(price / previousClose - 1) >= 0.3;
   if (!action && !factorChanged && !issue && !gap && !mismatch && !history?.unverifiedDates?.includes(date)) return;
   if (!action) {
-    return { price, splitPending, issue: issue || (factorChanged
-      ? "复权因子变化，缺少派现或股数明细" : mismatch ? "原始前收与报价基准不一致" : "异常跳空，权益事件待核验") };
+    return { price, splitPending, valuationBlocked, issue: issue || (factorChanged
+      ? "复权因子变化，缺少派现或股数明细" : mismatch ? "原始前收与报价基准不一致"
+        : gap ? "异常跳空，权益事件待核验" : "权益事件待核验") };
   }
   const rawPrevious = history?.priceBasis === "不复权" ? previous?.close : undefined;
   const result = rawPrevious ? actionReturn(price, rawPrevious, action) : null;
   // Feeds may use either the actual close or the exchange's adjusted reference.
   if (!rawPrevious || !result || !previousClose || Math.min(Math.abs(previousClose - rawPrevious), Math.abs(previousClose - result.reference)) > 0.0101) {
-    return { price, action, splitPending, issue: issue || "权益事件前收待核对" };
+    return { price, action, splitPending, valuationBlocked, issue: issue || "权益事件前收待核对" };
   }
-  return { price, action, result, rawPrevious, splitPending, issue: issue || (action.ratio !== 1 ? "拆合日仅展示每旧股理论回报" : "") };
+  return { price, action, result, rawPrevious, splitPending, valuationBlocked, issue: issue || (action.ratio !== 1 ? "拆合日仅展示每旧股理论回报" : "") };
 }
 
 export function sessionPriceChange(quote: {

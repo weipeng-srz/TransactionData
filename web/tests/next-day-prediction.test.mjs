@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import vm from "node:vm";
+import React from "react";
+import * as jsx from "react/jsx-runtime";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
 
-import { buildNextDayPrediction } from "../app/lib/nextDayPrediction.ts";
+import { buildNextDayPrediction, preparePredictionInput } from "../app/lib/nextDayPrediction.ts";
+import { newsAtCutoff } from "../app/lib/predictionNews.ts";
+import { parseNewsCsv } from "../app/lib/news.ts";
 
 const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
 const cardSource = readFileSync(new URL("../app/components/NextDayPredictionCard.tsx", import.meta.url), "utf8");
@@ -312,7 +319,7 @@ test("describes prediction quality without presenting heuristic sufficiency as c
   assert.doesNotMatch(cardSource, /分析置信度|AI 隔日交易概率分析/);
 });
 
-test("keeps the current prediction visible and announces expensive parameter recomputation", () => {
+test("announces expensive parameter recomputation", () => {
   assert.match(cardSource, /useDeferredValue/);
   assert.match(cardSource, /const isRecomputing =/);
   assert.match(cardSource, /aria-busy=\{isRecomputing\}/);
@@ -320,6 +327,35 @@ test("keeps the current prediction visible and announces expensive parameter rec
   assert.match(cardSource, /正在按新参数重新计算预测，请稍候/);
   assert.match(globalStyles, /\.next-day-recompute\s*\{[^}]*min-height:\s*38px[^}]*display:\s*flex/s);
   assert.match(appleRefinementStyles, /\.next-day-recompute\s*\{[^}]*var\(--apple-accent\)[^}]*var\(--apple-secondary\)/s);
+});
+
+test("a pending mode, window or neighbor change cannot expose an old slice or prediction", () => {
+  const code = ts.transpileModule(cardSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const exports = {};
+  let previous;
+  const dependencies = {
+    react: { ...React, useDeferredValue: value => previous?.get(value) ?? value },
+    "react/jsx-runtime": jsx,
+    "../lib/nextDayPrediction": { buildNextDayPrediction, preparePredictionInput },
+  };
+  vm.runInNewContext(code, { exports, require: name => dependencies[name] });
+  const render = () => renderToStaticMarkup(React.createElement(exports.default, {
+    candles: candlesEndingOn("2026-06-30"), benchmarkCandles: [], newsItems: [], market: "CN", realtimeSnapshot: null,
+  }));
+  assert.match(render(), /模型切片 2026-06-30/);
+  for (const mismatch of [["tomorrow", "today"], [126, 60], [15, 30]]) {
+    previous = new Map([mismatch]);
+    const pending = render();
+    assert.match(pending, /aria-busy="true"/);
+    assert.match(pending, /正在按新参数重新计算预测/);
+    assert.match(pending, /选择预测时点/);
+    assert.equal((pending.match(/<select/g) ?? []).length, 2);
+    assert.doesNotMatch(pending, /模型切片|方向概率与可靠性|预期收盘涨跌|至少需要 32 个/);
+  }
+  previous = undefined;
+  assert.match(render(), /方向概率与可靠性/);
 });
 
 test("keeps scenario cards clear of the preceding divider in every style layer", () => {
@@ -341,4 +377,57 @@ test("keeps the position decision card clear of the prediction hero divider", ()
   assert.match(globalStyles, /\.next-day-decision\s*\{[^}]*margin:\s*18px 22px 0/s);
   assert.match(appleRefinementStyles, /\.next-day-decision\s*\{[^}]*margin:\s*18px 20px 0/s);
   assert.match(appleRefinementStyles, /@media \(max-width: 560px\)[\s\S]*?\.next-day-decision\s*\{[^}]*margin:\s*15px 15px 0/s);
+});
+
+const story = (publishedAt, sentimentScore = 1) => ({
+  code: "600000", title: "测试公司发布公告", stockName: "测试公司", publishedAt, relevance: 1, sentimentScore,
+});
+
+test("the previous close excludes late news, unknown same-day clocks and later preferred copies before scoring", () => {
+  const candles = candlesEndingOn("2026-06-30");
+  const header = "股票代码,股票名称,发布时间,新闻标题,原文链接,情绪倾向,情绪得分,相关性得分,媒体来源";
+  const original = "600000,测试公司,2026-06-29 14:55:00,测试公司发布公告,https://example.com/a,正面,1,1,某媒体";
+  const later = "600000,测试公司,2026-06-29 15:00:01,测试公司发布公告,https://example.com/b,负面,-1,1,公告";
+  const { items } = parseNewsCsv([header, original, later].join("\n"));
+  assert.equal(items.length, 1);
+  assert.equal(items[0].sentimentScore, -1);
+  const predict = newsItems => buildNextDayPrediction(candles, { market: "CN", mode: "today", newsItems });
+  const before = predict(parseNewsCsv([header, original].join("\n")).items);
+  const replay = predict([...items, story("2026-06-29 19:00:00", -1), story("2026-06-29", -1), story("2026-06-30 09:15", -1)]);
+  assert.equal(replay.externalContext.news.cutoffTime, "15:00:00");
+  assert.equal(replay.externalContext.news.itemCount, 1);
+  assert.equal(replay.externalContext.news.weightedScore, 1);
+  assert.deepEqual(replay.externalContext.news, before.externalContext.news);
+  assert.deepEqual(replay.prediction, before.prediction);
+  assert.equal(items[0].duplicateCount, 2);
+});
+
+test("a live intraday cutoff is inclusive to the snapshot second, not the close of the same day", () => {
+  const candles = candlesEndingOn("2026-06-29");
+  const previousClose = candles.at(-1).close;
+  const snapshot = {
+    date: "2026-06-30", time: "10:30:04", marketStatus: "交易中", previousClose,
+    open: previousClose, high: previousClose, low: previousClose, price: previousClose, volume: 2000, amount: 50000,
+  };
+  const items = [story("2026-06-30 10:30:04"), story("2026-06-30 10:30:05", -1), story("2026-06-30T02:30:04.001Z", -1)];
+  const predict = mode => buildNextDayPrediction(candles, { market: "CN", mode, realtimeSnapshot: snapshot, newsItems: items }).externalContext.news;
+  assert.equal(predict("today").itemCount, 0);
+  const live = predict("tomorrow");
+  assert.equal(live.cutoffTime, "10:30:04");
+  assert.equal(live.itemCount, 1);
+  assert.equal(live.weightedScore, 1);
+});
+
+test("US news follows exchange time across DST and early closes, with no fallback clock for unknown sessions", () => {
+  const us = (date, ...times) => newsAtCutoff(times.map(time => story(time)), "US", date).map(item => item.publishedAt);
+  assert.deepEqual(us("2026-11-27", "2026-11-27T18:00:00Z", "2026-11-27 13:00:01", "2026-11-27T18:00:01Z"), ["2026-11-27 13:00:00"]);
+  assert.deepEqual(us("2026-06-29", "2026-06-30T04:00:00+08:00", "2026-06-29T20:00:01Z"), ["2026-06-29 16:00:00"]);
+  assert.deepEqual(us("2026-06-29", "2026-06-15", "2026-06-14 23:59:59", "2026-06-29", "2026-06-29 12:63", "2026-06-29 bad"), ["2026-06-15"]);
+  assert.deepEqual(us("2026-03-02", "2026-02-29T09:30:00Z"), []);
+  assert.deepEqual(us("2030-12-03", "2030-12-02 16:00:00"), []);
+  const report = buildNextDayPrediction(candlesEndingOn("2026-11-28"), {
+    mode: "today", market: "US", newsItems: [story("2026-11-27 13:00:00"), story("2026-11-27 13:00:01", -1)],
+  });
+  assert.equal(report.externalContext.news.cutoffTime, "13:00:00");
+  assert.equal(report.externalContext.news.itemCount, 1);
 });

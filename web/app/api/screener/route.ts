@@ -2,23 +2,29 @@ import { fetchScreenerFeed, normalizeScreenerMarket, screenerRequestTimeoutMs } 
 import { createRequestDeadline } from "../../lib/requestDeadline.ts";
 import type { ScreenerMarket } from "../../lib/screenerTypes.ts";
 import { parseScanBatch, type ScanMessage } from "../../lib/screenerScan.ts";
+import { ExpiredScan } from "../../lib/screenerCheckpoint.ts";
 
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const market = normalizeScreenerMarket(params.get("market"));
   const force = params.get("refresh") === "1";
+  if (request.headers.has("X-TrendSight-Sample") && request.headers.has("X-TrendSight-Resume")) {
+    return Response.json({ error: "补充批次不能沿用主批断点" }, { status: 400, headers: { "Cache-Control": "no-store" } });
+  }
   if (request.headers.get("Accept") === "application/x-ndjson") return streamScan(request, market, force);
   const deadline = createRequestDeadline(request.signal, screenerRequestTimeoutMs);
   try {
-    const feed = await deadline.run(() => fetchScreenerFeed(market, deadline.signal, force));
+    const feed = await deadline.run(() => fetchScreenerFeed(market, deadline.signal, force, undefined, undefined, request));
     return Response.json(feed, {
       headers: {
-        Vary: "Accept",
-        "Cache-Control": force || feed.diagnostics.incomplete || feed.delivery === "fallback" ? "no-store" : "public, max-age=15, s-maxage=60, stale-while-revalidate=300",
+        Vary: "Accept, X-TrendSight-Resume",
+        "Cache-Control": force || feed.diagnostics.incomplete || feed.diagnostics.resumedFrom || feed.delivery === "fallback" ? "no-store" : "public, max-age=15, s-maxage=60, stale-while-revalidate=300",
         "X-TrendSight-Source": market === "CN" ? "sina-eastmoney-public-market" : "sina-cboe-public-market",
       },
     });
   } catch (reason) {
+    if (reason instanceof ExpiredScan) return Response.json({ error: reason.message, code: "SCREENER_CHECKPOINT_EXPIRED" },
+      { status: 410, headers: { "Cache-Control": "no-store" } });
     const timedOut = reason instanceof Error && reason.name === "TimeoutError";
     return Response.json(
       { error: timedOut ? "选股数据加载超时，请重试" : reason instanceof Error ? reason.message : "智能选股行情暂不可用", code: timedOut ? "SCREENER_TIMEOUT" : request.signal.aborted ? "REQUEST_ABORTED" : "UPSTREAM_UNAVAILABLE" },
@@ -42,12 +48,12 @@ function streamScan(request: Request, market: ScreenerMarket, force: boolean) {
       const send = (event: ScanMessage) => {
         if (!cancelled) controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
       };
-      void deadline.run(() => fetchScreenerFeed(market, deadline.signal, force, (progress) => send({ progress }), batch))
+      void deadline.run(() => fetchScreenerFeed(market, deadline.signal, force, (progress) => send({ progress }), batch, request))
         .then((result) => send({ result }))
         .catch((reason) => {
           const timeout = reason instanceof Error && reason.name === "TimeoutError";
           send({
-            code: timeout ? "SCREENER_TIMEOUT" : request.signal.aborted ? "REQUEST_ABORTED" : "UPSTREAM_UNAVAILABLE",
+            code: reason instanceof ExpiredScan ? "SCREENER_CHECKPOINT_EXPIRED" : timeout ? "SCREENER_TIMEOUT" : request.signal.aborted ? "REQUEST_ABORTED" : "UPSTREAM_UNAVAILABLE",
             error: timeout ? "选股数据加载超时，请重试" : reason instanceof Error ? reason.message : "行情服务暂不可用",
           });
         })

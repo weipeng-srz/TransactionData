@@ -3,6 +3,7 @@ import type { NewsItem } from "./news.ts";
 import { groupNewsEvents } from "./newsEvents.ts";
 import type { NextDayPredictionReport } from "./nextDayPrediction.ts";
 import { buildPortfolioPredictionConclusion } from "./portfolioPrediction.ts";
+import { provisionalProfitReason, type ProfitEvidence } from "./quoteEvidence.ts";
 import { currencyOf, marketOf, stockStorageKey, type StockCurrency, type StockMarket } from "./security.ts";
 import type { ScreenerFeed, ScreenerOpportunity } from "./screenerTypes.ts";
 import type { StockScoreReport } from "./stockScore.ts";
@@ -16,7 +17,7 @@ export type PortfolioTechnicalSignal = {
   reasons: string[];
 };
 
-export type PortfolioWorkbenchQuote = {
+export type PortfolioWorkbenchQuote = ProfitEvidence & {
   status: "idle" | "loading" | "ready" | "error";
   partial?: boolean;
   price: number | null;
@@ -229,7 +230,7 @@ export function buildPortfolioWorkbenchDigest(
     marketValue: metrics?.marketValue ?? null,
     profit: metrics?.profit ?? null,
     profitPct: metrics?.profitPct ?? null,
-    dayChangePct: finiteOrNull(quote?.changePct),
+    dayChangePct: quote && !provisionalProfitReason(quote) ? finiteOrNull(quote.changePct) : null,
     weightPct, portfolioWeightPct,
     action: actionsByKey.get(key)!,
   })).sort((left, right) => right.action.priority - left.action.priority || (left.profitPct ?? 0) - (right.profitPct ?? 0));

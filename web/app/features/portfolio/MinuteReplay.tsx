@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { parseReplayQuotes, replayDefaults, replayEvents, replayQueueHeader, replayMinutes, type ReplayQuote } from "../../lib/minuteReplay";
 import { exchangeClock } from "../../lib/quoteEvidence";
+import { createRequestDeadline } from "../../lib/requestDeadline";
 import MinuteReplayStats from "./MinuteReplayStats";
 import { readSignalPages } from "./useHoldingSignalTimeline";
 import styles from "./MinuteReplay.module.css";
@@ -12,8 +13,9 @@ const settings = [
   ["sellBps", "卖出附加费 bp"], ["slipBps", "单边滑点 bp"],
 ] as const;
 type Result = ReturnType<typeof replayMinutes> & ReturnType<typeof replayEvents> & {
-  quotes: ReplayQuote[]; version: string; estimated: number; allowEstimated: boolean; file: string;
+  quotes: ReplayQuote[]; version: string; recordCount: number; estimated: number; allowEstimated: boolean; file: string;
 };
+type ReplayState = { phase: "idle" } | { phase: "loading" | "error"; message: string } | { phase: "ready"; result: Result };
 
 function stamp(key: string, ms: number) {
   const { date, time } = exchangeClock(key.startsWith("US:") ? "US" : "CN", new Date(ms));
@@ -21,12 +23,23 @@ function stamp(key: string, ms: number) {
 }
 
 export default function MinuteReplay({ userId }: { userId: string }) {
-  const [result, setResult] = useState<Result>();
-  const [message, setMessage] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [state, setState] = useState<ReplayState>({ phase: "idle" });
+  const result = state.phase === "ready" ? state.result : undefined;
+  const loading = state.phase === "loading";
   const [page, setPage] = useState(0);
   const request = useRef<AbortController | null>(null);
+  const submit = useRef<HTMLButtonElement>(null);
+  const feedback = useRef<HTMLDivElement>(null);
   useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => {
+    // Reveal results below the fold only while the user is still at the controls.
+    const button = submit.current?.getBoundingClientRect();
+    const panel = feedback.current;
+    if (button && panel && button.bottom > 0 && button.top < window.innerHeight
+      && panel.getBoundingClientRect().bottom > window.innerHeight) {
+      panel.scrollIntoView({ block: "nearest", behavior: "instant" });
+    }
+  }, [state.phase]);
 
   async function run(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -36,29 +49,39 @@ export default function MinuteReplay({ userId }: { userId: string }) {
     const allowEstimated = form.has("estimated");
     const controller = new AbortController();
     request.current = controller;
-    setLoading(true);
-    setMessage("");
-    setResult(undefined);
+    const deadline = createRequestDeadline(controller.signal, 45_000);
+    setState({ phase: "loading", message: file.name ? "正在核对盘口文件…" : "正在读取全部分钟记录…" });
     setPage(0);
     try {
       if (file.size > 8 * 1024 * 1024) throw new Error("盘口文件超过 8 MiB，请缩短回放区间。");
-      const quotes = file.name ? parseReplayQuotes(await file.text()) : [];
-      controller.signal.throwIfAborted();
-      const { page: selection } = await readSignalPages(userId, {
+      const quotes = file.name ? parseReplayQuotes(await deadline.run(() => file.text())) : [];
+      if (file.name) setState({ phase: "loading", message: "正在读取全部分钟记录…" });
+      const { page: selection } = await deadline.run(() => readSignalPages(userId, {
         scope: "all", market: "", stockKey: "", period: "1m", side: "", state: "", view: "all",
-      }, controller.signal, Infinity);
-      controller.signal.throwIfAborted();
+      }, deadline.signal, Infinity, undefined, (loaded, total, restarts) => {
+        deadline.signal.throwIfAborted();
+        setState({ phase: "loading", message: `${restarts ? "记录有更新，重新读取 · " : ""}已读取 ${loaded} / ${total} 条分钟记录` });
+      }));
+      deadline.signal.throwIfAborted();
       const { events: all, unknown } = replayEvents(selection.records);
       const estimated = all.filter((item) => item.estimated && item.kind === "confirm").length;
       const events = all.filter((item) => allowEstimated || !item.estimated || item.kind !== "confirm");
       const config = { ...replayDefaults };
       for (const [key] of settings) config[key] = Number(form.get(key));
       const replay = replayMinutes(events, quotes, config);
-      setResult({ ...replay, events: all, unknown, quotes, version: selection.version, estimated, allowEstimated, file: file.name });
+      setState({ phase: "ready", result: {
+        ...replay, events: all, unknown, quotes, version: selection.version, recordCount: selection.records.length,
+        estimated, allowEstimated, file: file.name,
+      } });
     } catch (error) {
-      if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : "读取失败，请重试。");
+      if (!controller.signal.aborted) {
+        const detail = error instanceof Error ? error.message.trim() : "";
+        setState({ phase: "error", message: deadline.signal.aborted
+          ? "读取分钟记录超时。本次未生成回放结果，请重试。"
+          : detail || "未能读取完整的分钟记录，请重试。" });
+      }
     } finally {
-      if (!controller.signal.aborted) setLoading(false);
+      deadline.dispose();
       request.current = null;
     }
   }
@@ -66,7 +89,7 @@ export default function MinuteReplay({ userId }: { userId: string }) {
   return <details className={styles.replay}>
     <summary>分钟 B/S 回放与样本验证</summary>
     <p>从空仓开始，读取本账户留存的所有分钟信号和撤回，独立于上方筛选。可先检查时序，无历史盘口时不推算成交。文件仅在本页处理。</p>
-    <form onSubmit={run} onChange={() => { setResult(undefined); setMessage(""); }}>
+    <form onSubmit={run} onChange={() => setState({ phase: "idle" })}>
       <fieldset disabled={loading}>
         <label>历史盘口 CSV（可选）<input type="file" name="book" accept=".csv,text/csv" /></label>
         <a download="分钟回放盘口.csv" href={"data:text/csv;charset=utf-8," + encodeURIComponent("\uFEFF" + replayQueueHeader + "\r\n")}>下载空白模板</a>
@@ -83,14 +106,26 @@ export default function MinuteReplay({ userId }: { userId: string }) {
             max={key === "shares" ? 100000 : 1000} step={key === "shares" ? 100 : "any"} />
         </label>)}</div>
         <label><input type="checkbox" name="estimated" /> 纳入缺送达证据的旧确认，按已知最晚时刻估算</label>
-        <button type="submit">{loading ? "正在读取全部分钟记录…" : "读取并回放"}</button>
+        <button type="submit" ref={submit}>{loading ? "回放中…" : state.phase === "error" ? "重新读取并回放" : "读取并回放"}</button>
       </fieldset>
     </form>
-    {message ? <p role="alert">{message}</p> : null}
+    {state.phase !== "idle" && <div className={styles.feedback} data-phase={state.phase} ref={feedback}>
+      {state.phase === "loading" && <div role="status">{state.message}</div>}
+      {state.phase === "error" && <div role="alert"><strong>回放失败</strong> · {state.message}</div>}
+      {result && <>
+        <div role="status">
+          <strong>回放完成</strong> · 读取 {result.recordCount} 条分钟记录 · 可回放事件 {result.rows.length} 条 · 模拟成交 {result.rows.filter((row) => row.fill).length} 笔
+          {!result.recordCount ? <div>账户尚未留存分钟信号。日 K 记录不参与分钟回放。</div>
+            : !result.rows.length ? <div>当前口径下没有可回放的事件，请核对首次确认与送达证据。</div>
+              : !result.quotes.length ? <div>未载入盘口，仅核查时序。导入历史盘口 CSV 后可模拟成交与验证样本。</div> : null}
+        </div>
+        <MinuteReplayStats events={result.events} quotes={result.quotes} />
+      </>}
+    </div>}
     {result ? <>
-      <p role="status">账户快照 {result.version} · {result.quotes.length ? `${result.file} · ${result.quotes.length} 条盘口` : "未载入盘口"} · 变更 {result.rows.length} 条 · 证据不全 {result.unknown} 条 · 送达缺失 {result.estimated} 次确认（{result.allowEstimated ? "已纳入估算" : "已排除"}）</p>
+      <p>账户快照 {result.version} · {result.quotes.length ? `${result.file} · ${result.quotes.length} 条盘口` : "未载入盘口"} · 证据不全 {result.unknown} 条 · 送达缺失 {result.estimated} 次确认（{result.allowEstimated ? "已纳入估算" : "已排除"}）</p>
       {result.rows.length ? <>
-        <p>模拟成交 {result.rows.filter((row) => row.fill).length} 笔 · 未平仓 {result.positions.size} 只 · 撤回 {result.rows.filter(({ event }) => event.kind === "withdraw").length} 条。时间为当地时刻，净额为单次平仓扣费及派现后盈亏，A 股用人民币，美股用美元。</p>
+        <p>未平仓 {result.positions.size} 只 · 撤回 {result.rows.filter(({ event }) => event.kind === "withdraw").length} 条。时间为当地时刻，净额为单次平仓扣费及派现后盈亏，A 股用人民币，美股用美元。</p>
         {Array.from(result.positions, ([key, position]) => <p key={key}>{key} · {position.incomplete ? "交易日或换股证据不完整，无法结算" : `未平 ${position.shares} 股 · 累计派现 ${position.cash.toFixed(2)}`}</p>)}
         <div className={styles.scroll}>
           <table>
@@ -111,8 +146,7 @@ export default function MinuteReplay({ userId }: { userId: string }) {
           {page + 1} / {Math.ceil(result.rows.length / 50)}
           <button type="button" disabled={(page + 1) * 50 >= result.rows.length} onClick={() => setPage(page + 1)}>下一页</button>
         </div> : null}
-      </> : <p>当前口径下没有可验证的分钟事件。缺失采集、送达证据或美股分钟源时无法评估。</p>}
-      <MinuteReplayStats events={result.events} quotes={result.quotes} />
+      </> : null}
     </> : null}
   </details>;
 }

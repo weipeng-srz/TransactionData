@@ -9,6 +9,7 @@ import type { HoldingDailyHistory } from "../../lib/holdingDailyLevels";
 export type QuoteStatus = "idle" | "loading" | "ready" | "error";
 
 export type PortfolioQuote = Pick<QuoteEvidence, "code" | "minuteSource" | "minuteCandles" | "minuteStatus" | "minuteFetchedAt"> & {
+  profitPending?: string;
   priceReview?: import("../../lib/corporateActions").PriceReview;
   status: QuoteStatus;
   partial: boolean;
@@ -31,8 +32,9 @@ export type PortfolioQuote = Pick<QuoteEvidence, "code" | "minuteSource" | "minu
   fetchedAt?: string;
   quoteRefreshFailed?: boolean;
   realtimeFetch?: "loading" | "ready" | "error";
-  minuteFetch?: { status: "ready" | import("../../lib/minuteQuality").MinuteIssue; updatedAt: string; source: string };
+  minuteFetch?: { status: "ready" | import("../../lib/minuteQuality").MinuteIssue; updatedAt: string; source: string; coverage?: string };
   dailyFetch?: QuoteStatus | "delayed";
+  dailyError?: string;
   dailyRequestedAt?: number;
   dailyHistory?: HoldingDailyHistory;
   dailyHistoryRetained?: boolean;

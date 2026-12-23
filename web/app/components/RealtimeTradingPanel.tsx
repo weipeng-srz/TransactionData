@@ -19,7 +19,7 @@ import type { RealtimeMinuteCandle, RealtimeSnapshot } from "../lib/realtimeMark
 import type { RealtimeGuidePoint } from "../lib/realtimeSignals";
 import { formatGuide, guideSymbol } from "../lib/market";
 import { inspectMinuteSignals, type MinuteSignalSeries } from "../lib/signalEvidence";
-import { minuteIssueText, realtimePollDelay, type MinuteIssue } from "../lib/minuteQuality";
+import { describeUSMinuteCoverage, minuteIssueText, realtimePollDelay, type MinuteIssue } from "../lib/minuteQuality";
 import { describeQuote, exchangeClock } from "../lib/quoteEvidence";
 import { usDataAge } from "../lib/usMinuteSession";
 import USSessionQuotes from "./USSessionQuotes";
@@ -95,18 +95,20 @@ export default function RealtimeTradingPanel({
     [market, minuteSignals, snapshot, minutesStale, signalPauseReason],
   );
   const quote = snapshot ? describeQuote(snapshot, market) : null;
-  const coverage = market === "US" ? snapshot?.minuteStatus === "error" ? "美股分钟源请求失败" : "暂无与报价同日的常规盘分钟 K" : "分钟数据暂不可用";
+  const coverage = market !== "US" ? "分钟数据暂不可用" : snapshot?.minuteStatus === "error" ? "美股分钟源请求失败"
+    : snapshot?.noTradeMinutes?.length ? "本次未取得有量分钟 K" : "暂无与报价同日的常规盘分钟 K";
   const issue = minuteIssue ?? series?.minuteIssue;
   const paused = Boolean(minutesStale || issue || signalPauseReason);
   const quoteStale = load.phase === "error";
+  const minuteCoverage = useMemo(() => market === "US" && snapshot && !quoteStale && issue
+    ? describeUSMinuteCoverage(snapshot) : undefined, [market, snapshot, quoteStale, issue]);
   const delay = realtimePollDelay(market, snapshot?.marketStatus, quoteStale, minutesStale);
-  const pauseNotice = paused && <p role="status">{[
+  const pauseNotice = paused && <p role="status" className="realtime-export-info">{[
     issue && minuteIssueText(issue, market),
-    issue === "gap" && snapshot?.noTradeMinutes?.length ? `另有 ${snapshot.noTradeMinutes.length} 分钟报零成交` : "",
-    (minutesStale || issue) && series?.count && series.minuteIssue !== "no-trade" ? "分时快照已过期" : "",
+    (minutesStale || issue) && series?.count && !(minuteCoverage && series.minuteIssue) ? "分时快照已过期" : "",
     signalPauseReason,
     minutesStale && delay === 3_000 ? "暂停分钟 B/S 判断，正在重试" : "暂停分钟 B/S 判断",
-  ].filter(Boolean).join(" · ")}</p>;
+  ].filter(Boolean).join(" · ")}{minuteCoverage && <><br /><strong>{minuteCoverage}</strong></>}</p>;
   const digits = market === "US" && snapshot && snapshot.price < 1 ? 4 : 3;
   const direction = (snapshot?.change ?? 0) >= 0 ? "is-up" : "is-down";
   const lastMinute = series?.candles.at(-1);
@@ -237,7 +239,7 @@ export default function RealtimeTradingPanel({
               <div className="realtime-signal-bar">
                 <span>分钟信号 · {series.date} {lastCnBar || series.lastTime}</span>
                 {market === "US" ? <small>{series.source} · {usDataAge(series.date, series.lastTime, series.minuteFetchedAt || series.observedAt || snapshot.fetchedAt)}
-                  {closed ? " · 收盘已核对" : " · 下一根确认，末根待核对收盘价"}</small>
+                  {paused ? " · 仅供查看" : closed ? " · 收盘已核对" : " · 下一根确认，末根待核对收盘价"}</small>
                   : closed ? <small>15:00 收盘 K 线已核对</small> : <small>下一根有效 K 线确认前一根。15:00 末根需有成交量，且收盘后报价与分钟收价一致。</small>}
               </div>
               {paused ? null : series.records.length ? <>

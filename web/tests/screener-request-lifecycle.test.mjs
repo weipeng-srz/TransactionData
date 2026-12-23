@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { createRequestDeadline } from "../app/lib/requestDeadline.ts";
+import { readScanStream } from "../app/lib/screenerScan.ts";
+import * as scanRecovery from "../app/features/screener/scanRecovery.ts";
 import { GET } from "../app/api/screener/route.ts";
 import { fetchText } from "../app/lib/screenerData.ts";
 import { fetchUSDailyRows } from "../app/lib/usStockMarket.ts";
@@ -168,7 +170,7 @@ test("US history, SEC financials and global index requests honor caller cancella
   assert.ok(signals.length >= 5 && signals.every((signal) => signal.aborted));
 });
 
-function pageHarness() {
+function pageHarness({ cache, view = "candidates" } = {}) {
   const source = readFileSync(new URL("../app/screener/page.tsx", import.meta.url), "utf8");
   const names = [...source.matchAll(/const \[(\w+), \w+\] = useState/g)].map((match) => match[1]);
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
@@ -194,9 +196,13 @@ function pageHarness() {
       };
       if (name === "react/jsx-runtime") return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
       if (name.includes("requestDeadline")) return { createRequestDeadline };
-      if (name.includes("browserCache")) return { readCachedText: async () => null, writeCachedText: async () => {} };
+      if (name.includes("browserCache")) return cache ?? { readCachedText: async () => null, writeCachedText: async () => {} };
+      if (name.endsWith("scanRecovery")) return scanRecovery;
+      if (name.endsWith("screenerScan")) return { readScanStream };
+      if (name.endsWith("StrategyEvidenceView")) return { default: "StrategyEvidenceView" };
+      if (name.endsWith("CandidateValidation")) return { default: "CandidateValidation" };
       if (name.includes("AppearanceProvider")) return { useAppearance: () => ({ appearance: "light", toggleAppearance() {} }) };
-      if (name.includes("useWorkspaceView")) return { useWorkspaceView: () => ["candidates", () => {}] };
+      if (name.includes("useWorkspaceView")) return { useWorkspaceView: () => [view, () => {}] };
       if (name.endsWith("security")) return { stockRouteKey: (stock) => stock.symbol, stockStorageKey: (stock) => stock.symbol };
       return { default: {}, accountStorage: { getItem: () => null } };
     },
@@ -204,6 +210,7 @@ function pageHarness() {
   return {
     render() { stateIndex = 0; refIndex = 0; effects = []; return exports.default(); },
     startRequest() { return effects[1](); },
+    readCache() { return effects[2](); },
     get(name) { assert.ok(names.includes(name)); return states[names.indexOf(name)]; },
     set(name, value) { assert.ok(names.includes(name)); states[names.indexOf(name)] = value; },
   };
@@ -343,4 +350,190 @@ test("switching markets aborts the old page request and discards its late respon
   assert.equal(page.get("feeds").US.fetchedAt, "new-market");
   assert.equal(page.get("loadingMarket"), null);
   usCleanup();
+});
+
+function stream(...events) {
+  return new Response(events.map(event => JSON.stringify(event) + "\n").join(""), { headers: { "Content-Type": "application/x-ndjson" } });
+}
+
+function scanPoint() {
+  return { token: "test-resume-token", startedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 300_000).toISOString(), completedPages: 37, totalPages: 56 };
+}
+
+test("interrupted page 37 offers continuation with a header only, expired checkpoints allow a full refresh", async context => {
+  const checkpoint = scanPoint();
+  const calls = [];
+  context.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push([url, init.headers]);
+    if (calls.length === 1) return stream({ progress: { stage: "行情分页", completed: 37, total: 56, checkpoint } });
+    if (calls.length === 2) return stream({ error: "断点不可用", code: "SCREENER_CHECKPOINT_EXPIRED" });
+    return Response.json({ market: "CN", opportunities: [], fetchedAt: "fresh" });
+  });
+  const page = pageHarness();
+  page.render();
+  const cleanup = page.startRequest();
+  await setImmediate();
+  const cut = page.render();
+  assert.match(elementText(cut), /已保留 37 \/ 56 页报价.*行情分页 37\/56.*扫描中断/);
+  findElement(cut, item => item.type === "button" && elementText(item) === "继续扫描").props.onClick();
+  cleanup();
+  page.render();
+  const retryCleanup = page.startRequest();
+  await setImmediate();
+  assert.equal(calls[1][0], "/api/screener?market=CN");
+  assert.equal(calls[1][1]["X-TrendSight-Resume"], checkpoint.token);
+  assert.equal(calls[1][1]["X-TrendSight-Sample"], undefined);
+  const expired = page.render();
+  assert.equal(page.get("checkpoints").CN, undefined);
+  assert.doesNotMatch(elementText(expired), /继续扫描/);
+  const error = findElement(expired, node => node.type?.name === "ErrorState");
+  assert.match(error.props.message, /断点不可用/);
+  error.props.onRetry();
+  retryCleanup();
+  page.render();
+  const restartCleanup = page.startRequest();
+  await setImmediate();
+  assert.equal(calls[2][0], "/api/screener?market=CN&refresh=1");
+  assert.equal(calls[2][1]["X-TrendSight-Resume"], undefined);
+  assert.equal(page.get("feeds").CN.fetchedAt, "fresh");
+  restartCleanup();
+});
+
+test("strategy evidence and scoring methods stay reachable without a first quote, loading or offline", async context => {
+  const page = pageHarness({ view: "evidence" });
+  const evidence = tree => findElement(tree, item => item.type === "StrategyEvidenceView");
+  const pending = page.render();
+  assert.match(evidence(pending).props.emptyMessage, /正在获取候选日 K/);
+  assert.equal(findElement(pending, node => node.type?.name === "LoadingState"), null);
+  context.mock.method(globalThis, "fetch", async () => Response.json({ error: "服务暂不可用" }, { status: 503 }));
+  const cleanup = page.startRequest();
+  await setImmediate();
+  const offline = page.render();
+  assert.match(elementText(offline), /最新行情未更新.*服务暂不可用.*重新获取.*机会评分说明/);
+  assert.equal(findElement(offline, node => node.type?.name === "ErrorState"), null);
+  assert.match(evidence(offline).props.emptyMessage, /没有可用的证据快照/);
+  assert.equal(evidence(offline).props.items.length, 0);
+  cleanup();
+});
+
+test("a resumed result clears its checkpoint and cannot be retained as a fresh same-time ranking", async context => {
+  const { fetchScreenerFeed } = await import(`../app/lib/screenerData.ts?resumed-ui=${Date.now()}`);
+  context.mock.method(globalThis, "fetch", async input => fixture(input));
+  const feed = await fetchScreenerFeed("US");
+  const point = scanPoint();
+  const page = pageHarness();
+  page.set("market", "US");
+  page.set("checkpoints", { US: point });
+  findElement(page.render(), node => node.type === "button" && elementText(node) === "继续扫描").props.onClick();
+  context.mock.method(globalThis, "fetch", async () => stream({ result: {
+    ...feed, diagnostics: { ...feed.diagnostics, resumedFrom: point.startedAt },
+  } }));
+  page.render();
+  const cleanup = page.startRequest();
+  await setImmediate();
+  const result = page.render();
+  assert.match(elementText(result), /断点续扫.*报价跨时点/);
+  assert.equal(page.get("checkpoints").US, undefined);
+  assert.equal(findElement(result, node => node.type === "CandidateValidation" && node.props.feed).props.previous, true);
+  cleanup();
+});
+
+test("partial candidates and measured evidence survive separately without leaking continuation tokens across markets", async context => {
+  const checkpoint = scanPoint();
+  const samples = [{ strategy: "Momentum", sampleSize: 3, securityCount: 1, winRate1D: 66.7, medianReturn1D: 1,
+    averageReturn3D: 2, averageMfe3D: 5, averageMae3D: -4, window: "样本窗口", methodology: "历史触发" }];
+  const { fetchScreenerFeed } = await import(`../app/lib/screenerData.ts?recovery-ui=${Date.now()}`);
+  context.mock.method(globalThis, "fetch", async input => fixture(input));
+  const complete = await fetchScreenerFeed("US");
+  const partial = { ...complete, strategyEvidence: samples, diagnostics: { ...complete.diagnostics, checkpoint, incomplete: true } };
+  const writes = new Map();
+  const cache = {
+    writeCachedText: async (name, { market }, text) => { writes.set(name + market, text); },
+    readCachedText: async (name, { market }, age) => {
+      if (name === scanRecovery.partialCache) assert.equal(age, 15 * 60_000);
+      const text = writes.get(name + market);
+      return text ? { text } : null;
+    },
+  };
+  context.mock.method(globalThis, "fetch", async () => stream({ result: partial }));
+  const primary = pageHarness({ cache });
+  primary.set("market", "US");
+  primary.render();
+  const cleanup = primary.startRequest();
+  await setImmediate();
+  assert.equal(primary.get("checkpoints").US.token, checkpoint.token);
+  assert.equal(writes.has(scanRecovery.completedCache + "US"), false);
+  const saved = writes.get(scanRecovery.partialCache + "US");
+  assert.ok(saved && !saved.includes(checkpoint.token));
+  const savedEvidence = writes.get(scanRecovery.evidenceCache + "US");
+  assert.ok(savedEvidence && !savedEvidence.includes(checkpoint.token));
+  assert.equal(scanRecovery.cachedEvidence(savedEvidence, "CN"), null);
+  assert.equal(scanRecovery.cachedScan(saved, "CN", true), null);
+  assert.equal(scanRecovery.cachedScan(saved, "US", false), null);
+  assert.equal(scanRecovery.cachedEvidence(savedEvidence.replace('"winRate1D":66.7', '"winRate1D":null'), "US"), null);
+  cleanup();
+
+  const reload = pageHarness({ cache, view: "evidence" });
+  reload.set("market", "US");
+  reload.set("errors", { US: "分页失败" });
+  reload.render();
+  const stopCache = reload.readCache();
+  await setImmediate();
+  const recovered = reload.render();
+  assert.match(elementText(recovered), /显示上次部分结果.*分页失败/);
+  assert.doesNotMatch(elementText(recovered), /继续扫描/);
+  assert.equal(reload.get("checkpoints").US, undefined);
+  assert.equal(reload.get("lastSuccess").US, undefined);
+  assert.equal(reload.get("lastPartial").US.opportunities.length, 1);
+  stopCache();
+
+  // The candidate cache may have expired while historical signal samples remain available.
+  writes.delete(scanRecovery.partialCache + "US");
+  const later = pageHarness({ cache, view: "evidence" });
+  later.set("market", "US");
+  later.set("errors", { US: "分页失败" });
+  later.render();
+  const stop = later.readCache();
+  await setImmediate();
+  const historical = findElement(later.render(), item => item.type === "StrategyEvidenceView");
+  assert.equal(historical.props.historical, true);
+  assert.match(historical.props.source, /美股.*交易日.*美东时间.*部分扫描.*1 只已评分/);
+  assert.deepEqual(historical.props.items, samples);
+  later.set("market", "CN");
+  assert.equal(findElement(later.render(), item => item.type === "StrategyEvidenceView").props.items.length, 0);
+  stop();
+});
+
+test("cross-time and refreshing snapshots keep the same warning in list, cards, comparison and detail drawer", async context => {
+  const { fetchScreenerFeed } = await import(`../app/lib/screenerData.ts?drawer-ui=${Date.now()}`);
+  context.mock.method(globalThis, "fetch", async input => fixture(input));
+  const feed = await fetchScreenerFeed("US");
+  const item = { ...feed.opportunities[0], score: 80, strategies: ["今日精选"] };
+  const component = (tree, name) => findElement(tree, node => node.type?.name === name);
+  for (const resumed of [true, false]) {
+    const page = pageHarness();
+    const snapshot = { ...feed, opportunities: [item], diagnostics: { ...feed.diagnostics, resumedFrom: resumed ? feed.fetchedAt : undefined } };
+    page.set("market", "US");
+    page.set("feeds", { US: snapshot });
+    page.set("loadingMarket", resumed ? null : "US");
+    page.set("compareKeys", ["US:AAPL"]);
+    page.set("compareVisible", true);
+    const list = page.render();
+    const message = resumed ? /报价跨时点/ : /刷新中/;
+    for (const name of ["Gate", "CandidateEvidence"]) assert.equal(component(list, name).props.previous, true);
+    for (const name of ["MobileOpportunityCard", "CompactCandidateCard"]) assert.equal(component(list, name).props.showingPrevious, true);
+    assert.match(component(list, "ComparePanel").props.quoteScope, message);
+    assert.equal(findElement(list, node => node.type === "CandidateValidation" && node.props.feed).props.previous, true);
+    component(list, "CompactCandidateCard").props.onOpen();
+    const details = component(page.render(), "OpportunityDrawer");
+    assert.equal(details.props.previous, true);
+    assert.match(details.props.quoteScope, message);
+    assert.equal(details.props.snapshot, snapshot);
+    page.set("feeds", { US: { ...feed, opportunities: [{ ...item, price: 110 }] } });
+    page.set("loadingMarket", null);
+    const updated = page.render();
+    assert.equal(component(updated, "OpportunityDrawer"), null, "the old price cannot adopt the new timestamp");
+    assert.equal(component(updated, "ComparePanel").props.stocks[0].price, 110);
+    assert.equal(component(updated, "Gate").props.previous, false);
+  }
 });

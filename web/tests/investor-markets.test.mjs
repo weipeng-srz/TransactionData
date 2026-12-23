@@ -66,7 +66,7 @@ test("24 and 26 a dated limit event does not make the quote date or execution kn
     limitStatus: { state: "sealed", date: "2026-12-14" }, quoteEvidence: { session: "停牌" },
     phaseAnalysis: { mainUptrend: { overheat: true } },
   }, true);
-  assert.match(condition, /待条件满足.*上次成功快照.*已封涨停.*停牌.*事件日已知，价格日期待核实.*阶段过热/);
+  assert.match(condition, /待条件满足.*历史快照.*已封涨停.*停牌.*事件日已知，价格日期待核实.*阶段过热/);
 });
 
 test("25 cash and held shares constrain scenario amounts, absent inputs yield only a ratio", () => {

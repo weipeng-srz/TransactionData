@@ -1,7 +1,8 @@
 import { CN_CLOSING_AUCTION_START_MINUTE, clockMinuteOfDay, cnTradingMinuteOffset } from "./cnTradingSession.ts";
+import { exchangeClock } from "./quoteEvidence.ts";
 import type { RealtimeMinuteCandle, RealtimeSnapshot } from "./realtimeMarket.ts";
 import type { StockMarket } from "./security.ts";
-import { nextUSClose, usMinuteOffset, usMinuteSource } from "./usMinuteSession.ts";
+import { nextUSClose, usableUSMinute, usMinuteOffset, usMinuteSource } from "./usMinuteSession.ts";
 
 export const minuteIssueLabels = {
   error: "分钟 K 拉取失败",
@@ -19,6 +20,31 @@ type PriorMinutes = { date: string; firstTime?: string; lastTime: string; minute
 
 export function minuteIssueText(issue: MinuteIssue, market: StockMarket) {
   return market === "US" && issue === "gap" ? "分钟 K 有缺口，缺失时段是否成交未知" : minuteIssueLabels[issue];
+}
+
+// Count this response independently of any retained chart. A delayed feed
+// should not acquire extra gaps just because the wall clock has advanced.
+export function describeUSMinuteCoverage(input: MinuteInput) {
+  if (input.minuteStatus !== "ready" || !usMinuteSource(input.minuteSource)) return;
+  const close = nextUSClose(input.date);
+  const stamp = new Date(input.minuteFetchedAt || input.fetchedAt);
+  if (!close || !Number.isFinite(stamp.getTime())) return;
+  const observed = exchangeClock("US", stamp);
+  if (observed.date < input.date) return;
+  const cutoff = observed.date > input.date || observed.time >= close ? close : observed.time.slice(0, 5);
+  const traded = new Set(input.minuteCandles.filter(bar => usableUSMinute(input.date, bar, observed)).map(bar => bar.time));
+  const zero = new Set((input.noTradeMinutes ?? []).filter(time =>
+    time <= cutoff && usMinuteOffset(input.date, time) != null && !traded.has(time)));
+  if (!traded.size && !zero.size) return;
+  // Include missing opening and trailing slots through the regular quote,
+  // but never beyond this minute capture or an early close.
+  const time = input.time?.slice(0, 5) ?? "";
+  let through = usMinuteOffset(input.date, time) == null ? "" : time > cutoff ? cutoff : time;
+  for (const end of traded) if (end > through) through = end;
+  for (const end of zero) if (end > through) through = end;
+  const expected = usMinuteOffset(input.date, through);
+  if (!expected) return;
+  return `本次截至美东 ${through} 共 ${expected} 分钟 · 有量 ${traded.size} 根 · 明确零成交 ${zero.size} 分钟 · 未知缺失 ${expected - traded.size - zero.size} 分钟`;
 }
 
 export function realtimePollDelay(market: StockMarket, status?: string, quoteStale = false, minutesStale = false) {

@@ -1,6 +1,7 @@
 import type { FinancialDataset } from "./financials.ts";
 import type { Candle, GuidePoint, IndicatorSet, Timeframe } from "./market.ts";
-import type { NewsItem, ParsedNewsDataset } from "./news.ts";
+import type { NewsItem, NewsSource, ParsedNewsDataset } from "./news.ts";
+import { groupNewsEvents } from "./newsEvents.ts";
 import type { StockMarket } from "./security.ts";
 
 export type ChartEventKind = "news" | "report" | "dividend";
@@ -10,6 +11,7 @@ export type ChartEvent = {
   kind: ChartEventKind;
   label: string;
   tone: "up" | "down" | "neutral";
+  sources?: NewsSource[];
 };
 
 export type BacktestHorizon = {
@@ -446,16 +448,16 @@ export function buildChartEvents(
   code: string,
 ): ChartEvent[] {
   const events: ChartEvent[] = [];
-  newsItems
-    .filter((item) => item.code === code)
+  groupNewsEvents(newsItems.filter((item) => item.code === code), "全部", "study")
     .slice(0, 40)
-    .forEach((item) => {
+    .forEach(({ item, sources }) => {
       const date = extractDate(item.publishedAt);
       if (!date) return;
       events.push({
         date,
         kind: "news",
         label: item.title,
+        sources,
         tone: item.sentiment === "正面" ? "up" : item.sentiment === "负面" ? "down" : "neutral",
       });
     });

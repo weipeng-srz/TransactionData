@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useDeferredValue, useMemo, useState, type CSSProperties } from "react";
 import type { Candle } from "../lib/market";
 import type { NewsItem } from "../lib/news";
 import type { RealtimeSnapshot } from "../lib/realtimeMarket";
@@ -44,54 +44,30 @@ function NextDayPredictionCard({
   const deferredWindowSize = useDeferredValue(windowSize);
   const deferredNeighbors = useDeferredValue(neighbors);
   const isRecomputing = deferredMode !== mode || deferredWindowSize !== windowSize || deferredNeighbors !== neighbors;
-  const [predictionSnapshot, setPredictionSnapshot] = useState<RealtimeSnapshot | null>(realtimeSnapshot);
   const [evidenceExpanded, setEvidenceExpanded] = useState(false);
-  const latestSnapshotRef = useRef(realtimeSnapshot);
-  useEffect(() => {
-    latestSnapshotRef.current = realtimeSnapshot;
-  }, [realtimeSnapshot]);
-  const predictionMinute = realtimeSnapshot ? `${realtimeSnapshot.date} ${realtimeSnapshot.time.slice(0, 5)} ${realtimeSnapshot.marketStatus}` : "";
-  useEffect(() => {
-    const timeout = window.setTimeout(() => setPredictionSnapshot(latestSnapshotRef.current), 0);
-    return () => window.clearTimeout(timeout);
-  }, [predictionMinute]);
+  // The controls update immediately. Do not pair them with the last committed prediction.
   const report = useMemo(
-    () => buildNextDayPrediction(candles, {
+    () => isRecomputing ? null : buildNextDayPrediction(candles, {
       window: deferredWindowSize,
       neighbors: deferredNeighbors,
       mode: deferredMode,
       market,
-      realtimeSnapshot: predictionSnapshot,
+      realtimeSnapshot,
       benchmarkCandles,
       benchmarkName,
       newsItems,
     }),
-    [benchmarkCandles, benchmarkName, candles, deferredMode, deferredNeighbors, deferredWindowSize, market, newsItems, predictionSnapshot],
+    [benchmarkCandles, benchmarkName, candles, deferredMode, deferredNeighbors, deferredWindowSize, isRecomputing, market, newsItems, realtimeSnapshot],
   );
 
   const targets = useMemo(() => {
     const label = (mode: PredictionMode) =>
-      preparePredictionInput(candles, { mode, market, realtimeSnapshot: predictionSnapshot }).targetLabel;
+      preparePredictionInput(candles, { mode, market, realtimeSnapshot }).targetLabel;
     return { today: label("today"), tomorrow: label("tomorrow") };
-  }, [candles, market, predictionSnapshot]);
+  }, [candles, market, realtimeSnapshot]);
 
-  if (!report) {
-    return (
-      <section className="next-day-card is-empty" id="next-day-prediction" aria-labelledby="next-day-title" aria-busy={isRecomputing}>
-        <header className="next-day-header">
-          <div><p className="eyebrow">ADAPTIVE PREDICTION LAB</p><h2 id="next-day-title">统计今日 / 明日概率实验</h2></div>
-        </header>
-        <ModeSwitch targets={targets} mode={mode} onChange={setMode} />
-        {isRecomputing ? <PredictionRecomputeStatus /> : null}
-        <p className="next-day-empty">至少需要 32 个有效交易日，才能建立隔日标签、历史相似日和滚动验证样本。预测今日模式还需要识别当前交易日。</p>
-      </section>
-    );
-  }
-
-  const modelMetric = (value: number | null) => value == null ? "样本不足" : percent(value, 1);
-
-  return (
-    <section className={`next-day-card grade-${report.signal.grade.toLowerCase()}`} id="next-day-prediction" aria-labelledby="next-day-title" aria-busy={isRecomputing}>
+  const controls = (
+    <>
       <header className="next-day-header">
         <div>
           <p className="eyebrow">ADAPTIVE PREDICTION LAB</p>
@@ -109,12 +85,29 @@ function NextDayPredictionCard({
               {neighborOptions.map((value) => <option key={value} value={value}>{value} 个</option>)}
             </select>
           </label>
-          <span className="next-day-asof">模型切片 {report.asOf} · {report.asOfTime}</span>
+          {report && <span className="next-day-asof">模型切片 {report.asOf} · {report.asOfTime}</span>}
         </div>
       </header>
 
       <ModeSwitch targets={targets} mode={mode} onChange={setMode} />
-      {isRecomputing ? <PredictionRecomputeStatus /> : null}
+    </>
+  );
+
+  if (!report) {
+    return (
+      <section className="next-day-card is-empty" id="next-day-prediction" aria-labelledby="next-day-title" aria-busy={isRecomputing}>
+        {controls}
+        {isRecomputing ? <PredictionRecomputeStatus /> :
+          <p className="next-day-empty">至少需要 32 个有效交易日，才能建立隔日标签、历史相似日和滚动验证样本。预测今日模式还需要识别当前交易日。</p>}
+      </section>
+    );
+  }
+
+  const modelMetric = (value: number | null) => value == null ? "样本不足" : percent(value, 1);
+
+  return (
+    <section className={`next-day-card grade-${report.signal.grade.toLowerCase()}`} id="next-day-prediction" aria-labelledby="next-day-title" aria-busy={isRecomputing}>
+      {controls}
       <div className="next-day-basis" role="status">
         <div><strong>{report.target.label}</strong><span>{report.target.basis}</span></div>
         <i>{report.target.isPartialSession ? `盘中样本 · 交易进度约 ${percent(report.target.sessionProgress)}` : report.target.usesCurrentSession ? "完整当日样本" : "严格收盘切片"}</i>
@@ -213,7 +206,7 @@ function NextDayPredictionCard({
                 <div><dt>加权情绪分</dt><dd>{report.externalContext.news.available ? report.externalContext.news.weightedScore.toFixed(3) : "—"}</dd></div>
               </dl>
               <p>修正 {signedPercent(report.externalContext.news.probabilityAdjustment, 1)} · 数据可信 {percent(report.externalContext.news.confidence)}</p>
-              <small>检索 {newsItems.length} 条 · 仅取截止日及前 14 天，排除未来及无日期新闻。{report.externalContext.news.role}；切片截止 {report.externalContext.news.cutoff}</small>
+              <small>检索 {newsItems.length} 条 · 截至 {report.externalContext.news.cutoff} {report.externalContext.news.cutoffTime ?? "收盘时间待核验"}（{market === "US" ? "美东" : "北京"}时间）。按公开发布时间筛选当日及前 14 天，当日缺时刻的报道不计入。{report.externalContext.news.role}。</small>
             </article>
           </div>
         </section>

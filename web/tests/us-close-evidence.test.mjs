@@ -246,7 +246,7 @@ test("a disputed close cannot seed the portfolio model cache or restore old scor
   const sandbox = {
     Date, AbortSignal, emptyQuote: { candles: [] }, stockStorageKey: () => key, marketOf: () => "US",
     useCallback: fn => fn, setQuotes: update => { quotes = update(quotes); },
-    fetch: async () => new Response("fixture"), parseMarketCsv: () => ({ codes: ["MSOX"] }),
+    requestPortfolioText: async () => "fixture", parseMarketCsv: () => ({ codes: ["MSOX"] }),
     aggregateCandles: () => [bar], calculateIndicators: () => ({ guidePoints: [null] }),
     readHoldingDailyHistory: () => loadedHistory, writeCachedText() {}, analyzeMarketIntent: () => null,
     rawDailyQuote: () => ({ price: bar.close, date }),
@@ -257,7 +257,7 @@ test("a disputed close cannot seed the portfolio model cache or restore old scor
     ...(await import("../app/lib/signalEvidence.ts")), ...(await import("../app/lib/quoteEvidence.ts")),
   };
   runInNewContext(outputText, sandbox);
-  const load = dailyOnly => sandbox.load({ code: "MSOX" }, new AbortController().signal, dailyOnly);
+  const load = dailyOnly => sandbox.load({ code: "MSOX" }, new AbortController().signal, dailyOnly ? "daily" : "all");
   await load(false);
   assert.equal(quotes[key].dailyFetch, "ready");
   assert.equal(quotes[key].price, quote.price);

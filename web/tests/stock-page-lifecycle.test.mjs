@@ -16,7 +16,7 @@ const csv = "股票代码,交易日期,成交时间,成交价格(元),成交量(
 const jsonResponse = (body) => ({ ok: true, text: async () => JSON.stringify(body), json: async () => body });
 const textResponse = (body) => ({ ok: true, text: async () => body });
 
-function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead = async () => null, realtimeFeed, timers, account } = {}) {
+function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead = async () => null, realtimeFeed, timers, account, user = { id: "user-a" } } = {}) {
   const slots = [];
   const queuedEffects = [];
   const writes = [];
@@ -55,9 +55,9 @@ function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead =
     react,
     "react/jsx-runtime": { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) },
     "next/dynamic": { default: () => component("dynamic") },
-    "./components/AuthProvider": { useAuth: () => ({ user: { id: "user-a" } }) },
+    "./components/AuthProvider": { useAuth: () => ({ user }) },
     "./components/AppearanceProvider": { useAppearance: () => ({ appearance: "dark", toggleAppearance() {} }) },
-    "./hooks/useWorkspaceView": { useWorkspaceView: () => ["overview", () => {}] },
+    "./hooks/useWorkspaceView": { useWorkspaceView: (...args) => [libraries["./lib/workspaceNavigation"].workspaceView(url, ...args), () => {}] },
     "./hooks/useResearchPrint": { useResearchPrint: () => [false, () => {}] },
     "./hooks/useHoldingsSync": { useHoldingsSync: () => ({ holdings: {}, commit() {} }) },
     "./lib/accountStorage": { accountStorage: account ?? { getItem: () => null, removeItem() {}, setItem(key, value) { assert.equal(rendering, false, "account writes must happen after render, including React updater evaluation"); writes.push({ key, value }); } } },
@@ -67,7 +67,10 @@ function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead =
   };
   const exports = {};
   vm.runInNewContext(compiled, {
-    exports, window, document: { title: "", hidden: false, addEventListener() {}, removeEventListener() {} },
+    exports, window, document: {
+      title: "", hidden: false, addEventListener() {}, removeEventListener() {},
+      getElementById: () => ({ focus() {}, scrollIntoView() {} }),
+    },
     URL, URLSearchParams, AbortController, DOMException, Error, Number, Date, performance,
     requestAnimationFrame: window.requestAnimationFrame, cancelAnimationFrame() {},
     fetch: async (endpoint, options) => {
@@ -420,4 +423,48 @@ test("the stock banner retains only security and active tab across authenticatio
   assert.equal(returnPath(), "/?stock=US%3AAAPL&tab=overview");
   await page.settle();
   assert.equal(returnPath(), "/?stock=US%3AAAPL&tab=overview");
+});
+
+test("guest banner preserves financial subtabs and the minute anchor, dropping unrelated URL data", async (context) => {
+  for (const [input, expected] of [
+    ["tab=news&note=private#unknown", "tab=news"],
+    ["tab=financials&finance=details&mode=pro", "tab=financials&finance=details"],
+    ["tab=market&finance=summary#finance-income", "tab=financials&finance=trends"],
+    ["tab=financials&finance=bogus", "tab=financials&finance=summary"],
+    ["tab=news&finance=details#realtime-trading", "tab=market#realtime-trading"],
+  ]) {
+    const page = harness({ query: "?stock=US:AAPL&" + input, user: null, timers: { matchMedia: () => ({ matches: true }) } });
+    context.after(page.unmount);
+    const destination = "/?stock=US%3AAAPL&" + expected;
+    assert.equal(page.find("./components/SiteBanner").props.authReturnPath, destination);
+    await page.settle();
+    assert.equal(page.find("./components/SiteBanner").props.authReturnPath, destination);
+  }
+});
+
+test("premarket quote is separate from the regular stock price and cannot leak to a later session", () => {
+  const { currentExtendedQuote } = libraries["./lib/usMinuteSession"];
+  const now = new Date("2026-12-23T12:10:00Z");
+  const snapshot = {
+    code: "NVDA", price: 101, date: "2026-12-22", time: "16:00:00", fetchedAt: now.toISOString(),
+    usExtended: { session: "盘前", price: 103, date: "2026-12-23", time: "07:09:00", volumeVerified: false },
+  };
+  const extended = currentExtendedQuote(snapshot, false, now);
+  assert.equal(snapshot.price, 101);
+  assert.equal(extended.price, 103);
+  assert.equal(extended.session, "盘前");
+  assert.match(extended.stamp, /07:09:00 美东/);
+  assert.match(extended.note, /成交量待核验.*仅供观察/);
+  assert.match(currentExtendedQuote(snapshot, true, now).note, /旧快照/);
+  assert.equal(currentExtendedQuote(snapshot, false, new Date("2026-12-23T14:30:00Z")), null);
+  assert.equal(currentExtendedQuote(snapshot, false, new Date("2026-12-24T12:10:00Z")).price, null);
+  assert.equal(currentExtendedQuote(snapshot, false, new Date("2026-12-23T12:00:00Z")).price, null);
+  assert.equal(currentExtendedQuote({ ...snapshot, usExtended: undefined }, false, now).price, null);
+  for (const patch of [{ price: NaN }, { price: 0 }, { time: "01:00:00" }]) {
+    assert.equal(currentExtendedQuote({ ...snapshot, usExtended: { ...snapshot.usExtended, ...patch } }, false, now).price, null);
+  }
+  assert.equal(currentExtendedQuote({ ...snapshot, fetchedAt: "2026-12-23T12:08:59Z" }, false, now).price, null);
+  const night = { ...snapshot, fetchedAt: "2026-12-23T05:03:00Z",
+    usExtended: { ...snapshot.usExtended, session: "夜盘时段", date: "2026-12-22", time: "23:59:00" } };
+  assert.equal(currentExtendedQuote(night, false, new Date(night.fetchedAt)).price, 103);
 });

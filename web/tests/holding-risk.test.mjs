@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
 import test from "node:test";
-import { buildHoldingRiskPlan, holdingRiskStatus } from "../app/lib/holdingRisk.ts";
+import React from "react";
+import * as jsx from "react/jsx-runtime";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import { buildHoldingRiskPlan, holdingRiskChartPlan, holdingRiskStatus } from "../app/lib/holdingRisk.ts";
 
 const holding = { code: "000001", shares: 100, cost: 10, updatedAt: "2026-06-01T00:00:00Z" };
 const candles = Array.from({ length: 25 }, (_, index) => {
@@ -129,4 +135,55 @@ test("excessive ATR relative to acquisition cost produces an unavailable state",
   assert.equal(plan.state, "unavailable");
   assert.equal(plan.stopLoss, null);
   assert.match(plan.reason, /波动/);
+});
+
+test("an invalid cost stop stays historical even without a quote and excludes provisional closes", () => {
+  const underwater = buildHoldingRiskPlan({ ...input, holding: { ...holding, cost: 20 } });
+  assert.equal(underwater.stopLoss, 18);
+  assert.equal(underwater.stopInvalidAtClose, true);
+  assert.equal(underwater.lines.at(-1).label, "止损已失效");
+  for (const price of [null, 10, 19]) {
+    assert.match(holdingRiskStatus(underwater, price).label, /2026-06-25 收盘.*已失效/);
+    assert.equal(holdingRiskChartPlan(underwater, price), underwater);
+  }
+  const provisional = { ...candles.at(-1), date: "2026-06-26", low: 7, close: 7, provisional: true };
+  const plan = buildHoldingRiskPlan({ ...input, candles: [...candles, provisional] });
+  assert.equal(plan.stopInvalidAtClose, false);
+  assert.equal(holdingRiskStatus(plan, null).label, "等待有效现价");
+});
+
+test("the same inclusive raw-price test invalidates the summary and adjusted chart without moving lines", () => {
+  const plan = buildHoldingRiskPlan({ ...input, holding: { ...holding, cost: 20 }, priceBasis: "前复权", chartAdjustmentFactor: 2 });
+  assert.equal(plan.stopInvalidAtClose, false);
+  assert.equal(plan.stopLoss, 18);
+  for (const quote of [18, 17, 8]) {
+    const status = holdingRiskStatus(plan, quote);
+    assert.equal(status.stopInvalid, true);
+    assert.match(status.label, /现价.*已失效/);
+    const chart = holdingRiskChartPlan(plan, quote);
+    assert.equal(chart.lines.at(-1).label, "止损已失效");
+    assert.deepEqual(chart.lines.map(line => line.price), [10, 13, 9]);
+  }
+  assert.equal(plan.lines.at(-1).label, "止损参考");
+  for (const quote of [null, 0, NaN, Infinity, 18.01]) assert.equal(holdingRiskChartPlan(plan, quote), plan);
+  assert.equal(holdingRiskChartPlan(null, 10), null);
+});
+
+test("the rendered summary removes the invalid stop distance and cost reward ratio in both distance modes", () => {
+  const code = ts.transpileModule(readFileSync(new URL("../app/components/HoldingRiskSummary.tsx", import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const plan = buildHoldingRiskPlan(input);
+  for (const useQuote of [false, true]) {
+    const imports = { react: { useState: () => [useQuote, () => {}] }, "react/jsx-runtime": jsx, "../lib/holdingRisk": { holdingRiskStatus } };
+    const exports = {};
+    vm.runInNewContext(code, { exports, require: name => imports[name] });
+    const render = currentPrice => renderToStaticMarkup(React.createElement(exports.default, { plan, currentPrice }));
+    const breached = render(7);
+    assert.match(breached, /原止损位 · 已失效/);
+    assert.match(breached, /<strong>9\.00<\/strong><small>仅供回看/);
+    assert.doesNotMatch(breached, /建议止损|成本盈亏比|28\.57%/);
+    assert.match(render(10), /止损参考.*成本盈亏比/);
+    assert.match(render(NaN), /等待有效现价.*报价缺失或过期/);
+  }
 });

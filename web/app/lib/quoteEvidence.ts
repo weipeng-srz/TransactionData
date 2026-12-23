@@ -2,7 +2,14 @@ import { cnTradingMinutePhase, clockMinuteOfDay } from "./cnTradingSession.ts";
 import { currencyOf, marketOf, stockStorageKey, type StockMarket } from "./security.ts";
 import type { StockHoldings } from "./holdings.ts";
 
-export type QuoteEvidence = {
+export type ProfitEvidence = {
+  profitPending?: string;
+  dailyFetch?: string;
+  dailyHistoryRetained?: boolean;
+  quoteKind?: "delayed" | "daily-close" | "daily-bar";
+};
+
+export type QuoteEvidence = ProfitEvidence & {
   code?: string;
   minuteSource?: string;
   minuteCandles?: readonly { time: string; close: number; volume: number }[];
@@ -14,7 +21,6 @@ export type QuoteEvidence = {
   price: number | null;
   previousClose: number | null;
   source: string;
-  quoteKind?: "delayed" | "daily-close" | "daily-bar";
   quoteRefreshFailed?: boolean;
   fetchedAt?: string;
   status?: string;
@@ -93,14 +99,32 @@ export function buildQuoteCoverage<T extends { code: string; market?: StockMarke
   }) };
 }
 
+// The display amount may be provisional. All aggregation paths also check its evidence.
+export function provisionalProfitReason(quote: ProfitEvidence) {
+  if (quote.profitPending) return quote.profitPending;
+  if (quote.dailyFetch === "error") return "日 K 拉取失败";
+  if (quote.dailyFetch === "delayed" || quote.dailyHistoryRetained) return "日 K 延迟，仅有历史快照";
+  if (quote.dailyFetch && quote.dailyFetch !== "ready") return "日 K 加载中";
+  if (quote.quoteKind === "daily-close" || quote.quoteKind === "daily-bar") return "日 K 回退价，缺少独立报价";
+  return undefined;
+}
+
 export function sessionHoldingProfit(holding: { shares: number }, quote: QuoteEvidence | undefined) {
   if (!hasQuotePrice(quote) || !quote.date || quote.priceReview?.issue || quote.quoteRefreshFailed || quote.previousClose == null
     || !Number.isFinite(quote.previousClose) || quote.previousClose <= 0) return null;
   return holding.shares * (quote.priceReview?.result?.change ?? (quote.price - quote.previousClose));
 }
 
+type SessionProfits = {
+  date: string;
+  positioned: number;
+  priced: number;
+  profit: number | null;
+  provisional?: { code: string; profit: number; reason: string }[];
+};
+
 export function buildSessionProfits(holdings: StockHoldings, quotes: Record<string, QuoteEvidence | undefined>, dates: Record<StockMarket, string>) {
-  const byMarket = {
+  const byMarket: Record<StockMarket, SessionProfits> = {
     CN: { date: dates.CN, positioned: 0, priced: 0, profit: null as number | null },
     US: { date: dates.US, positioned: 0, priced: 0, profit: null as number | null },
   };
@@ -111,6 +135,11 @@ export function buildSessionProfits(holdings: StockHoldings, quotes: Record<stri
     if (quote?.date !== bucket.date) continue;
     const profit = sessionHoldingProfit(holding, quote);
     if (profit == null) continue;
+    const reason = provisionalProfitReason(quote);
+    if (reason) {
+      (bucket.provisional ??= []).push({ code: holding.code, profit, reason });
+      continue;
+    }
     bucket.priced++;
     bucket.profit = (bucket.profit ?? 0) + profit;
   }

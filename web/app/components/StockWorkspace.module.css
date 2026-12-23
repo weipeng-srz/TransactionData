@@ -10,6 +10,11 @@
 .price { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; font-variant-numeric: tabular-nums; }
 .price strong { font-size: 26px; font-weight: 650; }
 .price span { font-size: 13px; }
+.prices { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
+.price small, .extended small { color: var(--apple-secondary); font-size: 12px; }
+.extended { font-variant-numeric: tabular-nums; padding-inline-start: 16px; border-inline-start: 1px solid var(--apple-border); }
+.extended > div { display: flex; align-items: baseline; gap: 8px; color: var(--apple-accent); font-size: 13px; }
+.extended strong { font-size: 21px; font-weight: 650; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; }
 .actions > button { min-height: 36px; padding: 0 12px; border: 1px solid var(--apple-border); border-radius: 6px; background: var(--apple-surface); color: var(--apple-text); font: inherit; font-size: 12px; cursor: pointer; }
 .actions > button:disabled { opacity: .55; cursor: wait; }

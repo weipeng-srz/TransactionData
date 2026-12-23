@@ -9,6 +9,18 @@
 .replay button { cursor: pointer; }
 .replay button:disabled { opacity: .55; cursor: default; }
 .replay button[type="submit"] { border-color: var(--portfolio-blue); }
+.feedback {
+  padding: .75rem 1rem;
+  margin-bottom: .75rem;
+  border-inline-start: 3px solid var(--portfolio-blue);
+  border-radius: .5rem;
+  background: var(--portfolio-muted-surface);
+  line-height: 1.6;
+  scroll-margin-bottom: 1rem;
+  overflow-wrap: anywhere;
+}
+.feedback[data-phase="error"] { border-inline-start-color: var(--apple-warning); }
+.feedback > details { margin: .5rem 0 0; padding-block: .5rem 0; }
 .config input { width: 8rem; }
 .scroll { max-height: 24rem; overflow: auto; }
 .scroll table { width: 100%; font-variant-numeric: tabular-nums; border-collapse: collapse; }

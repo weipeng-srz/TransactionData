@@ -28,6 +28,8 @@ export type NewsItem = {
   sourceQualityReason?: string;
   duplicateCount?: number;
   sources?: NewsSource[];
+  // Original, ungrouped reports. A historical cutoff must precede source selection and weighting.
+  reports?: NewsItem[];
 };
 
 export type NewsSource = Pick<NewsItem, "title" | "url" | "media" | "portal" | "publishedAt">;
@@ -194,20 +196,66 @@ function newsSource({ title, url, media, portal, publishedAt }: NewsItem): NewsS
   return { title, url, media, portal, publishedAt };
 }
 
-function groupRelatedNews(items: NewsItem[]): NewsItem[] {
+// Limit semantic matching to explicit executions. Plans, cancellations, multiple
+// quantities and other developments must not be collapsed just because a number matches.
+function repurchaseEvidence(item: NewsItem) {
+  if (!item.title.includes("回购") || !cnStockCodePattern.test(item.code)) return null;
+  const day = item.publishedAt.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day) return null;
+  let title = item.title.normalize("NFKC").replace(/\s+/g, "").replace(/(?<=\d),(?=\d{3}(?:\D|$))/g, "");
+  const issuer = item.stockName?.normalize("NFKC").replace(/\s+/g, "");
+  if (issuer && title.startsWith(issuer)) title = title.slice(issuer.length);
+  title = title.replace(/^\((\d{6})(?:\.(?:SH|SZ|BJ))?\)/i, (text, code) => code === item.code ? "" : text);
+  const match = title.match(/^:?(截至(?:\d{4}年)?\d{1,2}月\d{1,2}日)?(?:公司)?已?(累计|首次)回购(?:公司)?(?:股份|股票)?(?:数量)?[为达]?(\d+(?:\.\d+)?)(万|亿)?股(?:股份)?/);
+  if (!match) return null;
+  const [, asOf, action, quantity, unit] = match;
+  const payment = title.slice(match[0].length).match(/^(?:[,、]?(?:成交总金额|支付金额|支付总金额|成交金额|耗资)[为达]?(?:人民币)?(\d+(?:\.\d+)?)(万|亿)?元)?[。.]?$/);
+  if (!payment) return null;
+  // Scale the decimal string once. Multiplication after parsing can turn 8.13万 into 81300.00000000001.
+  const exponent = (unit: string) => unit === "亿" ? 8 : unit === "万" ? 4 : 0;
+  const shares = Number(`${quantity}e${exponent(unit)}`);
+  const cents = payment[1] ? Number(`${payment[1]}e${exponent(payment[2]) + 2}`) : null;
+  if (!Number.isSafeInteger(shares) || shares <= 0 || (cents != null && (!Number.isSafeInteger(cents) || cents <= 0))) return null;
+  return { key: JSON.stringify([item.code, day, asOf, action, shares]), cents };
+}
+
+export function repurchaseKeys(items: NewsItem[]): Map<NewsItem, string> {
+  const evidence = new Map<NewsItem, { key: string; cents: number | null }>();
+  const amounts = new Map<string, Set<number>>();
+  for (const item of items) {
+    const fact = repurchaseEvidence(item);
+    if (!fact) continue;
+    evidence.set(item, fact);
+    if (fact.cents == null) continue;
+    const values = amounts.get(fact.key) ?? new Set<number>();
+    values.add(fact.cents);
+    amounts.set(fact.key, values);
+  }
+  // An amount-free repost must never bridge two conflicting amounts, in either input order.
+  const keys = new Map<NewsItem, string>();
+  for (const [item, { key, cents }] of evidence) {
+    keys.set(item, (amounts.get(key)?.size ?? 0) > 1 ? `${key}:${cents ?? "unknown"}` : key);
+  }
+  return keys;
+}
+
+export function groupRelatedNews(items: NewsItem[]): NewsItem[] {
   const groups: NewsItem[] = [];
   const evidence: string[] = [];
+  const repurchases = repurchaseKeys(items);
   for (const item of items) {
     const date = item.publishedAt.slice(0, 10);
     const titleKey = normalizedNewsTitle(item.title, item.stockName);
     const identity = copyEvidence(item.title);
-    const existingIndex = groups.findIndex((candidate, index) => (
-      candidate.code === item.code
-      && candidate.publishedAt.slice(0, 10) === date
-      && candidate.eventType === item.eventType
-      && evidence[index] === identity
-      && titleSimilarity(normalizedNewsTitle(candidate.title, candidate.stockName), titleKey) >= 0.82
-    ));
+    const repurchase = repurchases.get(item);
+    const existingIndex = groups.findIndex((candidate, index) => {
+      if (repurchase || repurchases.has(candidate)) return repurchase != null && repurchase === repurchases.get(candidate);
+      if (candidate.code !== item.code || candidate.publishedAt.slice(0, 10) !== date
+        || candidate.eventType !== item.eventType || evidence[index] !== identity) return false;
+      const other = normalizedNewsTitle(candidate.title, candidate.stockName);
+      if (titleKey.includes("回购") || other.includes("回购")) return titleKey === other;
+      return titleSimilarity(other, titleKey) >= 0.82;
+    });
     if (existingIndex < 0) {
       groups.push(item);
       evidence.push(identity);
@@ -215,8 +263,11 @@ function groupRelatedNews(items: NewsItem[]): NewsItem[] {
     }
     const existing = groups[existingIndex];
     const sources = [...(existing.sources ?? [newsSource(existing)]), newsSource(item)];
+    const reports = [...(existing.reports ?? [existing]), item];
     const preferred = (item.sourceQualityScore ?? 0) > (existing.sourceQualityScore ?? 0) ? item : existing;
-    groups[existingIndex] = { ...preferred, duplicateCount: sources.length, sources };
+    const grouped = { ...preferred, duplicateCount: sources.length, sources, reports };
+    if (repurchase) repurchases.set(grouped, repurchase);
+    groups[existingIndex] = grouped;
   }
   return groups;
 }

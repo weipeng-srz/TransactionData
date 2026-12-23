@@ -34,9 +34,10 @@ export async function fetchRemoteNewsCsv(code: string, limit: number): Promise<s
     const title = cleanText(item.title);
     const summary = cleanText(item.summary);
     const url = safeUrl(item.url);
-    const folded = title.replace(/[\s\p{P}\p{S}]/gu, "").toLowerCase();
-    if (!title || !url || seen.has(folded) || (!title.includes(name) && !summary.includes(name))) return [];
-    seen.add(folded);
+    // Keep separate publications for the dated event grouper and historical cutoffs.
+    const publication = JSON.stringify([url, item.publishedAt, title]);
+    if (!title || !url || seen.has(publication) || (!title.includes(name) && !summary.includes(name))) return [];
+    seen.add(publication);
     const sentiment = analyzeSentiment(title, summary);
     const publishedAt = item.publishedAt != null ? formatChinaTime(item.publishedAt) : "";
     return [[

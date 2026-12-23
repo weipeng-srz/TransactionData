@@ -1623,6 +1623,13 @@
 .quoteCoverage { margin: .6rem 0; font-size: .875rem; color: var(--portfolio-secondary); padding: .5rem 1rem; }
 .quoteCoverage summary { cursor: pointer; color: var(--portfolio-text); font-weight: 650; }
 .quoteCoverage p { margin: .35rem 0 0; }
+.feedFailure { color: var(--portfolio-red); }
+.feedIssue { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding-block: 9px; border-bottom: 1px solid var(--portfolio-border); }
+.feedIssue strong { color: var(--portfolio-text); overflow-wrap: anywhere; }
+.feedIssue span { flex: 1 1 360px; overflow-wrap: anywhere; }
+.feedIssue button { font: inherit; min-height: 34px; padding-inline: 10px; cursor: pointer; color: var(--portfolio-blue); background: var(--portfolio-surface-solid); border: 1px solid var(--portfolio-border); border-radius: 8px; }
+.feedIssue button:hover { border-color: currentColor; }
+@media (max-width: 820px) { .feedIssue button { min-height: 44px; } }
 .signalJump { display: block; margin-block: .45rem; font-size: .875rem; color: var(--portfolio-blue); }
 .holdingFilter {
   display: flex;

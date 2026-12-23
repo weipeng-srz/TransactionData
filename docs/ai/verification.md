@@ -41,6 +41,9 @@ pnpm test
 | 认证 / 账户保存 | `auth`、`auth-client`、`account-access-policy`、`account-data`、`review-account-database` | 加构建后的 `rendered-html`；浏览器验证登录/退出、多窗口冲突和保存失败 |
 | 旧研究状态 / schema / 迁移 | `research-state-route`、`research-state-concurrency`、`account-data`、`review-account-database` | 临时新库应用全部迁移，保留旧数据升级场景 |
 | 交易复盘 | `trading-journal`、`review-workspace`、`review-editor`、`review-dialog`、`review-strategies`、`review-quotes`、`review-account-database` | 导入/导出、草稿恢复、持仓与复盘独立性、跨账户隔离 |
+| 选股中断与续扫 | `screener-checkpoint`、`screener-request-lifecycle`、`investor-markets` | 模拟 37/56 页中断、再次断流、换会话、换市场、过期、错误体 HTTP 200。仅补 19 页并重新评分，检查部分结果、独立证据、旧详情与留存限制 |
+| 行情与收益覆盖 | `portfolio-coverage`、`portfolio-return-coverage`、`portfolio-stock-list`、`holding-risk` | 20 只有价、5 只日 K 失败。核对独立分母、暂估明细、折算和日历，重试只请求目标证券。检查时间倒退、盘前误入、权益阻断与失效止损 |
+| 回放反馈与研究时点 | `minute-replay-ui`、`stock-page-lifecycle`、`us-stock-news`、`news-events`、`next-day-prediction` | 复现分页版本反复冲突、无盘口和零样本。核对回跳、盘前报价、回购来源、截止后一秒的新闻和模型切换 |
 | 选股 / 全球市场 | `request-deadline`、`screener-request-lifecycle`、`screener-data`、`screener-page`、`screener-security-filter`、`screener-views`、`global-indexes`、`fear-gauges`、`robinson-projection` | 缓存/失败回退、市场口径和列表范围；地图投影变化时选最后一项 |
 | 图表 / 页面 / 样式 | `stock-page-lifecycle`、`chart-interaction`、`kline-viewport`、`kline-interactions`、`workspace-navigation`、`mobile-layout`、`mobile-banner-behavior`、`ux-release-guardrails` | 按组件补充对应 `*layout` / `*presentation` 测试；浏览器桌面/移动布局、滚动、hover、键盘和减少动效检查 |
 | 权益事件与报价恢复 | `corporate-actions`、`remote-market`、`realtime-feed`、`daily-close-review`、`portfolio-earnings`、`watchlist` | 原始前收、复权参考、派现、拆股对账、日 K 滞后与当日元数据、跨日折算、过期和重试 |
@@ -78,6 +81,8 @@ node --experimental-strip-types --test tests/rendered-html.test.mjs
 请求恢复回归使用 `request-deadline`、`stock-page-lifecycle`、`screener-request-lifecycle` 的受控异步/时钟测试，覆盖不响应 abort 的 Promise、响应体卡住、取消后重试与部分成功。浏览器另核对 CN/US 个股、普通/分享链接、选股刷新时切换或离开后重新进入；本地 dev 成功不等于已复验生产 Workerd。
 
 持仓和选股验收可使用临时 D1 账户配合固定行情。先令个股详情缓存有足够历史，再让持仓日 K 刷新失败，检查关键位的形成日期、保留时间和独立的当日定稿状态。检查两市场报价日期、关键位边界、无同刻成交额及 A 股午休。时间线用 226 条夹具验证游标、展开、刷新与 CSV，测试记录数来自夹具。重复提交相同 B/S，分别核对首次确认、最近复核和未读水位。导出界面先核对来源、截止、粒度和成交笔数，再保存 CSV。
+
+用隔离 D1 和临时账户做桌面复验。把分页请求延迟到进度流中断，再对照续扫请求页码。关闭行情后从策略证据进入历史样本，核对市场、原时点和样本数。持仓可对指定日 K 返回 502，保留正常报价，检查暂估不会补足正式覆盖。回放使用超过一页的分钟变更，先不导入盘口再用带接收时间的 CSV，分别核对记录数和完成样本数。公开上游联通性与受控故障复现应分开报告。
 
 ## 数据库与构建验证
 

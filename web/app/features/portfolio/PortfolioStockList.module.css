@@ -63,6 +63,7 @@
 .dayProfitCell { display: grid; gap: 5px; }
 .dayProfitCell strong { font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
 .dayProfitCell small { font-size: 11px; color: var(--portfolio-tertiary); }
+.dayProfitCell .provisional { color: var(--portfolio-secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .cellLabel, .detailGrid .cellLabel { display: none; }
 .stockIdentity:hover { background: color-mix(in srgb, var(--portfolio-blue) 4%, transparent); }
 .stockIdentity:focus-visible { outline: 2px solid var(--portfolio-blue); outline-offset: 3px; }
@@ -327,6 +328,8 @@
 }
 .holdingCell button:hover,
 .retryLink:hover { background: color-mix(in srgb, var(--portfolio-blue) 8%, transparent); }
+.retryLink { font-size: 13px; border: 1px solid var(--portfolio-border); }
+.feedStatus .retryLink { margin-inline-start: 8px; }
 .holdingCell small {
   overflow: hidden;
   color: var(--portfolio-tertiary);

@@ -161,29 +161,36 @@ type TimelineWindow = { page: SignalTimelinePage; depth: number };
 
 export async function readSignalPages(
   userId: string, filters: SignalTimelineFilters, signal: AbortSignal, depth: number, previous?: TimelineWindow,
+  onProgress?: (loaded: number, total: number, restarts: number) => void,
 ): Promise<TimelineWindow> {
   const query = `&${new URLSearchParams(filters)}`;
   // A write can alter a prior row and its neighbour's reversal. Use one version
   // across the window, including export, and rebuild if a concurrent write wins.
   for (let attempt = 0; ; attempt++) {
-    const head = await signalRequest<SignalTimelinePage>(userId, signal, query);
-    const retained = previous?.page.version === head.version && previous.page.reviewedAt === head.reviewedAt && previous.depth <= depth
-      ? previous : undefined;
-    const start = retained?.page ?? head;
-    const records = [...start.records];
-    let next = start.next;
-    let loaded = retained?.depth ?? 1;
     try {
+      const head = await signalRequest<SignalTimelinePage>(userId, signal, query);
+      const retained = previous?.page.version === head.version && previous.page.reviewedAt === head.reviewedAt && previous.depth <= depth
+        ? previous : undefined;
+      const start = retained?.page ?? head;
+      const records = [...start.records];
+      let next = start.next;
+      let loaded = retained?.depth ?? 1;
+      onProgress?.(records.length, head.total, attempt);
       while (next && loaded < depth) {
         const suffix = new URLSearchParams({ version: head.version, before: next });
         const page = await signalRequest<SignalTimelinePage>(userId, signal, `${query}&${suffix}`);
+        if (page.version !== head.version) throw new TimelineChanged();
+        if (page.next === next || !page.records.length) throw new Error("信号分页未返回更多记录，请重试。");
         records.push(...page.records);
         next = page.next;
         loaded++;
+        onProgress?.(records.length, head.total, attempt);
       }
+      if (!next && records.length !== head.total) throw new Error("信号记录未读全，请重试。");
       return { page: { ...head, records, next }, depth: loaded };
     } catch (reason) {
-      if (!(reason instanceof TimelineChanged) || attempt >= 2) throw reason;
+      if (!(reason instanceof TimelineChanged)) throw reason;
+      if (attempt >= 2) throw new Error("读取时信号记录多次更新，未取得同一版本的全部记录。请稍后重试。");
       previous = undefined;
     }
   }

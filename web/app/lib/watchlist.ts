@@ -1,4 +1,5 @@
 import { calculateHoldingMetrics, maxHoldings, type HoldingsCsvImport, type StockHoldings } from "./holdings.ts";
+import { provisionalProfitReason, type ProfitEvidence } from "./quoteEvidence.ts";
 import {
   currencyOf,
   isUSStockSymbol,
@@ -138,7 +139,7 @@ export function buildPortfolioStocks(watchlist: WatchlistStock[], holdings: Stoc
 export function calculatePortfolioTotals(
   watchlist: WatchlistStock[],
   holdings: StockHoldings,
-  quotes: Record<string, { price?: number | null; change?: number | null; date?: string; quoteRefreshFailed?: boolean }>,
+  quotes: Record<string, ProfitEvidence & { price?: number | null; change?: number | null; date?: string; quoteRefreshFailed?: boolean }>,
 ): PortfolioTotals {
   let positioned = 0;
   const byCurrency: Record<StockCurrency, CurrencyPortfolioTotals> = {
@@ -166,7 +167,7 @@ export function calculatePortfolioTotals(
     currencyTotals.pricedCost += metrics.costValue;
     currencyTotals.marketValue += metrics.marketValue;
     currencyTotals.profit += metrics.profit;
-    if (quote?.date && !quote.quoteRefreshFailed && quote.change != null && Number.isFinite(quote.change)
+    if (quote?.date && !quote.quoteRefreshFailed && !provisionalProfitReason(quote) && quote.change != null && Number.isFinite(quote.change)
       && (!currencyTotals.dayDate || currencyTotals.dayDate === quote.date) && currencyTotals.dayProfit != null) {
       currencyTotals.dayDate = quote.date;
       currencyTotals.dayProfit += holding.shares * quote.change;

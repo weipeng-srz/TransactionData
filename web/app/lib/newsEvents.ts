@@ -1,5 +1,5 @@
 import { disclosureIdentity, disclosureStageText } from "./holdingAnnouncements.ts";
-import type { NewsItem, NewsSentiment, NewsSource } from "./news.ts";
+import { repurchaseKeys, type NewsItem, type NewsSentiment, type NewsSource } from "./news.ts";
 
 type EventSource = NewsSource & { official: boolean; stage: string };
 
@@ -45,10 +45,15 @@ function publicationStamp(value: string): string {
 }
 
 // Presentation only. Never attach a later filing's stage or sentiment to a model's earlier cutoff.
-export function groupNewsEvents(items: NewsItem[], filter: NewsSentiment | "全部" = "全部"): NewsEvent[] {
+export function groupNewsEvents(items: NewsItem[], filter: NewsSentiment | "全部" = "全部", scope: "timeline" | "study" = "timeline"): NewsEvent[] {
   const groups = new Map<string, NewsItem[]>();
+  const repurchases = repurchaseKeys(items);
   for (const item of items) {
-    const key = JSON.stringify([item.code, disclosureIdentity(item.title) ?? sourceKey(item.url)]);
+    // A timeline can link stages across days. A study needs each day's actual event.
+    const identity = repurchases.get(item) ?? disclosureIdentity(item.title) ?? sourceKey(item.url);
+    const key = JSON.stringify(scope === "study"
+      ? [item.code, identity, item.publishedAt.slice(0, 10), disclosureStageText(item.title)]
+      : [item.code, identity]);
     const group = groups.get(key);
     if (group) group.push(item);
     else groups.set(key, [item]);

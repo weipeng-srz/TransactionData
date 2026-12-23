@@ -1,12 +1,11 @@
 import type { StockHoldings } from "./holdings.ts";
 import { sessionPriceChange, type PriceReview } from "./corporateActions.ts";
 import { equitySessionClose } from "./equitySessions.ts";
+import { provisionalProfitReason, type ProfitEvidence } from "./quoteEvidence.ts";
 import { currencyOf, stockStorageKey, type StockCurrency } from "./security.ts";
 
-export type EarningsQuote = {
-  dailyFetch?: string;
+export type EarningsQuote = ProfitEvidence & {
   realtimeFetch?: string;
-  dailyHistoryRetained?: boolean;
   dailyHistory?: { unverifiedDates?: string[] };
   priceReview?: PriceReview;
   quoteRefreshFailed?: boolean;
@@ -18,7 +17,6 @@ export type EarningsQuote = {
   time: string;
   marketStatus?: string;
   candles?: Array<{ date: string }>;
-  quoteKind?: "delayed" | "daily-close" | "daily-bar";
 };
 
 export type EarningsDay = {
@@ -28,6 +26,7 @@ export type EarningsDay = {
   openingValue: number | null;
   positions: number;
   priced: number;
+  provisional?: number;
   signature: string;
   status: "estimated" | "holdings_changed" | "incomplete_quotes";
   observedAt: string;
@@ -58,6 +57,7 @@ export function parseEarningsHistory(value: unknown): EarningsHistory {
       || !["estimated", "holdings_changed", "incomplete_quotes"].includes(row.status)
       || !Number.isInteger(row.positions) || row.positions < 0 || row.positions > 200
       || !Number.isInteger(row.priced) || row.priced < 0 || row.priced > row.positions
+      || (row.provisional !== undefined && (!Number.isInteger(row.provisional) || row.provisional < 0 || row.provisional > row.positions - row.priced))
       || typeof row.signature !== "string" || row.signature.length > 24_000
       || typeof row.observedAt !== "string" || Number.isNaN(Date.parse(row.observedAt))
       || typeof row.quoteTime !== "string" || !/^$|^\d{2}:\d{2}(?::\d{2})?$/.test(row.quoteTime)) continue;
@@ -69,6 +69,7 @@ export function parseEarningsHistory(value: unknown): EarningsHistory {
       profit: complete ? row.profit : null,
       openingValue: complete ? row.openingValue : null,
       positions: row.positions, priced: row.priced, signature: row.signature,
+      ...(row.provisional ? { provisional: row.provisional } : {}),
       observedAt: row.observedAt, quoteTime: row.quoteTime,
     });
   }
@@ -98,15 +99,26 @@ export function recordPortfolioEarnings(
     let profit = 0;
     let openingValue = 0;
     let priced = 0;
+    let provisional = 0;
     const quoteTimes: string[] = [];
     positions.forEach((holding, index) => {
       const quote = currentQuotes[index];
-      const hasDailyAndQuote = quote?.dailyFetch === "ready" && quote.realtimeFetch === "ready"
-        && !quote.dailyHistoryRetained && !quote.dailyHistory?.unverifiedDates?.length && quote.candles?.length;
-      if (!quote || quote.status !== "ready" || (quote.partial && !hasDailyAndQuote) || !isQuoteForDay(quote, currency, date)
+      if (!quote || quote.status !== "ready" || !isQuoteForDay(quote, currency, date)
         || !isPositive(quote.price) || !isPositive(quote.previousClose)) return;
       const change = sessionPriceChange(quote);
       if (change == null) return;
+      // A suspect event before this position was recorded cannot change its share basis.
+      const unresolved = quote.dailyHistory?.unverifiedDates;
+      if (unresolved?.length) {
+        const recorded = earningsMarketDate(currency, new Date(holding.updatedAt));
+        if (unresolved.some(day => day === date || (day > recorded && day < date))) return;
+      }
+      if (provisionalProfitReason(quote)) {
+        provisional++;
+        return;
+      }
+      const hasDailyAndQuote = quote.dailyFetch === "ready" && quote.realtimeFetch === "ready" && quote.candles?.length;
+      if (quote.partial && !hasDailyAndQuote) return;
       priced += 1;
       profit += holding.shares * change;
       openingValue += holding.shares * quote.previousClose;
@@ -119,6 +131,7 @@ export function recordPortfolioEarnings(
     if (!changed && !complete && existing?.status === "estimated" && !invalidated) continue;
     const next: EarningsDay = {
       date, currency, signature, positions: positions.length, priced,
+      ...(provisional ? { provisional } : {}),
       status: changed ? "holdings_changed" : complete ? "estimated" : "incomplete_quotes",
       profit: !changed && complete ? profit : null,
       openingValue: !changed && complete ? openingValue : null,
@@ -188,5 +201,6 @@ function isDate(value: unknown): value is string {
 function compareDays(a: EarningsDay, b: EarningsDay): number { return a.date.localeCompare(b.date) || a.currency.localeCompare(b.currency); }
 function sameObservation(a: EarningsDay, b: EarningsDay): boolean {
   return a.signature === b.signature && a.profit === b.profit && a.openingValue === b.openingValue
-    && a.status === b.status && a.positions === b.positions && a.priced === b.priced && a.quoteTime === b.quoteTime;
+    && a.status === b.status && a.positions === b.positions && a.priced === b.priced
+    && a.provisional === b.provisional && a.quoteTime === b.quoteTime;
 }

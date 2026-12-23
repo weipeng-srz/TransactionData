@@ -1,6 +1,7 @@
 import { memo } from "react";
 import type { EventStudy, FactorProfile } from "../lib/advancedResearch";
 import type { RiskMetrics } from "../lib/research";
+import workspaceStyles from "./StockWorkspace.module.css";
 
 function AdvancedResearchPanel({ risk, factors, events, benchmarkName = "沪深300" }: { risk: RiskMetrics; factors: FactorProfile[]; events: EventStudy[]; benchmarkName?: string }) {
   return (
@@ -42,7 +43,16 @@ function AdvancedResearchPanel({ risk, factors, events, benchmarkName = "沪深3
           {events.length ? <div className="event-study-list">{events.map((event, index) => (
             <article key={`${event.date}-${event.kind}-${index}`}>
               <span className={`event-kind is-${event.kind}`}>{event.kind === "news" ? "N" : event.kind === "report" ? "F" : "D"}</span>
-              <div><strong>{event.label}</strong><small>{event.date} · {event.category}</small></div>
+              <div>
+                <strong>{event.label}</strong><small>{event.date} · {event.category}</small>
+                {event.sources && event.sources.length > 1 && <details className={workspaceStyles.newsSources}>
+                  <summary>查看 {event.sources.length} 份来源</summary>
+                  <ol>{event.sources.map((source) => <li key={source.url}>
+                    <span>{source.publishedAt || "时间未知"} · {source.media || source.portal || "相关报道"}</span>
+                    <a href={source.url} target="_blank" rel="noreferrer">{source.title}</a>
+                  </li>)}</ol>
+                </details>}
+              </div>
               <div className="event-returns"><em className={tone(event.onePeriod)}>{pct(event.onePeriod)}</em><em className={tone(event.fivePeriods)}>{pct(event.fivePeriods)}</em><em className={tone(event.twentyPeriods)}>{pct(event.twentyPeriods)}</em></div>
             </article>
           ))}</div> : <div className="event-study-empty">当前行情区间内暂无可定位事件。</div>}

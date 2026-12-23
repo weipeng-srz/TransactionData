@@ -1,4 +1,5 @@
 import type { PortfolioRealtimeSnapshot } from "../../lib/realtimeMarket.ts";
+import { describeUSMinuteCoverage } from "../../lib/minuteQuality.ts";
 import { preferIncomingQuote } from "../../lib/quoteEvidence.ts";
 import type { StockMarket } from "../../lib/security.ts";
 import { inspectMinuteSignals, minuteObservedAt } from "../../lib/signalEvidence.ts";
@@ -66,6 +67,7 @@ export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: Portfoli
       status,
       updatedAt: minuteAt,
       source,
+      coverage: market === "US" && status !== "ready" ? describeUSMinuteCoverage(snapshot) : undefined,
     },
   };
 }

@@ -15,8 +15,9 @@ export async function fetchEastmoneyStockNews(
   code: string,
   market: "CN" | "US",
   limit: number,
+  signal?: AbortSignal,
 ): Promise<StockNewsFallbackItem[]> {
-  const quoteId = market === "CN" ? `${code.startsWith("6") ? "1" : "0"}.${code}` : await lookupUSQuoteId(code);
+  const quoteId = market === "CN" ? `${code.startsWith("6") ? "1" : "0"}.${code}` : await lookupUSQuoteId(code, signal);
   const endpoint = new URL(eastmoneyNewsEndpoint);
   endpoint.searchParams.set("cfh", "1");
   endpoint.searchParams.set("client", "web");
@@ -26,7 +27,7 @@ export async function fetchEastmoneyStockNews(
 
   const body = await fetchJsonText(endpoint, market === "CN"
     ? `https://quote.eastmoney.com/${code.startsWith("6") ? "sh" : "sz"}${code}.html`
-    : `https://quote.eastmoney.com/us/${encodeURIComponent(code)}.html`);
+    : `https://quote.eastmoney.com/us/${encodeURIComponent(code)}.html`, signal);
   let payload: unknown;
   try {
     payload = JSON.parse(body);
@@ -53,29 +54,33 @@ export async function fetchEastmoneyStockNews(
   });
 }
 
-async function lookupUSQuoteId(code: string): Promise<string> {
+async function lookupUSQuoteId(code: string, signal?: AbortSignal): Promise<string> {
   const endpoint = new URL(eastmoneyLookupEndpoint);
   endpoint.searchParams.set("input", code);
   endpoint.searchParams.set("type", "14");
   endpoint.searchParams.set("token", eastmoneyLookupToken);
-  const body = await fetchJsonText(endpoint, "https://quote.eastmoney.com/");
-  let payload: unknown;
   try {
-    payload = JSON.parse(body);
+    const body = await fetchJsonText(endpoint, "https://quote.eastmoney.com/", signal);
+    const rows: unknown = JSON.parse(body)?.QuotationCodeTable?.Data;
+    if (Array.isArray(rows)) {
+      for (const row of rows) {
+        if (row?.Classify !== "UsStock" || row.Code !== code || typeof row.QuoteID !== "string") continue;
+        if (/^(105|106|107)\./.test(row.QuoteID) && row.QuoteID.slice(4) === code) return row.QuoteID;
+      }
+    }
   } catch {
-    throw new Error("备用美股代码查询返回了异常内容");
+    signal?.throwIfAborted();
   }
-  const rows = (payload as { QuotationCodeTable?: { Data?: unknown } } | null)?.QuotationCodeTable?.Data;
-  const match = (Array.isArray(rows) ? rows : []).find((raw) => {
-    const item = raw as Record<string, unknown>;
-    return String(item.Code ?? "").toUpperCase() === code.toUpperCase() && item.Classify === "UsStock";
-  }) as Record<string, unknown> | undefined;
-  const quoteId = String(match?.QuoteID ?? "").trim();
-  if (!/^\d{3}\.[A-Z0-9.-]{1,12}$/i.test(quoteId)) throw new Error("备用新闻源无法识别该美股代码");
-  return quoteId;
+  // The suggestion endpoint can return unrelated JSONP with HTTP 200. Verify
+  // the exchange and exact symbol on the security's page without running it.
+  const page = new URL(`https://quote.eastmoney.com/us/${encodeURIComponent(code)}.html`);
+  const html = await fetchJsonText(page, "https://quote.eastmoney.com/", signal);
+  const quote = html.match(/\bvar\s+quotecode\s*=\s*["']((?:105|106|107)\.([A-Z][A-Z0-9.-]{0,9}))["']/);
+  if (!quote || quote[2] !== code) throw new Error("备用新闻源无法识别该美股代码");
+  return quote[1];
 }
 
-async function fetchJsonText(endpoint: URL, referer: string): Promise<string> {
+async function fetchJsonText(endpoint: URL, referer: string, signal?: AbortSignal): Promise<string> {
   const response = await fetch(endpoint, {
     cache: "no-store",
     headers: {
@@ -84,7 +89,7 @@ async function fetchJsonText(endpoint: URL, referer: string): Promise<string> {
       Referer: referer,
       "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/128.0 Safari/537.36",
     },
-    signal: AbortSignal.timeout(14_000),
+    signal: signal ?? AbortSignal.timeout(14_000),
   });
   if (!response.ok) throw new Error(`备用新闻源请求失败：HTTP ${response.status}`);
   const body = await response.text();

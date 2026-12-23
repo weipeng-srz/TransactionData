@@ -40,7 +40,7 @@ export default function PortfolioEarnings({ holdings, recorder }: {
         </div>
       </header>
       <div className={styles.metrics}>
-        <Metric label="今日持仓估算" value={money(todayRow?.profit ?? null, currency)} tone={tone(todayRow?.profit)} detail={dailyPct !== null ? `${dailyPct >= 0 ? "+" : ""}${dailyPct.toFixed(2)}% · ${todayRow?.quoteTime || "最新观察"}` : dayStatus(todayRow)} />
+        <Metric label="今日持仓估算" value={money(todayRow?.profit ?? null, currency)} tone={tone(todayRow?.profit)} detail={dailyPct !== null ? `${dailyPct >= 0 ? "+" : ""}${dailyPct.toFixed(2)}% · 最近完整观察 ${todayRow?.quoteTime || ""}` : dayStatus(todayRow)} />
         <Metric label={`${month ? `${Number(month.slice(5))} 月` : "本月"}已记录合计`} value={money(summary.profit, currency)} tone={tone(summary.profit)} detail={`${summary.recordedDays} 个有效记录日${summary.unavailableDays ? ` · ${summary.unavailableDays} 日不完整` : ""}`} />
         <Metric label="全部记录合计" value={money(lifetime.profit, currency)} tone={tone(lifetime.profit)} detail={lifetime.rows[0] ? `自 ${lifetime.rows[0].date} 开始 · ${lifetime.recordedDays} 日` : "从首次有效行情开始记录"} />
         <Metric label="所选月盈利 / 亏损日" value={`${summary.winningDays} / ${summary.losingDays}`} detail={summary.recordedDays ? `盈利日占比 ${(summary.winningDays / summary.recordedDays * 100).toFixed(0)}% · 持平 ${summary.flatDays} 日` : "等待有效日收益"} />
@@ -69,7 +69,7 @@ export default function PortfolioEarnings({ holdings, recorder }: {
           <div className={styles.extremes}><span>所选月最佳日 <strong className={styles[tone(summary.best?.profit)]}>{money(summary.best?.profit ?? null, currency)}</strong><small>{summary.best?.date ?? "暂无记录"}</small></span><span>所选月最弱日 <strong className={styles[tone(summary.worst?.profit)]}>{money(summary.worst?.profit ?? null, currency)}</strong><small>{summary.worst?.date ?? "暂无记录"}</small></span></div>
         </div>
       </div>
-      <details className={styles.method}><summary>统计口径与记录范围</summary><p>日收益 = 当日未变更持仓数量 ×（最新价 + 已识别的每股现金分配 − 原始昨收价）。以昨收市值为基数，同日更新，历史日保留最后一次观察值，可能是盘中估算。月度与全部合计仅相加已记录日。</p><p>拆合日、权益口径冲突或持仓变化时不计入合计。不含已实现收益、手续费和税费，现金分配按除息日税前理论值估算，实际到账以券商为准。旧记录不追溯修订，缺少观察的日期不回填。按上海和纽约交易日期分账，不进行汇率换算。记录按账户保存，清仓后保留历史。</p></details>
+      <details className={styles.method}><summary>统计口径与记录范围</summary><p>日收益 = 当日未变更持仓数量 ×（最新价 + 已识别的每股现金分配 − 原始昨收价）。以昨收市值为基数，同日更新，历史日保留最后一次完整观察值，可能是盘中估算。月度与全部合计仅相加完整记录日。</p><p>日 K 缺失、延迟或收盘待核验时，持仓页的暂估金额不计入收益日历。刷新失败时保留上次完整观察及其报价时间。</p><p>拆合日、权益口径冲突或持仓变化时不计入合计。不含已实现收益、手续费和税费，现金分配按除息日税前理论值估算，实际到账以券商为准。旧记录不追溯修订，缺少观察的日期不回填。按上海和纽约交易日期分账，不进行汇率换算。记录按账户保存，清仓后保留历史。</p></details>
     </section>
   );
 }
@@ -87,6 +87,6 @@ function calendarMoney(value: number): string {
 }
 function dayStatus(row: EarningsDay | undefined): string {
   if (row?.status === "holdings_changed") return "持仓当日变更，收益待核验";
-  if (row?.status === "incomplete_quotes") return `行情不完整（${row.priced}/${row.positions}）`;
+  if (row?.status === "incomplete_quotes") return `行情不完整（${row.priced}/${row.positions}）${row.provisional ? ` · ${row.provisional} 只暂估未计入` : ""}`;
   return "暂无当日记录";
 }

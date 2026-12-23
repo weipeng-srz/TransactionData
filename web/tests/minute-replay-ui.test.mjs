@@ -1,0 +1,141 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import vm from "node:vm";
+import * as react from "react";
+import * as jsx from "react/jsx-runtime";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import * as replay from "../app/lib/minuteReplay.ts";
+import * as metrics from "../app/lib/minuteSignalPerformance.ts";
+import * as performance from "../app/lib/signalPerformance.ts";
+import * as clock from "../app/lib/quoteEvidence.ts";
+import { createRequestDeadline } from "../app/lib/requestDeadline.ts";
+import { readSignalPages } from "../app/features/portfolio/useHoldingSignalTimeline.ts";
+
+const source = file => ts.transpileModule(readFileSync(new URL(`../app/${file}.tsx`, import.meta.url), "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+}).outputText;
+
+function component(code, imports) {
+  const exports = {};
+  vm.runInNewContext(code, {
+    exports, Error, AbortController, FormData: class { constructor(form) { return form; } },
+    require: name => name.endsWith(".css") ? { default: {} } : ({ react, "react/jsx-runtime": jsx, ...imports })[name],
+  });
+  return { default: exports.default };
+}
+
+const table = component(source("components/SignalPerformanceTable"), { "../lib/signalPerformance": performance });
+const stats = component(source("features/portfolio/MinuteReplayStats"), {
+  "../../components/SignalPerformanceTable": table, "../../lib/minuteSignalPerformance": metrics,
+});
+const code = source("features/portfolio/MinuteReplay");
+
+// Submit the actual JSX handlers and render their resulting status and stats.
+function panel(timeoutMs) {
+  const slots = [];
+  let index;
+  const hooks = {
+    useState(initial) {
+      const i = index++;
+      slots[i] ??= initial;
+      return [slots[i], value => { slots[i] = value; }];
+    },
+    useRef(initial) { const i = index++; return slots[i] ??= { current: initial }; },
+    useEffect() {},
+  };
+  const { default: MinuteReplay } = component(code, {
+    react: hooks, "../../lib/minuteReplay": replay, "../../lib/quoteEvidence": clock,
+    "../../lib/requestDeadline": { createRequestDeadline: (parent, ms) => createRequestDeadline(parent, timeoutMs ?? ms) },
+    "./MinuteReplayStats": stats, "./useHoldingSignalTimeline": { readSignalPages },
+  });
+  const render = () => { index = 0; return MinuteReplay({ userId: "fixture" }); };
+  const form = () => render().props.children.find(node => node?.type === "form");
+  return {
+    html: () => renderToStaticMarkup(render()),
+    submit(file = "") {
+      const data = new FormData();
+      for (const [key, value] of Object.entries(replay.replayDefaults)) data.set(key, String(value));
+      data.set("book", new File([file], file ? "test.csv" : ""));
+      return form().props.onSubmit({ currentTarget: data, preventDefault() {} });
+    },
+    change: () => form().props.onChange(),
+  };
+}
+
+const at = "2026-12-21T06:51:00.000Z";
+const entry = {
+  stockKey: "600410", timelineKey: "600410|14:24",
+  record: {
+    period: "1m", date: "2026-12-21", time: "14:24", firstConfirmedAt: at, state: "confirmed",
+    changes: [{ at, availableAt: at, receivedAt: at, from: "", to: "B4 已确认", price: 10 }],
+  },
+};
+const page = (records, next = null, total = records.length) => Response.json({ records, total, next, version: "snapshot" });
+
+test("repeated 409 during minute replay ends with a non-empty error, no partial results and a working retry", async t => {
+  let count = 0;
+  const fetch = t.mock.method(globalThis, "fetch", async url => {
+    const query = new URL(url, "https://example.test").searchParams;
+    assert.equal(query.get("scope"), "all");
+    assert.equal(query.get("period"), "1m");
+    count++;
+    if (!query.has("before")) return page([entry], "cursor", 2);
+    assert.equal(query.get("version"), "snapshot");
+    return new Response(null, { status: 409 });
+  });
+  const ui = panel();
+  await ui.submit();
+  assert.equal(count, 6);
+  assert.match(ui.html(), /role="alert".*信号记录多次更新/);
+  assert.doesNotMatch(ui.html(), /回放完成|账户快照|分钟信号表现/);
+  fetch.mock.mockImplementation(async () => page([]));
+  await ui.submit();
+  assert.match(ui.html(), /回放完成.*读取 0 条分钟记录.*账户尚未留存分钟信号/);
+  assert.match(ui.html(), /已完成 0 \/ 0/);
+  assert.doesNotMatch(ui.html(), /role="alert"/);
+});
+
+test("page progress, no-book replay and verified midpoint samples are visible before the transaction list", async t => {
+  let release;
+  const fetch = t.mock.method(globalThis, "fetch", async url => url.includes("before=")
+    ? new Promise(resolve => { release = () => resolve(page([{ ...entry, timelineKey: "other", record: { ...entry.record, state: "watch", changes: [], firstConfirmedAt: null } }], null, 2)); })
+    : page([entry], "cursor", 2));
+  const ui = panel();
+  const task = ui.submit();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(ui.html(), /role="status">已读取 1 \/ 2 条分钟记录/);
+  assert.match(ui.html(), /fieldset disabled/);
+  release();
+  await task;
+  assert.match(ui.html(), /读取 2 条分钟记录.*可回放事件 1 条.*模拟成交 0 笔.*未载入盘口，仅核查时序/);
+  assert.match(ui.html(), /已完成 0 \/ 1/);
+  ui.change();
+  assert.doesNotMatch(ui.html(), /回放完成|账户快照/);
+  fetch.mock.mockImplementation(async () => page([entry]));
+  const rows = Array.from({ length: 6 }, (_, i) => {
+    const time = `14:${51 + i}:01`;
+    return `600410,2026-12-21,${time},${time},10,500,10.01,500,交易,11,9,1,0,软件,高`;
+  });
+  await ui.submit([replay.replayHeader, ...rows].join("\n"));
+  assert.match(ui.html(), /模拟成交 1 笔.*已完成 1 \/ 1.*最早可用/);
+  await ui.submit("invalid");
+  assert.match(ui.html(), /role="alert".*盘口表头不匹配/);
+  assert.doesNotMatch(ui.html(), /模拟成交 1 笔/);
+});
+
+test("empty errors, incomplete snapshots and stalled requests cannot disappear or report zero samples", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error(""); });
+  const ui = panel();
+  await ui.submit();
+  assert.match(ui.html(), /role="alert".*请重试/);
+  fetch.mock.mockImplementation(async () => page([entry], null, 2));
+  await ui.submit();
+  assert.match(ui.html(), /信号记录未读全/);
+  fetch.mock.mockImplementation(() => new Promise(() => {}));
+  const stalled = panel(10);
+  await stalled.submit();
+  assert.match(stalled.html(), /role="alert".*超时/);
+  assert.doesNotMatch(stalled.html(), /fieldset disabled|回放完成|已完成 0/);
+});

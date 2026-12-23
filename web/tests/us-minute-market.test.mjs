@@ -7,7 +7,7 @@ import { auditSignalObservation, describeSignalCoverage } from "../app/lib/holdi
 import { parseSignalObservations } from "../app/lib/holdingSignalStore.ts";
 import { buildSignalObservation } from "../app/lib/holdingSignalTimeline.ts";
 import { inspectMinuteSignals } from "../app/lib/signalEvidence.ts";
-import { realtimePollDelay } from "../app/lib/minuteQuality.ts";
+import { describeUSMinuteCoverage, realtimePollDelay } from "../app/lib/minuteQuality.ts";
 import { combineUSMinutes, loadUSMinutes, parseEastmoneyUSMinutes, parseSinaUSMinutes } from "../app/lib/usMinuteMarket.ts";
 import { extendedQuote, usDataAge, usMinuteSources } from "../app/lib/usMinuteSession.ts";
 import { parseUSQuoteResponse, usMarketStatus } from "../app/lib/usStockRealtime.ts";
@@ -242,4 +242,57 @@ test("US route combines independent feeds and keeps the quote on a minute outage
     assert.equal(result.price, 10);
     assert.equal(result.minuteStatus, code === "AAPL" ? "ready" : "error");
   }
+});
+
+test("sparse US sessions count missing leading, middle and trailing minutes without inventing zero trades or signals", () => {
+  for (const [code, count] of [["MSOX", 291], ["LNOK", 62]]) {
+    const partial = { ...snap, code, minuteCandles: snap.minuteCandles.slice(2, count + 3).filter(bar => bar.time !== "09:40") };
+    const holding = applyPortfolioSnapshot({}, partial, "US");
+    const summary = describeUSMinuteCoverage(partial);
+    assert.equal(summary, `本次截至美东 16:00 共 390 分钟 · 有量 ${count} 根 · 明确零成交 0 分钟 · 未知缺失 ${390 - count} 分钟`);
+    const { minute } = describePortfolioFeeds(holding, "US", now);
+    assert.ok(minute.label.includes(summary));
+    assert.match(minute.finality, /暂停分钟 B\/S/);
+    assert.equal(holding.minuteSignals.count, count);
+    assert.deepEqual(holding.minuteSignals.evaluatedBars, []);
+  }
+});
+
+test("US coverage is limited to observed regular minutes and does not count duplicate or superseded zeros", () => {
+  const sparse = { ...snap, time: "09:36:00", minuteFetchedAt: "2026-12-21T14:35:30Z",
+    minuteCandles: [bar("09:31"), bar("09:31"), bar("09:33"), bar("09:36")],
+    noTradeMinutes: ["09:29", "09:31", "09:32", "09:32", "09:36", "16:01"] };
+  assert.match(describeUSMinuteCoverage(sparse), /09:35 共 5 分钟 · 有量 2 根 · 明确零成交 1 分钟 · 未知缺失 2 分钟/);
+  assert.match(describeUSMinuteCoverage({ ...sparse, time: "09:31:00" }), /09:33 共 3 分钟 .*未知缺失 0 分钟/);
+  const allZero = { ...snap, time: "09:32:00", minuteCandles: [], noTradeMinutes: ["09:31", "09:32"] };
+  assert.match(describeUSMinuteCoverage(allZero), /有量 0 根 · 明确零成交 2 分钟 · 未知缺失 0 分钟/);
+  assert.match(describeUSMinuteCoverage({ ...snap, date: "2026-12-24", fetchedAt: "2026-12-24T18:02:00Z", time: "13:00:00" }),
+    /13:00 共 210 分钟 · 有量 210 根 · 明确零成交 0 分钟 · 未知缺失 0 分钟/);
+  for (const overrides of [{ minuteSource: undefined }, { minuteStatus: "error" }, { minuteStatus: "empty" },
+    { date: "2026-12-25" }, { minuteFetchedAt: "2026-12-20T21:00:00Z" }]) {
+    assert.equal(describeUSMinuteCoverage({ ...sparse, ...overrides }), undefined);
+  }
+});
+
+test("MSOX with 291 trades and 99 explicit zeros accounts for every slot but remains display only", () => {
+  const sparse = { ...snap, code: "MSOX", minuteSource: usMinuteSources.eastmoney,
+    minuteCandles: snap.minuteCandles.slice(99), noTradeMinutes: session(99).map(bar => bar.time) };
+  const holding = applyPortfolioSnapshot({}, sparse, "US");
+  const { minute } = describePortfolioFeeds(holding, "US", now);
+  assert.equal(holding.minuteFetch.status, "no-trade");
+  assert.match(minute.label, /有量 291 根 · 明确零成交 99 分钟 · 未知缺失 0 分钟/);
+  assert.match(minute.finality, /暂停分钟 B\/S/);
+  assert.equal(buildSignalObservation("US:MSOX", "1m", holding.minuteSignals), undefined);
+});
+
+test("the latest sparse sample has its own coverage even when the chart retains the previous complete snapshot", () => {
+  const current = applyPortfolioSnapshot({}, snap, "US");
+  const partial = applyPortfolioSnapshot(current, { ...snap, fetchedAt: date + "T21:01:00Z",
+    minuteCandles: [bar("09:31"), bar("16:00")], noTradeMinutes: ["09:32"] }, "US");
+  assert.equal(partial.minuteSignals, current.minuteSignals);
+  assert.equal(partial.minuteFetch.status, "gap");
+  assert.match(describePortfolioFeeds(partial, "US", now).minute.label, /有量 2 根 · 明确零成交 1 分钟 · 未知缺失 387 分钟 · 保留旧值/);
+  const restored = applyPortfolioSnapshot(partial, { ...snap, fetchedAt: date + "T21:02:00Z" }, "US");
+  assert.equal(restored.minuteFetch.status, "ready");
+  assert.equal(restored.minuteFetch.coverage, undefined);
 });

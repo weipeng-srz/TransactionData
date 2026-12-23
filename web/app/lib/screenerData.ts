@@ -13,6 +13,7 @@ import { fetchUSFinancials } from "./usStockFinancials.ts";
 import { fetchUSDailyRows } from "./usStockMarket.ts";
 import { adjustUSDailyRows } from "./usCorporateActions.ts";
 import { recordScanFailures, sampleQuotes, scanStage, ScanPriceBasisError } from "./screenerScan.ts";
+import { openQuoteScan, type QuoteScan } from "./screenerCheckpoint.ts";
 import type {
   ScanProgress,
   ScanReporter,
@@ -40,7 +41,7 @@ const staleRetryTtlMs = 20_000;
 const screenerModelVersion = "rules-2026.12.1";
 const historyWindowDays = 90;
 const defaultRiskPerTradePercent = .5;
-const cache = new Map<ScreenerMarket, { value: ScreenerFeed; expiresAt: number }>();
+const cache = new Map<ScreenerMarket, { value: ScreenerFeed; expiresAt: number; owner?: string }>();
 const lastCompleted = new Map<ScreenerMarket, ScreenerFeed>();
 export const screenerRequestTimeoutMs = 25_000;
 const researchFinancialCache = new Map<string, { rows: Array<Record<string, unknown>>; expiresAt: number }>();
@@ -138,11 +139,21 @@ type AnalysisSeed = {
   limitStatus?: ScreenerOpportunity["limitStatus"];
 };
 
-export async function fetchScreenerFeed(market: ScreenerMarket, signal?: AbortSignal, force = false, onProgress?: ScanReporter, batch?: string[]): Promise<ScreenerFeed> {
+export async function fetchScreenerFeed(market: ScreenerMarket, signal?: AbortSignal, force = false, onProgress?: ScanReporter, batch?: string[], request?: Request): Promise<ScreenerFeed> {
+  signal?.throwIfAborted();
+  const scan = !batch && request ? await openQuoteScan(market, request, signal ?? request.signal) : undefined;
   signal?.throwIfAborted();
   const now = Date.now();
-  const cached = cache.get(market);
-  if (!batch && !force && cached && cached.expiresAt > now) return cached.value;
+  const activeCache = () => {
+    const entry = cache.get(market);
+    if (!entry || (entry.owner && entry.owner !== scan?.owner)) return;
+    const point = entry.value.diagnostics.checkpoint;
+    if (point && (Date.parse(point.expiresAt) <= now
+      || exchangeClock(market, new Date(point.startedAt)).date !== exchangeClock(market, new Date(now)).date)) return;
+    return entry;
+  };
+  const cached = activeCache();
+  if (!batch && !scan?.resumedFrom && !force && cached && cached.expiresAt > now) return cached.value;
   // Only completed snapshots cross request boundaries. Workerd I/O and cancellation
   // belong to the request that started them, so never share in-flight promises.
   const deadline = createRequestDeadline(signal, screenerRequestTimeoutMs);
@@ -153,7 +164,7 @@ export async function fetchScreenerFeed(market: ScreenerMarket, signal?: AbortSi
   };
   try {
     report({ stage });
-    const value = await deadline.run(() => market === "CN" ? buildCNFeed(deadline.signal, report, batch) : buildUSFeed(deadline.signal, report, batch));
+    const value = await deadline.run(() => market === "CN" ? buildCNFeed(deadline.signal, report, batch, scan) : buildUSFeed(deadline.signal, report, batch, scan));
     deadline.signal.throwIfAborted();
     if (value.diagnostics.sampling?.researchTimedOut) {
       value.diagnostics.incomplete = true;
@@ -164,19 +175,36 @@ export async function fetchScreenerFeed(market: ScreenerMarket, signal?: AbortSi
       value.diagnostics.incomplete = true;
       value.diagnostics.warnings.push(`价格口径待核验 · 原始日 K 跨权益事件或异常跳空，未评分 ${basisExcluded.join("、")}`);
     }
-    // Supplemental batches are disjoint snapshots. Never read or write the main scan cache for them.
+    // A resumed universe spans snapshots. Re-score from fresh histories but
+    // never publish it as the market-wide fresh result for another request.
     if (batch) return value;
+    if (scan?.resumedFrom) {
+      value.diagnostics.resumedFrom = scan.resumedFrom;
+      value.diagnostics.warnings.push("续扫合并了不同采集时点的报价，已重新获取候选日 K 并独立排名");
+      value.quoteStatus = "续扫 · 跨时点报价 · " + value.quoteStatus;
+    }
+    if (scan && (value.diagnostics.failedPageCount || value.diagnostics.sampling?.failedHistory.length)) {
+      value.diagnostics.checkpoint = await scan.persist();
+      deadline.signal.throwIfAborted();
+    } else scan?.finish();
+    if (scan?.resumedFrom) {
+      // Do not replay the earlier incomplete result after a successful resume.
+      const previous = activeCache()?.value.diagnostics.checkpoint;
+      if (previous && previous.token === request?.headers.get("X-TrendSight-Resume")) cache.delete(market);
+      return value;
+    }
     const latest = cache.get(market);
     if (!latest || Date.parse(value.fetchedAt) >= Date.parse(latest.value.fetchedAt)) {
-      cache.set(market, { value, expiresAt: Date.now() + (value.diagnostics.incomplete ? staleRetryTtlMs : cacheTtlMs[market]) });
+      cache.set(market, { value, expiresAt: Date.now() + (value.diagnostics.incomplete ? staleRetryTtlMs : cacheTtlMs[market]),
+        owner: value.diagnostics.checkpoint ? scan?.owner : undefined });
     }
     const completed = lastCompleted.get(market);
     if (!value.diagnostics.incomplete && (!completed || value.fetchedAt >= completed.fetchedAt)) lastCompleted.set(market, value);
     return value;
   } catch (reason) {
     deadline.signal.throwIfAborted();
-    if (batch) throw reason;
-    const latest = cache.get(market);
+    if (batch || scan?.resumedFrom) throw reason;
+    const latest = activeCache();
     if (latest && latest !== cached && latest.expiresAt > Date.now()) return latest.value;
     const fallback = lastCompleted.get(market);
     const cachedAt = fallback ? Date.parse(fallback.fetchedAt) : Number.NaN;
@@ -244,7 +272,8 @@ export function parseUSListResponse(body: string): { count: number; quotes: USQu
     throw new Error("美股行情列表无法解析");
   }
   const root = payload as { count?: unknown; data?: unknown };
-  const rows = Array.isArray(root.data) ? root.data : [];
+  if (!Array.isArray(root?.data)) throw new Error("美股行情列表缺少数据");
+  const rows = root.data;
   const quotes = rows.flatMap((raw) => {
     const item = raw as Record<string, unknown>;
     const symbol = String(item.symbol ?? "").trim().toUpperCase();
@@ -963,21 +992,46 @@ async function enrichWithinBudget(
   return deadline.signal.aborted;
 }
 
-async function buildCNFeed(signal: AbortSignal, report: ScanReporter, batch?: string[]): Promise<ScreenerFeed> {
+// Stage budgets interrupt only their own upstream reads. Keep the queue's
+// controlling signal separate so a user cancellation still aborts the scan.
+async function withinScanStage<T>(signal: AbortSignal, budgetMs: number, read: (stage: AbortSignal) => Promise<T>) {
+  signal.throwIfAborted();
+  const budget = createRequestDeadline(signal, Math.max(1, budgetMs));
+  try {
+    const result = await read(budget.signal);
+    signal.throwIfAborted();
+    return result;
+  } finally {
+    budget.cancel();
+    budget.dispose();
+  }
+}
+
+// Do not let one stalled wave monopolize every worker until the stage cutoff.
+function scoreWithinBudget<T, R>(
+  items: T[], startedAt: number, signal: AbortSignal, report: ScanReporter,
+  score: (item: T, readSignal: AbortSignal) => Promise<R>,
+) {
+  return withinScanStage(signal, 20_000 - (performance.now() - startedAt), stage =>
+    mapLimited(items, 6, scanStage(report, "日 K 评分", items, stage,
+      item => withinScanStage(stage, 4_000, readSignal => score(item, readSignal))), signal));
+}
+
+async function buildCNFeed(signal: AbortSignal, report: ScanReporter, batch?: string[], scan?: QuoteScan): Promise<ScreenerFeed> {
   const startedAt = performance.now();
   const now = new Date();
   const dateKey = zonedDate(now, "Asia/Shanghai").replaceAll("-", "");
-  const [marketList, limitPool, yesterdayPool, downPool, indexes, benchmarkRows] = await Promise.all([
-    fetchCNUniverse(signal, report),
-    fetchLimitPool("getTopicZTPool", dateKey, signal).catch(() => emptyPool()),
-    fetchLimitPool("getYesterdayZTPool", dateKey, signal).catch(() => emptyPool()),
-    fetchLimitPool("getTopicDTPool", dateKey, signal).catch(() => emptyPool()),
-    fetchGlobalIndexFeed(now, signal).catch(() => null),
-    fetchCNDailyRows("sh000300", signal).catch(() => [] as DailyRow[]),
-  ]);
+  const [marketList, limitPool, yesterdayPool, downPool, indexes, benchmarkRows] = await withinScanStage(signal, 12_000, stage => Promise.all([
+    fetchCNUniverse(signal, stage, report, scan),
+    fetchLimitPool("getTopicZTPool", dateKey, stage).catch(() => emptyPool()),
+    fetchLimitPool("getYesterdayZTPool", dateKey, stage).catch(() => emptyPool()),
+    fetchLimitPool("getTopicDTPool", dateKey, stage).catch(() => emptyPool()),
+    fetchGlobalIndexFeed(now, stage).catch(() => null),
+    fetchCNDailyRows("sh000300", stage).catch(() => [] as DailyRow[]),
+  ]));
   signal.throwIfAborted();
   const quotes = marketList.quotes;
-  if (!quotes.length || (quotes.length < 100 && !marketList.failedPageCount)) throw new Error("未能读取足够的 A 股报价");
+  if (!quotes.length) throw new Error("未能读取有效的 A 股报价");
 
   const quoteByCode = new Map(quotes.map((quote) => [quote.code, quote]));
   const currentByCode = new Map(limitPool.items.map((item) => [item.code, item]));
@@ -1002,11 +1056,11 @@ async function buildCNFeed(signal: AbortSignal, report: ScanReporter, batch?: st
   }, batch);
 
   const benchmarkReturn20 = historicalReturn(benchmarkRows, 20);
-  const analyzed = await mapLimited(selectedCodes, 6, scanStage(report, "日 K 评分", selectedCodes, signal, async (code) => {
+  const analyzed = await scoreWithinBudget(selectedCodes, startedAt, signal, report, async (code, stage) => {
     const quote = quoteByCode.get(code)!;
     const currentLimit = currentByCode.get(code);
     const yesterdayLimit = yesterdayByCode.get(code);
-    const rows = await fetchCNDailyRows(quote.symbol, signal);
+    const rows = await fetchCNDailyRows(quote.symbol, stage);
     const poolDate = limitPool.tradeDate;
     const isRelevantPool = Boolean(poolDate && (poolDate === zonedDate(now, "Asia/Shanghai") || poolDate === rows.at(-1)?.date));
     const seed = cnSeed(quote, isRelevantPool ? currentLimit : undefined, yesterdayLimit,
@@ -1020,7 +1074,7 @@ async function buildCNFeed(signal: AbortSignal, report: ScanReporter, batch?: st
     opportunity.audit.source = "新浪 A 股日 K";
     opportunity.audit.finality = "最新日 K 定稿待核验";
     return { opportunity, rows };
-  }), signal);
+  });
   recordScanFailures(sampling, selectedCodes, analyzed);
   const analyzedItems = analyzed.flatMap((result) => result.ok ? [result.value] : []);
   sampling.researchTimedOut = await enrichWithinBudget(analyzedItems, benchmarkRows, "CN", signal, startedAt, report);
@@ -1069,14 +1123,14 @@ async function buildCNFeed(signal: AbortSignal, report: ScanReporter, batch?: st
   };
 }
 
-async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: string[]): Promise<ScreenerFeed> {
+async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: string[], scan?: QuoteScan): Promise<ScreenerFeed> {
   const startedAt = performance.now();
   const now = new Date();
-  const [marketList, indexes, benchmarkRows] = await Promise.all([
-    fetchUSTopMovers(14, signal, report),
-    fetchGlobalIndexFeed(now, signal).catch(() => null),
-    fetchUSDailyRows("SPY", historyWindowDays, signal).catch(() => [] as DailyRow[]),
-  ]);
+  const [marketList, indexes, benchmarkRows] = await withinScanStage(signal, 12_000, stage => Promise.all([
+    fetchUSTopMovers(14, signal, stage, report, scan),
+    fetchGlobalIndexFeed(now, stage).catch(() => null),
+    fetchUSDailyRows("SPY", historyWindowDays, stage).catch(() => [] as DailyRow[]),
+  ]));
   signal.throwIfAborted();
   const qualityQuotes = marketList.quotes.filter((quote) => isUSQualityQuote(quote, "standard"));
   const expandedQuotes = marketList.quotes.filter((quote) => isUSQualityQuote(quote, "expanded"));
@@ -1099,8 +1153,8 @@ async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: st
   const selected = symbols.map((symbol) => quoteBySymbol.get(symbol)!);
   const benchmarkReturn20 = historicalReturn(benchmarkRows, 20);
   const observedDates: string[] = [];
-  const analyzed = await mapLimited(selected, 6, scanStage(report, "日 K 评分", selected, signal, async (quote) => {
-    const rows = await fetchUSDailyRows(quote.symbol, 100, signal);
+  const analyzed = await scoreWithinBudget(selected, startedAt, signal, report, async (quote, stage) => {
+    const rows = await fetchUSDailyRows(quote.symbol, 100, stage);
     const latest = rows.at(-1);
     if (latest) observedDates.push(latest.date);
     // Batch history is raw. Keep a discontinuity out of scoring, ranking, and strategy evidence.
@@ -1127,7 +1181,7 @@ async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: st
     opportunity.audit.source = "新浪美股日 K";
     opportunity.audit.finality = "最新日 K 定稿待核验";
     return { opportunity, rows };
-  }), signal);
+  });
   recordScanFailures(sampling, symbols, analyzed);
   const analyzedItems = analyzed.flatMap((result) => result.ok ? [result.value] : []);
   sampling.researchTimedOut = await enrichWithinBudget(analyzedItems, benchmarkRows, "US", signal, startedAt, report);
@@ -1174,13 +1228,52 @@ async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: st
   };
 }
 
-async function fetchCNUniverse(signal: AbortSignal, report: ScanReporter): Promise<{ count: number; quotes: CNQuote[]; requestedPageCount: number; failedPageCount: number }> {
-  const countBody = await fetchText(`${cnCountEndpoint}?node=hs_a`, 32 * 1024, signal);
-  const count = Math.floor(finiteNumber(countBody.replaceAll('"', "")));
+async function collectQuotePages<T>(
+  total: number, concurrency: number, signal: AbortSignal, stage: AbortSignal, report: ScanReporter,
+  scan: QuoteScan | undefined, load: (page: number, readSignal: AbortSignal) => Promise<{ count: number; quotes: T[] }>,
+) {
+  type Page = { count: number; quotes: T[] };
+  const saved: Page[] = [];
+  const missing: number[] = [];
+  for (let page = 1; page <= total; page++) {
+    const previous = scan?.read<Page>(page);
+    if (previous) saved.push(previous);
+    else missing.push(page);
+  }
+  let completed = saved.length;
+  const announce = () => report({ stage: "行情分页", completed, total, checkpoint: scan?.describe() });
+  announce();
+  const results = await mapLimited(missing, concurrency, async page => {
+    stage.throwIfAborted();
+    try {
+      const result = await withinScanStage(stage, 4_000, readSignal => load(page, readSignal));
+      stage.throwIfAborted();
+      scan?.save(page, total, result.count, result);
+      return result;
+    } finally {
+      if (!stage.aborted) {
+        completed++;
+        announce();
+      }
+    }
+  }, signal);
+  report({ stage: "基准与市场数据", checkpoint: scan?.describe() });
+  // The later request wins when a mover shifted to a different page.
+  const pages = saved.concat(results.flatMap(item => item.ok ? [item.value] : []));
+  return {
+    count: Math.max(0, ...pages.map(page => page.count)),
+    quotes: pages.flatMap(page => page.quotes),
+    requestedPageCount: total,
+    failedPageCount: total - pages.length,
+    pagesTimedOut: stage.aborted,
+  };
+}
+
+async function fetchCNUniverse(signal: AbortSignal, stage: AbortSignal, report: ScanReporter, scan?: QuoteScan) {
+  const count = scan?.count || Math.floor(finiteNumber((await fetchText(`${cnCountEndpoint}?node=hs_a`, 32 * 1024, stage)).replaceAll('"', "")));
   if (count <= 0) throw new Error("A 股证券总数不可用，请重试");
   const targetCount = Math.min(6_000, count);
-  const pages = Array.from({ length: Math.ceil(targetCount / 100) }, (_, index) => index + 1);
-  const responses = await mapLimited(pages, 4, scanStage(report, "行情分页", pages, signal, async (page) => {
+  const result = await collectQuotePages(Math.ceil(targetCount / 100), 4, signal, stage, report, scan, async (page, readSignal) => {
     const url = new URL(cnListEndpoint);
     url.searchParams.set("page", String(page));
     url.searchParams.set("num", "100");
@@ -1189,21 +1282,17 @@ async function fetchCNUniverse(signal: AbortSignal, report: ScanReporter): Promi
     url.searchParams.set("node", "hs_a");
     url.searchParams.set("symbol", "");
     url.searchParams.set("_s_r_a", "page");
-    const quotes = parseCNListResponse(await fetchText(url.toString(), maxResponseBytes, signal));
+    const quotes = parseCNListResponse(await fetchText(url.toString(), maxResponseBytes, readSignal));
     if (!quotes.length) throw new Error("该页未返回有效报价");
-    return quotes;
-  }), signal);
-  const quotes = responses.flatMap((result) => result.ok ? result.value : []);
-  const uniqueQuotes = [...new Map(quotes.map((quote) => [quote.code, quote])).values()];
-  if (uniqueQuotes.length < targetCount * .8) throw new Error(`A股全市场行情仅返回 ${uniqueQuotes.length}/${targetCount} 只`);
-  report({ stage: "基准与市场数据" });
-  return { count, quotes: uniqueQuotes, requestedPageCount: pages.length, failedPageCount: responses.filter((result) => !result.ok).length };
+    return { count, quotes };
+  });
+  const quotes = [...new Map(result.quotes.map(quote => [quote.code, quote])).values()];
+  const coverageWarning = quotes.length < targetCount * .8 ? `A 股有效报价仅 ${quotes.length}/${targetCount} 只，仅按已读样本评分` : undefined;
+  return { ...result, quotes, coverageWarning };
 }
 
-async function fetchUSTopMovers(pageCount: number, signal: AbortSignal, report: ScanReporter): Promise<{ count: number; quotes: USQuote[]; requestedPageCount: number; failedPageCount: number }> {
-  const pages = Array.from({ length: pageCount }, (_, index) => index + 1);
-  const noQuotes = new Error("美股涨幅榜没有可用报价，请重试");
-  const responses = await mapLimited(pages, 5, scanStage(report, "行情分页", pages, signal, async (page) => {
+async function fetchUSTopMovers(pageCount: number, signal: AbortSignal, stage: AbortSignal, report: ScanReporter, scan?: QuoteScan) {
+  const result = await collectQuotePages(pageCount, 5, signal, stage, report, scan, async (page, readSignal) => {
     const url = new URL(usListEndpoint);
     url.searchParams.set("page", String(page));
     url.searchParams.set("num", "20");
@@ -1211,21 +1300,13 @@ async function fetchUSTopMovers(pageCount: number, signal: AbortSignal, report: 
     url.searchParams.set("asc", "0");
     url.searchParams.set("market", "");
     url.searchParams.set("id", "");
-    const parsed = parseUSListResponse(await fetchText(url.toString(), 512 * 1024, signal));
-    if (!parsed.quotes.length && parsed.count > (page - 1) * 20) throw noQuotes;
+    const parsed = parseUSListResponse(await fetchText(url.toString(), 512 * 1024, readSignal));
+    // Only a positive source count can establish a legitimate empty tail.
+    if (!parsed.quotes.length && (!parsed.count || parsed.count > (page - 1) * 20)) throw new Error("该页未返回有效报价");
     return parsed;
-  }), signal);
-  const successful = responses.flatMap((result) => result.ok ? [result.value] : []);
-  if (!successful.length && responses.some((result) => !result.ok && result.reason === noQuotes)) throw noQuotes;
-  if (!successful.length) throw new Error("美股行情列表暂不可用");
-  if (!successful.some((page) => page.quotes.length)) throw noQuotes;
-  report({ stage: "基准与市场数据" });
-  return {
-    count: Math.max(...successful.map((item) => item.count)),
-    requestedPageCount: pages.length,
-    failedPageCount: responses.filter((result) => !result.ok).length,
-    quotes: [...new Map(successful.flatMap((item) => item.quotes).map((quote) => [quote.symbol, quote])).values()],
-  };
+  });
+  if (!result.quotes.length) throw new Error("美股涨幅榜没有可用报价，请重试");
+  return { ...result, quotes: [...new Map(result.quotes.map(quote => [quote.symbol, quote])).values()] };
 }
 
 async function fetchCNDailyRows(symbol: string, signal: AbortSignal): Promise<DailyRow[]> {
@@ -1829,9 +1910,12 @@ async function mapLimited<T, R>(items: T[], limit: number, worker: (item: T, ind
   return results;
 }
 
-function coverageDiagnostics(pages: { requestedPageCount: number; failedPageCount: number }, failedHistoryCount: number) {
+function coverageDiagnostics(pages: {
+  requestedPageCount: number; failedPageCount: number; coverageWarning?: string; pagesTimedOut?: boolean;
+}, failedHistoryCount: number) {
   const warnings: string[] = [];
-  if (pages.failedPageCount) warnings.push(`行情分页 ${pages.failedPageCount}/${pages.requestedPageCount} 页获取失败`);
+  if (pages.failedPageCount) warnings.push(`行情分页 ${pages.failedPageCount}/${pages.requestedPageCount} 页${pages.pagesTimedOut ? "超时或未完成" : "获取失败"}，已保留其余分页`);
+  if (pages.coverageWarning) warnings.push(pages.coverageWarning);
   if (failedHistoryCount) warnings.push(`${failedHistoryCount} 只候选历史数据不足或获取失败，已排除`);
   return { requestedPageCount: pages.requestedPageCount, failedPageCount: pages.failedPageCount, incomplete: warnings.length > 0, warnings };
 }

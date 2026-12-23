@@ -1,4 +1,5 @@
 import { equitySessionClose } from "./equitySessions.ts";
+import { newsAtCutoff } from "./predictionNews.ts";
 import { nextTradingDate, newsAgeDays } from "./researchWindows.ts";
 import type { Candle } from "./market.ts";
 import type { NewsItem } from "./news.ts";
@@ -168,6 +169,7 @@ export type NextDayPredictionReport = {
       tone: "正面" | "中性" | "负面";
       probabilityAdjustment: number;
       cutoff: string;
+      cutoffTime: string | null;
       role: string;
     };
   };
@@ -512,7 +514,10 @@ export function buildNextDayPrediction(
     ml: legacyWeights.ml * (1 - panelWeight),
     panel: panelWeight,
   };
-  const newsContext = buildNewsContext(options.newsItems ?? [], candles[latestIndex].date);
+  const market = options.market ?? "CN";
+  const cutoff = candles[latestIndex].date;
+  const cutoffTime = prepared.usesCurrentSession ? prepared.asOfTime : equitySessionClose(market, cutoff) ?? null;
+  const newsContext = buildNewsContext(newsAtCutoff(options.newsItems ?? [], market, cutoff, cutoffTime), cutoff);
   const contextAdjustment = clamp(newsContext.probabilityAdjustment, -0.05, 0.05);
   const upProbability = clamp(baseUpProbability + contextAdjustment, 0.05, 0.95);
   const returnMlWeight = validation.mlEnabled ? 0.35 : 0;
@@ -670,7 +675,8 @@ export function buildNextDayPrediction(
         confidence: newsContext.confidence,
         tone: newsContext.tone,
         probabilityAdjustment: newsContext.probabilityAdjustment,
-        cutoff: candles[latestIndex].date,
+        cutoff,
+        cutoffTime,
         role: newsContext.available ? "按发布时间、相关性和新鲜度加权，影响被限制在 ±5 个百分点" : "消息数据缺失时不做方向修正",
       },
     },

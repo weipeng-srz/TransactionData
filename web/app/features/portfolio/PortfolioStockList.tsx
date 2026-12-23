@@ -13,7 +13,7 @@ import { buildPortfolioPredictionConclusion } from "../../lib/portfolioPredictio
 import { formatCapitalAmount } from "../../lib/portfolioPresentation";
 import type { PortfolioQuote, QuoteStatus } from "./types";
 import { describeQuote, exchangeClock, sessionHoldingProfit } from "../../lib/quoteEvidence";
-import { describePortfolioFeeds } from "./portfolioFeedStatus";
+import { describePortfolioFeeds, portfolioFeedAvailability, type PortfolioRetryTarget } from "./portfolioFeedStatus";
 import type { HoldingRowEvidence } from "./holdingRowEvidence";
 import HoldingDailyLevels from "./HoldingDailyLevels";
 import PriceReviewNote from "../../components/PriceReviewNote";
@@ -26,6 +26,7 @@ type PortfolioStockListProps = {
   view: "watchlist" | "holdings";
   stocks: WatchlistStock[];
   quotes: Record<string, PortfolioQuote>;
+  feedQuotes?: Record<string, PortfolioQuote>;
   holdings: StockHoldings;
   emptyQuote: PortfolioQuote;
   referenceDates?: { CN: string; US: string };
@@ -37,10 +38,10 @@ type PortfolioStockListProps = {
   onOpenPrediction: (stock: WatchlistStock) => void;
   onEdit: (stock: WatchlistStock) => void;
   onRemove: (stock: WatchlistStock) => void;
-  onRetry: (stock: WatchlistStock) => void;
+  onRetry: (stock: WatchlistStock, target: PortfolioRetryTarget) => void;
 };
 
-export default function PortfolioStockList({ view, stocks, quotes, holdings, emptyQuote, referenceDates, evidenceByKey, reviews,
+export default function PortfolioStockList({ view, stocks, quotes, feedQuotes = quotes, holdings, emptyQuote, referenceDates, evidenceByKey, reviews,
   expandedHoldings, onToggleHolding, onOpen, onOpenPrediction, onEdit, onRemove, onRetry }: PortfolioStockListProps) {
   return <div className={styles.stockList} data-view={view}>
     <div className={styles.columnHeader} aria-hidden="true">
@@ -52,6 +53,7 @@ export default function PortfolioStockList({ view, stocks, quotes, holdings, emp
       key={stockStorageKey(stock)}
       stock={stock}
       quote={quotes[stockStorageKey(stock)] ?? emptyQuote}
+      feedQuote={feedQuotes[stockStorageKey(stock)] ?? emptyQuote}
       holding={holdings[stockStorageKey(stock)] ?? null}
       newestDate={referenceDates?.[marketOf(stock)]}
       review={reviews?.get(stockStorageKey(stock))}
@@ -63,24 +65,29 @@ export default function PortfolioStockList({ view, stocks, quotes, holdings, emp
       onOpenPrediction={() => onOpenPrediction(stock)}
       onEdit={() => onEdit(stock)}
       onRemove={view === "watchlist" ? () => onRemove(stock) : undefined}
-      onRetry={() => onRetry(stock)}
+      onRetry={target => onRetry(stock, target)}
     />)}
   </div>;
 }
 
-function PortfolioRow({ stock, quote, holding, review, newestDate, view, holdingEvidence, expanded, onToggle,
+function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, view, holdingEvidence, expanded, onToggle,
   onOpen, onOpenPrediction, onEdit, onRemove, onRetry }: {
-  stock: WatchlistStock; quote: PortfolioQuote; holding: StockHolding | null; newestDate?: string; view: "watchlist" | "holdings";
+  stock: WatchlistStock; quote: PortfolioQuote; feedQuote: PortfolioQuote;
+  holding: StockHolding | null; newestDate?: string; view: "watchlist" | "holdings";
   review?: PortfolioHoldingAnalysis;
   holdingEvidence?: HoldingRowEvidence; expanded?: boolean; onToggle?: (open: boolean) => void;
-  onOpen: () => void; onOpenPrediction: () => void; onEdit: () => void; onRemove?: () => void; onRetry: () => void;
+  onOpen: () => void; onOpenPrediction: () => void; onEdit: () => void; onRemove?: () => void; onRetry: (target: PortfolioRetryTarget) => void;
 }) {
   const currency = currencyOf(stock);
   const metrics = holding && quote.price != null && quote.price > 0 ? calculateHoldingMetrics(holding.shares, holding.cost, quote.price) : null;
   const dayProfit = holding ? sessionHoldingProfit(holding, quote) : null;
   const changed = holding?.updatedAt && quote.date && exchangeClock(marketOf(stock), new Date(holding.updatedAt)).date >= quote.date;
-  const evidence = describeQuote(quote, marketOf(stock), newestDate);
-  const feeds = holdingEvidence?.feeds ?? describePortfolioFeeds(quote, marketOf(stock));
+  // The reviewed price can be unavailable for valuation while the source quote is valid.
+  const evidence = describeQuote(feedQuote, marketOf(stock), newestDate);
+  const feeds = holdingEvidence && quote === feedQuote ? holdingEvidence.feeds : describePortfolioFeeds(feedQuote, marketOf(stock));
+  const { retryDaily, retryRealtime } = portfolioFeedAvailability(feedQuote, feeds);
+  const blocked = quote.priceReview?.valuationBlocked;
+  const valuationStatus = blocked ? (feeds.quote.state === "unavailable" ? "收盘价待核验" : "股数待核验") : "待报价";
   const sameDayFloat = quote.candles.findLast((bar) => bar.date === quote.date)?.listedAShares;
   const quoteTurnover = marketOf(stock) === "US" ? quote.turnoverPct
     : sameDayFloat && sameDayFloat > 0 && quote.volume != null && quote.volume > 0 ? quote.volume / sameDayFloat * 100 : null;
@@ -119,7 +126,7 @@ function PortfolioRow({ stock, quote, holding, review, newestDate, view, holding
     <div className={styles.profitCell}>
         <span className={styles.cellLabel}>累计浮动盈亏{quote.priceReview?.action && "（不含派现）"}</span>
         <strong className={toneClass(metrics?.profit)}>{metrics ? signedCurrency(metrics.profit, currency) : "—"}</strong>
-        <span className={toneClass(metrics?.profitPct)}>{metrics ? signedPercent(metrics.profitPct) : holding ? "待报价" : "暂无持仓"}</span>
+        <span className={toneClass(metrics?.profitPct)}>{metrics ? signedPercent(metrics.profitPct) : holding ? valuationStatus : "暂无持仓"}</span>
       </div>
   );
   const chartCell = (
@@ -135,18 +142,23 @@ function PortfolioRow({ stock, quote, holding, review, newestDate, view, holding
         <span className={styles.stockIdentityText}><strong title={stock.name}>{stock.name}</strong><small>{stock.code} · {marketOf(stock) === "US" ? "美股" : "A股"}</small><em className={styles.quoteStatus} data-kind={evidence.kind}>{feeds.quote.label}</em></span>
       </button>
       <div className={styles.priceCell}>
-        {quote.price != null ? <strong>{formatNumber(quote.price, currency === "USD" && quote.price < 1 ? 4 : quote.price >= 100 ? 2 : 3)}</strong>
-          : quote.status === "error" ? <button className={styles.retryLink} type="button" onClick={onRetry}>重试行情</button> : <strong>—</strong>}
-        <span className={tone}>{quote.priceReview?.result ? `理论总回报 ${signedPercent(quote.priceReview.result.totalPct)}`
+        {feedQuote.price != null ? <strong>{formatNumber(feedQuote.price, currency === "USD" && feedQuote.price < 1 ? 4 : feedQuote.price >= 100 ? 2 : 3)}</strong>
+          : <strong>—</strong>}
+        <span className={tone}>{blocked ? "原始价，仅供核对" : quote.priceReview?.result ? `理论总回报 ${signedPercent(quote.priceReview.result.totalPct)}`
           : quote.change == null || quote.changePct == null ? "—" : `${quote.change >= 0 ? "+" : ""}${formatNumber(quote.change, 3)}  ${signedPercent(quote.changePct)}`}</span>
         {feeds.quote.dataTime ? <small className={styles.quoteEvidence}>{feeds.quote.dataTime}{feeds.quote.source ? ` · ${feeds.quote.source}` : ""}</small> : null}
         {quote.error ? <small title={quote.error}>{quote.error}</small> : null}
+        {retryRealtime && <button className={styles.retryLink} type="button" onClick={() => onRetry("realtime")}
+          aria-label={`为 ${stock.code} 重试报价和分钟 K`}>重试报价与分钟</button>}
+        {view === "watchlist" && retryDaily && <button className={styles.retryLink} type="button" onClick={() => onRetry("daily")}
+          aria-label={`为 ${stock.code} 重试日 K`}>重试日 K</button>}
       </div>
       {view === "watchlist" ? <>{predictionCell}{chartCell}{capitalCell}</> : <>{holdingCell}{profitCell}
         <div className={styles.dayProfitCell}>
           <span className={styles.cellLabel}>交易日浮动盈亏</span>
-          <strong className={toneClass(dayProfit)}>{dayProfit == null ? "—" : signedCurrency(dayProfit, currency)}</strong>
+          <strong className={toneClass(dayProfit)}>{dayProfit == null ? "—" : `${quote.profitPending ? "暂估 " : ""}${signedCurrency(dayProfit, currency)}`}</strong>
           <small>{quote.date || "交易日待核验"}</small>
+          {dayProfit != null && quote.profitPending && <small className={styles.provisional}>{quote.profitPending}，未计入正式收益覆盖</small>}
           {holding && dayProfit != null ? <details>
             <summary>{changed ? "假设上一交易日已持有当前股数" : "查看估算明细"}</summary>
             <small>{holding.shares} 股 ×（现价 {quote.price}{quote.priceReview?.action && ` + 派现 ${quote.priceReview.action.cash}`} − 前收 {quote.previousClose}）{currency}。</small>
@@ -188,7 +200,11 @@ function PortfolioRow({ stock, quote, holding, review, newestDate, view, holding
       <dl className={styles.feedStatus} aria-label={`${stock.name} 行情状态`}>
         {([["报价", feeds.quote], ["分钟 K", feeds.minute], ["日 K", feeds.daily]] as const).map(([label, feed]) => (
           <div key={label} data-state={feed.state}>
-            <dt>{label}</dt><dd>{feed.label}</dd>
+            <dt>{label}</dt><dd>{label === "日 K" && quote.dailyFetch === "loading" ? "日 K 加载中" : feed.label}
+              {label === "日 K" && quote.dailyError && `（${quote.dailyError}）`}
+              {label === "日 K" && retryDaily && <button className={styles.retryLink} type="button" onClick={() => onRetry("daily")}
+                aria-label={`为 ${stock.code} 重试日 K`}>重试日 K</button>}
+            </dd>
             <dd>数据时间 {feed.dataTime || "未知"} · 交易日 {feed.tradeDate || "未知"}</dd>
             <dd>{feed.session} · {feed.finality}</dd>
             <dd>来源 {feed.source || "未知"}{feed.updatedAt ? ` · 取得 ${new Date(feed.updatedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })} 北京时间` : ""}</dd>
@@ -213,7 +229,8 @@ function PortfolioRow({ stock, quote, holding, review, newestDate, view, holding
         <div><span>量 / 报价换手</span><strong>{quote.volume == null ? "—" : `${compactNumber(quote.volume)} / ${quoteTurnover == null ? "待核验" : `${formatNumber(quoteTurnover, 2)}%`}`}</strong>
           {marketOf(stock) === "CN" && <small>{!sameDayFloat ? "日 K 缺同日流通股本" : "报价累计股数 ÷ 同日流通 A 股本"}</small>}
         </div>
-        {dayProfit != null ? <small className={toneClass(dayProfit)}>{quote.date} 浮动盈亏 {signedCurrency(dayProfit, currency)}</small> : null}
+        {dayProfit != null ? <small className={toneClass(dayProfit)}>{quote.date} 浮动盈亏 {quote.profitPending && "暂估 "}{signedCurrency(dayProfit, currency)}
+          {quote.profitPending && `（${quote.profitPending}，未计入正式收益覆盖）`}</small> : null}
       </div>
         </section>
       </div>

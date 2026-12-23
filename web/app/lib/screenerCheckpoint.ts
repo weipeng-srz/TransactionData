@@ -1,0 +1,107 @@
+import { exchangeClock } from "./quoteEvidence.ts";
+import { createRequestDeadline } from "./requestDeadline.ts";
+import type { ScanCheckpoint, ScreenerMarket } from "./screenerTypes.ts";
+
+// Only parsed public quote pages are cached. Never retain a request, provider
+// promise, account identifier, or user-supplied supplementary list.
+type SavedPages = {
+  market: ScreenerMarket;
+  started: number;
+  count: number;
+  total: number;
+  pages: Record<number, string>;
+};
+const lifetime = 5 * 60_000;
+const local = new Map<string, SavedPages>();
+const maxCheckpoints = 6;
+const maxPageLength = 48_000;
+
+export class ExpiredScan extends Error {
+  constructor() { super("扫描断点已过期或不可用，请重新扫描"); }
+}
+
+function valid(state: SavedPages, market: ScreenerMarket, now: number) {
+  return state.market === market && now >= state.started && now - state.started < lifetime
+    && exchangeClock(market, new Date(now)).date === exchangeClock(market, new Date(state.started)).date;
+}
+
+// An isolate may be evicted between requests. Mirror partial scans to the
+// Worker's local Cache API when available. A cache miss never fabricates pages.
+async function withEdgeCache<T>(signal: AbortSignal, work: (cache: Cache) => Promise<T>) {
+  if (!globalThis.caches) return;
+  const guard = createRequestDeadline(signal, 450);
+  try {
+    return await guard.run(async () => {
+      const cache = await caches.open("trendsight-scan-v1");
+      guard.signal.throwIfAborted();
+      return work(cache);
+    });
+  } catch {
+    signal.throwIfAborted();
+  } finally {
+    guard.dispose();
+  }
+}
+
+export async function openQuoteScan(market: ScreenerMarket, request: Request, signal: AbortSignal) {
+  const resume = request.headers.get("X-TrendSight-Resume");
+  if (resume !== null && !/^[0-9a-f-]{36}$/.test(resume)) throw new ExpiredScan();
+  const origin = new URL(request.url).origin;
+  const session = request.headers.get("cookie")?.split(";").map(part => part.trim()).find(part => part.startsWith("ts_session="));
+  const binding = session ? await crypto.subtle.digest("SHA-256", new TextEncoder().encode("screener:" + session)) : null;
+  const owner = origin + "/" + (binding ? Array.from(new Uint8Array(binding), byte => byte.toString(16).padStart(2, "0")).join("") : "local");
+  const key = (id: string) => owner + "/.scan-v1/" + market + "/" + id;
+  const now = Date.now();
+  for (const [id, entry] of local) if (now - entry.started >= lifetime) local.delete(id);
+  let state: SavedPages = { market, started: now, count: 0, total: 0, pages: {} };
+  if (resume) {
+    const prior = local.get(key(resume)) ?? await withEdgeCache(signal, async cache =>
+      (await cache.match(key(resume)))?.json() as Promise<SavedPages> | undefined);
+    if (!prior || !valid(prior, market, Date.now())) throw new ExpiredScan();
+    state = { ...prior, pages: { ...prior.pages } };
+  }
+  // A retry starts its own immutable branch. Concurrent retries from the same
+  // token cannot overwrite each other's completed pages or extend the expiry.
+  const token = crypto.randomUUID();
+  const id = key(token);
+  // Keep the last usable token until this retry has published a checkpoint.
+  // Its very first progress message can itself be the last one delivered.
+  let publishedToken = resume ?? token;
+  const remember = () => {
+    local.delete(id);
+    if (local.size >= maxCheckpoints) local.delete(local.keys().next().value!);
+    local.set(id, state);
+    publishedToken = token;
+  };
+  const startedAt = new Date(state.started).toISOString();
+  const expiresAt = new Date(state.started + lifetime).toISOString();
+  const describe = (): ScanCheckpoint | undefined => {
+    const completedPages = Object.keys(state.pages).length;
+    if (!completedPages) return;
+    return { token: publishedToken, startedAt, expiresAt, completedPages, totalPages: state.total };
+  };
+  return {
+    owner, resumedFrom: resume ? startedAt : undefined, count: state.count, describe,
+    read<T>(page: number): T | undefined {
+      return state.pages[page] ? JSON.parse(state.pages[page]) as T : undefined;
+    },
+    save(page: number, total: number, count: number, value: unknown) {
+      signal.throwIfAborted();
+      const packed = JSON.stringify(value);
+      if (packed.length > maxPageLength) return;
+      state = { ...state, total, count, pages: { ...state.pages, [page]: packed } };
+      remember();
+    },
+    async persist() {
+      if (!valid(state, market, Date.now()) || !describe()) return;
+      remember();
+      await withEdgeCache(signal, cache => cache.put(id, Response.json(state, {
+        headers: { "Cache-Control": "public, max-age=" + Math.ceil((state.started + lifetime - Date.now()) / 1000) },
+      })));
+      return describe();
+    },
+    finish() { local.delete(id); },
+  };
+}
+
+export type QuoteScan = Awaited<ReturnType<typeof openQuoteScan>>;

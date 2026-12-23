@@ -29,7 +29,7 @@ export function candidateStage(stock: ScreenerOpportunity): CandidateStage {
 export function candidateCondition(stock: ScreenerOpportunity, previous = false) {
   const quote = stock.quoteEvidence;
   const reasons: string[] = [];
-  if (previous) reasons.push("上次成功快照");
+  if (previous) reasons.push("历史快照");
   if (stock.limitStatus?.state === "sealed") reasons.push("已封涨停");
   if (stock.limitStatus?.state === "below-limit") reasons.push("涨停事件与报价不一致");
   if (/停牌/.test(quote?.session ?? "")) reasons.push("停牌");

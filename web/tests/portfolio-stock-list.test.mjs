@@ -14,6 +14,8 @@ import * as quoteEvidence from "../app/lib/quoteEvidence.ts";
 import * as presentation from "../app/lib/portfolioPresentation.ts";
 import * as formatting from "../app/features/portfolio/formatting.ts";
 import * as feedStatus from "../app/features/portfolio/portfolioFeedStatus.ts";
+import { reviewPortfolioPrices } from "../app/features/portfolio/reviewPrices.ts";
+import { buildHoldingRowEvidence } from "../app/features/portfolio/holdingRowEvidence.ts";
 import * as dailyLevels from "../app/lib/holdingDailyLevels.ts";
 
 const require = createRequire(import.meta.url);
@@ -115,5 +117,58 @@ test("the trailing detail button opens the same security from both list views", 
     assert.equal(button?.type, "button");
     button.props.onClick();
     assert.deepEqual(opened, [stock]);
+  }
+});
+
+test("a usable quote with failed daily history exposes a scoped retry and marks provisional earnings", () => {
+  const rowQuote = { ...quote, realtimeFetch: "ready", dailyFetch: "error", dailyError: "HTTP 502",
+    profitPending: "日 K 拉取失败", minuteFetch: { status: "error" } };
+  const calls = [];
+  const listProps = { ...props, view: "holdings", quotes: { "US:AAPL": rowQuote }, onRetry: (...args) => calls.push(args) };
+  const html = renderToStaticMarkup(React.createElement(PortfolioStockList, listProps));
+  assert.match(html, /暂估 −\$20\.00/);
+  assert.match(html, /日 K 拉取失败，未计入正式收益覆盖/);
+  assert.match(html, /HTTP 502/);
+  assert.match(html, /市值 \$1,100\.00/);
+  const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node?.props ? [node, ...nodes(node.props.children)] : [];
+  const row = PortfolioStockList(listProps).props.children[1][0];
+  const controls = nodes(row.type(row.props)).filter(element => element.type === "button");
+  controls.find(element => element.props.children === "重试日 K").props.onClick();
+  controls.find(element => element.props.children === "重试报价与分钟").props.onClick();
+  assert.deepEqual(calls, [[stock, "daily"], [stock, "realtime"]]);
+});
+
+test("an unverified share count keeps observed prices, timestamps and feed finality separate from blocked valuations", t => {
+  const date = "2026-12-22";
+  const now = new Date(date + "T21:05:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now: now.getTime() });
+  const key = "US:AXTC";
+  const sample = { ...stock, code: "AXTC", name: "AXTC" };
+  const owner = { [key]: { ...sample, shares: 100, cost: 2.8, updatedAt: "2026-12-11T21:15:00Z" } };
+  const bar = { date, open: 2.4, high: 2.5, low: 2.2, close: 2.335, volume: 5_000 };
+  const prior = { ...bar, date: "2026-12-21", close: 2.5 };
+  const feedQuotes = { [key]: {
+    ...quote, ...bar, price: bar.close, previousClose: prior.close, time: "16:00:00", fetchedAt: now.toISOString(),
+    quoteKind: "delayed", realtimeFetch: "ready", dailyFetch: "ready", candles: [prior, bar],
+    dailyHistory: { dataAt: date, covered: true, priceBasis: "不复权", observedAt: date + " 16:03:00",
+      bars: new Map([[prior.date, prior], [date, bar]]), unverifiedDates: [date] },
+    minuteFetch: { status: "error" },
+  } };
+  const quotes = reviewPortfolioPrices(feedQuotes, owner, now);
+  assert.equal(quotes[key].price, null);
+  const coverage = feedStatus.summarizePortfolioFeeds([sample], feedQuotes, now);
+  assert.deepEqual([coverage.direct, coverage.verified], [1, 1]);
+  for (const view of ["watchlist", "holdings"]) {
+    const evidenceByKey = view === "holdings" ? { [key]: buildHoldingRowEvidence(quotes[key], "US", undefined, now) } : {};
+    const html = renderToStaticMarkup(React.createElement(PortfolioStockList, {
+      ...props, view, stocks: [sample], quotes, feedQuotes, holdings: owner, evidenceByKey, referenceDates: coverage.dates,
+    }));
+    assert.match(html, /收盘报价已到/);
+    assert.match(html, /2026-12-22 16:00:00 · 美东时间/);
+    assert.match(html, /2\.335/);
+    assert.match(html, /股数待核验/);
+    assert.match(html, /市值 —/);
+    assert.doesNotMatch(html, /未取得报价|待报价|重试日 K|\$233\.50|\$46\.50/);
+    if (view === "holdings") assert.match(html, /日 K 已定稿/);
   }
 });

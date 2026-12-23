@@ -99,7 +99,7 @@ export async function readScanStream(response: Response, signal: AbortSignal, re
       while ((end = pending.indexOf("\n")) !== -1) {
         const event = JSON.parse(pending.slice(0, end)) as ScanMessage;
         pending = pending.slice(end + 1);
-        if ("error" in event) throw new Error(event.error);
+        if ("error" in event) throw Object.assign(new Error(event.error), { code: event.code });
         if ("result" in event) return event.result;
         if (!event.progress?.stage) throw new Error("扫描阶段无法识别");
         report(event.progress);

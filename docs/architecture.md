@@ -51,7 +51,7 @@ flowchart LR
 - 共享实时行情限同一浏览器页面，按证券键复用在途请求和最多 128 份内存快照。行情请求含响应体限时 25 秒，最后一个请求者退出才取消。持仓每 5 秒检查，个股前台交易中每秒、其余每 15 秒刷新。报价失败或交易中分钟异常约 3 秒重试，恢复前台时复查。美股盘后、夜盘、盘前和休市时，单独的分钟异常不加快报价刷新。沪深可请求 `includeMinuteFallback`，美股并行取得报价和[常规盘分钟](../web/app/lib/usMinuteMarket.ts)。
 - 美股分钟在同一服务实例按证券缓存，通常复用 10 秒。常规盘或提前收盘结束至少一分钟后采集的历史缺口或零成交序列，最多复用 5 分钟，保留原采集时间。下一交易日开盘后跳过前一交易日的缓存。此策略不缓存实时报价。
 - 报价与分钟分别保留来源和时间。[分钟检查](../web/app/lib/minuteQuality.ts)供行情回退、共享快照和信号计算复用。刷新异常时，个股与持仓保留同证券同日上次合格的分钟快照及其采集时间。没有合格快照时可展示实际取得的残缺曲线。两种情况都暂停分钟 B/S，持仓不提交该周期观察。独立分钟数据不能补造盘口或前收。
-- 日 K 另由 `dailyRefreshDue` 判断复查时机，可见页面每 15 秒检查。跨过收盘立即重取，未核实时在收盘后首 10 分钟、首小时剩余时间、之后分别间隔 1、5、30 分钟。成功后停止，非交易日不持续轮询。个股仅重新获取日 K，15 秒预算，保持视窗和其他面板。组合每批 4 只，盘中保留 15 分钟更新频率。
+- 日 K 另由 `dailyRefreshDue` 判断复查时机，可见页面每 15 秒检查。跨过收盘立即重取，未核实时在收盘后首 10 分钟、首小时剩余时间、之后分别间隔 1、5、30 分钟。成功后停止，非交易日不持续轮询。个股仅重新获取日 K，15 秒预算，保持视窗和其他面板。组合使用[最多四路并发队列](../web/app/features/portfolio/portfolioLoads.ts)，每路完成即取下一只，盘中保留 15 分钟更新频率。单只日 K 含正文和重试共 25 秒。网络异常、408 或 5xx 可在 800 毫秒后重试一次，429 或带 Retry-After 不自动重试。报价和分钟使用独立的共享行情通道。
 - [美股日 K 服务](../web/app/lib/usStockMarket.ts)可从服务端 `US_OFFICIAL_CLOSES` 读取已核实的上市交易所记录，仅把当前证券和返回日期的公开字段写入 CSV。[美股收盘核验](../web/app/lib/usCloseEvidence.ts)在个股与持仓共用。冲突时保留原始证据，在展示和判断前隔离异常值，待更正后重新核验。
 - L1 请求独立于报价、分钟和日 K。取得沪深快照后自动准备同证券同日文件，统计和下载共用。前台交易中及收盘至 15:30 间隔约一分钟刷新。单次 30 秒，网络、超时、5xx 或解析失败时隔 1.2 秒重试一次。切股取消，截止倒退或失败保留同日旧快照并提示过期。
 
@@ -59,14 +59,16 @@ flowchart LR
 
 ### 选股、全球市场与个人工作区
 
-- [screener/page.tsx](../web/app/screener/page.tsx) → `GET /api/screener?market=CN|US` → `screenerData.ts`；聚合行情、日 K、指数与研究评分。仅共享已完成快照，不跨 HTTP 请求复用在途 Promise；每次请求独立取消，`request.signal` 沿分页、历史、财务、指数及其依赖透传，取消后停止队列/重试且不写入快照缓存。路由和数据函数各有 25 秒上限，浏览器为 30 秒，响应体读取也在预算内。跨层契约是 [screenerTypes.ts](../web/app/lib/screenerTypes.ts) 的 `ScreenerFeed`。
+- [screener/page.tsx](../web/app/screener/page.tsx) → `GET /api/screener?market=CN|US` → `screenerData.ts`；聚合行情、日 K、指数与研究评分。可复用已完成快照与已解析的报价页，不跨 HTTP 请求复用在途 Promise；每次请求独立取消，`request.signal` 沿分页、历史、财务、指数及其依赖透传，取消后停止队列/重试且不写入快照缓存。路由和数据函数各有 25 秒上限，浏览器为 30 秒，响应体读取也在预算内。跨层契约是 [screenerTypes.ts](../web/app/lib/screenerTypes.ts) 的 `ScreenerFeed`。
+- 行情、基准等首阶段上限 12 秒，候选日 K 评分限扫描开始后的前 20 秒，单个报价分页或候选最多 4 秒。阶段超时尽量交付已完成样本。见[数据流程](../web/app/lib/screenerData.ts)。
+- [报价断点](../web/app/lib/screenerCheckpoint.ts)只保留解析后的主批报价页。实例内至多六个，正常返回的可恢复部分结果也尝试镜像到 Worker 本地 Cache API。断流后若实例已回收且镜像缺失，需重新刷新。断点从首次开始至多五分钟，限同源、同会话、同市场、同当地日期。补缺页后按证券去重、重取候选历史。跨时点结果保留原开始时刻，不回写服务端主快照。
 - 选股分页或候选历史出现失败时，`diagnostics.incomplete/warnings` 明确记录缺口；部分结果最多缓存 20 秒，HTTP 使用 `no-store`，页面可重试且保留已有快照。完整快照仍按 CN 90 秒 / US 120 秒复用；上游普通失败可回退 15 分钟内旧快照并标注，整体超时或取消不进行此回退。
 - 并发选股请求按快照 `fetchedAt` 防止旧结果覆盖新缓存；某请求失败时优先读取其他请求刚生成的有效快照，不能用开始请求时捕获的旧缓存覆盖或降级新结果。
 - [选股路由](../web/app/api/screener/route.ts)按 `Accept` 切换 JSON 或 NDJSON。[screenerScan.ts](../web/app/lib/screenerScan.ts) 汇总抽样与进度，浏览器等到终态才接受结果。八维研究有最多 8 秒的独立上限，并为主流程预留 1.5 秒，超限只返回已完成项且标记不完整。补充批次重新核对名单，独立计时和排序，不读写主扫描缓存。
 - [候选验证](../web/app/features/screener/CandidateValidation.tsx)由用户另行触发。[candidateEvidence.ts](../web/app/lib/candidateEvidence.ts) 每次最多并行 3 只，单只上限 18 秒，可取消。查询量能和公告不占主扫描预算。按市场明确留存当日排名后，次日核验只补查原名单中的缺失结果。
 - [global-markets/page.tsx](../web/app/global-markets/page.tsx) → `GET /api/global-indexes` → `globalIndexes.ts` / `usMarketIndexes.ts`；响应契约是 `GlobalIndexFeed`。
-- 组合报价由 `quoteSnapshot.ts` 合并，`quoteEvidence.ts` 提供逐只状态与分市场日收益口径。日 K 关键位可先读同证券已缓存的公开数据。持仓工作区提交实际评估过的分钟 K 和日 K 至 [持仓信号接口](../web/app/api/holding-signals/route.ts)，由 D1 保存采集覆盖、时间线和已读进度。当天实际核验过的 K 线可以恢复为已采集证据。
-- [时间线钩子](../web/app/features/portfolio/useHoldingSignalTimeline.ts)保留当前页面的待上传队列，联网、聚焦或定时重试。关闭页面后不能还原未采集过程。[分钟回放](../web/app/features/portfolio/MinuteReplay.tsx)按同一版本读取所有分钟页，结合浏览器本地的盘口文件模拟执行。日线回测、分钟模拟成交与价格路径分组验证各自独立。
+- 组合报价由 `quoteSnapshot.ts` 合并，[行情覆盖](../web/app/features/portfolio/portfolioFeedStatus.ts)基于原始快照计算，[估值和收益](../web/app/features/portfolio/reviewPrices.ts)另行核验股数、价格、权益及日 K。`quoteEvidence.ts` 提供逐只状态与分市场日收益口径。日 K 关键位可先读同证券已缓存的公开数据。持仓工作区提交实际评估过的分钟 K 和日 K 至 [持仓信号接口](../web/app/api/holding-signals/route.ts)，由 D1 保存采集覆盖、时间线和已读进度。当天实际核验过的 K 线可以恢复为已采集证据。
+- [时间线钩子](../web/app/features/portfolio/useHoldingSignalTimeline.ts)保留当前页面的待上传队列，联网、聚焦或定时重试。关闭页面后不能还原未采集过程。[分钟回放](../web/app/features/portfolio/MinuteReplay.tsx)在 45 秒内按同一版本读取所有分钟页。分页冲突从头重读，连续冲突、超时和空记录都在按钮附近显示反馈。无盘口时只核查时序，有本地盘口文件时才模拟执行。日线回测、分钟模拟成交与价格路径分组验证各自独立。
 - 组合、自选、持仓、复盘和偏好 → `accountStorage` 内存门面 → `/api/account-data` → D1；复盘领域模型和导入校验在 `tradingJournal.ts`。复盘具体流转见 [交易复盘](trading-review.md)。
 
 ## API 导航
@@ -118,7 +120,7 @@ flowchart LR
 
 - 个人数据不写共享的 Local Storage；数据库响应使用 `private, no-store` 或 `no-store`。
 - [browserCache.ts](../web/app/lib/browserCache.ts) 使用 Cache API 的 `ticklens-research-v2` 保存成功的公共行情/新闻 CSV，默认有效期七天。`fetchStockData.requestCsv` 仅在预算尚未结束的网络异常时回退，缓存读取受同一预算约束；HTTP 错误、取消和整体超时不回退。缓存写入不阻塞页面加载。财务与账户数据不走该回退。
-- 选股页也用该 Cache API 的 `screener-completed` 命名空间按市场保存最近完整、非回退的公开主扫描结果。上次结果保留原交易日和时刻，加载或失败时可供查阅。账户筛选、手动留存的排名和次日核验不进入该缓存。
+- [选股恢复](../web/app/features/screener/scanRecovery.ts)按市场分开保存公开主批完整结果 `screener-completed`（七天）、部分结果 `screener-partial`（十五分钟）和有样本的策略证据 `screener-evidence`（七天）。保留原日期、时点和续扫标识，剔除断点令牌。历史结果只能按原时点查看。账户筛选、手动留存的排名和次日核验不进入该缓存。
 - 上游客户端的模块级缓存与响应缓存头用于公共行情复用，不是持久数据库，也不保证跨 Worker 实例共享。
 - `ticklens.*` 存储键、缓存名与部分响应头是兼容性标识。产品名为 TrendSight，不能仅为统一命名而批量替换它们。
 

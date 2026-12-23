@@ -2,8 +2,9 @@ import { clockMinuteOfDay, cnMinuteBarWindow, cnTradingMinuteOffset } from "../.
 import { equitySessionClose, equitySessionLabel, isObservedRegularClose, previousEquitySessions } from "../../lib/equitySessions.ts";
 import { dailyReviewSession } from "../../lib/holdingDailyLevels.ts";
 import { reviewDailyClose } from "../../lib/dailyCloseReview.ts";
-import { describeQuote, exchangeClock } from "../../lib/quoteEvidence.ts";
-import type { StockMarket } from "../../lib/security.ts";
+import { buildQuoteCoverage, describeQuote, exchangeClock, hasQuotePrice } from "../../lib/quoteEvidence.ts";
+import { marketOf, type StockMarket } from "../../lib/security.ts";
+import type { WatchlistStock } from "../../lib/watchlist.ts";
 import type { PortfolioQuote } from "./types.ts";
 import { usMinuteSource, usMinuteSources } from "../../lib/usMinuteSession.ts";
 import { minuteIssueText } from "../../lib/minuteQuality.ts";
@@ -71,7 +72,7 @@ export function describePortfolioFeeds(quote: PortfolioQuote | undefined, market
     label: minute?.count ? "分钟 K 延迟，保留旧值" : "本次未取得分钟 K" };
   else if (minuteFetch && minuteFetch.status !== "ready") {
     minuteStatus = { ...minuteStatus, state: minuteFetch.status === "gap" || minuteFetch.status === "no-trade" ? "insufficient" : "delayed",
-      label: minuteIssueText(minuteFetch.status, market) + (minute?.count && !minute.minuteIssue ? " · 保留旧值" : "") };
+      label: [minuteIssueText(minuteFetch.status, market), minuteFetch.coverage, minute?.count && !minute.minuteIssue ? "保留旧值" : ""].filter(Boolean).join(" · ") };
   } else if (minute?.count && session && (minute.date < session.date
     || (clock.date === session.date && !minute.closed && currentOffset != null && (minuteOffset == null || currentOffset - minuteOffset > 2))
     || (clock.date === session.date && session.localTime > session.closeTime && !minute.closed))) {
@@ -110,4 +111,40 @@ export function describePortfolioFeeds(quote: PortfolioQuote | undefined, market
     minuteStatus = { ...minuteStatus, state: "pending", label: "分钟 B/S 暂停", finality: "等待收盘价核验" };
   }
   return { quote: quoteStatus, minute: minuteStatus, daily: dailyStatus };
+}
+
+export type PortfolioRetryTarget = "daily" | "realtime";
+
+// Count the last successful acquisition of each feed separately from close verification.
+// A retained cache or a daily fallback price must not mask a failed network request.
+export function portfolioFeedAvailability(quote: PortfolioQuote | undefined, feeds: ReturnType<typeof describePortfolioFeeds>) {
+  const history = quote?.dailyHistory;
+  const direct = quote?.realtimeFetch === "ready" && !quote.quoteRefreshFailed && hasQuotePrice(quote)
+    && quote.quoteKind !== "daily-close" && quote.quoteKind !== "daily-bar";
+  const daily = quote?.dailyFetch === "ready" && !quote.dailyHistoryRetained && history?.covered !== false
+    && !!history?.dataAt && history.bars.has(history.dataAt) && feeds.daily.state !== "delayed";
+  const minute = quote?.minuteFetch?.status === "ready" && !!quote.minuteSignals?.count
+    && !quote.minuteSignals.minuteIssue && feeds.minute.state !== "delayed";
+  const retryDaily = !!quote?.dailyFetch && quote.dailyFetch !== "idle" && quote.dailyFetch !== "loading"
+    && (!daily || feeds.daily.state === "pending");
+  const retryRealtime = !!quote?.realtimeFetch && quote.realtimeFetch !== "loading" && (!direct || !minute);
+  return { direct, daily, minute, retryDaily, retryRealtime };
+}
+
+export function summarizePortfolioFeeds(stocks: WatchlistStock[], quotes: Record<string, PortfolioQuote>, now = new Date()) {
+  const { rows, dates } = buildQuoteCoverage(stocks, quotes, now);
+  const items = rows.map(row => {
+    const quote = quotes[row.key];
+    const feeds = describePortfolioFeeds(quote, marketOf(row.stock), now);
+    return { ...row, feeds, ...portfolioFeedAvailability(quote, feeds) };
+  });
+  return {
+    items, dates,
+    direct: items.filter(item => item.direct).length,
+    daily: items.filter(item => item.daily).length,
+    verified: items.filter(item => item.daily && item.feeds.daily.state === "close").length,
+    minute: items.filter(item => item.minute).length,
+    dailyFailed: items.filter(item => quotes[item.key]?.dailyFetch === "error").length,
+    dailyLoading: items.filter(item => !quotes[item.key]?.dailyFetch || quotes[item.key].dailyFetch === "loading").length,
+  };
 }

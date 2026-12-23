@@ -61,7 +61,7 @@ Web 页面通过同域 API 获取数据。历史行情、成交下载和新闻�
 
 ## 新闻 CSV
 
-`POST /api/local-stock-news` 返回以下字段：
+`POST /api/local-stock-news` 与 `POST /api/us-stock-news` 共用下表。前者按北京时间，后者按美东时间记录发布与采集时刻。美股请求的 `limit` 为 1–100，默认 30，先按相关性过滤与去重，再按发布时间从新到旧截取。
 
 | 字段组 | 字段 |
 | --- | --- |
@@ -74,7 +74,7 @@ Web 页面通过同域 API 获取数据。历史行情、成交下载和新闻�
 
 来自网页的文本会防护常见电子表格公式注入前缀。情绪结果来自本地关键词规则，只适合初筛，不能准确理解反讽、否定、语境和事件长期影响。
 
-CSV 字段保持兼容。[事件列表](../web/app/lib/newsEvents.ts)按证券及可核对的事项标识归并，缺少标识时按清除追踪参数的原文 URL 归并。来源内保留阶段与披露精度。只有日期时不补零点，后续进展不借用较早原文的披露时间。
+CSV 字段保持兼容。客户端归并后，`NewsItem.reports` 可保留各条报道供回查。预测按 `cutoffTime` 对原报道筛选后再归并，同日缺时刻的报道不得进入历史切片。[事件列表](../web/app/lib/newsEvents.ts)按证券及可核对的事项标识归并，缺少标识时按清除追踪参数的原文 URL 归并。来源内保留阶段与披露精度。只有日期时不补零点，后续进展不借用较早原文的披露时间。
 
 ## JSON 接口
 
@@ -103,6 +103,8 @@ CSV 字段保持兼容。[事件列表](../web/app/lib/newsEvents.ts)按证券�
 
 选股页面另发 `Accept: application/x-ndjson`。每行一个 JSON 对象，`{ progress: { stage, completed?, total? } }` 之后以 `{ result }` 或 `{ error, code }` 结束。缓存命中可直接给结果，已开流后不能只凭 HTTP 200 判断成功，缺终态按失败处理。补充批次经 `X-TrendSight-Sample` 指定逗号分隔的唯一代码，A 股最多 36 个、美股最多 32 个，非法名单返回 400。流式响应不缓存，普通 JSON 仍按上段状态码处理。
 
+主批的 `progress.checkpoint` 和可恢复的部分结果 `diagnostics.checkpoint` 可带 `{ token, startedAt, expiresAt, completedPages, totalPages }`。成功保存页数与已结束任务数分别计数。使用请求头 `X-TrendSight-Resume: <token>` 补缺页并重评候选日 K，限同会话、市场和当地日期，从首次扫描开始最多 5 分钟。流式补充批不能带断点，组合非法时返回 400。失效时返回 `SCREENER_CHECKPOINT_EXPIRED`，普通 JSON 为 410，已开流时读错误终态。续扫的 `diagnostics.resumedFrom` 为原批开始时刻，跨时点结果禁止按最新榜单留存。
+
 `diagnostics.sampling` 分列单批上限、送评分组、未入选原因和代码、日 K 过短、读取失败和价格口径存疑的代码（`basisExcluded`）、八维研究超时标志。普通错误回退时 `diagnostics.failedStage` 标记失败阶段。进度数包含失败的已结束任务，`analyzedCount` 才是评分完成数。补充批次独立排名，详情见 [screenerScan.ts](../web/app/lib/screenerScan.ts)。
 
 实时快照的 `date/time` 表示对应市场的已核验报价时点，`fetchedAt` 是抓取时间。美股常规时段延时报价可带 `quoteKind: "delayed"`，来源缺时点时保留空日期和时间。日 K 备用价带 `"daily-close"` 或 `"daily-bar"`，只提供交易日。`amountEstimated` 标记成交额估算，`usExtended` 可携带最新一条扩展时段的 `date/time/session/price/volumeVerified`，不覆盖常规盘。美股 `minuteCandles` 仅含与报价同交易日的常规盘分钟，按美东分钟结束时刻标识。另列 `minuteFetchedAt`、`minuteStatus`、`minuteSource`。无分钟时返回空数组，成交量按股，金额按美元。
@@ -111,7 +113,7 @@ A 股实时报价响应可带 `minuteStatus` 和 `minuteSource`。当报价可�
 
 沪深 `minuteCandles[].time` 表示北京时间的分钟末。14:57 栏覆盖 14:56–14:57，14:57:00 的 L1 切片按实际时刻另判。竞价汇总只取 14:58、14:59、15:00 标签中实际有量的记录，不补缺失栏。
 
-接口的 `ready` 不保证分钟连续。美股可另有 `noTradeMinutes: string[]`，按同日美东常规盘分钟末 `HH:mm` 列出来源明确返回量、额均为零的时段。同刻有有效成交时以有量 K 为准。只有零成交记录时也可返回 `ready` 和空的 `minuteCandles`。缺行、空字段和无效数据不能据此判为零成交。
+接口的 `ready` 不保证分钟连续。美股可另有 `noTradeMinutes: string[]`，按同日美东常规盘分钟末 `HH:mm` 列出来源明确返回量、额均为零的时段。同刻有有效成交时以有量 K 为准。只有零成交记录时也可返回 `ready` 和空的 `minuteCandles`。缺行、空字段和无效数据不能据此判为零成交。客户端以 09:31 到本次观测截止的常规盘分钟数减去有量和明确零成交数得到未知数，截止不超过采集时刻和当日收盘。不得用留存曲线或扩展时段报价补齐。
 
 [分钟检查](../web/app/lib/minuteQuality.ts)区分 `error`、`empty`、`gap`、`no-trade`、`regressed`、`delayed`。有量 K 之间仅有明确零成交时段时标记 `no-trade`，另有缺行则标记 `gap`。两者均暂停分钟判断。后两种时效异常分别指末根或采集时刻倒退，以及比同次报价落后超过两个交易分钟或收盘报价已到仍缺尾根。沿用曲线时保留原 `minuteFetchedAt`，报价和分钟共同可见的 `observedAt` 取两者采集时间的较晚值。
 
@@ -168,13 +170,15 @@ A 股实时报价响应可带 `minuteStatus` 和 `minuteSource`。当报价可�
 
 ## 币种与展示折算
 
-个人持仓与证券身份保留 CN/CNY、US/USD，组合基础统计分别核算。首页 [PortfolioHome.tsx](../web/app/components/PortfolioHome.tsx) 的交易日盈亏按市场及日期分组。人民币折算使用默认或手动参考汇率，两地报价完整且交易日相同才合计单日盈亏，跨日只合计成本和估值。持仓 CSV 的旧表头及原币格式继续可读，界面按行回执。收益日历、复盘与风险约束见 [领域约束](ai/domain-invariants.md)。
+个人持仓与证券身份保留 CN/CNY、US/USD，组合基础统计分别核算。首页 [PortfolioHome.tsx](../web/app/components/PortfolioHome.tsx) 的交易日盈亏按市场及日期分组。人民币折算使用默认或手动参考汇率，两地交易日盈亏覆盖完整、交易日相同且汇率有效才合计单日盈亏，跨日只合计成本和估值。持仓 CSV 的旧表头及原币格式继续可读，界面按行回执。收益日历、复盘与风险约束见 [领域约束](ai/domain-invariants.md)。
+
+分市场汇总的可选 `provisional` 数组按证券存 `{ code, profit, reason }`，金额为原币，只供查看。账户键 `ticklens.portfolio-earnings.v1` 的收益日记录中，`provisional` 为可选暂估只数，最多为 `positions - priced`。旧记录可无此字段。覆盖不全的状态为 `incomplete_quotes`，暂估金额不进入已计入盈亏或月合计。单纯刷新失败保留既有完整观察及其时点。
 
 ## 缓存与兼容性
 
 历史行情和新闻响应成功后会异步写入浏览器 Cache API，不阻塞显示。`requestCsv` 在网络请求异常且查询的 15 秒预算尚未结束时尝试最多七天内的只读缓存，缓存读取同样受该预算限制；HTTP 错误、主动取消和整体超时不会因此自动转为成功。实现见 [page.tsx](../web/app/page.tsx)、[requestDeadline.ts](../web/app/lib/requestDeadline.ts) 和 [browserCache.ts](../web/app/lib/browserCache.ts)。
 
-选股只复用已完成的服务端内存快照，不合并跨请求在途 Promise；请求隔离、25 秒服务端 / 30 秒浏览器时限与部分结果短缓存见 [架构](architecture.md)。这与浏览器 CSV 回退不是同一层；账户私有数据不进入公共缓存。服务端返回格式发生变化时，应保持已有字段语义，并同时更新解析器和 [对应回归测试](code-map.md)。
+选股可复用已完成的服务端快照或短期报价断点，不合并跨请求在途 Promise；请求隔离、25 秒服务端 / 30 秒浏览器时限与部分结果短缓存见 [架构](architecture.md)。这与浏览器 CSV 回退不是同一层；账户私有数据不进入公共缓存。服务端返回格式发生变化时，应保持已有字段语义，并同时更新解析器和 [对应回归测试](code-map.md)。
 
 ## 研究参数与投资者导出
 

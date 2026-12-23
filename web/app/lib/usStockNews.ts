@@ -1,3 +1,4 @@
+import { createRequestDeadline } from "./requestDeadline.ts";
 import { isUSStockSymbol, normalizeUSSymbol } from "./security.ts";
 import { fetchEastmoneyStockNews, type StockNewsFallbackItem } from "./stockNewsFallback.ts";
 import { lookupUSStock } from "./usStockLookup.ts";
@@ -19,6 +20,11 @@ const companyContexts = [
 ];
 
 const entityProfiles: Record<string, EntityProfile> = {
+  NVDA: {
+    ambiguousAliases: [],
+    strongAliases: ["英伟达", "英偉達", "輝達", "nvidia"],
+    excludedContexts: [],
+  },
   AAPL: {
     ambiguousAliases: ["苹果", "apple"],
     strongAliases: [
@@ -33,11 +39,16 @@ const entityProfiles: Record<string, EntityProfile> = {
 };
 const positive: WeightedTerm[] = toTerms([
   ["超预期", 2], ["增长", 1], ["回购", 1.4], ["分红", 1.2], ["获批", 1.4], ["创新高", 1.8],
-  ["beat", 2], ["growth", 1], ["record", 1.3], ["upgrade", 1.5], ["buyback", 1.4], ["dividend", 1.2], ["profit", 1], ["approval", 1.4], ["rally", 1.2],
+  ["上调目标价", 1.5], ["上调评级", 1.5], ["上调指引", 1.5], ["上涨", 1.2], ["大涨", 1.2], ["暴涨", 1.2], ["评级获上调", 1.5],
+  ["beat", 2], ["growth", 1], ["record high", 1.3], ["upgrade", 1.5], ["buyback", 1.4], ["dividend", 1.2], ["approval", 1.4], ["rally", 1.2],
+  ["rise", 1.2], ["surge", 1.2], ["jump", 1.2], ["gain", 1.2], ["soar", 1.2],
 ]);
 const negative: WeightedTerm[] = toTerms([
   ["亏损", 1.4], ["调查", 1.5], ["诉讼", 1.3], ["下跌", 1.2], ["裁员", 1.3], ["处罚", 1.6],
+  ["下调目标价", 1.5], ["下调评级", 1.5], ["下调指引", 1.5], ["不及预期", 2], ["低于预期", 2], ["大跌", 1.2], ["暴跌", 1.2], ["评级遭下调", 1.5],
+  ["遭标普降级", 1.5], ["遭穆迪降级", 1.5], ["遭惠誉降级", 1.5],
   ["miss", 1.8], ["downgrade", 1.5], ["lawsuit", 1.4], ["probe", 1.5], ["recall", 1.4], ["decline", 1.1], ["loss", 1.3], ["antitrust", 1.4], ["layoff", 1.3],
+  ["fall", 1.2], ["drop", 1.2], ["slump", 1.2], ["tumble", 1.2], ["sell-off", 1.2], ["dump", 1.2],
 ]);
 
 export function normalizeUSNewsRequest(value: unknown): { code: string; limit: number } {
@@ -50,72 +61,119 @@ export function normalizeUSNewsRequest(value: unknown): { code: string; limit: n
   return { code, limit };
 }
 
-export async function fetchUSNewsCsv(code: string, limit: number): Promise<string> {
+type NewsEntry = StockNewsFallbackItem & { portal: string };
+
+export async function fetchUSNewsCsv(code: string, limit: number, signal?: AbortSignal): Promise<string> {
   const request = normalizeUSNewsRequest({ code, limit });
-  const identity = await lookupUSStock(request.code).catch(() => ({ code: request.code, name: request.code, market: "US" as const, currency: "USD" as const }));
-  const { items, portal } = await fetchNewsItems(request.code, identity.name, request.limit);
-  const fetchedAt = formatNewYorkTime(Date.now());
+  const deadline = createRequestDeadline(signal, 1800);
+  const identity = await lookupUSStock(request.code, deadline.signal).catch(() => null).finally(() => deadline.dispose());
+  signal?.throwIfAborted();
+  const name = identity?.code === request.code ? identity.name : request.code;
+  const items = await fetchNewsItems(request.code, name, request.limit, signal);
+  const now = Date.now();
+  const fetchedAt = formatNewYorkTime(now);
   const seenTitles = new Set<string>();
   const seenUrls = new Set<string>();
-  const rows = items.flatMap((item) => {
+  // Keep the earliest complete report, never backdate the contents of a later
+  // reprint. An undated copy must not displace a dated report.
+  const chronological = items.sort((a, b) => (a.publishedAt ?? Infinity) - (b.publishedAt ?? Infinity));
+  const rows = chronological.flatMap((item) => {
+    if (item.publishedAt != null && (!Number.isFinite(item.publishedAt) || item.publishedAt > now)) return [];
     const title = cleanText(item.title);
     const summary = cleanText(item.summary);
     const url = safeUrl(item.url);
     const titleKey = normalizeTitleKey(title);
     const urlKey = normalizeArticleUrl(url);
-    const relevance = matchEntityRelevance(request.code, identity.name, title, summary);
-    if (!title || !url || !relevance || seenTitles.has(titleKey) || seenUrls.has(urlKey)) return [];
+    // Yahoo symbol feeds also include unrelated stories with a passing ticker mention.
+    const relevance = matchEntityRelevance(request.code, name, title, item.portal === "Yahoo Finance RSS" ? "" : summary);
+    if (!titleKey || !url || !relevance || seenTitles.has(titleKey) || seenUrls.has(urlKey)) return [];
     seenTitles.add(titleKey);
     seenUrls.add(urlKey);
-    const sentiment = analyzeSentiment(title, summary);
+    return [{ ...item, title, summary, url, relevance }];
+  }).sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0)).slice(0, request.limit).map((item) => {
+    const sentiment = analyzeSentiment(item.title, item.summary, request.code, name);
     const publishedAt = item.publishedAt != null ? formatNewYorkTime(item.publishedAt) : "";
-    return [[
-      request.code, identity.name, portal, "美股/财经", cleanText(item.media), publishedAt,
-      relevance.toFixed(2),
-      sentiment.label, sentiment.score.toFixed(3), sentiment.positiveTerms.join("；"), sentiment.negativeTerms.join("；"), title, summary, url, fetchedAt,
-    ]];
-  }).slice(0, request.limit);
+    return [
+      request.code, name, item.portal, "美股/财经", cleanText(item.media), publishedAt,
+      item.relevance.toFixed(2),
+      sentiment.label, sentiment.score.toFixed(3), sentiment.positiveTerms.join("；"), sentiment.negativeTerms.join("；"), item.title, item.summary, item.url, fetchedAt,
+    ];
+  });
   const header = ["股票代码", "股票名称", "检索入口", "频道", "媒体来源", "发布时间", "相关性得分", "情绪倾向", "情绪得分", "正向词", "负向词", "新闻标题", "新闻摘要", "原文链接", "采集时间"];
   return `\uFEFF${[header, ...rows].map((row) => row.map(csvCell).join(",")).join("\n")}`;
 }
 
-async function fetchNewsItems(code: string, name: string, limit: number): Promise<{ items: StockNewsFallbackItem[]; portal: string }> {
-  try {
-    const endpoint = new URL(newsEndpoint);
-    endpoint.searchParams.set("q", buildNewsSearchQuery(code, name));
-    const response = await fetch(endpoint, {
-      headers: { Accept: "application/json", Referer: "https://search.sina.com.cn/", "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)" },
-      signal: AbortSignal.timeout(14_000),
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const body = await response.text();
-    if (new TextEncoder().encode(body).byteLength > maxResponseBytes) throw new Error("响应超过安全上限");
-    let payload: unknown;
-    try { payload = JSON.parse(body); } catch { throw new Error("返回了异常内容"); }
-    const rows = (payload as { data?: { list?: unknown } } | null)?.data?.list;
-    return {
-      portal: "新浪搜索",
-      items: (Array.isArray(rows) ? rows : []).map((raw) => {
-        const item = raw as Record<string, unknown>;
-        const ctime = Number(item.ctime);
-        return {
-          title: String(item.title ?? ""),
-          summary: String(item.searchSummary ?? item.intro ?? ""),
-          url: String(item.url ?? ""),
-          media: String(item.media_show ?? "新浪"),
-          publishedAt: ctime > 0 ? ctime * 1000 : null,
-        };
-      }),
-    };
-  } catch (primaryReason) {
+async function fetchNewsItems(code: string, name: string, limit: number, signal?: AbortSignal): Promise<NewsEntry[]> {
+  // Search may succeed with only one stale page. Include symbol feeds even on HTTP 200.
+  const sources = [
+    { portal: "新浪搜索", load: (signal: AbortSignal) => fetchSinaNews(code, name, signal) },
+    { portal: "东方财富个股资讯", load: (signal: AbortSignal) => fetchEastmoneyStockNews(code, "US", limit, signal) },
+    { portal: "Yahoo Finance RSS", load: (signal: AbortSignal) => fetchYahooNews(code, signal) },
+  ];
+  const results = await Promise.allSettled(sources.map(async ({ portal, load }) => {
+    const deadline = createRequestDeadline(signal, 4500);
     try {
-      return { items: await fetchEastmoneyStockNews(code, "US", limit), portal: "东方财富个股资讯" };
-    } catch (fallbackReason) {
-      const primaryMessage = primaryReason instanceof Error ? primaryReason.message : "网络异常";
-      const fallbackMessage = fallbackReason instanceof Error ? fallbackReason.message : "网络异常";
-      throw new Error(`美股新闻服务暂不可用（主源：${primaryMessage}；备用源：${fallbackMessage}）`);
+      const items = await deadline.run(() => load(deadline.signal));
+      return items.map((item) => ({ ...item, portal }));
+    } finally {
+      deadline.dispose();
     }
-  }
+  }));
+  signal?.throwIfAborted();
+  if (results.every((result) => result.status === "rejected")) throw new Error("美股新闻服务暂不可用，新浪、东方财富和 Yahoo Finance 均未能返回有效数据");
+  return results.flatMap((result) => result.status === "fulfilled" ? result.value : []);
+}
+
+async function fetchSinaNews(code: string, name: string, signal: AbortSignal): Promise<StockNewsFallbackItem[]> {
+  const endpoint = new URL(newsEndpoint);
+  endpoint.searchParams.set("q", buildNewsSearchQuery(code, name));
+  const response = await fetch(endpoint, {
+    headers: { Accept: "application/json", Referer: "https://search.sina.com.cn/", "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)" },
+    signal,
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const body = await response.text();
+  if (new TextEncoder().encode(body).byteLength > maxResponseBytes) throw new Error("响应超过安全上限");
+  const rows = JSON.parse(body)?.data?.list;
+  if (!Array.isArray(rows)) throw new Error("新浪搜索未返回有效列表");
+  return rows.slice(0, 100).map((item) => {
+    const ctime = Number(item.ctime);
+    return {
+      title: String(item.title ?? ""),
+      summary: String(item.searchSummary ?? item.intro ?? ""),
+      url: String(item.url ?? ""),
+      media: String(item.media_show ?? "新浪"),
+      publishedAt: ctime > 0 ? ctime * 1000 : null,
+    };
+  });
+}
+
+async function fetchYahooNews(code: string, signal: AbortSignal): Promise<StockNewsFallbackItem[]> {
+  const endpoint = new URL("https://feeds.finance.yahoo.com/rss/2.0/headline");
+  endpoint.search = new URLSearchParams({ s: code.replaceAll(".", "-"), region: "US", lang: "en-US" }).toString();
+  const response = await fetch(endpoint, {
+    headers: { Accept: "application/rss+xml, application/xml", "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)" },
+    signal,
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const body = await response.text();
+  if (new TextEncoder().encode(body).byteLength > maxResponseBytes || !/<rss\b/i.test(body)) throw new Error("Yahoo Finance 资讯格式异常");
+  // Only read Yahoo's four text fields. Do not resolve XML entities or follow links.
+  return body.split(/<item>/i).slice(1, 101).flatMap((chunk) => {
+    const end = chunk.indexOf("</item>");
+    if (end < 0) return [];
+    const item = chunk.slice(0, end);
+    const field = (tag: string) => (item.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "i"))?.[1] ?? "")
+      .trim().replace(/^<!\[CDATA\[([\s\S]*)\]\]>$/, "$1").replaceAll("&amp;", "&").replaceAll("&quot;", '"').replace(/&(?:apos|#39);/g, "'");
+    const date = field("pubDate");
+    const timestamp = /(?:GMT|UTC|[+-]\d{4})$/i.test(date) ? Date.parse(date) : NaN;
+    const url = safeUrl(field("link"));
+    if (!url || !Number.isFinite(timestamp)) return [];
+    return [{
+      title: field("title"), summary: field("description"), url,
+      media: new URL(url).hostname, publishedAt: timestamp,
+    }];
+  });
 }
 
 function buildNewsSearchQuery(code: string, name: string): string {
@@ -183,7 +241,7 @@ function normalizeArticleUrl(value: string): string {
     const url = new URL(value);
     url.hash = "";
     [...url.searchParams.keys()].forEach((key) => {
-      if (/^(utm_.+|from|source|spm|ref)$/i.test(key)) url.searchParams.delete(key);
+      if (/^(utm_.+|from|source|spm|ref|\.tsrc)$/i.test(key)) url.searchParams.delete(key);
     });
     url.searchParams.sort();
     return url.toString();
@@ -192,9 +250,12 @@ function normalizeArticleUrl(value: string): string {
   }
 }
 
-function analyzeSentiment(title: string, summary: string) {
-  const textTitle = title.toLowerCase();
-  const textSummary = summary.toLowerCase();
+function analyzeSentiment(title: string, summary: string, code: string, name: string) {
+  // A market roundup can mention several issuers moving in opposite directions.
+  const mentions = (text: string) => text.split(/[，,。；;！？!?|]/)
+    .filter((part) => matchEntityRelevance(code, name, part, "") !== null).join(" ").toLowerCase();
+  const textTitle = mentions(title);
+  const textSummary = mentions(summary);
   const scoreTerms = (terms: WeightedTerm[]) => terms.reduce((result, item) => {
     const count = countOf(textTitle, item.term) * 2 + countOf(textSummary, item.term);
     if (count) { result.score += count * item.weight; result.terms.push(item.term); }
@@ -202,13 +263,30 @@ function analyzeSentiment(title: string, summary: string) {
   }, { score: 0, terms: [] as string[] });
   const up = scoreTerms(positive);
   const down = scoreTerms(negative);
+  // Also accept a signed move written as “NVDA涨0.2%”, preserving the matched text.
+  for (const [text, weight] of [[textTitle, 2], [textSummary, 1]] as const) {
+    for (const match of text.matchAll(/(?:^|[^上下大暴未不])((涨|跌)(?:超|逾|近|约)?\d+(?:\.\d+)?%)/g)) {
+      const result = match[2] === "涨" ? up : down;
+      result.score += 1.2 * weight;
+      result.terms.push(match[1]);
+    }
+  }
   const total = up.score + down.score;
   const score = total ? Math.max(-1, Math.min(1, (up.score - down.score) / total)) : 0;
   return { label: score >= 0.2 ? "正面" : score <= -0.2 ? "负面" : "中性", score, positiveTerms: up.terms.sort(), negativeTerms: down.terms.sort() };
 }
 
 function toTerms(items: Array<[string, number]>): WeightedTerm[] { return items.map(([term, weight]) => ({ term: term.toLowerCase(), weight })); }
-function countOf(value: string, term: string): number { return value.split(term).length - 1; }
+function countOf(value: string, term: string): number {
+  if (!value.includes(term)) return 0;
+  // Match "missed" but not "commission", and avoid scoring direct negations.
+  const pattern = /^[a-z]/.test(term) ? new RegExp(`\\b${term}(?:s|d|ed|es)?\\b`, "g") : new RegExp(term, "g");
+  let count = 0;
+  for (const match of value.matchAll(pattern)) {
+    if (!/(?:未|并未|不会|不|无|没有|\b(?:not|no|without)\s+)$/.test(value.slice(0, match.index))) count++;
+  }
+  return count;
+}
 function cleanText(value: string): string { return value.replace(/<[^>]*>/g, "").replaceAll("&nbsp;", " ").replaceAll("&amp;", "&").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replace(/\s+/g, " ").trim(); }
 function safeUrl(value: string): string { try { const url = new URL(value); return url.protocol === "http:" || url.protocol === "https:" ? url.toString() : ""; } catch { return ""; } }
 function formatNewYorkTime(value: number): string { return new Date(value).toLocaleString("sv-SE", { timeZone: "America/New_York", hour12: false }).replace("T", " "); }
