@@ -34,7 +34,10 @@ export function reconcileHoldings(csv: HoldingsCsvImport, holdings: StockHolding
     const same = previous && previous.cost === holding.cost && previous.shares === holding.shares && previous.name === holding.name;
     const action = selection.skipped.includes(key) ? "跳过" : !accepted.has(key) ? "超限"
       : same ? "一致" : previous ? "更新" : "新增";
-    if (action === "新增" || action === "更新") updates[key] = holding;
+    if (action === "新增" || action === "更新") {
+      updates[key] = previous?.trades && holding.cost === previous.cost && holding.shares === previous.shares
+        ? { ...previous, name: holding.name } : holding;
+    }
     return { key, stock, holding, previous, action };
   });
   const watch: HoldingImportStock[] = [...reserved];

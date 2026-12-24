@@ -1,3 +1,5 @@
+import { validTrades, type HoldingTrade } from "./holdingTrades.ts";
+import { exchangeClock } from "./quoteEvidence.ts";
 import { parseCsvRecords } from "./csv.ts";
 import {
   currencyOf,
@@ -17,6 +19,7 @@ export type StockHolding = {
   shares: number;
   cost: number;
   updatedAt: string;
+  trades?: HoldingTrade[];
 };
 
 export type StockHoldings = Record<string, StockHolding>;
@@ -83,9 +86,9 @@ export function normalizeHolding(value: unknown): StockHolding | null {
     || cost > maxCost
     || Number.isNaN(Date.parse(updatedAt))
   ) return null;
-  return market === "US"
-    ? { code, ...(name ? { name } : {}), market, currency, shares, cost, updatedAt }
-    : { code, ...(name ? { name } : {}), shares, cost, updatedAt };
+  if (candidate.trades !== undefined && !validTrades(candidate.trades, shares, cost, market, exchangeClock(market, new Date(updatedAt)).date)) return null;
+  return { code, ...(name ? { name } : {}), ...(market === "US" ? { market, currency } : {}), shares, cost, updatedAt,
+    ...(candidate.trades ? { trades: candidate.trades } : {}) };
 }
 
 export function exportHoldingsCsv(

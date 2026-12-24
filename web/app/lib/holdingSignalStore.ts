@@ -268,6 +268,10 @@ function deserializeSignal(row: StoredSignal): TimelineRecord {
       key: `${row.period}:${row.trade_date}:${row.bar_time}`, period: row.period, date: row.trade_date,
       time: row.bar_time, side, score, state, price: price ?? null, reasons, observedAt: row.updated_at, changes,
       confirmedAt: firstConfirmedAt, firstConfirmedAt, lastReviewedAt: row.last_reviewed_at,
+      evidenceScope: "account", firstSeenAt: changes[0]?.from === "" ? changes[0].at : null,
+      firstAvailableAt: changes[0]?.from === "" ? changes[0].availableAt ?? null : null,
+      firstReceivedAt: changes[0]?.from === "" ? changes[0].receivedAt ?? null : null,
+      withdrawnAt: changes.findLast(change => change.to.endsWith(" 已撤销"))?.at ?? null,
     },
   };
 }

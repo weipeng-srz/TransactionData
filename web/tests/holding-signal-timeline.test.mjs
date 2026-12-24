@@ -359,6 +359,10 @@ test("14:51 batch confirmation keeps trigger, local availability, upload and lat
   await api.write([snapshot(utc("06:54"), [["14:24", signal("B", 5)]])]);
   const page = await api.read(todayFilters);
   assert.deepEqual(page.records.map(({ record }) => record.firstConfirmedAt), [observedAt, observedAt]);
+  const late = page.records.find(item => item.record.time === "14:32").record;
+  assert.equal(late.firstAvailableAt, availableAt);
+  assert.equal(late.firstReceivedAt, utc("06:52"));
+  assert.equal(page.records.find(item => item.record.time === "14:24").record.withdrawnAt, utc("06:53"));
   const { events: replay } = replayEvents(page.records);
   assert.deepEqual(replay.slice(0, 2).map(({ at, estimated }) => [at, estimated]), [
     [Date.parse(utc("06:52")), false], [Date.parse(utc("06:52")), false],

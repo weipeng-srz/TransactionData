@@ -1,5 +1,7 @@
 "use client";
 
+import TradeFields from "./TradeFields";
+import { initialTrade, recordTrade } from "../lib/holdingTrades";
 import { useMemo, useState } from "react";
 import { calculateHoldingMetrics, type StockHolding } from "../lib/holdings";
 import type { StockCurrency } from "../lib/security";
@@ -12,7 +14,7 @@ type HoldingProfitCardProps = {
   holding: StockHolding | null;
   currency?: StockCurrency;
   isDemo: boolean;
-  onSave: (shares: number, cost: number) => void;
+  onSave: (shares: number, cost: number, trades?: StockHolding["trades"]) => void;
   onClear: () => void;
   pending?: boolean;
 };
@@ -34,12 +36,18 @@ export default function HoldingProfitCard({
   const [costInput, setCostInput] = useState(() => holding ? String(holding.cost) : "");
   const [notice, setNotice] = useState("");
 
+  const market = currency === "USD" ? "US" : "CN";
+  const [trade, setTrade] = useState(() => initialTrade(market, !!holding));
   const shares = Number(sharesInput);
   const cost = Number(costInput);
   const validInput = Number.isInteger(shares) && shares > 0 && Number.isFinite(cost) && cost > 0;
   const metrics = useMemo(
-    () => calculateHoldingMetrics(shares, cost, currentPrice),
-    [cost, currentPrice, shares],
+    () => {
+      try {
+        const next = recordTrade(holding, trade, shares, cost, market);
+        return calculateHoldingMetrics(next.shares, next.cost, currentPrice);
+      } catch { return null; }
+    }, [holding, trade, market, cost, currentPrice, shares],
   );
   const toneClass = metrics ? metrics.profit > 0 ? "is-up" : metrics.profit < 0 ? "is-down" : "" : "";
   const save = () => {
@@ -51,12 +59,15 @@ export default function HoldingProfitCard({
       setNotice("请先查询真实股票再保存持仓");
       return;
     }
-    onSave(shares, cost);
+    try {
+      const next = recordTrade(holding, trade, shares, cost, market);
+      onSave(next.shares, next.cost, next.trades);
+    } catch (error) { setNotice((error as Error).message); return; }
     setNotice("");
   };
 
   const clear = () => {
-    if (!holding || pending || !window.confirm(`清空 ${name} ${code} 的持仓？\n${holding.shares} 股 · 每股成本 ${currencyFormatter.format(holding.cost)}。不会移除自选。`)) return;
+    if (!holding || pending || !window.confirm(`清空 ${name} ${code} 的持仓？\n${holding.shares} 股 · 每股成本 ${currencyFormatter.format(holding.cost)}。清空会移除关联成交流水，不会移除自选。`)) return;
     onClear();
     setSharesInput("");
     setCostInput("");
@@ -79,14 +90,22 @@ export default function HoldingProfitCard({
         <small>估值报价 {currentPrice == null ? "未取得" : formatPrice(currentPrice)}{quoteStamp ? ` · ${quoteStamp}` : ""}</small>
       </div>
 
+      <TradeFields value={trade} holding={holding} onChange={next => {
+        if (trade.mode !== next.mode) {
+          const fill = next.mode === "buy" || next.mode === "sell";
+          setSharesInput(fill ? "" : String(holding?.shares ?? ""));
+          setCostInput(fill ? "" : String(holding?.cost ?? ""));
+        }
+        setTrade(next); setNotice("");
+      }} />
       <div className="holding-input-grid">
         <label>
-          <span>持有股数</span>
-          <div><input aria-label="持有股数" min="1" step="1" inputMode="numeric" type="number" value={sharesInput} onChange={(event) => setSharesInput(event.target.value)} placeholder="例如 1000" /><i>股</i></div>
+          <span>{trade.mode === "balance" ? "持有股数" : "成交股数"}</span>
+          <div><input aria-label={trade.mode === "balance" ? "持有股数" : "成交股数"} min="1" step="1" inputMode="numeric" type="number" value={sharesInput} onChange={(event) => setSharesInput(event.target.value)} placeholder="例如 1000" /><i>股</i></div>
         </label>
         <label>
-          <span>平均成本</span>
-          <div><input aria-label="平均成本" min="0.001" step="0.001" inputMode="decimal" type="number" value={costInput} onChange={(event) => setCostInput(event.target.value)} placeholder="例如 12.500" /><i>{currency === "USD" ? "美元" : "元"}</i></div>
+          <span>{trade.mode === "balance" ? "平均成本" : "成交单价"}</span>
+          <div><input aria-label={trade.mode === "balance" ? "平均成本" : "成交单价"} min="0.001" step="0.001" inputMode="decimal" type="number" value={costInput} onChange={(event) => setCostInput(event.target.value)} placeholder="例如 12.500" /><i>{currency === "USD" ? "美元" : "元"}</i></div>
         </label>
       </div>
 
@@ -103,7 +122,7 @@ export default function HoldingProfitCard({
       </div>
 
       <div className="holding-actions">
-        <button type="button" onClick={save}>保存持仓</button>
+        <button type="button" onClick={save} disabled={pending}>保存持仓</button>
         {holding ? <button className="secondary" type="button" onClick={clear} disabled={pending}>清除</button> : null}
         <span role="status">{notice || (holding ? "查看下方服务器回执" : isDemo ? "演示行情不可保存" : "按股票代码保存到个人账户")}</span>
       </div>

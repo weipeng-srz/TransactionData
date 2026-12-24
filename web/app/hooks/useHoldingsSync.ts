@@ -19,7 +19,7 @@ function editMatchesServer({ key, value }: Edit, confirmed: StockHoldings) {
   const current = Object.hasOwn(confirmed, key) ? confirmed[key] : undefined;
   return value === null ? current == null
     : current?.updatedAt === value.updatedAt && current.shares === value.shares
-      && current.cost === value.cost && current.name === value.name;
+      && current.cost === value.cost && current.name === value.name && JSON.stringify(current.trades) === JSON.stringify(value.trades);
 }
 
 const serverSnapshot = () => null;

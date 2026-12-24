@@ -30,6 +30,11 @@ export default function SignalInspection({ signal, currency, source, annotation,
     <dl>
       <div><dt>触发 K 线</dt><dd>{clock} · {zone} · {period}</dd></div>
       <div><dt>{signal.state === "withdrawn" ? "撤销前触发价" : signal.state === "forming" ? "暂态触发价" : "触发价"}</dt><dd>{price}</dd></div>
+      <div><dt>证据范围</dt><dd>{signal.evidenceScope === "account" ? "账户时间线" : "本页观测，可能含历史补算"}</dd></div>
+      <div><dt>首次观测</dt><dd>{signal.firstSeenAt ? timestamp(signal.firstSeenAt) : "未知"}</dd></div>
+      <div><dt>首次本机可用</dt><dd>{signal.firstAvailableAt ? timestamp(signal.firstAvailableAt) : "无送达记录"}</dd></div>
+      <div><dt>首次账户接收</dt><dd>{signal.firstReceivedAt ? timestamp(signal.firstReceivedAt) : "无接收记录"}</dd></div>
+      {signal.withdrawnAt && <div><dt>最近撤回</dt><dd>{timestamp(signal.withdrawnAt)}</dd></div>}
       <div><dt>首次确认</dt><dd>{signal.firstConfirmedAt ? <time dateTime={signal.firstConfirmedAt}>{timestamp(signal.firstConfirmedAt)} · {zone}</time> : "未知"}</dd></div>
       <div><dt>最近复核</dt><dd>{signal.lastReviewedAt ? <time dateTime={signal.lastReviewedAt}>{timestamp(signal.lastReviewedAt)} · {zone}</time> : "未知"}</dd></div>
       {source ? <div><dt>K 线来源</dt><dd>{source}</dd></div> : null}

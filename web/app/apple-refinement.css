@@ -4769,3 +4769,34 @@ body:has(.research-page)::before, body:has(.research-page)::after { content: non
   text-overflow: clip;
   white-space: normal;
 }
+
+.trade-fields, .price-monitor {
+  display: block;
+  margin-block: 12px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.trade-fields label, .price-monitor form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-block: 6px;
+}
+.price-monitor summary, .price-monitor button { cursor: pointer; }
+.price-monitor summary span { font-weight: 600; }
+.price-monitor input { width: 7em; }
+.trade-fields :is(select,input), .price-monitor :is(select,input,button) {
+  max-width: 100%;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font: inherit;
+  color: inherit;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  background-color: transparent;
+}

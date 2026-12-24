@@ -12,7 +12,7 @@ import type { StockScoreReport } from "../../lib/stockScore";
 import { buildPortfolioPredictionConclusion } from "../../lib/portfolioPrediction";
 import { formatCapitalAmount } from "../../lib/portfolioPresentation";
 import type { PortfolioQuote, QuoteStatus } from "./types";
-import { describeQuote, exchangeClock, sessionHoldingProfit } from "../../lib/quoteEvidence";
+import { attributeDay, describeQuote, exchangeClock, sessionHoldingProfit } from "../../lib/quoteEvidence";
 import { describePortfolioFeeds, portfolioFeedAvailability, type PortfolioRetryTarget } from "./portfolioFeedStatus";
 import type { HoldingRowEvidence } from "./holdingRowEvidence";
 import HoldingDailyLevels from "./HoldingDailyLevels";
@@ -81,6 +81,8 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
   const currency = currencyOf(stock);
   const metrics = holding && quote.price != null && quote.price > 0 ? calculateHoldingMetrics(holding.shares, holding.cost, quote.price) : null;
   const dayProfit = holding ? sessionHoldingProfit(holding, quote) : null;
+  const trades = holding?.trades && dayProfit != null && quote.price != null && quote.previousClose != null
+    ? attributeDay(holding, quote.date, quote.price, quote.previousClose, quote.priceReview?.result?.change ?? quote.price - quote.previousClose) : null;
   const changed = holding?.updatedAt && quote.date && exchangeClock(marketOf(stock), new Date(holding.updatedAt)).date >= quote.date;
   // The reviewed price can be unavailable for valuation while the source quote is valid.
   const evidence = describeQuote(feedQuote, marketOf(stock), newestDate);
@@ -159,7 +161,11 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
           <strong className={toneClass(dayProfit)}>{dayProfit == null ? "—" : `${quote.profitPending ? "暂估 " : ""}${signedCurrency(dayProfit, currency)}`}</strong>
           <small>{quote.date || "交易日待核验"}</small>
           {dayProfit != null && quote.profitPending && <small className={styles.provisional}>{quote.profitPending}，未计入正式收益覆盖</small>}
-          {holding && dayProfit != null ? <details>
+          {trades && (trades.bought || trades.sold) ? <details>
+            <summary>{trades.overnight ? "隔夜持仓及当日成交" : "当日新建仓"} · 税费前</summary>
+            <small>隔夜 {trades.overnight} 股，买入 {trades.bought} 股 / {trades.purchases.toFixed(2)}，卖出 {trades.sold} 股 / {trades.proceeds.toFixed(2)} {currency}。</small>
+            {trades.sold > 0 && <small>卖出相对平均成本已实现 {signedCurrency(trades.realized, currency)}，当日合计仅计当日变化。</small>}
+          </details> : holding && dayProfit != null ? <details>
             <summary>{changed ? "假设上一交易日已持有当前股数" : "查看估算明细"}</summary>
             <small>{holding.shares} 股 ×（现价 {quote.price}{quote.priceReview?.action && ` + 派现 ${quote.priceReview.action.cash}`} − 前收 {quote.previousClose}）{currency}。</small>
             <small>{changed ? "持仓在报价当日或之后变更，无法还原前一日股数。变更日暂不计入收益日历。" : "按当前持股数量估算，收益日历另核对持仓变化和报价完整度。"}</small>
@@ -207,7 +213,7 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
             </dd>
             <dd>数据时间 {feed.dataTime || "未知"} · 交易日 {feed.tradeDate || "未知"}</dd>
             <dd>{feed.session} · {feed.finality}</dd>
-            <dd>来源 {feed.source || "未知"}{feed.updatedAt ? ` · 取得 ${new Date(feed.updatedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })} 北京时间` : ""}</dd>
+            <dd>来源 {feed.source || "未知"}{feed.updatedAt ? ` · 最近成功取得 ${new Date(feed.updatedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })} 北京时间` : ""}</dd>
           </div>
         ))}
       </dl>

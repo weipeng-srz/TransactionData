@@ -1,6 +1,6 @@
 import type { ScreenerOpportunity } from "./screenerTypes.ts";
 
-export type CandidateStage = "关注" | "等待回踩" | "待突破确认" | "涨停不可追" | "停牌或无成交";
+export type CandidateStage = "待分时核验" | "关注" | "等待回踩" | "待突破确认" | "涨停不可追" | "停牌或无成交";
 
 export function isStarBoard(stock: ScreenerOpportunity) {
   return stock.market === "CN" && /^(?:688|689)\d{3}$/.test(stock.symbol);
@@ -15,11 +15,12 @@ export function hasTradingBarrier(stock: ScreenerOpportunity) {
     || stock.amountValue <= 0 || stock.price <= 0;
 }
 
-/** These are research follow-ups. Even a breakout tag has no intraday confirmation here. */
+/** The daily phase by itself is not an executable signal. */
 export function candidateStage(stock: ScreenerOpportunity): CandidateStage {
   if (stock.limitStatus?.state === "sealed") return "涨停不可追";
   if (hasTradingBarrier(stock)) return "停牌或无成交";
-  if (stock.phaseAnalysis.mainUptrend.overheat || stock.price > stock.plan.watchHigh) return "等待回踩";
+  if (stock.market === "CN" && !stock.check?.ready) return "待分时核验";
+  if (stock.phaseAnalysis.mainUptrend.overheat || (stock.check?.price ?? stock.price) > stock.plan.watchHigh) return "等待回踩";
   if (stock.strategies.some((value) => value === "趋势突破" || value === "突破新高")
     || stock.phaseAnalysis.accumulation.stage === "突破准备") return "待突破确认";
   return "关注";
@@ -33,12 +34,14 @@ export function candidateCondition(stock: ScreenerOpportunity, previous = false)
   if (stock.limitStatus?.state === "sealed") reasons.push("已封涨停");
   if (stock.limitStatus?.state === "below-limit") reasons.push("涨停事件与报价不一致");
   if (/停牌/.test(quote?.session ?? "")) reasons.push("停牌");
-  if (!quote?.tradeDate) reasons.push(stock.limitStatus?.date ? "事件日已知，价格日期待核实" : "报价日期未知");
+  if (stock.market === "CN") {
+    if (!stock.check?.ready) reasons.push(stock.check?.reason || "展开详情核验报价和分钟 K");
+  } else if (!quote?.tradeDate) reasons.push(stock.limitStatus?.date ? "事件日已知，价格日期待核实" : "报价日期未知");
   else if (quote.tradeDate !== stock.audit.lastBarDate) reasons.push("报价与评分日不同");
   else if (/日 K/.test(quote.session)) reasons.push("仅有日 K 参考价");
   else if (/待核验/.test(quote.finality)) reasons.push("报价待核验");
   if (stock.phaseAnalysis.mainUptrend.overheat) reasons.push("阶段过热");
-  return `${candidateStage(stock)} · ${reasons.length ? `待条件满足 · ${reasons.join(" · ")}` : "成交条件需另行核实"}`;
+  return `${candidateStage(previous ? { ...stock, check: undefined } : stock)} · ${reasons.length ? `待条件满足 · ${reasons.join(" · ")}` : "成交条件需另行核实"}`;
 }
 
 export function riskScenario(stock: ScreenerOpportunity, riskPct: number, assets: number | null, cash: number | null, shares: number | null) {

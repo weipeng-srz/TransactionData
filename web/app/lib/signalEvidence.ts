@@ -23,6 +23,11 @@ export type SignalRecord = {
   state: SignalState;
   observedAt: string;
   firstConfirmedAt?: string | null;
+  firstAvailableAt?: string | null;
+  firstSeenAt?: string | null;
+  firstReceivedAt?: string | null;
+  withdrawnAt?: string | null;
+  evidenceScope?: "window" | "account";
   lastReviewedAt?: string | null;
   changes: Array<{ at: string; from: string; to: string; price?: number | null; reasons?: string[]; atClose?: boolean }>;
 };
@@ -76,6 +81,12 @@ function updateSignals(bars: SignalBar[], period: SignalPeriod, observedAt: stri
       state: bar.provisional ? "forming" : guide.confidence === "watch" ? "watch" : "confirmed",
       observedAt, changes: prior?.changes ?? [],
     } : { ...prior!, state: "withdrawn" };
+    // This timestamp is the first observed confirmation, never the bar's trigger.
+    // Delivery clocks come from the durable queue and API, not the chart.
+    next.evidenceScope = "window";
+    next.firstSeenAt = prior?.firstSeenAt ?? prior?.observedAt ?? observedAt;
+    next.firstConfirmedAt = prior?.firstConfirmedAt ?? (next.state === "confirmed" ? observedAt : null);
+    next.withdrawnAt = next.state === "withdrawn" && prior?.state !== "withdrawn" ? observedAt : prior?.withdrawnAt;
     if (prior && labelWithState(prior) === labelWithState(next)) {
       return [{ ...next, observedAt: prior.observedAt, lastReviewedAt: observedAt }];
     }

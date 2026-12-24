@@ -171,6 +171,9 @@ test("board, ST and execution filters are independent of the follow-up label and
   assert.ok(isStarBoard(quote));
   assert.ok(isSpecialTreatment(quote));
   assert.equal(isSpecialTreatment({ ...quote, market: "US" }), false);
+  assert.equal(candidateStage(quote), "待分时核验");
+  assert.equal(candidateStage({ ...quote, strategies: ["趋势突破"] }), "待分时核验");
+  quote.check = { ready: true, reason: "" };
   assert.equal(candidateStage(quote), "关注");
   assert.equal(candidateStage({ ...quote, strategies: ["趋势突破"] }), "待突破确认");
   assert.equal(candidateStage({ ...quote, price: 13, strategies: ["趋势突破"] }), "等待回踩");

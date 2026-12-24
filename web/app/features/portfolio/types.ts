@@ -35,6 +35,9 @@ export type PortfolioQuote = Pick<QuoteEvidence, "code" | "minuteSource" | "minu
   minuteFetch?: { status: "ready" | import("../../lib/minuteQuality").MinuteIssue; updatedAt: string; source: string; coverage?: string };
   dailyFetch?: QuoteStatus | "delayed";
   dailyError?: string;
+  lastQuoteSuccess?: string;
+  lastMinuteSuccess?: string;
+  lastDailySuccess?: string;
   dailyRequestedAt?: number;
   dailyHistory?: HoldingDailyHistory;
   dailyHistoryRetained?: boolean;

@@ -16,7 +16,7 @@ export function usableCheckpoint(value?: ScanCheckpoint): value is ScanCheckpoin
 
 export function publicSnapshot(feed: ScreenerFeed): ScreenerFeed {
   // Continuation tokens belong to one authenticated scan. Public data is reusable without them.
-  return { ...feed, diagnostics: { ...feed.diagnostics, checkpoint: undefined } };
+  return { ...feed, diagnostics: { ...feed.diagnostics, checkpoint: undefined, round: undefined } };
 }
 
 export function cachedScan(text: string, market: ScreenerMarket, partial: boolean): ScreenerFeed | null {

@@ -69,7 +69,7 @@ export default function PortfolioEarnings({ holdings, recorder }: {
           <div className={styles.extremes}><span>所选月最佳日 <strong className={styles[tone(summary.best?.profit)]}>{money(summary.best?.profit ?? null, currency)}</strong><small>{summary.best?.date ?? "暂无记录"}</small></span><span>所选月最弱日 <strong className={styles[tone(summary.worst?.profit)]}>{money(summary.worst?.profit ?? null, currency)}</strong><small>{summary.worst?.date ?? "暂无记录"}</small></span></div>
         </div>
       </div>
-      <details className={styles.method}><summary>统计口径与记录范围</summary><p>日收益 = 当日未变更持仓数量 ×（最新价 + 已识别的每股现金分配 − 原始昨收价）。以昨收市值为基数，同日更新，历史日保留最后一次完整观察值，可能是盘中估算。月度与全部合计仅相加完整记录日。</p><p>日 K 缺失、延迟或收盘待核验时，持仓页的暂估金额不计入收益日历。刷新失败时保留上次完整观察及其报价时间。</p><p>拆合日、权益口径冲突或持仓变化时不计入合计。不含已实现收益、手续费和税费，现金分配按除息日税前理论值估算，实际到账以券商为准。旧记录不追溯修订，缺少观察的日期不回填。按上海和纽约交易日期分账，不进行汇率换算。记录按账户保存，清仓后保留历史。</p></details>
+      <details className={styles.method}><summary>统计口径与记录范围</summary><p>日收益 = 隔夜股数 ×（最新价 + 每股派现 − 原始昨收价）+ 买入股数 × 最新价 − 买入额 + 卖出额 − 卖出股数 × 最新价。以昨收市值加当日买入额为基数，同日更新，历史日保留最后一次完整观察值，可能是盘中估算。月度与全部合计仅相加完整记录日。</p><p>日 K 缺失、延迟或收盘待核验时，持仓页的暂估金额不计入收益日历。刷新失败时保留上次完整观察及其报价时间。</p><p>拆合日、权益口径冲突或无流水的持仓变动不计入合计。含当日减仓影响，不重复加计相对成本的已实现盈亏，未扣手续费和税费，现金分配按除息日税前理论值估算，实际到账以券商为准。旧记录不追溯修订，缺少观察的日期不回填。按上海和纽约交易日期分账，不进行汇率换算。记录按账户保存，清仓后保留历史。</p></details>
     </section>
   );
 }

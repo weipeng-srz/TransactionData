@@ -1,6 +1,8 @@
 import { cnTradingMinutePhase, clockMinuteOfDay } from "./cnTradingSession.ts";
 import { currencyOf, marketOf, stockStorageKey, type StockMarket } from "./security.ts";
-import type { StockHoldings } from "./holdings.ts";
+import { attributeDay } from "./holdingTrades.ts";
+export { attributeDay };
+import type { StockHolding, StockHoldings } from "./holdings.ts";
 
 export type ProfitEvidence = {
   profitPending?: string;
@@ -109,10 +111,11 @@ export function provisionalProfitReason(quote: ProfitEvidence) {
   return undefined;
 }
 
-export function sessionHoldingProfit(holding: { shares: number }, quote: QuoteEvidence | undefined) {
+export function sessionHoldingProfit(holding: Pick<StockHolding, "shares" | "trades">, quote: QuoteEvidence | undefined) {
   if (!hasQuotePrice(quote) || !quote.date || quote.priceReview?.issue || quote.quoteRefreshFailed || quote.previousClose == null
     || !Number.isFinite(quote.previousClose) || quote.previousClose <= 0) return null;
-  return holding.shares * (quote.priceReview?.result?.change ?? (quote.price - quote.previousClose));
+  return attributeDay(holding, quote.date, quote.price, quote.previousClose,
+    quote.priceReview?.result?.change ?? (quote.price - quote.previousClose))?.profit ?? null;
 }
 
 type SessionProfits = {

@@ -35,7 +35,7 @@ export function describePortfolioFeeds(quote: PortfolioQuote | undefined, market
   const lateUsQuote = session?.date === clock.date && quoteMinute != null && !regulationClose
     && (clockMinuteOfDay(clock.time) ?? 0) - quoteMinute > 20 && clock.time >= "09:30:00";
   let quoteStatus: FeedStatus = {
-    state: "ready", label: evidence.label, dataTime: quote?.date ? evidence.stamp : "", updatedAt: quote?.fetchedAt ?? "", source: evidence.source,
+    state: "ready", label: evidence.label, dataTime: quote?.date ? evidence.stamp : "", updatedAt: quote?.lastQuoteSuccess ?? quote?.fetchedAt ?? "", source: evidence.source,
     tradeDate: quote?.date || "", session: quote?.time ? equitySessionLabel(market, quote.date, quote.time) : "时段待核验",
     finality: regulationClose ? "已观测收盘报价" : "收盘报价未核验",
   };
@@ -54,7 +54,7 @@ export function describePortfolioFeeds(quote: PortfolioQuote | undefined, market
   let minuteStatus: FeedStatus = {
     state: "loading", label: "分钟 K 加载中",
     dataTime: minute?.count ? `${minute.date} ${minute.lastTime} · ${zone}` : "",
-    updatedAt: minute?.minuteFetchedAt || minute?.observedAt || "", source: minute?.source || minuteFetch?.source || "",
+    updatedAt: quote?.lastMinuteSuccess || (minute?.minuteIssue ? "" : minute?.minuteFetchedAt || minute?.observedAt || ""), source: minute?.source || minuteFetch?.source || "",
     tradeDate: minute?.date || "",
     session: cnWindow ? `${cnWindow.interval} ${cnWindow.auction ? "收盘集合竞价" : "连续竞价"}`
       : minute?.count ? equitySessionLabel(market, minute.date, minute.lastTime) : "时段待核验",
@@ -89,7 +89,7 @@ export function describePortfolioFeeds(quote: PortfolioQuote | undefined, market
   }
   let dailyStatus: FeedStatus = {
     state: "loading", label: "日 K 加载中", dataTime: history?.dataAt || "",
-    updatedAt: history?.updatedAt || "", source: history?.source || "",
+    updatedAt: quote?.lastDailySuccess || history?.updatedAt || "", source: history?.source || "",
     tradeDate: history?.dataAt || "", session: history?.dataAt ? "常规会话（日 K）" : "时段待核验",
     finality: "当日 K 定稿待核验",
   };
@@ -106,6 +106,10 @@ export function describePortfolioFeeds(quote: PortfolioQuote | undefined, market
   if (review.conflict) {
     quoteStatus = { ...quoteStatus, state: "unavailable", label: "收盘价冲突", finality: "暂停价格判断" };
     dailyStatus = { ...dailyStatus, state: "pending", label: "日 K 未定稿", finality: review.reason };
+  }
+  if ((quoteFailed || quote?.dailyFetch === "error" || quote?.dailyFetch === "delayed" || quote?.dailyHistoryRetained)
+    && minuteFetch?.status === "ready") {
+    minuteStatus = { ...minuteStatus, finality: "报价或日 K 待恢复 · 暂停分钟 B/S 判断" };
   }
   if ((review.conflict || review.pendingUSClose) && minuteFetch?.status === "ready" && minuteStatus.state !== "not-covered") {
     minuteStatus = { ...minuteStatus, state: "pending", label: "分钟 B/S 暂停", finality: "等待收盘价核验" };

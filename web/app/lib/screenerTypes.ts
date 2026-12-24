@@ -80,6 +80,7 @@ export type ScreenerOpportunity = {
   price: number;
   currency: "CNY" | "USD";
   change: number;
+  check?: import("./candidateQuote.ts").CandidateCheck;
   quoteEvidence?: { source: string; tradeDate: string; time: string; session: string; finality: string };
   score: number;
   risk: number;
@@ -135,6 +136,7 @@ export type ScreenerOpportunity = {
     watchLow: number;
     watchHigh: number;
     breakoutPrice: number;
+    reference?: { high: number; from: string; through: string; count: number; quoteHigh: number };
     stopPrice: number;
     targetPrices: number[];
     atr: number;
@@ -223,7 +225,9 @@ export type ScreenerFeed = {
     failedHistoryCount: number;
     requestedPageCount: number;
     failedPageCount: number;
+    quoteWarnings?: string[];
     checkpoint?: ScanCheckpoint;
+    round?: ScanCheckpoint;
     resumedFrom?: string;
     sampling?: ScreenerSampling;
     failedStage?: ScanProgress["stage"];

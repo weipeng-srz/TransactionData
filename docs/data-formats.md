@@ -6,7 +6,11 @@ Web 页面通过同域 API 获取数据。历史行情、成交下载和新闻�
 
 美股接口与 A 股接口相互独立：`/api/us-stock-lookup`、`/api/us-stock-data`、`/api/us-stock-realtime`、`/api/us-stock-news`、`/api/us-stock-financials`。美股行情 CSV 复用现有图表解析字段，并在 `#META` 中明确 `市场=US`、`币种=USD`、`时区=America/New_York`；美股实时源不提供五档或分钟线时返回空数组，不生成模拟盘口。
 
-自选与持仓记录可选带 `market`、`currency` 字段。旧记录缺省为 `CN/CNY`；美股记录使用 `US/USD`，内部键为 `US:<SYMBOL>`。持仓 CSV 导入要求“股票代码、股票名称、持股数量、平均成本价”，可选“市场、币种”。导出包含美股时追加这两列。
+自选与持仓记录可选带 `market`、`currency` 字段。旧记录缺省为 `CN/CNY`；美股记录使用 `US/USD`，内部键为 `US:<SYMBOL>`。持仓 CSV 导入要求“股票代码、股票名称、持股数量、平均成本价”，可选“市场、币种”。导出包含美股时追加这两列。CSV 仅承载余额。名称变化保留原流水，股数或成本变化覆盖流水需在预览中确认。
+
+`ticklens.holdings.v1` 可带按成交顺序排列的 `trades`。每笔含市场当地日期 `date`、方向 `side`（buy/sell）、股数 `shares`、原币单价 `price`、变更前股数 `before` 和此前均价 `priorCost`。加仓按股数加权，减仓保持剩余均价。首笔建仓前股数及均价均为零。逐笔验证余额、日期和成本，旧记录无此字段时不推断买入日。删除持仓也会移除其中的流水。
+
+`ticklens.price-monitors.v1` 以 `position:` 或 `watch:` 加证券键区分持仓和观察。规则含 `role`、可选 `above` 和 `below`，`history` 每条存市场时间 `stamp`、观测 UTC 时刻 `at`、价格和状态，单规则保留最近 100 次变化。
 
 ## 历史行情 CSV
 
@@ -103,9 +107,11 @@ CSV 字段保持兼容。客户端归并后，`NewsItem.reports` 可保留各条
 
 选股页面另发 `Accept: application/x-ndjson`。每行一个 JSON 对象，`{ progress: { stage, completed?, total? } }` 之后以 `{ result }` 或 `{ error, code }` 结束。缓存命中可直接给结果，已开流后不能只凭 HTTP 200 判断成功，缺终态按失败处理。补充批次经 `X-TrendSight-Sample` 指定逗号分隔的唯一代码，A 股最多 36 个、美股最多 32 个，非法名单返回 400。流式响应不缓存，普通 JSON 仍按上段状态码处理。
 
-主批的 `progress.checkpoint` 和可恢复的部分结果 `diagnostics.checkpoint` 可带 `{ token, startedAt, expiresAt, completedPages, totalPages }`。成功保存页数与已结束任务数分别计数。使用请求头 `X-TrendSight-Resume: <token>` 补缺页并重评候选日 K，限同会话、市场和当地日期，从首次扫描开始最多 5 分钟。流式补充批不能带断点，组合非法时返回 400。失效时返回 `SCREENER_CHECKPOINT_EXPIRED`，普通 JSON 为 410，已开流时读错误终态。续扫的 `diagnostics.resumedFrom` 为原批开始时刻，跨时点结果禁止按最新榜单留存。
+A 股 NDJSON 主批发 `X-TrendSight-Round: new`，响应 `diagnostics.round` 与下述断点同形。补评发送 `X-TrendSight-Round: <token>` 和 `X-TrendSight-Sample`，只用本轮报价，允许评分预筛之外的有效报价。令牌隔离和有效期同断点。补充结果缺项或跨轮不合榜。两种令牌均从公开快照剔除。`plan.reference` 标记日 K 参考区间起止、根数、高点及本轮报价高点。
 
-`diagnostics.sampling` 分列单批上限、送评分组、未入选原因和代码、日 K 过短、读取失败和价格口径存疑的代码（`basisExcluded`）、八维研究超时标志。普通错误回退时 `diagnostics.failedStage` 标记失败阶段。进度数包含失败的已结束任务，`analyzedCount` 才是评分完成数。补充批次独立排名，详情见 [screenerScan.ts](../web/app/lib/screenerScan.ts)。
+主批的 `progress.checkpoint` 和可恢复的部分结果 `diagnostics.checkpoint` 可带 `{ token, startedAt, expiresAt, completedPages, totalPages }`。成功保存页数与已结束任务数分别计数。使用请求头 `X-TrendSight-Resume: <token>` 补缺页并重评候选日 K，限同会话、市场和当地日期，从首次扫描开始最多 5 分钟。流式补充批不能同时携带 X-TrendSight-Resume，组合非法时返回 400。失效时返回 `SCREENER_CHECKPOINT_EXPIRED`，普通 JSON 为 410，已开流时读错误终态。续扫的 `diagnostics.resumedFrom` 为原批开始时刻，跨时点结果禁止按最新榜单留存。
+
+`diagnostics.sampling` 分列单批上限、送评分组、未入选原因和代码、日 K 过短、读取失败和价格口径存疑的代码（`basisExcluded`）、八维研究超时标志。普通错误回退时 `diagnostics.failedStage` 标记失败阶段。进度数包含失败的已结束任务，`analyzedCount` 才是评分完成数。不带本轮令牌的补充批次独立排名，详情见 [screenerScan.ts](../web/app/lib/screenerScan.ts)。
 
 实时快照的 `date/time` 表示对应市场的已核验报价时点，`fetchedAt` 是抓取时间。美股常规时段延时报价可带 `quoteKind: "delayed"`，来源缺时点时保留空日期和时间。日 K 备用价带 `"daily-close"` 或 `"daily-bar"`，只提供交易日。`amountEstimated` 标记成交额估算，`usExtended` 可携带最新一条扩展时段的 `date/time/session/price/volumeVerified`，不覆盖常规盘。美股 `minuteCandles` 仅含与报价同交易日的常规盘分钟，按美东分钟结束时刻标识。另列 `minuteFetchedAt`、`minuteStatus`、`minuteSource`。无分钟时返回空数组，成交量按股，金额按美元。
 
@@ -142,7 +148,7 @@ A 股实时报价响应可带 `minuteStatus` 和 `minuteSource`。当报价可�
 
 - `POST /api/holding-signals` 接收 `{ userId, observations }`。空批次初始化账户覆盖起点 `startedAt`。每组观察带证券键、周期 `1m` 或 `1d`、观察时点、数据源以及实际评估过的 K 线。分钟 K 线按交易所本地日期和分钟标识，日 K 使用交易日。已评估而规则不再出现用 `signal: null` 表达。分钟异常时跳过该证券本批 `1m` 观察，避免把未评估误记为撤销。
 - 观察可带本机入队时间 `availableAt`（UTC ISO 字符串，含毫秒）与重传标志 `retried`。服务端生成 `receivedAt`，不采信客户端接收时间。`availableAt` 超出观察至接收区间时置空。实质变更在原 `changes` JSON 中保留上述字段与 `backfill`，`initial` 为初始化补录、`gap` 为已知缺口补采。旧记录缺证据保持未知。
-- `GET /api/holding-signals?userId=...` 返回账本状态、交易日覆盖和 `records`。每页最多 150 条，后续查询携带 `before=next` 和同一分页 `version`。记录包含 K 线时点、触发价、依据、状态历史、固定的 `firstConfirmedAt` 和独立的 `lastReviewedAt`。缺失触发价或无法核实的时间用 `null`。只有观察记录的实质变更影响未读条数。
+- `GET /api/holding-signals?userId=...` 返回账本状态、交易日覆盖和 `records`。每页最多 150 条，后续查询携带 `before=next` 和同一分页 `version`。记录包含 K 线时点、触发价、依据、状态历史、固定的 `firstConfirmedAt` 和独立的 `lastReviewedAt`。从变更链另取首次观测 `firstSeenAt`、首次本机可用 `firstAvailableAt`、首次账户接收 `firstReceivedAt`、最近撤回 `withdrawnAt`。首次观测可能仍是形成中，确认后的送达须匹配首次确认那条变更。缺失触发价或无法核实的时间用 `null`。只有观察记录的实质变更影响未读条数。
 - `scope=today` 按各自市场交易日筛选，`overview=1` 返回状态和每只持仓的已存档摘要。覆盖由 [holdingSignalCoverage.ts](../web/app/lib/holdingSignalCoverage.ts) 根据已评估 K 线计算。CSV 沿同一游标读取匹配记录，保留覆盖间隔，附首次确认的本机可用、账户接收、分段延迟毫秒、重传次数、撤回次数及补录依据。
 - `POST` 另支持 `{ userId, readThrough }`，用于确认用户操作时看到的账本版本。这样在操作之后到达的新增信号和变化仍显示未读。读取、筛选或刷新不移动已读版本。
 - 所有请求均从会话解析账户，`userId` 用于检测账户切换，响应使用 `private, no-store`。联动证据及边界见 [F08](feature-research-map.md#f08-评分信号与隔日统计)。
@@ -172,7 +178,7 @@ A 股实时报价响应可带 `minuteStatus` 和 `minuteSource`。当报价可�
 
 个人持仓与证券身份保留 CN/CNY、US/USD，组合基础统计分别核算。首页 [PortfolioHome.tsx](../web/app/components/PortfolioHome.tsx) 的交易日盈亏按市场及日期分组。人民币折算使用默认或手动参考汇率，两地交易日盈亏覆盖完整、交易日相同且汇率有效才合计单日盈亏，跨日只合计成本和估值。持仓 CSV 的旧表头及原币格式继续可读，界面按行回执。收益日历、复盘与风险约束见 [领域约束](ai/domain-invariants.md)。
 
-分市场汇总的可选 `provisional` 数组按证券存 `{ code, profit, reason }`，金额为原币，只供查看。账户键 `ticklens.portfolio-earnings.v1` 的收益日记录中，`provisional` 为可选暂估只数，最多为 `positions - priced`。旧记录可无此字段。覆盖不全的状态为 `incomplete_quotes`，暂估金额不进入已计入盈亏或月合计。单纯刷新失败保留既有完整观察及其时点。
+分市场汇总的可选 `provisional` 数组按证券存 `{ code, profit, reason }`，金额为原币，只供查看。账户键 `ticklens.portfolio-earnings.v1` 的收益日记录中，`provisional` 为可选暂估只数，最多为 `positions - priced`。旧记录可无此字段。覆盖不全的状态为 `incomplete_quotes`，暂估金额不进入已计入盈亏或月合计。持仓未变时，单纯刷新失败保留既有完整观察及其时点。当日已观察持仓被移除且无卖出流水时，记录可选的 `unrecordedExit: true`，保留 `holdings_changed` 状态。其他证券当日有成交也不能据此恢复全组合收益。
 
 ## 缓存与兼容性
 

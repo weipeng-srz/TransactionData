@@ -48,6 +48,10 @@
 
 ## 行情、持仓与策略核验入口
 
+- F10 同轮评分由 [RoundScan](../web/app/features/screener/RoundScan.tsx) 调度，[scanRanking](../web/app/lib/scanRanking.ts) 负责队列、主板筛选和累计排名。[useCandidateQuotes](../web/app/features/screener/useCandidateQuotes.ts) 用共享行情调用 [checkCandidate](../web/app/lib/candidateQuote.ts)。
+- F06/F07 两个持仓编辑入口共用 [TradeFields](../web/app/components/TradeFields.tsx) 和 [holdingTrades](../web/app/lib/holdingTrades.ts)。[PriceMonitors](../web/app/features/portfolio/PriceMonitors.tsx) 管理两类观察价，[priceMonitor](../web/app/lib/priceMonitor.ts) 校验、去重并生成状态变化。
+- F08 [useArchivedSignals](../web/app/features/portfolio/useArchivedSignals.ts) 按账户、证券和交易日读取分时证据。对应 [跨模块回归](../web/tests/round-and-trades.test.mjs) 与 [D1 时间线](../web/tests/holding-signal-timeline.test.mjs)。
+
 从下表沿问题定位新增分支。交易时钟、可用证据与失败降级见[功能研究地图](feature-research-map.md)，文件、流式接口和账户字段见[数据格式](data-formats.md)。
 
 | 功能与场景 | 界面、请求与计算 | 定向回归 |

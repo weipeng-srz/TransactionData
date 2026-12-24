@@ -197,6 +197,7 @@ function pageHarness({ cache, view = "candidates" } = {}) {
       if (name === "react/jsx-runtime") return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
       if (name.includes("requestDeadline")) return { createRequestDeadline };
       if (name.includes("browserCache")) return cache ?? { readCachedText: async () => null, writeCachedText: async () => {} };
+      if (name.endsWith("useCandidateQuotes")) return { useCandidateQuotes: () => undefined };
       if (name.endsWith("scanRecovery")) return scanRecovery;
       if (name.endsWith("screenerScan")) return { readScanStream };
       if (name.endsWith("StrategyEvidenceView")) return { default: "StrategyEvidenceView" };

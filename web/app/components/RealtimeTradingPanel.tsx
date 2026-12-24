@@ -26,6 +26,7 @@ import USSessionQuotes from "./USSessionQuotes";
 import { loadLevelOneFile, type LevelOneFile } from "../lib/levelOneFlow";
 import LevelOneFlow from "./LevelOneFlow";
 import StockFlowEvidence from "./StockFlowEvidence";
+import { useArchivedSignals } from "../features/portfolio/useArchivedSignals";
 import SignalInspection from "./SignalInspection";
 import { reviewMinuteSignal, type MinuteDailyInput } from "../lib/minuteSignalContext";
 import type { StockMarket } from "../lib/security";
@@ -57,7 +58,7 @@ type MinuteChartEntry = {
 };
 
 export default function RealtimeTradingPanel({
-  snapshot,
+  userId, snapshot,
   load,
   market = "CN",
   minuteSignals,
@@ -69,6 +70,7 @@ export default function RealtimeTradingPanel({
   lastDailyDate,
   onRefresh,
 }: {
+  userId?: string;
   snapshot: RealtimeSnapshot | null;
   load: LoadState;
   market?: StockMarket;
@@ -98,8 +100,9 @@ export default function RealtimeTradingPanel({
   const coverage = market !== "US" ? "分钟数据暂不可用" : snapshot?.minuteStatus === "error" ? "美股分钟源请求失败"
     : snapshot?.noTradeMinutes?.length ? "本次未取得有量分钟 K" : "暂无与报价同日的常规盘分钟 K";
   const issue = minuteIssue ?? series?.minuteIssue;
-  const paused = Boolean(minutesStale || issue || signalPauseReason);
   const quoteStale = load.phase === "error";
+  const paused = Boolean(quoteStale || minutesStale || issue || signalPauseReason);
+  const archived = useArchivedSignals(userId, market, snapshot?.code, series?.date, Boolean(series?.records?.length && !paused));
   const minuteCoverage = useMemo(() => market === "US" && snapshot && !quoteStale && issue
     ? describeUSMinuteCoverage(snapshot) : undefined, [market, snapshot, quoteStale, issue]);
   const delay = realtimePollDelay(market, snapshot?.marketStatus, quoteStale, minutesStale);
@@ -243,11 +246,11 @@ export default function RealtimeTradingPanel({
                   : closed ? <small>15:00 收盘 K 线已核对</small> : <small>下一根有效 K 线确认前一根。15:00 末根需有成交量，且收盘后报价与分钟收价一致。</small>}
               </div>
               {paused ? null : series.records.length ? <>
-                <SignalInspection signal={series.records[0]} source={series.source} currency={market === "US" ? "USD" : "CNY"}
+                <SignalInspection signal={archived(series.records[0])} source={series.source} currency={market === "US" ? "USD" : "CNY"}
                   minuteSeries={series} minuteReview={reviewMinuteSignal(series.records[0], series, market, minuteDaily)} />
                 {series.records.length > 1 ? <details>
                   <summary>更早的分钟信号（{series.records.length - 1}）</summary>
-                  {series.records.slice(1).map((signal) => <SignalInspection key={signal.key} signal={signal} source={series.source} currency={market === "US" ? "USD" : "CNY"}
+                  {series.records.slice(1).map((signal) => <SignalInspection key={signal.key} signal={archived(signal)} source={series.source} currency={market === "US" ? "USD" : "CNY"}
                     minuteSeries={series} minuteReview={reviewMinuteSignal(signal, series, market, minuteDaily)} />)}
                 </details> : null}
               </> : <p>{(series.evaluatedBars?.length ?? 0) > 1 ? "已覆盖的分钟 K 线尚无规则触发" : "分钟 K 线不足，等待后续数据"}</p>}

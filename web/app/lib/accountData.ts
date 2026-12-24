@@ -1,7 +1,7 @@
 /** The account database is the only persistent store for personal workspace data. */
 export const accountDataMaxBytes = 2 * 1024 * 1024;
 const keys = new Set([
-  "ticklens.watchlist.v1", "ticklens.holdings.v1", "ticklens.fx-preference.v1",
+  "ticklens.price-monitors.v1", "ticklens.watchlist.v1", "ticklens.holdings.v1", "ticklens.fx-preference.v1",
   "ticklens.portfolio-earnings.v1", "ticklens.recent-stocks.v1", "ticklens.saved-workspace.v1",
   "ticklens.annotations.v1", "ticklens.view-mode.v1", "ticklens.benchmark-code.v1",
   "ticklens.screener-research-pool.v1", "ticklens.screener-mode.v1",

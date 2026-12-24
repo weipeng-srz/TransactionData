@@ -2,7 +2,7 @@ import type { AccountComparison } from "./accountStorage.ts";
 import { emptyJournal, JOURNAL_STORAGE_KEY, parseJournal, type JournalState } from "./tradingJournal.ts";
 
 const categories: Record<string, string> = {
-  "ticklens.watchlist.v1": "自选股", "ticklens.holdings.v1": "持仓",
+  "ticklens.price-monitors.v1": "持仓与自选监控", "ticklens.watchlist.v1": "自选股", "ticklens.holdings.v1": "持仓",
   "ticklens.fx-preference.v1": "汇率偏好", "ticklens.portfolio-earnings.v1": "组合收益",
   "ticklens.recent-stocks.v1": "最近浏览", "ticklens.saved-workspace.v1": "研究视图",
   "ticklens.annotations.v1": "个股标注", "ticklens.view-mode.v1": "工作台视图",

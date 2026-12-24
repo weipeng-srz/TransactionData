@@ -86,7 +86,13 @@ type PortfolioBenchmark = {
   name: string;
 };
 
+import PriceMonitors from "../features/portfolio/PriceMonitors";
+import TradeFields from "./TradeFields";
+import { initialTrade, recordTrade, type TradeDraft } from "../lib/holdingTrades";
+
 type PositionEditor = {
+  trade: TradeDraft;
+  base?: StockHolding;
   stock: WatchlistStock;
   clearing?: StockHolding;
   shares: string;
@@ -444,9 +450,9 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
         }
         if (!candles.length) return { ...current, [key]: {
           ...previous,
-          dailyFetch: "ready",
-          dailyHistory: retained ? previous.dailyHistory : history,
-          dailyHistoryRetained: Boolean(retained),
+          dailyFetch: "error", dailyError: "日 K 数据为空",
+          dailyHistory: previous.dailyHistory ?? history,
+          dailyHistoryRetained: Boolean(previous.dailyHistory),
           predictionStatus: dailyOnly ? previous.predictionStatus : "error",
         } };
         const fallback: PortfolioQuote = {
@@ -469,6 +475,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
           dailyFetch: "ready",
           dailyHistory: retained ? previous.dailyHistory : history,
           dailyHistoryRetained: Boolean(retained),
+          lastDailySuccess: retained || !history.dataAt ? previous.lastDailySuccess : now.toISOString(),
           candles,
           turnoverPct: latest?.turnoverPct ?? previous.turnoverPct,
           intent,
@@ -673,6 +680,8 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
         const market = marketOf(stock);
         const quote = latestQuotes.current[stockStorageKey(stock)];
         if (!quote?.dailyRequestedAt || (quote.dailyFetch === "loading" && now.getTime() - quote.dailyRequestedAt < 30_000)) return false;
+        if ((quote.dailyFetch === "error" || quote.dailyFetch === "delayed" || (quote.dailyFetch === "ready" && !quote.candles.length))
+          && now.getTime() - quote.dailyRequestedAt >= 60_000) return true;
         const verified = quote.dailyFetch === "ready" && !quote.dailyHistoryRetained
           && verifyHoldingDailyClose(quote.dailyHistory, quote, market, now);
         return dailyRefreshDue(market, quote.dailyRequestedAt, verified ? quote.date : "", now, Boolean(holdings[stockStorageKey(stock)]));
@@ -810,6 +819,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
     const holding = holdings[stockStorageKey(stock)];
     setEditor({
       stock,
+      trade: initialTrade(marketOf(stock), !!holding), base: holding,
       shares: holding ? String(holding.shares) : "",
       cost: holding ? String(holding.cost) : "",
       error: "",
@@ -828,12 +838,18 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
       setEditor({ ...editor, error: "成本价需为大于 0 的数字" });
       return;
     }
+    if (JSON.stringify(editor.base) !== JSON.stringify(holdings[stockStorageKey(editor.stock)])) {
+      setEditor({ ...editor, error: "持仓已发生变化，请重新打开核对" });
+      return;
+    }
+    let position;
+    try { position = recordTrade(editor.base, editor.trade, shares, cost, marketOf(editor.stock)); }
+    catch (error) { setEditor({ ...editor, error: (error as Error).message }); return; }
     const holding: StockHolding = {
       code: editor.stock.code,
       name: editor.stock.name,
       ...(marketOf(editor.stock) === "US" ? { market: "US" as const, currency: "USD" as const } : {}),
-      shares,
-      cost,
+      ...position,
       updatedAt: new Date().toISOString(),
     };
     commitHoldings({ [stockStorageKey(holding)]: holding });
@@ -941,13 +957,14 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
     return quote?.status === "loading" || quote?.dailyFetch === "loading";
   }).length;
   const holdingStocks = useMemo(() => portfolioStocks.filter((stock) => Object.hasOwn(holdings, stockStorageKey(stock))), [portfolioStocks, holdings]);
-  const observations = useMemo(() => holdingStocks.flatMap((stock) => {
+  const observations = useMemo(() => portfolioStocks.flatMap((stock) => {
     const key = stockStorageKey(stock);
     const quote = quotes[key];
+    if (!quote || quote.quoteRefreshFailed || quote.priceReview?.issue) return [];
     const minute = buildSignalObservation(key, "1m", currentMinuteSignals(quote));
-    const daily = buildSignalObservation(key, "1d", quote?.dailySignals);
+    const daily = quote.dailyFetch === "ready" && !quote.dailyHistoryRetained ? buildSignalObservation(key, "1d", quote.dailySignals) : undefined;
     return [minute, daily].filter((entry) => entry !== undefined);
-  }), [holdingStocks, quotes]);
+  }), [portfolioStocks, quotes]);
   const timeline = useHoldingSignalTimeline(user?.id, observations);
   const now = new Date();
   const evidenceByKey = workspaceView === "holdings" ? Object.fromEntries(holdingStocks.map((stock) => {
@@ -1015,6 +1032,8 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
           <div id="portfolio-overview" className={styles.holdingsOverview} data-empty={!holdingStocks.length} hidden={workspaceView !== "holdings"} tabIndex={-1}>
             <FxConversionPanel totals={digest.totals} preference={fxPreference} sessionProfits={sessionProfits} onChange={changeFxPreference} />
           </div>
+          {hydrated && user && <PriceMonitors key={user.id} stocks={portfolioStocks} holdings={holdings} quotes={quotes}
+            positions={workspaceView === "holdings"} userId={user.id} />}
         <section className={`${styles.watchlistCard} ${styles.chapterAnchor}`} id="watchlist" tabIndex={-1}
           data-view={workspaceView} data-empty={!sortedWatchlist.length}>
           <header className={styles.listHeader}>
@@ -1100,7 +1119,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
             </div>
           )}
         </section>
-        <div hidden={workspaceView !== "holdings"}><HoldingSignals userId={user?.id} stocks={holdingStocks} quotes={quotes} sync={timeline}
+        <div hidden={workspaceView !== "holdings"}><HoldingSignals userId={user?.id} stocks={portfolioStocks} quotes={quotes} sync={timeline}
           active={active && workspaceView === "holdings"}
           onOpen={(code, order, minute) => onOpenStock(code, "market", order, minute)} /></div>
         </WorkspacePanel>
@@ -1148,16 +1167,21 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
             {editor.clearing ? <div className={styles.positionPreview} role="alert">
               <span>确认清空 {stockStorageKey(editor.clearing)}？</span>
               <strong>{editor.clearing.shares} 股 × {editor.clearing.cost} {currencyOf(editor.clearing)}</strong>
-              <small>成本合计 {formatCurrency(editor.clearing.shares * editor.clearing.cost, currencyOf(editor.clearing))}。已有自选保留，可在本页撤销最近一次清空。</small>
+              <small>成本合计 {formatCurrency(editor.clearing.shares * editor.clearing.cost, currencyOf(editor.clearing))}。清空会移除关联流水。已有自选保留，可在本页撤销最近一次清空。</small>
               {!watchlist.some((stock) => stockStorageKey(stock) === stockStorageKey(editor.stock)) ?
                 <button type="button" className={styles.cancelButton} disabled={reconciling || holdingsSync.pending || holdingsSync.undoPending || watchlist.length >= maxWatchlistSize}
                   onClick={() => void confirmTransfer()}>{watchlist.length >= maxWatchlistSize ? "自选已满，无法转入" : reconciling ? "正在核对…" : "确认清仓并转自选"}</button> : null}
-            </div> : <><div className={styles.positionFields}>
-              <label><span>持股数量</span><div><input ref={positionEditorInitialFocusRef} inputMode="numeric" value={editor.shares} onChange={(event) => setEditor({ ...editor, shares: event.target.value, error: "" })} placeholder="例如 1000" /><em>股</em></div></label>
-              <label><span>平均成本价</span><div><b>{currencyOf(editor.stock) === "USD" ? "$" : "¥"}</b><input inputMode="decimal" value={editor.cost} onChange={(event) => setEditor({ ...editor, cost: event.target.value, error: "" })} placeholder="例如 12.50" /><em>{currencyOf(editor.stock) === "USD" ? "美元" : "元"}</em></div></label>
+            </div> : <><TradeFields value={editor.trade} holding={editor.base} onChange={trade => {
+              const fill = trade.mode === "buy" || trade.mode === "sell";
+              setEditor({ ...editor, trade, error: "", ...(trade.mode === editor.trade.mode ? {} : {
+                shares: fill ? "" : String(editor.base?.shares ?? ""), cost: fill ? "" : String(editor.base?.cost ?? ""),
+              }) });
+            }} /><div className={styles.positionFields}>
+              <label><span>{editor.trade.mode === "balance" ? "持股数量" : "成交股数"}</span><div><input ref={positionEditorInitialFocusRef} inputMode="numeric" value={editor.shares} onChange={(event) => setEditor({ ...editor, shares: event.target.value, error: "" })} placeholder="例如 1000" /><em>股</em></div></label>
+              <label><span>{editor.trade.mode === "balance" ? "平均成本价" : "成交单价"}</span><div><b>{currencyOf(editor.stock) === "USD" ? "$" : "¥"}</b><input inputMode="decimal" value={editor.cost} onChange={(event) => setEditor({ ...editor, cost: event.target.value, error: "" })} placeholder="例如 12.50" /><em>{currencyOf(editor.stock) === "USD" ? "美元" : "元"}</em></div></label>
             </div>
             <div className={styles.positionPreview}>
-              <span>预计持仓成本</span>
+              <span>{editor.trade.mode === "balance" ? "预计持仓成本" : "本笔成交额"}</span>
               <strong>{Number(editor.shares) > 0 && Number(editor.cost) > 0 ? formatCurrency(Number(editor.shares) * Number(editor.cost), currencyOf(editor.stock)) : "—"}</strong>
               <small>保存后将结合最新行情计算市值与收益</small>
             </div></>}
@@ -1311,7 +1335,7 @@ function FxConversionPanel({
                 <dd className={toneClass(market.session.profit)}>{market.session.profit == null ? "—" : signedCurrency(market.session.profit, market.currency)}</dd>
                 <small>{market.session.date || "交易日待核验"} · 已计入 {market.session.priced}/{market.session.positioned} 只</small>
                 {market.session.provisional?.length ? <small>另有 {market.session.provisional.length} 只暂估，未计入</small> : null}
-                {market.session.profit != null ? <small>假设上一交易日已持有当前股数</small> : null}
+                {market.session.profit != null ? <small>有流水按成交归因，无流水假设上一交易日已持有当前股数</small> : null}
               </div>
             </dl>
           </article>
@@ -1336,7 +1360,7 @@ function FxConversionPanel({
               <dd className={toneClass(combinedDayProfit)}>{crossDate ? "日期不同，分别列示" : combinedDayProfit == null ? "待盈亏完整核验与有效汇率" : signedCurrency(combinedDayProfit, "CNY")}</dd>
               {marketCards.filter(({ session }) => session.positioned).map(({ title, currency, session }) =>
                 <small key={currency}>{title} {session.date || "日期待核验"} · {session.profit == null ? "—" : signedCurrency(session.profit, currency)} · {session.priced}/{session.positioned} 只</small>)}
-              {combinedDayProfit != null ? <small>假设上一交易日已持有当前股数</small> : null}
+              {combinedDayProfit != null ? <small>按成交归因，无流水按隔夜持有估算</small> : null}
             </div>
           </dl>
         </article>}

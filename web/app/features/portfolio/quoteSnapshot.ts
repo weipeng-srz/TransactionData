@@ -7,7 +7,8 @@ import type { PortfolioQuote } from "./types.ts";
 
 // The retained series is evidence for display, never a new observation.
 export function currentMinuteSignals(quote?: PortfolioQuote) {
-  return quote?.minuteFetch?.status === "ready" ? quote.minuteSignals : undefined;
+  return quote?.minuteFetch?.status === "ready" && !quote.quoteRefreshFailed && !quote.priceReview?.issue
+    && quote.dailyFetch !== "error" && quote.dailyFetch !== "delayed" && !quote.dailyHistoryRetained ? quote.minuteSignals : undefined;
 }
 
 export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: PortfolioRealtimeSnapshot, market: StockMarket): PortfolioQuote {
@@ -35,6 +36,7 @@ export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: Portfoli
     marketStatus: snapshot.marketStatus,
     source: snapshot.source,
     fetchedAt: snapshot.fetchedAt,
+    lastQuoteSuccess: snapshot.fetchedAt,
     quoteKind: snapshot.quoteKind,
     // These belong to this quote response only. Never use retained chart data to verify a newer close.
     minuteCandles: snapshot.minuteCandles,
@@ -62,6 +64,7 @@ export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: Portfoli
     ?? (preserveClose ? "regressed" : incoming?.count ? "ready" : "empty");
   return {
     ...next,
+    lastMinuteSuccess: status === "ready" ? minuteAt : quote.lastMinuteSuccess,
     minuteSignals: status === "ready" || (retained?.minuteIssue && incoming?.count) ? incoming : retained ?? incoming,
     minuteFetch: {
       status,

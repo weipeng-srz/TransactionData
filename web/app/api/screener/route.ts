@@ -8,6 +8,11 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const market = normalizeScreenerMarket(params.get("market"));
   const force = params.get("refresh") === "1";
+  const round = request.headers.get("X-TrendSight-Round");
+  if (round !== null && (market !== "CN" || request.headers.get("Accept") !== "application/x-ndjson"
+    || (round === "new") === request.headers.has("X-TrendSight-Sample"))) {
+    return Response.json({ error: "本轮扫描参数无效" }, { status: 400, headers: { "Cache-Control": "no-store" } });
+  }
   if (request.headers.has("X-TrendSight-Sample") && request.headers.has("X-TrendSight-Resume")) {
     return Response.json({ error: "补充批次不能沿用主批断点" }, { status: 400, headers: { "Cache-Control": "no-store" } });
   }

@@ -1,4 +1,5 @@
 import { calculateHoldingMetrics, maxHoldings, type HoldingsCsvImport, type StockHoldings } from "./holdings.ts";
+import { attributeDay } from "./holdingTrades.ts";
 import { provisionalProfitReason, type ProfitEvidence } from "./quoteEvidence.ts";
 import {
   currencyOf,
@@ -170,7 +171,8 @@ export function calculatePortfolioTotals(
     if (quote?.date && !quote.quoteRefreshFailed && !provisionalProfitReason(quote) && quote.change != null && Number.isFinite(quote.change)
       && (!currencyTotals.dayDate || currencyTotals.dayDate === quote.date) && currencyTotals.dayProfit != null) {
       currencyTotals.dayDate = quote.date;
-      currencyTotals.dayProfit += holding.shares * quote.change;
+      const attribution = attributeDay(holding, quote.date, quote.price!, quote.price! - quote.change, quote.change);
+      currencyTotals.dayProfit = attribution ? currencyTotals.dayProfit + attribution.profit : null;
     } else currencyTotals.dayProfit = null;
   }
 

@@ -84,6 +84,10 @@ node --experimental-strip-types --test tests/rendered-html.test.mjs
 
 用隔离 D1 和临时账户做桌面复验。把分页请求延迟到进度流中断，再对照续扫请求页码。关闭行情后从策略证据进入历史样本，核对市场、原时点和样本数。持仓可对指定日 K 返回 502，保留正常报价，检查暂估不会补足正式覆盖。回放使用超过一页的分钟变更，先不导入盘口再用带接收时间的 CSV，分别核对记录数和完成样本数。公开上游联通性与受控故障复现应分开报告。
 
+### 同轮评分和成交日回归
+
+在 `web/` 执行 `node --experimental-strip-types --test tests/round-and-trades.test.mjs tests/holding-signal-timeline.test.mjs tests/screener-checkpoint.test.mjs`。固定样本检查 54/56 页、两次补评、错会话、补缺页，以及同日买入、隔夜减仓和名称变更。独立核对本机可用、账户接收与首次确认。实盘复测另见[工作流](../market-workflows.md)。
+
 ## 数据库与构建验证
 
 - `pnpm db:generate` 读取 `db/*.ts`，会生成迁移文件与元数据；审查生成 SQL 后再应用，不能只改 schema 而漏掉迁移。

@@ -27,7 +27,8 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
   const stale = base.revision !== revision || base.watchSnapshot !== watchSnapshot;
   const plan = useMemo(() => reconcileHoldings(csv, holdings, watchlist, selection), [csv, holdings, watchlist, selection]);
   const { changes } = plan;
-  const closing = changes.transfers.length > 0;
+  const replaced = Object.keys(changes.updates).filter(key => holdings[key]?.trades && !changes.updates[key].trades);
+  const closing = changes.transfers.length > 0 || replaced.length > 0;
   const unchanged = !plan.changeCount && !changes.watch.length;
   const locked = pending || busy || stale;
   const title = useRef<HTMLHeadingElement>(null);
@@ -80,7 +81,8 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
     {plan.overCapacity ? <p role="alert">自选名额不足，请减少转入数量或先腾出名额。原持仓保留。</p>
       : closing ? <label className={styles.alsoWatch}>
         <input type="checkbox" disabled={locked} checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />
-        我已核实清仓 {changes.transfers.length} 只，确认移除持仓并保留自选（{changes.transfers.join("、")}）
+        {changes.transfers.length > 0 && <span>我已核实清仓 {changes.transfers.length} 只，确认移除持仓及其流水并保留自选（{changes.transfers.join("、")}）</span>}
+        {replaced.length > 0 && <span>确认用 CSV 余额替换 {replaced.join("、")} 的持仓，原成交流水将移除。要保留流水，请取消勾选并在编辑持仓中录入成交。</span>}
       </label> : null}
     {changes.watch.length ? <p>自选与持仓分别保存。自选新增 {changes.watch.length} 只，服务器确认后才提交持仓。持仓冲突时保留已保存的自选。</p> : null}
     {error && !busy ? <p role="alert">{error}</p> : null}

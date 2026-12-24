@@ -1,3 +1,4 @@
+import { attributeDay } from "./holdingTrades.ts";
 import type { StockHoldings } from "./holdings.ts";
 import { sessionPriceChange, type PriceReview } from "./corporateActions.ts";
 import { equitySessionClose } from "./equitySessions.ts";
@@ -27,6 +28,7 @@ export type EarningsDay = {
   positions: number;
   priced: number;
   provisional?: number;
+  unrecordedExit?: true;
   signature: string;
   status: "estimated" | "holdings_changed" | "incomplete_quotes";
   observedAt: string;
@@ -58,6 +60,7 @@ export function parseEarningsHistory(value: unknown): EarningsHistory {
       || !Number.isInteger(row.positions) || row.positions < 0 || row.positions > 200
       || !Number.isInteger(row.priced) || row.priced < 0 || row.priced > row.positions
       || (row.provisional !== undefined && (!Number.isInteger(row.provisional) || row.provisional < 0 || row.provisional > row.positions - row.priced))
+      || (row.unrecordedExit !== undefined && (row.unrecordedExit !== true || row.status !== "holdings_changed"))
       || typeof row.signature !== "string" || row.signature.length > 24_000
       || typeof row.observedAt !== "string" || Number.isNaN(Date.parse(row.observedAt))
       || typeof row.quoteTime !== "string" || !/^$|^\d{2}:\d{2}(?::\d{2})?$/.test(row.quoteTime)) continue;
@@ -70,6 +73,7 @@ export function parseEarningsHistory(value: unknown): EarningsHistory {
       openingValue: complete ? row.openingValue : null,
       positions: row.positions, priced: row.priced, signature: row.signature,
       ...(row.provisional ? { provisional: row.provisional } : {}),
+      ...(row.unrecordedExit ? { unrecordedExit: true } : {}),
       observedAt: row.observedAt, quoteTime: row.quoteTime,
     });
   }
@@ -93,9 +97,19 @@ export function recordPortfolioEarnings(
     const currentQuotes = positions.map((holding) => quotes[stockStorageKey(holding)]);
     // Yesterday's close shown on a holiday/weekend must not become a new day's return.
     if (!existing && !currentQuotes.some((quote) => isQuoteForDay(quote, currency, date))) continue;
-    const changed = existing?.status === "holdings_changed"
-      || (existing !== undefined && existing.signature !== signature)
-      || positions.some((holding) => earningsMarketDate(currency, new Date(holding.updatedAt)) >= date);
+    const priorRows = existing?.signature.split("|").filter(Boolean) ?? [];
+    const liveRows = signature.split("|");
+    const documented = positions.filter(h => h.trades?.at(-1)?.date === date);
+    const explained = documented.length > 0 && priorRows.every(row =>
+      liveRows.includes(row) || documented.some(h => row.startsWith(stockStorageKey(h) + ":")))
+      && positions.every((h, i) => documented.includes(h) || priorRows.includes(liveRows[i]));
+    // A removed balance has no exit proceeds. A different position's fills
+    // cannot explain the missing sale on a later refresh or another device.
+    const unrecordedExit = existing?.unrecordedExit || priorRows.some(row =>
+      !positions.some(h => row.startsWith(stockStorageKey(h) + ":")));
+    const changed = unrecordedExit || (!explained && (existing?.status === "holdings_changed"
+      || (existing !== undefined && existing.signature !== signature)))
+      || positions.some(h => !documented.includes(h) && earningsMarketDate(currency, new Date(h.updatedAt)) >= date);
     let profit = 0;
     let openingValue = 0;
     let priced = 0;
@@ -119,19 +133,22 @@ export function recordPortfolioEarnings(
       }
       const hasDailyAndQuote = quote.dailyFetch === "ready" && quote.realtimeFetch === "ready" && quote.candles?.length;
       if (quote.partial && !hasDailyAndQuote) return;
+      const attribution = attributeDay(holding, date, quote.price, quote.previousClose, change);
+      if (!attribution) return;
       priced += 1;
-      profit += holding.shares * change;
-      openingValue += holding.shares * quote.previousClose;
+      profit += attribution.profit;
+      openingValue += attribution.basis;
       quoteTimes.push(quote.time);
     });
     const complete = positions.length > 0 && priced === positions.length
       && Number.isFinite(profit) && Number.isFinite(openingValue);
     // Keep the last complete observation during a transient refresh, with its original timestamp.
     const invalidated = currentQuotes.some(quote => quote?.date === date && quote.priceReview?.issue);
-    if (!changed && !complete && existing?.status === "estimated" && !invalidated) continue;
+    if (!changed && !complete && existing?.status === "estimated" && existing.signature === signature && !invalidated) continue;
     const next: EarningsDay = {
       date, currency, signature, positions: positions.length, priced,
       ...(provisional ? { provisional } : {}),
+      ...(unrecordedExit ? { unrecordedExit: true } : {}),
       status: changed ? "holdings_changed" : complete ? "estimated" : "incomplete_quotes",
       profit: !changed && complete ? profit : null,
       openingValue: !changed && complete ? openingValue : null,
@@ -200,7 +217,7 @@ function isDate(value: unknown): value is string {
 }
 function compareDays(a: EarningsDay, b: EarningsDay): number { return a.date.localeCompare(b.date) || a.currency.localeCompare(b.currency); }
 function sameObservation(a: EarningsDay, b: EarningsDay): boolean {
-  return a.signature === b.signature && a.profit === b.profit && a.openingValue === b.openingValue
+  return a.signature === b.signature && a.unrecordedExit === b.unrecordedExit && a.profit === b.profit && a.openingValue === b.openingValue
     && a.status === b.status && a.positions === b.positions && a.priced === b.priced
     && a.provisional === b.provisional && a.quoteTime === b.quoteTime;
 }

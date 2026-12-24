@@ -10,6 +10,7 @@ type SavedPages = {
   count: number;
   total: number;
   pages: Record<number, string>;
+  context?: string;
 };
 const lifetime = 5 * 60_000;
 const local = new Map<string, SavedPages>();
@@ -44,7 +45,9 @@ async function withEdgeCache<T>(signal: AbortSignal, work: (cache: Cache) => Pro
 }
 
 export async function openQuoteScan(market: ScreenerMarket, request: Request, signal: AbortSignal) {
-  const resume = request.headers.get("X-TrendSight-Resume");
+  const round = request.headers.get("X-TrendSight-Round");
+  const frozen = round !== null && round !== "new";
+  const resume = frozen ? round : request.headers.get("X-TrendSight-Resume");
   if (resume !== null && !/^[0-9a-f-]{36}$/.test(resume)) throw new ExpiredScan();
   const origin = new URL(request.url).origin;
   const session = request.headers.get("cookie")?.split(";").map(part => part.trim()).find(part => part.startsWith("ts_session="));
@@ -81,6 +84,12 @@ export async function openQuoteScan(market: ScreenerMarket, request: Request, si
     return { token: publishedToken, startedAt, expiresAt, completedPages, totalPages: state.total };
   };
   return {
+    frozen,
+    readContext<T>(): T | undefined { return state.context ? JSON.parse(state.context) as T : undefined; },
+    saveContext(value: unknown) {
+      signal.throwIfAborted();
+      if (!frozen) state = { ...state, context: JSON.stringify(value) };
+    },
     owner, resumedFrom: resume ? startedAt : undefined, count: state.count, describe,
     read<T>(page: number): T | undefined {
       return state.pages[page] ? JSON.parse(state.pages[page]) as T : undefined;

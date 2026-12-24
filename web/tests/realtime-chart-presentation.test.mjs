@@ -18,6 +18,7 @@ test("the rendered auction card never counts a forming 14:57 bar or republishes 
   const modules = [...compiled.matchAll(/require\("(\.\.\/lib\/[^"]+)"\)/g)].map((match) => match[1]);
   const libs = Object.fromEntries(await Promise.all(modules.map(async (name) =>
     [name, await import(new URL(`../app/components/${name}.ts`, import.meta.url))])));
+  libs["../features/portfolio/useArchivedSignals"] = { useArchivedSignals: () => signal => signal };
   const require = createRequire(import.meta.url);
   const sandbox = { exports: {}, require: (name) => libs[name] ?? (name.startsWith("./") ? { default: () => null } : require(name)) };
   vm.runInNewContext(compiled, sandbox);

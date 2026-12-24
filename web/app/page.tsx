@@ -817,7 +817,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     } catch { /* Keep the last valid history if a record cannot be read. */ }
   }, [user]);
 
-  const saveHolding = useCallback((shares: number, cost: number) => {
+  const saveHolding = useCallback((shares: number, cost: number, trades?: import("./lib/holdingTrades").HoldingTrade[]) => {
     if (isDemo || !(selectedMarket === "US" ? isUSStockSymbol(selectedCode) : cnStockCodePattern.test(selectedCode))) return;
     commitHoldings({ [selectedHoldingKey]: {
       code: selectedCode,
@@ -825,6 +825,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
       ...(selectedMarket === "US" ? { market: "US", currency: "USD" } as const : {}),
       shares,
       cost,
+      trades,
       updatedAt: new Date().toISOString(),
     } });
   }, [commitHoldings, dataset.stockNames, isDemo, selectedCode, selectedHoldingKey, selectedMarket]);
@@ -878,13 +879,24 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     setNewsFilter("全部");
 
     const post = (endpoint: string, payload: unknown) => deadline.run(async () => {
-        const response = await fetch(endpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-          signal: deadline.signal,
-        });
-        return { response, body: await response.text() };
+        for (let attempt = 0; ; attempt++) {
+          deadline.signal.throwIfAborted();
+          try {
+            const response = await fetch(endpoint, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload),
+              signal: deadline.signal,
+            });
+            if (attempt || ![502, 503, 504, 408].includes(response.status) || response.headers?.has("Retry-After")) {
+              return { response, body: await response.text() };
+            }
+            void response.body?.cancel().catch(() => {});
+          } catch (error) {
+            if (attempt || !(error instanceof TypeError)) throw error;
+          }
+          await new Promise(resolve => setTimeout(resolve, 500));
+        }
     });
 
     const requestCsv = async (endpoint: string, payload: unknown, fallback: string) => {
@@ -1804,7 +1816,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
             <summary>近日 B/S 日 K 明细</summary>
             {dailySignalSeries.records.map((signal) => <SignalInspection key={signal.key} signal={signal} currency={selectedIdentity.currency} source={dailySignalSeries.source} />)}
           </details> : null}
-          <RealtimeTradingPanel snapshot={displaySnapshot} priceReview={priceReview} minuteSignals={activeRealtime?.minutes} minutesStale={activeRealtime?.view.minutesStale} lastDailyDate={latestDaily?.date}
+          <RealtimeTradingPanel userId={user?.id} snapshot={displaySnapshot} priceReview={priceReview} minuteSignals={activeRealtime?.minutes} minutesStale={activeRealtime?.view.minutesStale} lastDailyDate={latestDaily?.date}
             minuteIssue={activeRealtime?.view.minuteIssue}
             signalPauseReason={closeReview.conflict ? "收盘价冲突"
               : closeReview.pendingUSClose ? "等待收盘价核验" : undefined}

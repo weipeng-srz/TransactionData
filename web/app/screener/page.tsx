@@ -4,6 +4,8 @@ import { accountStorage, flushAccountStorageKey } from "../lib/accountStorage";
 import { readCachedText, writeCachedText } from "../lib/browserCache";
 
 import Link from "next/link";
+import { useCandidateQuotes } from "../features/screener/useCandidateQuotes";
+import { mainBoard, closeCandidate } from "../lib/scanRanking";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAppearance } from "../components/AppearanceProvider";
 import SiteBanner from "../components/SiteBanner";
@@ -64,6 +66,7 @@ function matchesStrategy(stock: ScreenerOpportunity, strategy: string) {
 export default function ScreenerPage() {
   const { appearance, toggleAppearance } = useAppearance();
   const [market, setMarket] = useState<ScreenerMarket>("CN");
+  const [scope, setScope] = useState<"all" | "main" | "close">("all");
   const [strategy, setStrategy] = useState("今日精选");
   const [sort, setSort] = useState<SortKey>("score");
   const [theme, setTheme] = useState("全部题材");
@@ -165,6 +168,7 @@ export default function ScreenerPage() {
     });
     deadline.run(async () => {
       const headers: Record<string, string> = { Accept: "application/x-ndjson" };
+      if (market === "CN") headers["X-TrendSight-Round"] = "new";
       if (resume) headers["X-TrendSight-Resume"] = resume.token;
       const response = await fetch(`/api/screener?market=${market}${forceRefresh ? "&refresh=1" : ""}`,
         { signal: deadline.signal, headers, cache: "no-store" });
@@ -274,9 +278,13 @@ export default function ScreenerPage() {
   const isRefreshing = loadingMarket === market;
   const historicalQuotes = showingPrevious || mixedTimes || isRefreshing;
   const quoteScope = mixedTimes ? "断点续扫 · 报价跨时点，仅供回看" : isRefreshing ? "刷新中 · 保留上次快照" : showingPrevious ? "历史快照" : undefined;
-  const featuredLabel = activeBatch ? "本批精选" : historicalQuotes || feed?.tradeDate !== localDate ? "快照精选" : "今日精选";
-  const marketStocks = useMemo(() => feed?.opportunities ?? [], [feed]);
+  const featuredLabel = activeBatch ? market === "CN" ? "本轮精选" : "本批精选" : historicalQuotes || feed?.tradeDate !== localDate ? "快照精选" : "今日精选";
+  const checks = useCandidateQuotes(feed, selected, historicalQuotes);
+  const marketStocks = useMemo(() => feed?.opportunities.map(stock => checks?.[stock.symbol]
+    ? { ...stock, check: checks[stock.symbol] } : stock) ?? [], [feed, checks]);
   const rules = useMemo<CandidateRule[]>(() => [
+    { label: "沪深主板", accepts: stock => market !== "CN" || scope === "all" || mainBoard(stock.symbol) },
+    { label: "尾盘条件", accepts: stock => market !== "CN" || scope !== "close" || closeCandidate(stock) },
     { label: "标准质量", accepts: (stock) => market !== "US" || !qualityGate || stock.qualityTier === "standard" },
     { label: "排除科创板", accepts: (stock) => !excludeStar || !isStarBoard(stock) },
     { label: "排除 ST", accepts: (stock) => !excludeSt || !isSpecialTreatment(stock) },
@@ -289,7 +297,7 @@ export default function ScreenerPage() {
     { label: "最低盈亏比", accepts: (stock) => stock.plan.rewardRisk >= minimumRewardRisk },
     { label: securityType, accepts: (stock) => securityType === "全部" || stock.securityType === securityType },
     { label: "市值范围", accepts: (stock) => matchesMarketCap(stock, marketCapFilter) },
-  ], [market, qualityGate, excludeStar, excludeSt, excludeBlocked, followUp, theme, minimumScore, maximumRisk, minimumAmount, minimumRewardRisk, securityType, marketCapFilter]);
+  ], [market, scope, qualityGate, excludeStar, excludeSt, excludeBlocked, followUp, theme, minimumScore, maximumRisk, minimumAmount, minimumRewardRisk, securityType, marketCapFilter]);
   const filteredStocks = useMemo(() => marketStocks.filter((stock) => rules.every((rule) => rule.accepts(stock))), [marketStocks, rules]);
   const strategyStocks = marketStocks.filter((stock) => matchesStrategy(stock, strategy));
   const visibleStocks = useMemo(() => filteredStocks
@@ -313,7 +321,7 @@ export default function ScreenerPage() {
   })).filter((item) => item.count > 0) : [];
   const industryThemes = market === "US" ? (feed?.themes.filter((item) => !["股票", "ETF", "信托", "杠杆ETF"].includes(item.name)) ?? []) : (feed?.themes ?? []);
   const isLoading = loadingMarket === market && !feed;
-  const currentEvidence = evidenceSnapshot(feed);
+  const currentEvidence = evidenceSnapshot(market === "CN" ? primaryFeed : feed);
   const evidence = currentEvidence ?? (activeBatch ? null : lastEvidence[market]);
   const historicalEvidence = Boolean(evidence && (!currentEvidence || historicalQuotes));
   const evidenceSource = evidence ? [
@@ -544,7 +552,8 @@ export default function ScreenerPage() {
   const openScore = (stock: ScreenerOpportunity) => { setInspectScore(true); setSelected(stock); };
   const comparing = screenerView === "candidates" && compareStocks.length > 0;
   // Cache and live snapshots can replace one another even for the same symbol.
-  const drawerStock = selected && marketStocks.includes(selected) ? selected : null;
+  const drawerStock = selected && marketStocks.includes(selected) ? selected :
+    selected && market === "CN" ? marketStocks.find(item => item.plan === selected.plan) ?? null : null;
   const goToChapter = (chapter: (typeof screenerViews)[number], targetId: string) => {
     setScreenerView(chapter);
     window.requestAnimationFrame(() => {
@@ -633,17 +642,26 @@ export default function ScreenerPage() {
           <details className={styles.coverageSummary} aria-label="选股覆盖">
             <summary>{market === "CN" ? "沪深京行情" : "美股涨幅榜"} {coverageCount(feed.diagnostics.scannedCount)} 只 · 已评分 {coverageCount(feed.diagnostics.analyzedCount)} 只 · 未评分 {coverageCount(feed.diagnostics.scannedCount - feed.diagnostics.analyzedCount)} 只 · 查看采集说明与未入选原因</summary>
             <strong>读取报价 {coverageCount(feed.diagnostics.scannedCount)} → 实际日 K 评分 {coverageCount(feed.diagnostics.analyzedCount)} → 当前筛后候选 {visibleStocks.length}</strong>
-            <span>{activeBatch ? "补充批按首次扫描保留的名单重查，排名仅在本批内有效。" : market === "CN" ? "A 股从涨停池、趋势和建仓观察预筛后择样。排名范围为评分样本。" : "美股从新浪涨幅榜按质量档和预评分择样。评分使用常规盘日 K，分钟信号未覆盖。"}</span>
-            <span>预筛入样 {coverageCount(feed.diagnostics.prefilterCount)} · 其余已读报价因预筛条件或样本限额未入样 · 入样后因日 K 不足、口径待核验或拉取失败 {coverageCount(feed.diagnostics.failedHistoryCount)}</span>
+            <span>{activeBatch ? market === "CN" ? "按本轮已评分证券统一排名，未评分证券不参与排名。策略历史样本仍以首批为准。" : "补充批按首次扫描保留的名单重查，排名仅在本批内有效。" : market === "CN" ? "A 股从涨停池、趋势和建仓观察预筛后择样。排名范围为评分样本。" : "美股从新浪涨幅榜按质量档和预评分择样。评分使用常规盘日 K，分钟信号未覆盖。"}</span>
+            <span>{activeBatch && market === "CN" ? "累计送评 " : "预筛入样 "}{coverageCount(feed.diagnostics.prefilterCount)} · 其余已读报价因预筛条件或样本限额未入样 · 入样后因日 K 不足、口径待核验或拉取失败 {coverageCount(feed.diagnostics.failedHistoryCount)}</span>
             <ScanDetails key={market} feed={feed} visible={visibleStocks} />
             <span>来源 {feed.source || "未知"} · 快照采集 {formatScreenerTime(feed.fetchedAt, market)} · 采集时段 {feed.session || "未知"} · 页面刷新 {formatScreenerTime(pageRefreshAt[market], market)}</span>
           </details>
-          {primaryFeed && !isRefreshing && !showingPrevious ? <SupplementScan key={`supplement:${market}:${primaryFeed.fetchedAt}`}
-            first={primaryFeed} current={feed} page={activeBatch?.page ?? 0} onResult={(result, page) => {
+          {market === "CN" && <div className={styles.batchScan}>
+            <div>{(["all", "main", "close"] as const).map(value => <button type="button" key={value}
+              aria-pressed={scope === value} disabled={scope === value} onClick={() => {
+                setScope(value); setStrategy("全部评分"); setMobileVisibleStockCount(4);
+              }}>{value === "all" ? "全部板块" : value === "main" ? "仅沪深主板" : "尾盘主板"}</button>)}</div>
+            {scope === "close" && <small>主板非 ST、已排除涨停，涨幅 1%–5%，量比 ≥1.2，距模型突破位 0–3%，盈亏比 ≥1.5。叠加下方筛选，仍须分时核验。</small>}
+          </div>}
+          {primaryFeed && !isRefreshing && !showingPrevious ? <SupplementScan key={`supplement:${market}:${primaryFeed.fetchedAt}:${scope}`}
+            mainOnly={scope !== "all"} first={primaryFeed} current={feed} page={activeBatch?.page ?? 0} onResult={(result, page) => {
               setBatch(page ? { first: primaryFeed, result, page } : null);
-              setSelected(null);
-              setCompareKeys([]);
-              setMobileVisibleStockCount(4);
+              if (market !== "CN") setSelected(null);
+              if (market !== "CN") {
+                setCompareKeys([]);
+                setMobileVisibleStockCount(4);
+              }
               setPageRefreshAt((current) => ({ ...current, [market]: new Date().toISOString() }));
             }} /> : null}
               <section className={styles.stockPool} aria-labelledby="stock-pool-title">
@@ -664,7 +682,7 @@ export default function ScreenerPage() {
                   <strong role="status">策略原始 {strategyStocks.length} 只 → 筛后 {visibleStocks.length} 只</strong>
                   <label>跟踪状态 <select value={followUp} onChange={(event) => setFollowUp(event.target.value as typeof followUp)}>
                     <option value="全部">全部状态</option>
-                    <option>关注</option><option>等待回踩</option><option>待突破确认</option>
+                    <option>待分时核验</option><option>关注</option><option>等待回踩</option><option>待突破确认</option>
                     {market === "CN" ? <option>涨停不可追</option> : null}<option>停牌或无成交</option>
                   </select></label>
                   {market === "CN" ? <>
@@ -768,7 +786,7 @@ export default function ScreenerPage() {
                 </div> : null}
               </section>
             <CandidateValidation key={`${market}:${feed.fetchedAt}`} feed={feed} stocks={visibleStocks}
-              strategy={activeBatch ? `补充批 ${activeBatch.page} · ${strategy === "今日精选" ? featuredLabel : strategy}` : strategy} previous={historicalQuotes} onOpen={setSelected} />
+              strategy={activeBatch && market !== "CN" ? `补充批 ${activeBatch.page} · ${strategy === "今日精选" ? featuredLabel : strategy}` : strategy} previous={historicalQuotes} onOpen={setSelected} />
             <section className={`${styles.decisionDeck} ${!showFeatured ? styles.collapsedDecisionDeck : ""}`} id="featured-title" aria-labelledby="decision-deck-title">
             <header><div><span>NEXT RESEARCH ACTION</span><h2 id="decision-deck-title">先看候选，再看证据</h2></div><button type="button" aria-expanded={showFeatured} onClick={() => setShowFeatured((value) => !value)}>{showFeatured ? "收起精选" : "展开精选"}</button></header>
             <div className={styles.decisionDeckGrid} hidden={!showFeatured}>
@@ -1179,8 +1197,14 @@ function OpportunityDrawer({ stock, snapshot, previous, quoteScope, inspectScore
           <div className={styles.drawerScore}><span>模型机会评分</span><button type="button" className={styles.scoreButton} onClick={() => setActiveSection("evidence")}>机会 {stock.score}/100</button><small>{recommendationIcon(stock.recommendation)} {stock.recommendation}</small></div>
         </div>
         <dl className={styles.drawerFeedEvidence} aria-label="选股行情证据">
-          <div><dt>报价</dt><dd>{stock.quoteEvidence?.source || "来源未知"} · 数据时间 {stock.quoteEvidence?.time ? `${stock.quoteEvidence.time} 北京时间` : "未知"} · 交易日 {stock.quoteEvidence?.tradeDate || "未知"} · {stock.quoteEvidence?.session || "时段未知"} · {stock.quoteEvidence?.finality || "定稿待核验"}</dd></div>
-          <div><dt>分钟 K</dt><dd>本次选股未覆盖 · 来源、数据时间、交易日、时段及定稿状态未知</dd></div>
+          <div><dt>原评分报价</dt><dd>{stock.quoteEvidence?.source || "来源未知"} · 数据时间 {stock.quoteEvidence?.time ? `${stock.quoteEvidence.time} 北京时间` : "未知"} · 交易日 {stock.quoteEvidence?.tradeDate || "未知"} · {stock.quoteEvidence?.session || "时段未知"} · {stock.quoteEvidence?.finality || "定稿待核验"}</dd></div>
+          {stock.market === "CN" ? <>
+            <div><dt>独立核验报价</dt><dd>{stock.check?.date ? `${stock.check.source} · 交易日 ${stock.check.date} ${stock.check.time} · ¥${stock.check.price} · ${stock.check.session}` : previous ? "历史快照" : stock.check?.reason || "核验中"}</dd></div>
+            <div><dt>分钟 K</dt><dd>{stock.check?.count ? `${stock.check.minuteSource || "分时"} · ${stock.check.count} 根 · 截至 ${stock.check.last} · ` : ""}{stock.check?.ready ? "已核验" : stock.check?.reason || "待核验"}</dd></div>
+          </> : <div><dt>分钟 K</dt><dd>本次选股未覆盖 · 来源、数据时间、交易日、时段及定稿状态未知</dd></div>}
+          {stock.plan.reference && <><div><dt>历史结构位</dt><dd>{stock.plan.reference.from} 至 {stock.plan.reference.through} · 前 {stock.plan.reference.count} 根日 K 最高 {formatChartPrice(stock.plan.reference.high, stock)}</dd></div>
+            <div><dt>本轮参考高点</dt><dd>{formatChartPrice(stock.plan.reference.quoteHigh, stock)} · 取评分报价的日内高点</dd></div>
+            <div><dt>模型假设突破位</dt><dd>{formatChartPrice(stock.plan.breakoutPrice, stock)} · 上述两者较高值 × 1.003</dd></div></>}
           <div><dt>日 K</dt><dd>{stock.audit.source || "来源未知"} · 数据日 {stock.audit.lastBarDate || "未知"} · 常规会话 · {stock.audit.finality || "定稿待核验"}</dd></div>
           {snapshot ? <div><dt>快照</dt><dd>{screenerSnapshotStamp(snapshot)}</dd></div> : null}
         </dl>

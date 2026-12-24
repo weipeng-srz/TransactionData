@@ -1,3 +1,4 @@
+import RoundScan from "./RoundScan";
 import { useEffect, useRef, useState } from "react";
 import { createRequestDeadline } from "../../lib/requestDeadline";
 import { readScanStream } from "../../lib/screenerScan";
@@ -11,7 +12,7 @@ export default function ScanDetails({ feed, visible }: { feed: ScreenerFeed; vis
   const query = symbol.trim().toUpperCase();
   const scored = feed.opportunities.find((stock) => stock.symbol === query);
   const excluded = sampling.excluded.find((group) => group.symbols.includes(query));
-  const reason = scored ? `已评分 ${scored.score} · ${visible.includes(scored) ? "当前列表可见" : "未匹配当前策略或筛选"}`
+  const reason = scored ? `已评分 ${scored.score} · ${visible.some(item => item.symbol === scored.symbol) ? "当前列表可见" : "未匹配当前策略或筛选"}`
     : sampling.basisExcluded?.includes(query) ? "价格口径待核验，原始日 K 跨权益事件或异常跳空"
     : excluded ? excluded.label : sampling.shortHistory.includes(query) ? "日 K 不足 20 根"
     : sampling.failedHistory.includes(query) ? "日 K 获取或评分失败" : "本轮未读到此代码的有效报价";
@@ -32,7 +33,8 @@ export default function ScanDetails({ feed, visible }: { feed: ScreenerFeed; vis
   </div>;
 }
 
-export function SupplementScan({ first, current, page, onResult }: {
+export function SupplementScan({ first, current, page, onResult, mainOnly }: {
+  mainOnly?: boolean;
   first: ScreenerFeed; current: ScreenerFeed; page: number; onResult: (feed: ScreenerFeed, page: number) => void;
 }) {
   const [loading, setLoading] = useState<number | null>(null);
@@ -43,6 +45,7 @@ export function SupplementScan({ first, current, page, onResult }: {
   const { market } = first;
   const initial = first.diagnostics.sampling;
   const queue = initial?.excluded.find((group) => group.eligible)?.symbols;
+  if (market === "CN") return <RoundScan first={first} current={current} mainOnly={!!mainOnly} page={page} onResult={onResult} />;
   if (!initial || !queue?.length) return null;
   const size = initial.cap;
   const pages = Math.ceil(queue.length / size);
