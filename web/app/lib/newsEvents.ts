@@ -1,5 +1,5 @@
 import { disclosureIdentity, disclosureStageText } from "./holdingAnnouncements.ts";
-import { repurchaseKeys, type NewsItem, type NewsSentiment, type NewsSource } from "./news.ts";
+import { announcementKeys, compareNewsCopies, repurchaseKeys, type NewsItem, type NewsSentiment, type NewsSource } from "./news.ts";
 
 type EventSource = NewsSource & { official: boolean; stage: string };
 
@@ -48,10 +48,12 @@ function publicationStamp(value: string): string {
 export function groupNewsEvents(items: NewsItem[], filter: NewsSentiment | "全部" = "全部", scope: "timeline" | "study" = "timeline"): NewsEvent[] {
   const groups = new Map<string, NewsItem[]>();
   const repurchases = repurchaseKeys(items);
+  const announcements = announcementKeys(items, "timeline");
   for (const item of items) {
     // A timeline can link stages across days. A study needs each day's actual event.
-    const identity = repurchases.get(item) ?? disclosureIdentity(item.title) ?? sourceKey(item.url);
-    const key = JSON.stringify(scope === "study"
+    const announcement = announcements.get(item);
+    const identity = repurchases.get(item) ?? disclosureIdentity(item.title) ?? announcement ?? sourceKey(item.url);
+    const key = announcement?.startsWith("departure:") ? announcement : JSON.stringify(scope === "study"
       ? [item.code, identity, item.publishedAt.slice(0, 10), disclosureStageText(item.title)]
       : [item.code, identity]);
     const group = groups.get(key);
@@ -60,8 +62,9 @@ export function groupNewsEvents(items: NewsItem[], filter: NewsSentiment | "全�
   }
   const events: NewsEvent[] = [];
   for (const [key, articles] of groups) {
-    articles.sort((a, b) => publicationStamp(b.publishedAt).localeCompare(publicationStamp(a.publishedAt)));
-    const item = articles.find((article) => filter === "全部" || article.sentiment === filter);
+    const departure = key.startsWith("departure:");
+    articles.sort(departure ? compareNewsCopies : (a, b) => publicationStamp(b.publishedAt).localeCompare(publicationStamp(a.publishedAt)));
+    const item = (departure ? articles.slice(0, 1) : articles).find((article) => filter === "全部" || article.sentiment === filter);
     if (!item) continue;
     const unique = new Map<string, EventSource>();
     for (const article of articles) {

@@ -256,13 +256,24 @@ type StoredSignal = {
   prior_side: string | null;
   prior_key: string | null;
   total?: number;
+  matching_unread?: number;
   highlight?: keyof HoldingSignalHighlights;
 };
 
-// One category per unread event, across all pages. Undated legacy changes
-// must never be advertised as fresh alerts.
-const statusQuery = `WITH changeset AS (
-  SELECT payload, first_confirmed_at, changes->0 AS initial, changes->'$[#-1]' AS latest, updated_at
+// One category per unread record, across all pages. As in signalArrival, a
+// later score revision must not turn a timely first confirmation into a late one.
+const statusQuery = `WITH totals AS (
+  SELECT count(*) AS account_total, coalesce(max(r.revision), 0) AS record_version,
+    max(r.last_reviewed_at) AS reviewed_at, count(*) FILTER (WHERE r.revision > t.read_through) AS unread,
+    count(*) FILTER (WHERE r.trade_date = CASE WHEN r.stock_key LIKE 'US:%' THEN ?3 ELSE ?2 END) AS today_total,
+    count(*) FILTER (WHERE r.revision > t.read_through
+      AND r.trade_date = CASE WHEN r.stock_key LIKE 'US:%' THEN ?3 ELSE ?2 END) AS today_unread
+  FROM holding_signal_records r JOIN holding_signal_timelines t USING (user_key) WHERE r.user_key = ?1
+), changeset AS (
+  SELECT payload, first_confirmed_at, changes->0 AS initial, changes->'$[#-1]' AS latest, updated_at,
+    CASE WHEN first_confirmed_at IS NULL OR first_confirmed_at = changes->>'$[0].at' THEN changes->0
+      ELSE (SELECT value FROM json_each(changes) WHERE value->>'at' = first_confirmed_at
+        AND value->>'to' LIKE '% 已确认' LIMIT 1) END AS arrival
   FROM holding_signal_records WHERE user_key = ?1 AND revision > (
     SELECT read_through FROM holding_signal_timelines WHERE user_key = ?1)
 ), kinds AS (
@@ -270,19 +281,20 @@ const statusQuery = `WITH changeset AS (
     WHEN payload->>'state' = 'withdrawn' THEN 'withdrawn'
     WHEN payload->>'invalidatedTime' IS NOT NULL THEN 'invalid'
     WHEN latest->>'recovered' = 1 OR latest->>'from' LIKE '% 已撤销' THEN 'recovery'
-    WHEN initial->>'backfill' IS NOT NULL OR (julianday(latest->>'receivedAt') - julianday(latest->>'barEndAt')) * 86400 > 120.001 THEN 'history'
+    WHEN initial->>'backfill' IS NOT NULL OR round((julianday(coalesce(arrival->>'receivedAt', arrival->>'at'))
+      - julianday(initial->>'barEndAt')) * 86400000) > 120000 THEN 'history'
     WHEN payload->>'state' = 'confirmed' AND first_confirmed_at = updated_at
       AND latest->>'receivedAt' >= latest->>'barEndAt' AND latest->>'availableAt' IS NOT NULL
       AND latest->>'ruleVersion' IS NOT NULL THEN 'fresh'
     ELSE 'other' END AS kind FROM changeset
 )
-SELECT started_at, read_through, revision,
-  (SELECT json_group_object(kind, n) FROM (SELECT kind, count(*) AS n FROM kinds GROUP BY kind)) AS counts,
-  (SELECT coalesce(max(revision), 0) FROM holding_signal_records WHERE user_key = t.user_key) AS record_version,
-  (SELECT max(last_reviewed_at) FROM holding_signal_records WHERE user_key = t.user_key) AS reviewed_at,
-  (SELECT count(*) FROM holding_signal_records WHERE user_key = t.user_key AND revision > t.read_through) AS unread
-  FROM holding_signal_timelines t WHERE user_key = ?1`;
-type StoredTimelineStatus = { counts: string; started_at: string; read_through: number; revision: number; record_version: number; unread: number; reviewed_at: string | null };
+SELECT started_at, read_through, revision, totals.*,
+  (SELECT json_group_object(kind, n) FROM (SELECT kind, count(*) AS n FROM kinds GROUP BY kind)) AS counts
+  FROM holding_signal_timelines t CROSS JOIN totals WHERE user_key = ?1`;
+type StoredTimelineStatus = {
+  counts: string; started_at: string; read_through: number; revision: number; record_version: number;
+  account_total: number; today_total: number; today_unread: number; unread: number; reviewed_at: string | null;
+};
 
 function timelineStatus(row: unknown, tradeDates: SignalTimelineStatus["tradeDates"]): SignalTimelineStatus {
   const account = row as StoredTimelineStatus | undefined;
@@ -291,6 +303,7 @@ function timelineStatus(row: unknown, tradeDates: SignalTimelineStatus["tradeDat
     startedAt: account?.started_at ?? "", readThrough, revision: account?.revision ?? 0,
     version: `${account?.record_version ?? 0}:${readThrough}:${tradeDates.CN}:${tradeDates.US}`,
     reviewedAt: account?.reviewed_at ?? null,
+    accountTotal: account?.account_total ?? 0, todayTotal: account?.today_total ?? 0, todayUnread: account?.today_unread ?? 0,
     unread: account?.unread ?? 0, tradeDates,
     unreadByKind: { fresh: 0, recovery: 0, history: 0, invalid: 0, withdrawn: 0, other: 0, ...JSON.parse(account?.counts || "{}") },
   };
@@ -342,11 +355,13 @@ export async function readSignalTimeline(
   const tradeDates = signalTradeDates(now);
   const scope = [user, filters.scope, tradeDates.CN, tradeDates.US, filters.market, filters.stockKey, filters.period];
   const [account, page, cover, securities] = await db.batch([
-    db.prepare(statusQuery).bind(user),
+    db.prepare(statusQuery).bind(user, tradeDates.CN, tradeDates.US),
     db.prepare(`WITH eligible AS (
       SELECT r.* FROM holding_signal_records r WHERE r.user_key = ?1 AND ${marketScope}
     ), confirmed AS (${confirmedTimeline}), matching AS (
-      SELECT r.*, c.prior_side, c.prior_key, count(*) OVER () AS total
+      SELECT r.*, c.prior_side, c.prior_key, count(*) OVER () AS total,
+        count(*) FILTER (WHERE r.revision > (SELECT read_through FROM holding_signal_timelines WHERE user_key = ?1))
+          OVER () AS matching_unread
       FROM eligible r LEFT JOIN confirmed c USING (timeline_key)
       WHERE (?8 = '' OR r.payload->>'side' = ?8) AND (?9 = '' OR r.payload->>'state' = ?9)
         AND (?10 <> 'unread' OR r.revision > (SELECT read_through FROM holding_signal_timelines WHERE user_key = ?1))
@@ -369,15 +384,16 @@ export async function readSignalTimeline(
   return {
     ...timelineStatus(account.results?.[0], tradeDates),
     next: rows.length > pageSize ? records.at(-1)!.timelineKey : null,
-    total: rows[0]?.total ?? 0, records,
+    total: rows[0]?.total ?? 0, matchingUnread: rows[0]?.matching_unread ?? 0, records,
     stockKeys: (securities.results as { stock_key: string }[]).map((row) => row.stock_key),
     coverage: (cover.results as StoredSignalCoverage[]).map((row) => describeSignalCoverage(row, now)),
   };
 }
 
 export async function readSignalHighlights(db: D1Database, user: string, now: Date): Promise<SignalTimelineOverview> {
+  const tradeDates = signalTradeDates(now);
   const [account, rows] = await db.batch([
-    db.prepare(statusQuery).bind(user),
+    db.prepare(statusQuery).bind(user, tradeDates.CN, tradeDates.US),
     db.prepare(`WITH eligible AS (
       SELECT r.* FROM holding_signal_records r WHERE user_key = ? AND period = '1m'
     ), confirmed AS (${confirmedTimeline}), ranked AS (
@@ -394,5 +410,5 @@ export async function readSignalHighlights(db: D1Database, user: string, now: Da
   for (const row of rows.results as StoredSignal[]) {
     (highlights[row.stock_key] ??= {})[row.highlight!] = deserializeSignal(row);
   }
-  return { ...timelineStatus(account.results?.[0], signalTradeDates(now)), highlights };
+  return { ...timelineStatus(account.results?.[0], tradeDates), highlights };
 }

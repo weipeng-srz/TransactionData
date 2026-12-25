@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import test from "node:test";
 import ts from "typescript";
-import { earningsStorageKey, parseEarningsHistory, recordPortfolioEarnings } from "../app/lib/portfolioEarnings.ts";
+import { earningsStorageKey, observePortfolioEarnings, parseEarningsHistory, recordPortfolioEarnings } from "../app/lib/portfolioEarnings.ts";
 import { createAccountStorageClient } from "../app/lib/accountStorage.ts";
 import { holdingsStorageKey } from "../app/lib/holdings.ts";
 
@@ -30,7 +30,8 @@ function recorder({ initialHistory = null, hydrated = true, blockedStorage = fal
   let args = [holdings, quotes, hydrated];
   let state;
   const sandbox = {
-    earningsStorageKey, holdingsStorageKey: "holdings", parseEarningsHistory, recordPortfolioEarnings,
+    earningsStorageKey, holdingsStorageKey: "holdings", observePortfolioEarnings, parseEarningsHistory, recordPortfolioEarnings,
+    getConfirmedAccountEntry: () => undefined,
     navigator, getAccountStorageStatus: () => ({ userId: "test-user" }),
     isAccountStorageKeyPending: () => false, flushAccountStorageKey: async () => {},
     refreshAccountStorageKey: async () => true, ...storage,
@@ -128,6 +129,27 @@ test("keeps the in-memory estimate and reports a storage failure", async () => {
   assert.equal(client.state.history.days[0].profit, 200);
   assert.equal(client.state.storageError, true);
   assert.equal(client.writes.length, 0);
+  client.unmount();
+});
+
+test("the calendar keeps the confirmed holdings revision and still exposes a failed round without a new write", async () => {
+  let revision = 21;
+  const client = recorder({ storage: {
+    getConfirmedAccountEntry: () => ({ revision }),
+    async refreshAccountStorageKey(key) {
+      if (key === "holdings") revision = 22;
+      return true;
+    },
+  } });
+  await client.flush();
+  assert.equal(JSON.parse(client.stored.get(earningsStorageKey)).days[0].holdingsRevision, 22);
+  revision = 23;
+  await client.update(holdings, { "000001": { ...quotes["000001"], dailyFetch: "error" } });
+  assert.equal(client.state.holdingsRevision, 23);
+  assert.equal(client.state.history.days[0].holdingsRevision, 22);
+  assert.equal(client.state.current.CNY.priced, 0);
+  assert.equal(client.state.history.days[0].priced, 1);
+  assert.equal(client.writes.length, 1);
   client.unmount();
 });
 

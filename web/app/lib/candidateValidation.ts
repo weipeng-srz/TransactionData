@@ -3,7 +3,7 @@ import { exchangeClock } from "./quoteEvidence.ts";
 import { nextTradingDate } from "./researchWindows.ts";
 import type { HoldingAnnouncement, HoldingAnnouncementFeed } from "./holdingAnnouncements.ts";
 import type { HoldingTurnoverReport } from "./holdingTurnover.ts";
-import type { ScreenerFeed, ScreenerMarket, ScreenerOpportunity } from "./screenerTypes.ts";
+import type { ScanCheckpoint, ScreenerFeed, ScreenerMarket, ScreenerOpportunity } from "./screenerTypes.ts";
 
 type Evidence = {
   turnover: HoldingTurnoverReport | null;
@@ -136,6 +136,7 @@ export type CandidateBatch = {
 
 export const trackingKey = (market: ScreenerMarket) => "ticklens.screener-followup.v1." + market;
 export const trackingLimit = 30;
+export const trackingRowLimit = 100;
 
 export function readBatches(text: string | null, market: ScreenerMarket): CandidateBatch[] | null {
   if (text == null) return [];
@@ -149,7 +150,7 @@ export function readBatches(text: string | null, market: ScreenerMarket): Candid
         || exchangeClock(market, new Date(batch.frozenAt)).date !== batch.date
         || exchangeClock(market, new Date(batch.snapshotAt)).date !== batch.date
         || Date.parse(batch.snapshotAt) > Date.parse(batch.frozenAt)
-        || !Array.isArray(batch.rows) || !batch.rows.length || batch.rows.length > 100
+        || !Array.isArray(batch.rows) || !batch.rows.length || batch.rows.length > trackingRowLimit
         || new Set(batch.rows.map((row) => row.symbol)).size !== batch.rows.length) return null;
       for (const row of batch.rows) {
         if (typeof row.name !== "string" || typeof row.symbol !== "string"
@@ -168,10 +169,18 @@ export function readBatches(text: string | null, market: ScreenerMarket): Candid
   } catch { return null; }
 }
 
+// A version can still accept scores after it ceases to represent a current quote.
+export function roundStatus(round?: ScanCheckpoint, now = Date.now()) {
+  if (!round) return { stale: false, closed: false };
+  const closed = !(now < Date.parse(round.expiresAt));
+  return { closed, stale: closed || !(now < Date.parse(round.freshUntil ?? round.expiresAt)) };
+}
+
 export function freezeCandidates(feed: ScreenerFeed, previous: boolean, strategy: string,
   ranked: ReturnType<typeof rankCandidates>, batches: CandidateBatch[], now: Date): CandidateBatch[] {
   const target = nextTradingDate(feed.market, feed.tradeDate);
-  if (previous || feed.delivery === "fallback" || !target
+  if (previous || feed.delivery === "fallback" || feed.diagnostics.resumedFrom || feed.diagnostics.roundUnavailable
+    || roundStatus(feed.diagnostics.round, now.valueOf()).stale || !target
     || !equitySessionClose(feed.market, feed.tradeDate) || exchangeClock(feed.market, now).date !== feed.tradeDate
     || !ranked.length) throw new Error("仅可留存当日扫描的候选");
   if (batches.some((batch) => batch.date === feed.tradeDate)) throw new Error("当日已有记录，保留首次排名");

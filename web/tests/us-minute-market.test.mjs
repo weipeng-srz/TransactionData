@@ -7,6 +7,7 @@ import { auditSignalObservation, describeSignalCoverage } from "../app/lib/holdi
 import { parseSignalObservations } from "../app/lib/holdingSignalStore.ts";
 import { buildSignalObservation } from "../app/lib/holdingSignalTimeline.ts";
 import { inspectMinuteSignals } from "../app/lib/signalEvidence.ts";
+import { createRealtimeFeed } from "../app/lib/realtimeFeed.ts";
 import { describeUSMinuteCoverage, realtimePollDelay } from "../app/lib/minuteQuality.ts";
 import { combineUSMinutes, loadUSMinutes, parseEastmoneyUSMinutes, parseSinaUSMinutes } from "../app/lib/usMinuteMarket.ts";
 import { extendedQuote, usDataAge, usMinuteSources } from "../app/lib/usMinuteSession.ts";
@@ -307,4 +308,126 @@ test("sparse half-day ETF coverage accounts for all 210 slots and never generate
     assert.match(describeUSMinuteCoverage(earlier), /全盘 210 分钟/);
     assert.equal(inspectMinuteSignals(earlier, "US").minuteIssue, "gap");
   }
+});
+
+function halfDayProviders(t, code, primary, backup) {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-24T18:02:00Z") });
+  const fields = Array(31).fill("0");
+  Object.assign(fields, { 0: code, 1: "10", 25: "Dec 24 01:00PM EST", 26: "9" });
+  const sources = { primary, backup, calls: 0 };
+  t.mock.method(globalThis, "fetch", async url => {
+    const { hostname } = new URL(url);
+    if (hostname === "hq.sinajs.cn") return new Response('var hq_str_gb_test="' + fields.join(",") + '";');
+    if (hostname === "stock.finance.sina.com.cn") return Response.json(sources.primary);
+    if (hostname === "searchapi.eastmoney.com") return Response.json({ QuotationCodeTable: { Data: [
+      { Classify: "UsStock", Code: code, MktNum: "107", QuoteID: "107." + code },
+    ] } });
+    if (hostname !== "push2his.eastmoney.com") throw new Error("unexpected data source");
+    sources.calls++;
+    t.mock.timers.tick(100);
+    return Response.json({ data: { code, market: 107, klines: sources.backup } });
+  });
+  return sources;
+}
+
+test("US route checks a truncated 9-bar half day and discloses the backup trades and zero slots", async t => {
+  const primary = session(9).map(row => sina("2026-12-24 " + row.time + ":00", 321));
+  halfDayProviders(t, "AXTC", primary, [
+    "2026-12-24 22:39,10,10,11,9,100,1000", "2026-12-24 22:40,10,10,11,9,0,0",
+    "2026-12-24 22:41,10,10,11,9,100,1000", "2026-12-25 02:00,10,10,11,9,100,1000",
+    "2026-12-25 02:01,10,10,11,9,100,1000", "2026-12-24 22:42,10,10,11,9,0,500",
+  ]);
+  const response = await POST(new Request("http://localhost", { method: "POST", body: JSON.stringify({ code: "AXTC" }) }));
+  const result = await response.json();
+  assert.equal(result.minuteSource, usMinuteSources.supplemented);
+  assert.equal(result.minuteCandles[8].volume, 321);
+  assert.equal(result.minuteCandles.length, 11);
+  assert.deepEqual(result.noTradeMinutes, ["09:40"]);
+  assert.deepEqual(result.minuteSupplement, {
+    primaryFetchedAt: "2026-12-24T18:02:00.000Z", fetchedAt: "2026-12-24T18:02:00.100Z",
+    source: usMinuteSources.eastmoney, traded: ["09:41", "13:00"], noTrade: ["09:40"],
+  });
+  const holding = applyPortfolioSnapshot({}, result, "US");
+  const { minute } = describePortfolioFeeds(holding, "US", new Date());
+  assert.match(minute.label, /有量 11 根 · 明确零成交 1 分钟 · 未知缺失 198 分钟 · 东方财富补入有量 2 根、零成交 1 分钟/);
+  assert.match(minute.finality, /双源补缺仅供查看 · 暂停分钟 B\/S/);
+  assert.deepEqual(holding.minuteSignals.evaluatedBars, []);
+  const otherDate = combineUSMinutes(snap, await loadUSMinutes("AXTC", new AbortController().signal));
+  assert.equal(otherDate.minuteSupplement, undefined);
+  assert.deepEqual(otherDate.minuteCandles, []);
+});
+
+test("a complementary 210-minute chart is visible but cannot confirm signals until one continuous source recovers", async t => {
+  const full = session(210).map(row => sina("2026-12-24 " + row.time + ":00"));
+  const feeds = halfDayProviders(t, "SPCF", full.filter((_, index) => index !== 1), [
+    "2026-12-24 22:31,10,10,11,9,100,1000", "2026-12-24 22:32,10,10,11,9,200,2000",
+  ]);
+  const stock = { market: "US", code: "SPCF" };
+  const feed = createRealtimeFeed((url, options) => POST(new Request("http://localhost" + url, options)));
+  let view;
+  feed.subscribe(stock, current => { view = current; });
+  const read = () => feed.request(stock, new AbortController().signal);
+  await read();
+  assert.equal(view.partialMinutes, true);
+  const display = inspectMinuteSignals(view.minutes, "US");
+  assert.equal(display.count, 210);
+  assert.equal(display.candles[1].volume, 200);
+  assert.equal(display.minuteIssue, "supplemented");
+  assert.equal(display.closed, false);
+  assert.deepEqual(display.evaluatedBars, []);
+  assert.equal(buildSignalObservation("US:SPCF", "1m", display), undefined);
+  feeds.primary = full;
+  t.mock.timers.tick(300_000);
+  const restored = inspectMinuteSignals(await read(), "US", display);
+  assert.equal(restored.closed, true);
+  assert.equal(restored.minuteIssue, undefined);
+  assert.equal(feeds.calls, 1, "the full regular session no longer requires a fallback");
+  const saved = buildSignalObservation("US:SPCF", "1m", restored);
+  assert.equal(parseSignalObservations([{ ...saved, source: usMinuteSources.supplemented }], saved.observedAt), null);
+});
+
+test("disagreeing overlapping closes never splice and a partial backup cannot overwrite explicit zeros", async t => {
+  const feeds = halfDayProviders(t, "SKHU", [
+    sina("2026-12-24 09:31:00"), { ...sina("2026-12-24 09:32:00", 0), a: 0 }, sina("2026-12-24 09:34:00"),
+  ], [
+    "2026-12-24 22:31,10,10.05,11,9,100,1000", "2026-12-24 22:32,10,10,11,9,100,1000",
+    "2026-12-24 22:33,10,10,11,9,100,1000",
+  ]);
+  const read = () => loadUSMinutes("SKHU", new AbortController().signal);
+  const rejected = await read();
+  assert.equal(rejected.source, usMinuteSources.sina);
+  assert.match(rejected.minuteBackupNote, /09:31 收价不符（10.05 \/ 10），未补入/);
+  feeds.backup[0] = "2026-12-24 22:31,10,10,11,9,100,1000";
+  t.mock.timers.tick(300_000);
+  const filled = await read();
+  assert.deepEqual(filled.minuteSupplement.traded, ["09:33"]);
+  assert.deepEqual(filled.noTradeMinutes, ["09:32"]);
+  assert.deepEqual(filled.candles.map(bar => bar.time), ["09:31", "09:33", "09:34"]);
+});
+
+test("the trend endpoint can explain empty slots when Eastmoney K is down without converting carried prices to trades", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(date + "T14:38:30Z") });
+  const ticker = "LNOK";
+  let requested = 0;
+  t.mock.method(globalThis, "fetch", async url => {
+    const { hostname } = new URL(url);
+    if (hostname === "stock.finance.sina.com.cn") return Response.json([sina(date + " 09:31:00"), sina(date + " 09:32:00")]);
+    if (hostname === "searchapi.eastmoney.com") return Response.json({ QuotationCodeTable: { Data: [
+      { Classify: "UsStock", Code: ticker, MktNum: "107", QuoteID: "107." + ticker },
+    ] } });
+    if (hostname === "push2his.eastmoney.com") return new Response("", { status: 503 });
+    requested++;
+    return Response.json({ data: { market: 107, code: ticker, trends: [
+      "2026-12-21 22:31,10,10,11,9,100,1000,10", "2026-12-21 22:33,10,10,10,10,0,0,10",
+      "2026-12-21 22:34,10,10,10,10,1,0,10", "2026-12-21 22:35,10,10,10,10,,,10",
+      "2026-12-21 22:36,10,10,11,9,100,1000,10", "2026-12-21 22:39,10,10,11,9,100,1000,10",
+    ] } });
+  });
+  const quote = { ...snap, code: ticker, time: "09:38:00", fetchedAt: new Date().toISOString() };
+  const minutes = await loadUSMinutes(ticker, new AbortController().signal, Promise.resolve(quote));
+  assert.equal(requested, 1, "an intraday prefix trails the observed quote by more than two minutes");
+  assert.deepEqual(minutes.minuteSupplement.traded, ["09:36"]);
+  assert.deepEqual(minutes.minuteSupplement.noTrade, ["09:33"]);
+  assert.equal(minutes.minuteSupplement.source, usMinuteSources.eastmoneyTrends);
+  assert.match(describeUSMinuteCoverage(combineUSMinutes(quote, minutes)), /有量 3 根 · 明确零成交 1 分钟 · 未知缺失 4 分钟/);
 });

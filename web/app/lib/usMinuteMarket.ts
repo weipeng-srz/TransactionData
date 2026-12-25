@@ -1,11 +1,13 @@
 import { exchangeClock } from "./quoteEvidence.ts";
-import { hasMinuteGap, usMinuteCoverage } from "./minuteQuality.ts";
+import { hasMinuteGap, minuteRefreshIssue } from "./minuteQuality.ts";
 import { clockMinuteOfDay } from "./cnTradingSession.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import type { RealtimeMinuteCandle, RealtimeSnapshot } from "./realtimeMarket.ts";
 import { nextUSClose, usableUSMinute, usMinuteOffset, usMinuteSources } from "./usMinuteSession.ts";
 
-type USMinuteResult = { source: string; date: string; candles: RealtimeMinuteCandle[]; noTradeMinutes: string[]; fetchedAt: string };
+type USMinuteResult = Pick<RealtimeSnapshot, "minuteSupplement" | "minuteBackupNote"> & {
+  source: string; date: string; candles: RealtimeMinuteCandle[]; noTradeMinutes: string[]; fetchedAt: string;
+};
 type MinuteRow = { date: string; time: string; values: number[] };
 const locations = new Map<string, { id: string; until: number }>();
 const completed = new Map<string, USMinuteResult>();
@@ -105,7 +107,23 @@ export function parseEastmoneyUSMinutes(
   }), usMinuteSources.eastmoney, now);
 }
 
-async function fetchUSMinutes(code: string, source: "sina" | "eastmoney", signal: AbortSignal) {
+async function fetchEastmoneyTrends(id: string, signal: AbortSignal) {
+  const url = new URL("https://push2.eastmoney.com/api/qt/stock/trends2/get");
+  url.search = new URLSearchParams({ secid: id, ndays: "1", iscr: "0",
+    fields1: "f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13", fields2: "f51,f52,f53,f54,f55,f56,f57,f58" }).toString();
+  const data = JSON.parse(await readProvider(url, signal))?.data;
+  if (!Array.isArray(data?.trends) || data.trends.length > 480) throw new Error("美股分时数据格式异常");
+  // The trend feed can repeat the previous price through empty intervals.
+  // Require both positive volume and amount, or an explicit zero pair.
+  const klines = data.trends.filter((row: string) => {
+    const [volume, amount] = row.split(",").slice(5, 7).map(minuteNumber);
+    return (volume > 0 && amount > 0) || (volume === 0 && amount === 0);
+  });
+  const minutes = parseEastmoneyUSMinutes({ data: { code: data.code, market: data.market, klines } }, id);
+  return { ...minutes, source: usMinuteSources.eastmoneyTrends };
+}
+
+async function fetchUSMinutes(code: string, source: "sina" | "eastmoney", signal: AbortSignal, allowTrendCheck: boolean) {
   const deadline = createRequestDeadline(signal, 1900);
   try {
     return await deadline.run(async () => {
@@ -118,7 +136,11 @@ async function fetchUSMinutes(code: string, source: "sina" | "eastmoney", signal
       const url = new URL("https://push2his.eastmoney.com/api/qt/stock/kline/get");
       url.search = new URLSearchParams({ secid: id, klt: "1", fqt: "0", lmt: "390", end: "20500101",
         fields1: "f1,f2,f3,f4,f5,f6", fields2: "f51,f52,f53,f54,f55,f56,f57" }).toString();
-      return parseEastmoneyUSMinutes(JSON.parse(await readProvider(url, deadline.signal)), id);
+      const backup = await readProvider(url, deadline.signal)
+        .then(body => parseEastmoneyUSMinutes(JSON.parse(body), id)).catch(() => undefined);
+      if (backup?.date || !allowTrendCheck) return backup;
+      deadline.signal.throwIfAborted();
+      return fetchEastmoneyTrends(id, deadline.signal);
     });
   } finally {
     deadline.dispose();
@@ -133,30 +155,81 @@ function reuseUSMinutes(prior: USMinuteResult, now: Date) {
   if (local.date > prior.date && nextUSClose(local.date) && local.time >= "09:30:00") return false;
   if (age < 10_000) return true;
   const close = nextUSClose(prior.date);
-  if (!close || (!prior.noTradeMinutes.length && prior.candles.at(-1)?.time === close && !hasMinuteGap(prior.candles, "US"))) return false;
+  if (!close || (!prior.minuteSupplement && !prior.noTradeMinutes.length && prior.candles.at(-1)?.time === close && !hasMinuteGap(prior.candles, "US"))) return false;
   const stamp = exchangeClock("US", fetched);
   // Allow the initial closing prints to settle before backing off on historical gaps.
   return stamp.date > prior.date || (stamp.date === prior.date && clockMinuteOfDay(stamp.time)! > clockMinuteOfDay(close)!);
 }
 
-export async function loadUSMinutes(code: string, signal: AbortSignal) {
+function needsMinuteBackup(result: USMinuteResult) {
+  if (!result.candles.length || result.noTradeMinutes.length || hasMinuteGap(result.candles, "US")) return true;
+  // A continuous prefix still misses the tail after the exchange closes.
+  const close = nextUSClose(result.date);
+  if (!close || result.candles.at(-1)!.time === close) return false;
+  const observed = exchangeClock("US", new Date(result.fetchedAt));
+  return observed.date > result.date || (observed.date === result.date && observed.time >= close + ":00");
+}
+
+function selectMinuteEvidence(primary: USMinuteResult, backup: USMinuteResult): USMinuteResult {
+  const trends = backup.source === usMinuteSources.eastmoneyTrends;
+  const skipped = (reason: string) => ({ ...primary, minuteBackupNote: (trends ? "东方财富分时" : "东方财富分钟 K") + reason });
+  if (!backup.date) return skipped("未返回有效分钟");
+  if (primary.date !== backup.date) return !trends && backup.date > primary.date ? backup : skipped("与主源交易日不符，未补入");
+  const printed = new Map(primary.candles.map(bar => [bar.time, bar.close]));
+  const occupied = new Set([...printed.keys(), ...primary.noTradeMinutes]);
+  const bars = new Map(backup.candles.map(bar => [bar.time, bar.close]));
+  const zeros = new Set(backup.noTradeMinutes);
+  // Stitch only after a same-minute price check. Disjoint or contradictory
+  // series cannot establish that the providers used comparable minute labels.
+  let matched = false;
+  for (const [time, close] of printed) {
+    const alternate = bars.get(time);
+    if (alternate == null) continue;
+    if (alternate.toFixed(4) !== close.toFixed(4)) return skipped(`与新浪 ${time} 收价不符（${alternate} / ${close}），未补入`);
+    matched = true;
+  }
+  // Prefer a single provider when it accounts for the entire observed series.
+  // A backup zero cannot displace a known trade. The trend feed is display-only.
+  if (!trends && primary.candles.every(bar => bars.has(bar.time))
+    && primary.noTradeMinutes.every(time => bars.has(time) || zeros.has(time))
+    && (bars.size > printed.size || bars.size + zeros.size > occupied.size)) return backup;
+  if (!matched) return skipped("无可核对的同刻成交，未补入");
+  const added = backup.candles.filter(bar => !occupied.has(bar.time));
+  const noTrade = backup.noTradeMinutes.filter(time => !occupied.has(time));
+  if (!added.length && !noTrade.length) return skipped("无新增分钟");
+  return {
+    date: primary.date, source: usMinuteSources.supplemented, fetchedAt: backup.fetchedAt,
+    candles: [...primary.candles, ...added].sort((a, b) => a.time.localeCompare(b.time)),
+    noTradeMinutes: [...primary.noTradeMinutes, ...noTrade].sort(),
+    minuteSupplement: {
+      primaryFetchedAt: primary.fetchedAt, source: backup.source, fetchedAt: backup.fetchedAt,
+      traded: added.map(bar => bar.time), noTrade,
+    },
+  };
+}
+
+export async function loadUSMinutes(code: string, signal: AbortSignal, quote?: Promise<RealtimeSnapshot>) {
   signal.throwIfAborted();
   const prior = completed.get(code);
   if (prior && reuseUSMinutes(prior, new Date())) return prior;
   let last: USMinuteResult | undefined;
-  let lastThrough = "";
   for (const source of ["sina", "eastmoney"] as const) {
-    const result = await fetchUSMinutes(code, source, signal).catch(() => undefined);
+    const result = await fetchUSMinutes(code, source, signal, Boolean(last?.candles.length)).catch(() => undefined);
     signal.throwIfAborted();
-    if (!result || (last?.date && result.date < last.date)) continue;
-    // Preserve the primary series for display if neither provider can
-    // supply a continuous session. Never fill individual bars across feeds.
-    const { through, gap } = usMinuteCoverage(result.date, result.candles, result.noTradeMinutes);
-    if (!last || result.date > last.date || (!gap && through >= lastThrough && result.candles.length >= last.candles.length)) {
-      last = result;
-      lastThrough = through;
+    if (!result) {
+      if (last) last = { ...last, minuteBackupNote: "东方财富备用分钟未取得或校验失败" };
+      continue;
     }
-    if (result.candles.length && !gap && !result.noTradeMinutes.length) break;
+    last = last ? selectMinuteEvidence(last, result) : result;
+    if (source === "eastmoney") break;
+    if (needsMinuteBackup(last)) continue;
+    // Only compare an intraday prefix to the actual quote, which may itself
+    // be delayed. Both downloads still start in parallel.
+    const snapshot = await quote;
+    signal.throwIfAborted();
+    if (!snapshot || (snapshot.date === last.date && !minuteRefreshIssue({
+      ...snapshot, minuteCandles: last.candles, minuteStatus: "ready", minuteFetchedAt: last.fetchedAt, minuteSource: last.source,
+    }, "US"))) break;
   }
   if (last && (last.candles.length || last.noTradeMinutes.length)) {
     if (completed.size >= 128) completed.delete(completed.keys().next().value!);
@@ -171,6 +244,8 @@ export function combineUSMinutes(quote: RealtimeSnapshot, minutes?: USMinuteResu
   return { ...quote, minuteSource: minutes?.source ?? usMinuteSources.unavailable,
     minuteStatus: ready ? "ready" : minutes ? "empty" : "error",
     minuteFetchedAt: minutes?.fetchedAt,
+    minuteBackupNote: ready ? minutes.minuteBackupNote : undefined,
+    minuteSupplement: ready ? minutes.minuteSupplement : undefined,
     noTradeMinutes: ready ? minutes.noTradeMinutes : undefined,
     minuteCandles: ready ? minutes.candles : [] };
 }

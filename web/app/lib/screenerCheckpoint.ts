@@ -11,8 +11,10 @@ type SavedPages = {
   total: number;
   pages: Record<number, string>;
   context?: string;
+  snapshotKind?: ScanCheckpoint["snapshotKind"];
 };
 const lifetime = 5 * 60_000;
+const scoringLifetime = 2 * 60 * 60_000;
 const local = new Map<string, SavedPages>();
 const maxCheckpoints = 6;
 const maxPageLength = 48_000;
@@ -21,8 +23,14 @@ export class ExpiredScan extends Error {
   constructor() { super("扫描断点已过期或不可用，请重新扫描"); }
 }
 
+function expires(state: SavedPages) {
+  if (!state.snapshotKind || state.market !== "CN") return state.started + lifetime;
+  const { date } = exchangeClock("CN", new Date(state.started));
+  return Math.min(state.started + scoringLifetime, Date.parse(date + "T00:00:00+08:00") + 86_400_000);
+}
+
 function valid(state: SavedPages, market: ScreenerMarket, now: number) {
-  return state.market === market && now >= state.started && now - state.started < lifetime
+  return state.market === market && now >= state.started && now < expires(state)
     && exchangeClock(market, new Date(now)).date === exchangeClock(market, new Date(state.started)).date;
 }
 
@@ -55,12 +63,14 @@ export async function openQuoteScan(market: ScreenerMarket, request: Request, si
   const owner = origin + "/" + (binding ? Array.from(new Uint8Array(binding), byte => byte.toString(16).padStart(2, "0")).join("") : "local");
   const key = (id: string) => owner + "/.scan-v1/" + market + "/" + id;
   const now = Date.now();
-  for (const [id, entry] of local) if (now - entry.started >= lifetime) local.delete(id);
+  for (const [id, entry] of local) if (now >= expires(entry)) local.delete(id);
   let state: SavedPages = { market, started: now, count: 0, total: 0, pages: {} };
   if (resume) {
     const prior = local.get(key(resume)) ?? await withEdgeCache(signal, async cache =>
       (await cache.match(key(resume)))?.json() as Promise<SavedPages> | undefined);
-    if (!prior || !valid(prior, market, Date.now())) throw new ExpiredScan();
+    // The longer window is strictly for scoring an immutable round. It
+    // never permits a page refresh or another round under an old timestamp.
+    if (!prior || !valid(prior, market, Date.now()) || (!frozen && Date.now() >= prior.started + lifetime)) throw new ExpiredScan();
     state = { ...prior, pages: { ...prior.pages } };
   }
   // A retry starts its own immutable branch. Concurrent retries from the same
@@ -77,18 +87,25 @@ export async function openQuoteScan(market: ScreenerMarket, request: Request, si
     publishedToken = token;
   };
   const startedAt = new Date(state.started).toISOString();
-  const expiresAt = new Date(state.started + lifetime).toISOString();
   const describe = (): ScanCheckpoint | undefined => {
     const completedPages = Object.keys(state.pages).length;
     if (!completedPages) return;
-    return { token: publishedToken, startedAt, expiresAt, completedPages, totalPages: state.total };
+    const cutoff = expires(state);
+    const expiresAt = new Date(cutoff).toISOString();
+    const freshUntil = state.snapshotKind === "versioned" ? new Date(Math.min(cutoff, state.started + lifetime)).toISOString() : undefined;
+    return { token: publishedToken, startedAt, expiresAt, completedPages, totalPages: state.total,
+      ...(state.snapshotKind && { snapshotKind: state.snapshotKind, freshUntil }) };
   };
   return {
-    frozen,
+    frozen, round: round !== null, startedAt,
     readContext<T>(): T | undefined { return state.context ? JSON.parse(state.context) as T : undefined; },
-    saveContext(value: unknown) {
+    saveContext(value: unknown, kind?: ScanCheckpoint["snapshotKind"]) {
       signal.throwIfAborted();
-      if (!frozen) state = { ...state, context: JSON.stringify(value) };
+      if (!frozen) {
+        const complete = state.total > 0 && Object.keys(state.pages).length === state.total;
+        const snapshotKind = round === "new" && market === "CN" && complete && Date.now() < state.started + lifetime ? kind : undefined;
+        state = { ...state, context: JSON.stringify(value), snapshotKind };
+      }
     },
     owner, resumedFrom: resume ? startedAt : undefined, count: state.count, describe,
     read<T>(page: number): T | undefined {
@@ -105,7 +122,7 @@ export async function openQuoteScan(market: ScreenerMarket, request: Request, si
       if (!valid(state, market, Date.now()) || !describe()) return;
       remember();
       await withEdgeCache(signal, cache => cache.put(id, Response.json(state, {
-        headers: { "Cache-Control": "public, max-age=" + Math.ceil((state.started + lifetime - Date.now()) / 1000) },
+        headers: { "Cache-Control": "public, max-age=" + Math.ceil((expires(state) - Date.now()) / 1000) },
       })));
       return describe();
     },

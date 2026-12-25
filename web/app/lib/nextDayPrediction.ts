@@ -913,8 +913,8 @@ function buildNewsContext(items: NewsItem[], cutoff: string) {
     const recency = Math.exp(-ageDays / 4.5);
     const relevance = clamp(item.relevance, 0, 1);
     const sourceQuality = clamp(item.sourceQualityScore ?? (item.media || item.portal ? 0.7 : 0.4), 0.3, 1);
-    const corroboration = 1 + Math.min(0.12, Math.log2(Math.max(1, item.duplicateCount ?? 1)) * 0.05);
-    const weight = recency * (0.3 + relevance * 0.7) * (0.55 + sourceQuality * 0.45) * corroboration;
+    // Reposts of one event do not constitute independent evidence.
+    const weight = recency * (0.3 + relevance * 0.7) * (0.55 + sourceQuality * 0.45);
     return [{ item, ageDays, weight }];
   });
   const totalWeight = eligible.reduce((sum, value) => sum + value.weight, 0);

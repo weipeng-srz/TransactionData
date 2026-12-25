@@ -3,12 +3,51 @@ import {
   isAccountStorageKeyPending, refreshAccountStorageKey,
 } from "./accountStorage.ts";
 import { holdingsStorageKey, parseHoldings, readPositionBook, type HoldingImportStock, type HoldingsCsvImport, type StockHoldings } from "./holdings.ts";
-import { stockStorageKey } from "./security.ts";
+import { marketOf, stockStorageKey } from "./security.ts";
 import { buildPortfolioStocks, maxWatchlistSize, parseWatchlist, planHoldingImport, type WatchlistStock } from "./watchlist.ts";
 
 type Selection = { skipped: string[]; closeOnly: string[]; transfers: string[]; alsoWatch: boolean };
 export type HoldingChanges = { updates: StockHoldings; closeOnly?: string[]; transfers: string[]; watch: HoldingImportStock[]; rejected: string[] };
 export const defaultSelection: Selection = { skipped: [], closeOnly: [], transfers: [], alsoWatch: false };
+
+function matchesCsv(previous: StockHoldings[string] | undefined, holding: StockHoldings[string]) {
+  return !!previous && previous.cost === holding.cost && previous.shares === holding.shares && previous.name === holding.name;
+}
+
+// The preview is opt-in for every change, including additions. Matching rows
+// remain eligible for the separate "also watch" option without rewriting them.
+export function previewSelection(csv: HoldingsCsvImport, holdings: StockHoldings): Selection {
+  const skipped = Object.keys(csv.holdings).filter(key => !matchesCsv(holdings[key], csv.holdings[key]));
+  return { ...defaultSelection, skipped };
+}
+
+function compareCoverage(csv: HoldingsCsvImport, holdings: StockHoldings, projected: StockHoldings, rejected: string[]) {
+  const unmatched = Object.keys(csv.holdings).filter(key => !matchesCsv(projected[key], csv.holdings[key]));
+  const retained = Object.keys(projected).filter(key => !Object.hasOwn(csv.holdings, key));
+  const markets = (["CN", "US"] as const).map(market => {
+    const count = (positions: StockHoldings) => Object.values(positions).filter(row => marketOf(row) === market).length;
+    const file = count(csv.holdings);
+    return {
+      market, before: count(holdings), file, after: count(projected),
+      matched: file - unmatched.filter(key => marketOf(csv.holdings[key]) === market).length,
+    };
+  });
+  const complete = csv.stocks.length > 0 && !rejected.length && !unmatched.length && !retained.length;
+  return { markets, unmatched, retained, complete };
+}
+
+/** Only the acknowledged book can attest to coverage after an import. */
+export async function confirmCsvCoverage(csv: HoldingsCsvImport, userId: string) {
+  if (getAccountStorageStatus().userId !== userId) throw new Error("账户已变更，请重新打开。");
+  await flushAccountStorageKey(holdingsStorageKey);
+  if (getAccountStorageStatus().userId !== userId) throw new Error("账户已变更，请重新打开。");
+  const entry = getConfirmedAccountEntry(holdingsStorageKey);
+  const saved = parseHoldings(readPositionBook(entry?.value ?? null).active);
+  const coverage = compareCoverage(csv, saved, saved, csv.rejected ?? []);
+  const matched = csv.stocks.length - coverage.unmatched.length;
+  return { userId, revision: entry?.revision ?? 0, matched, total: csv.stocks.length, extra: coverage.retained.length,
+    rejected: csv.rejected?.length ?? 0, complete: coverage.complete };
+}
 
 /** Only a separately selected, genuinely absent position may be closed. */
 export function reconcileHoldings(csv: HoldingsCsvImport, holdings: StockHoldings, watchlist: WatchlistStock[], selection = defaultSelection) {
@@ -33,22 +72,23 @@ export function reconcileHoldings(csv: HoldingsCsvImport, holdings: StockHolding
     const key = stockStorageKey(stock);
     const previous = holdings[key];
     const holding = csv.holdings[key];
-    const same = previous && previous.cost === holding.cost && previous.shares === holding.shares && previous.name === holding.name;
+    const difference = matchesCsv(previous, holding) ? "一致" : previous ? "更新" : "新增";
     const action = selection.skipped.includes(key) ? "跳过" : !accepted.has(key) ? "超限"
-      : same ? "一致" : previous ? "更新" : "新增";
+      : difference;
     if (action === "新增" || action === "更新") {
       updates[key] = previous?.trades && holding.cost === previous.cost && holding.shares === previous.shares
         ? { ...previous, name: holding.name } : holding;
     }
-    return { key, stock, holding, previous, action };
+    return { key, stock, holding, previous, action, difference };
   });
   const watch: HoldingImportStock[] = [...reserved];
   if (selection.alsoWatch) watch.push(...plan.watch.map(({ stock }) => stock));
   const changes: HoldingChanges = { updates, transfers, closeOnly, watch, rejected: plan.rejected };
   const before = Object.keys(holdings).length;
   const after = before + plan.additions - closed.length;
+  const coverage = compareCoverage(csv, holdings, { ...remaining, ...updates }, plan.rejected);
   return {
-    ...plan, rows, absent, before, after, changes, closed, canTransfer,
+    ...plan, rows, absent, before, after, changes, closed, canTransfer, coverage,
     overCapacity: watchlist.length + watch.length > maxWatchlistSize,
     changeCount: Object.keys(updates).length + closed.length,
   };
@@ -71,7 +111,7 @@ function confirmedRows(key: string) {
  * may survive a later holdings conflict, but a failed watch write cannot close a position. */
 export async function submitHoldingChanges(
   changes: HoldingChanges,
-  base: { userId?: string; revision: number; watchlist: WatchlistStock[] },
+  base: { userId?: string; revision: number; watchlist: WatchlistStock[]; holdings?: StockHoldings },
   showWatchlist: (value: WatchlistStock[]) => void,
   commit: (updates: Record<string, StockHoldings[string] | null>, rejected: string[]) => unknown[],
 ) {
@@ -96,6 +136,11 @@ export async function submitHoldingChanges(
   const saved = parseHoldings(rows);
   if (Object.keys(saved).length !== rows.length || closed.some((key) => !Object.hasOwn(saved, key) || Object.hasOwn(updates, key))) {
     throw new Error("服务器持仓有无效、重复或缺失记录，未覆盖现有数据。");
+  }
+  const preview = base.holdings;
+  if (preview && (Object.keys(preview).length !== rows.length
+    || rows.some(row => JSON.stringify(row) !== JSON.stringify(preview[stockStorageKey(row)])))) {
+    throw new Error("预览余额与服务器持仓不一致，请重新预览。");
   }
   const updatedAt = new Date().toISOString();
   if (needsWatchlist) {

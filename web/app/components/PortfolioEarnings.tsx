@@ -5,7 +5,7 @@ import type { EarningsRecorderState } from "../hooks/usePortfolioEarningsRecorde
 import type { StockHoldings } from "../lib/holdings";
 import { currencyOf, type StockCurrency } from "../lib/security";
 import {
-  earningsCalendar, earningsDayReturn, earningsMarketDate, summarizeEarnings,
+  earningsCalendar, earningsDayReturn, earningsMarketDate, isRetainedEarningsDay, summarizeEarnings,
   type EarningsDay,
 } from "../lib/portfolioEarnings";
 import styles from "./PortfolioEarnings.module.css";
@@ -17,6 +17,7 @@ export default function PortfolioEarnings({ holdings, recorder }: {
   const { history: observed, now, storageError } = recorder;
   const [selectedCurrency, setSelectedCurrency] = useState<StockCurrency | null>(null);
   const [selectedMonth, setSelectedMonth] = useState("");
+  const [selectedDate, setSelectedDate] = useState("");
 
   const availableCurrencies = (["CNY", "USD"] as StockCurrency[]).filter((currency) =>
     Object.values(holdings).some((holding) => currencyOf(holding) === currency)
@@ -27,9 +28,13 @@ export default function PortfolioEarnings({ holdings, recorder }: {
   const summary = summarizeEarnings(observed.days, currency, month);
   const lifetime = summarizeEarnings(observed.days, currency);
   const todayRow = observed.days.find((row) => row.currency === currency && row.date === today);
+  const current = recorder.current[currency];
+  const retained = todayRow && isRetainedEarningsDay(todayRow, current);
+  const positions = Object.values(holdings).filter((holding) => currencyOf(holding) === currency).length;
   const dailyPct = earningsDayReturn(todayRow);
   const months = [...new Set(observed.days.filter((row) => row.currency === currency).map((row) => row.date.slice(0, 7)))].sort().reverse().slice(0, 12);
   const rows = new Map(summary.rows.map((row) => [row.date, row]));
+  const selected = rows.get(selectedDate) ?? rows.get(today) ?? summary.rows.at(-1);
 
   return (
     <section className={styles.card} aria-labelledby="portfolio-earnings-title">
@@ -40,11 +45,19 @@ export default function PortfolioEarnings({ holdings, recorder }: {
         </div>
       </header>
       <div className={styles.metrics}>
-        <Metric label={todayRow?.closeVerified ? "收盘已核验 · 税费前" : "今日持仓估算"} value={money(todayRow?.profit ?? null, currency)} tone={tone(todayRow?.profit)} detail={dailyPct !== null ? `${dailyPct >= 0 ? "+" : ""}${dailyPct.toFixed(2)}% · 最近完整观察 ${todayRow?.quoteTime || ""}` : dayStatus(todayRow)} />
+        <Metric label={retained ? "沿用今日完整快照" : todayRow?.closeVerified ? "收盘已核验 · 税费前" : "今日持仓估算"} value={money(todayRow?.profit ?? null, currency)} tone={tone(todayRow?.profit)} detail={todayRow && dailyPct !== null ? `${dailyPct >= 0 ? "+" : ""}${dailyPct.toFixed(2)}% · ${snapshotTime(todayRow)} 快照` : dayStatus(todayRow)} />
         <Metric label={`${month ? `${Number(month.slice(5))} 月` : "本月"}已记录合计`} value={money(summary.profit, currency)} tone={tone(summary.profit)} detail={`${summary.recordedDays} 个有效记录日${summary.unavailableDays ? ` · ${summary.unavailableDays} 日不完整` : ""}`} />
         <Metric label="全部记录合计" value={money(lifetime.profit, currency)} tone={tone(lifetime.profit)} detail={lifetime.rows[0] ? `自 ${lifetime.rows[0].date} 开始 · ${lifetime.recordedDays} 日` : "从首次有效行情开始记录"} />
         <Metric label="所选月盈利 / 亏损日" value={`${summary.winningDays} / ${summary.losingDays}`} detail={summary.recordedDays ? `盈利日占比 ${(summary.winningDays / summary.recordedDays * 100).toFixed(0)}% · 持平 ${summary.flatDays} 日` : "等待有效日收益"} />
       </div>
+      {today && (positions > 0 || todayRow) && <div className={styles.coverage} role="status">
+        <strong>{today} 本轮{current ? `${current.status === "holdings_changed" ? "行情覆盖" : "计入"} ${current.priced}/${current.positions}` : "暂无同日记录"}</strong>
+        <span>当前持仓版本 {recorder.holdingsRevision ?? "待确认"}</span>
+        {current?.provisional ? <span>{current.provisional} 只暂估未计入</span> : null}
+        {current?.retainedCloses ? <span>含 {current.retainedCloses} 只沿用同日核验收盘</span> : null}
+        {retained && <span className={styles.caution}>本轮未复核完整快照，保留原金额及观察时间</span>}
+        {current && current.status !== "estimated" && !retained && <span className={styles.caution}>{dayStatus(current)}，当日不计入合计</span>}
+      </div>}
       {storageError && <p className={styles.warning} role="status">收益历史暂未保存，请查看账户同步状态并重试。</p>}
       <div className={styles.content}>
         <div className={styles.calendarPanel}>
@@ -55,10 +68,23 @@ export default function PortfolioEarnings({ holdings, recorder }: {
               if (!cell) return <span key={`empty-${index}`} aria-hidden="true" />;
               const row = rows.get(cell.date);
               const future = cell.date > today;
-              return <div key={cell.date} role="listitem" className={`${styles.day} ${styles[tone(row?.profit)]}`} data-today={cell.date === today} data-future={future} title={`${cell.date}：${row?.profit != null ? `${money(row.profit, currency)}，${row.closeVerified ? "收盘已核验 · 税费前" : "估算"}，${row.quoteTime || "观察时点"}` : future ? "尚未到来" : dayStatus(row)}`} aria-label={`${cell.date}，${row?.profit != null ? money(row.profit, currency) : future ? "尚未到来" : dayStatus(row)}`}><span>{cell.day}{row?.closeVerified && " ✓"}</span><strong>{row?.profit != null ? calendarMoney(row.profit) : row ? "待核验" : "—"}</strong></div>;
+              const kept = cell.date === today && retained;
+              const label = `${cell.date}，${row ? `${money(row.profit, currency)}，${kept ? "沿用快照，" : ""}${snapshotDetails(row)}` : future ? "尚未到来" : "未记录"}`;
+              return <div key={cell.date} role="listitem">
+                <button type="button" className={`${styles.day} ${styles[tone(row?.profit)]}`} disabled={!row}
+                  data-today={cell.date === today} data-future={future} title={label} aria-label={label}
+                  aria-pressed={selected?.date === cell.date} onClick={() => setSelectedDate(cell.date)}>
+                  <span>{cell.day}{kept ? " 留" : row?.closeVerified && " ✓"}</span>
+                  <strong>{row?.profit != null ? calendarMoney(row.profit) : row ? "待核验" : "—"}</strong>
+                </button>
+              </div>;
             })}
           </div>
-          <p className={styles.caption}>✓ 表示当日全部持仓收盘核验通过，金额未扣税费。红色为盈利，绿色为亏损。— 表示未记录。</p>
+          {selected && <div className={styles.snapshot} aria-live="polite">
+            <strong>{selected.date} · {money(selected.profit, currency)}{selected.date === today && retained && " · 沿用快照"}</strong>
+            <span>{snapshotDetails(selected)}</span>
+          </div>}
+          <p className={styles.caption}>选择有记录的日期查看快照。✓ 表示快照当时全部持仓收盘核验通过，留表示本轮未复核、沿用上次完整金额。金额未扣税费。— 表示未记录。</p>
         </div>
         <div className={styles.monthPanel}>
           <h3>月度收益</h3>
@@ -86,7 +112,25 @@ function calendarMoney(value: number): string {
   return `${value > 0 ? "+" : value < 0 ? "−" : ""}${absolute >= 10_000 ? `${(absolute / 10_000).toFixed(1)}万` : absolute.toFixed(absolute < 100 ? 2 : 0)}`;
 }
 function dayStatus(row: EarningsDay | undefined): string {
-  if (row?.status === "holdings_changed") return "持仓当日变更，收益待核验";
+  if (row?.unrecordedExit) return "当日移除持仓，缺少卖出流水";
+  if (row?.status === "holdings_changed") return "当日持仓变更，缺少完整流水";
+  if (row?.priceIssue) return "价格或权益口径未通过核验，收益已失效";
   if (row?.status === "incomplete_quotes") return `行情不完整（${row.priced}/${row.positions}）${row.provisional ? ` · ${row.provisional} 只暂估未计入` : ""}`;
   return "暂无当日记录";
+}
+
+function snapshotTime(row: EarningsDay) {
+  const timeZone = row.currency === "USD" ? "America/New_York" : "Asia/Shanghai";
+  return new Date(row.observedAt).toLocaleTimeString("zh-CN", { timeZone, hourCycle: "h23" })
+    + (row.currency === "USD" ? " 美东" : " 北京");
+}
+
+function snapshotDetails(row: EarningsDay) {
+  const evidence = row.status !== "estimated" ? `${dayStatus(row)}，不计入合计`
+    : row.closeVerified ? "收盘报价与日 K 核验通过" : "完整估算，未确认收盘";
+  return [
+    `${snapshotTime(row)} 快照`, `持仓版本 ${row.holdingsRevision ?? "未记录"}`,
+    `快照覆盖 ${row.priced}/${row.positions}`, row.retainedCloses && `含 ${row.retainedCloses} 只沿用同日核验收盘`,
+    row.quoteTime && `最早报价 ${row.quoteTime}`, evidence,
+  ].filter(Boolean).join(" · ");
 }

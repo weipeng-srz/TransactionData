@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import vm from "node:vm";
 import test from "node:test";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import * as security from "../app/lib/security.ts";
+import * as earnings from "../app/lib/portfolioEarnings.ts";
 import {
   earningsCalendar, earningsDayReturn, earningsMarketDate,
   parseEarningsHistory, recordPortfolioEarnings, summarizeEarnings,
@@ -148,4 +156,78 @@ test("calendar aligns Monday first and includes leap days without inventing data
   assert.deepEqual(calendar.slice(0, 3), [null, null, null]);
   assert.deepEqual(calendar.at(-1), { day: 29, date: "2024-02-29" });
   assert.deepEqual(earningsCalendar("2026-13"), []);
+});
+
+const require = createRequire(import.meta.url);
+const source = readFileSync(new URL("../app/components/PortfolioEarnings.tsx", import.meta.url), "utf8");
+const modules = { "../lib/security": security, "../lib/portfolioEarnings": earnings, "./PortfolioEarnings.module.css": {} };
+const sandbox = { exports: {}, require: name => modules[name] ?? require(name) };
+vm.runInNewContext(ts.transpileModule(source, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+}).outputText, sandbox);
+const render = (holdings, recorder) => renderToStaticMarkup(React.createElement(sandbox.exports.default, { holdings, recorder }));
+
+test("the 13/13 close snapshot and 11/13 current coverage have separate labels, timestamps and revisions", () => {
+  const date = "2026-12-25";
+  const at = new Date(date + "T07:12:30Z");
+  const codes = Array.from({ length: 13 }, (_, i) => String(600000 + i));
+  const positions = Object.fromEntries(codes.map(code => [code, holding({ code })]));
+  const closed = Object.fromEntries(codes.map(code => [code, quote({ date, verifiedCloseDate: date })]));
+  const saved = recordPortfolioEarnings(empty(), positions, closed, at, 42);
+  const now = new Date(date + "T09:04:00Z");
+  const incoming = { ...closed, 600000: quote({ date, dailyFetch: "error" }), 600001: quote({ date, status: "error" }),
+    600002: { ...closed[600002], retainedClose: { at: at.toISOString(), reason: "refresh failed" } } };
+  const round = earnings.observePortfolioEarnings(saved, positions, incoming, now, 43);
+  assert.equal(round.history, saved);
+  assert.equal(round.current.CNY.priced, 11);
+  assert.equal(round.current.CNY.retainedCloses, 1);
+  assert.equal(round.current.CNY.provisional, 1);
+  const html = render(positions, { now, ...round, holdingsRevision: 43 });
+  assert.match(html, /本轮计入 11\/13/);
+  assert.match(html, /含 1 只沿用同日核验收盘/);
+  assert.match(html, /当前持仓版本 43/);
+  assert.match(html, /15:12:30 北京 快照 · 持仓版本 42 · 快照覆盖 13\/13/);
+  assert.match(html, /25 留/);
+  assert.doesNotMatch(html, /25 ✓/);
+  const restored = earnings.observePortfolioEarnings(saved, positions, closed, now, 43);
+  assert.equal(restored.history, saved, "a version-only change must not re-date the snapshot");
+  assert.match(render(positions, { now, ...restored, holdingsRevision: 43 }), /25 ✓/);
+});
+
+test("explicit price conflicts invalidate the amount while provisional rows only retain a previous complete observation", () => {
+  const initial = recordPortfolioEarnings(empty(), positions(), quotes(), now);
+  const held = earnings.observePortfolioEarnings(initial, positions(), {}, now, 19);
+  assert.match(render(positions(), { now, ...held, holdingsRevision: 19 }), /持仓版本 未记录/);
+  const conflict = { "000001": quote({ priceReview: { issue: "conflict" } }) };
+  const result = earnings.observePortfolioEarnings(initial, positions(), conflict, now, 19);
+  assert.equal(result.history.days[0].profit, null);
+  assert.equal(result.history.days[0].priceIssue, true);
+  assert.match(render(positions(), { now, ...result, holdingsRevision: 19 }), /收益已失效/);
+  const reloaded = parseEarningsHistory(JSON.parse(JSON.stringify(result.history)));
+  assert.deepEqual(reloaded, result.history);
+  assert.equal(recordPortfolioEarnings(reloaded, positions(), {}, now).days[0].priceIssue, true);
+  assert.equal(recordPortfolioEarnings(reloaded, positions(), quotes(), now).days[0].priceIssue, undefined);
+  const cached = recordPortfolioEarnings(empty(), positions(), {
+    "000001": quote({ verifiedCloseDate: "2026-10-09", retainedClose: { at: now.toISOString(), reason: "retry" } }),
+  }, now, 19);
+  assert.equal(cached.days[0].retainedCloses, 1);
+  assert.deepEqual(parseEarningsHistory(cached), cached);
+  for (const patch of [{ holdingsRevision: -1 }, { priceIssue: true }, { retainedCloses: 2 }]) {
+    assert.deepEqual(parseEarningsHistory({ version: 1, days: [{ ...cached.days[0], ...patch }] }), empty());
+  }
+});
+
+test("a New York snapshot keeps its local date and an unexplained exit cannot appear as a verified gain", () => {
+  const now = new Date("2026-10-10T01:00:00Z");
+  const positions = { "US:AAPL": holding({ code: "AAPL", market: "US", currency: "USD" }) };
+  const quoted = { "US:AAPL": quote({ time: "16:00:00", quoteKind: "delayed", verifiedCloseDate: "2026-10-09" }) };
+  const closed = earnings.observePortfolioEarnings(empty(), positions, quoted, now, 23);
+  const html = render(positions, { now, ...closed, holdingsRevision: 23 });
+  assert.match(html, /2026-10-09 本轮计入 1\/1/);
+  assert.match(html, /21:00:00 美东 快照/);
+  const cleared = earnings.observePortfolioEarnings(closed.history, {}, {}, now, 24);
+  const pending = render({}, { now, ...cleared, holdingsRevision: 24 });
+  assert.match(pending, /缺少卖出流水/);
+  assert.match(pending, /当日不计入合计/);
+  assert.doesNotMatch(pending, /9 ✓|沿用今日完整快照/);
 });

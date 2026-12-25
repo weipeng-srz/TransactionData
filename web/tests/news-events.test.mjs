@@ -210,3 +210,92 @@ test("share units compare exactly without rounding fractional shares or dropping
   assert.equal(items.length, 3);
   assert.deepEqual(items.map(item => item.duplicateCount).sort(), [1, 1, 3]);
 });
+
+function personnel(rows) {
+  const header = "股票代码,股票名称,新闻标题,新闻摘要,发布时间,情绪倾向,情绪得分,原文链接,媒体来源,相关性得分";
+  return parseNewsCsv([header, ...rows.map(([title, summary, time, score = -1, url, media], index) => [
+    "600018", "上港集团", title, summary, "2026-12-" + (time ?? "24 10:00:00"),
+    score < 0 ? "负面" : "正面", score, url ?? "https://example.test/" + index, media ?? "媒体" + index, 1,
+  ].join(","))].join("\n"));
+}
+
+test("one dated resignation reported by six outlets is one vote and study with six traceable sources", () => {
+  const filing = "https://static.cninfo.com.cn/finalpage/2026-12-24/1225740069.PDF";
+  const rows = [
+    ["上港集团：总裁宋晓东辞职", "12月23日收到辞职报告", "23 16:00:00"],
+    ["上港集团：宋晓东先生辞去董事、总裁等职务", "公告编号：2026-067", "23 17:00:00"],
+    ["上港集团董事兼总裁宋晓东因工作调整离任", "公司于2026年12月23日收到辞职报告", "23 18:00:00"],
+    ["上港集团总裁辞任，董事长暂代职责", "12月24日公告称，总裁宋晓东于2026-12-23离任", "24 09:30:00"],
+    ["上港集团总裁宋晓东卸任 董事长代行职责", "", "24 11:00:00"],
+    ["上港集团关于董事、总裁离任暨董事长代行总裁职责的公告",
+      "证券简称：上港集团 编号：2026-067 2026年12月23日收到总裁宋晓东先生的辞职报告", "24 14:00:00", 1, filing, "公告"],
+  ];
+  for (const dataset of [personnel(rows), personnel(rows.toReversed())]) {
+    const { items, summary } = dataset;
+    assert.equal(summary.total, 1);
+    assert.equal(summary.negative, 1);
+    assert.equal(summary.averageScore, -1, "a later official publication does not lend sentiment to the previous day");
+    assert.equal(summary.latestAt, "2026-12-24 14:00:00");
+    assert.equal(items[0].duplicateCount, 6);
+    assert.equal(items[0].reports.length, 6);
+    for (const input of [items, items[0].reports]) {
+      const events = groupNewsEvents(input);
+      assert.equal(events.length, 1);
+      assert.equal(events[0].disclosure.url, filing);
+      assert.equal(events[0].sources.length, 6);
+      assert.deepEqual(groupNewsEvents(input, "正面"), []);
+      const chart = buildChartEvents(input, {}, "600018");
+      assert.deepEqual(chart.map(event => event.date), ["2026-12-23"]);
+      assert.equal(chart[0].sources.length, 6);
+    }
+    assert.equal(newsAtCutoff(items, "CN", "2026-12-23", "15:00:00").length, 0);
+    const before = newsAtCutoff(items, "CN", "2026-12-24", "10:00:00");
+    assert.equal(before[0].duplicateCount, 4);
+    assert.equal(before[0].sources.some(source => source.url === filing), false);
+  }
+});
+
+test("different officers, roles, dates, corrections and ambiguous filings cannot be joined by a partial report", () => {
+  const rows = [
+    ["上港集团总裁宋晓东辞职", "12月23日收到辞职报告 公告编号：2026-067"],
+    ["上港集团总裁宋晓东辞职", "12月23日收到辞职报告 公告编号：2026-068"],
+    ["上港集团总裁宋晓东辞职", "12月23日收到辞职报告"],
+    ["上港集团总裁宋晓东辞职", "12月24日收到辞职报告"],
+    ["上港集团副总裁宋晓东离任", "12月23日收到辞职报告"],
+    ["上港集团总裁王小明离任", "12月23日收到辞职报告"],
+    ["上港集团总裁辞职", "12月23日收到辞职报告"],
+    ["上港集团总裁宋晓东辞职更正公告", "公告编号：2026-067"],
+    ["上港集团否认总裁宋晓东辞职", "12月23日收到辞职报告"],
+    ["上港集团聘任新总裁", "新任总裁于12月23日履职"],
+  ];
+  for (const input of [rows, rows.toReversed()]) {
+    const { items, summary } = personnel(input);
+    assert.equal(summary.total, rows.length);
+    assert.equal(groupNewsEvents(items).length, rows.length);
+    assert.equal(buildChartEvents(items, {}, "600018").length, rows.length);
+  }
+  const numbered = personnel([
+    ["上港集团发布经营数据", "公告编号：2026-066"],
+    ["上港集团披露吞吐量情况（公告编号：2026—066）", ""],
+    ["上港集团发布经营数据", "公告编号：2026-065"],
+  ]);
+  assert.equal(numbered.summary.total, 2);
+  assert.equal(groupNewsEvents(numbered.items).length, 2);
+  assert.equal(groupNewsEvents(numbered.items.flatMap(item => item.reports ?? [item])).length, 2);
+});
+
+test("a date-only source and a filing-only source agree without conflating unnamed or different deputies", () => {
+  const reports = [
+    ["上港集团总裁宋晓东辞职", "12月23日收到辞职报告"],
+    ["上港集团总裁宋晓东辞职", "公告编号：2026-067"],
+    ["上港集团副总裁离任", "副总裁张小三于12月23日离任"],
+    ["上港集团副总裁离任", "副总裁王小五于12月23日离任"],
+    ["上港集团副总裁离任", "12月23日收到辞职报告"],
+  ];
+  for (const rows of [reports, reports.toReversed()]) {
+    const { items, summary } = personnel(rows);
+    assert.equal(summary.total, 4);
+    assert.equal(groupNewsEvents(items).length, 4);
+    assert.equal(items.find(item => item.duplicateCount === 2).title, reports[0][0]);
+  }
+});

@@ -5,6 +5,7 @@ import type { StockHoldings } from "../../lib/holdings.ts";
 import { exchangeClock, provisionalProfitReason, wasQuoteObserved } from "../../lib/quoteEvidence.ts";
 import { parseStockRoute, type StockMarket } from "../../lib/security.ts";
 import type { PortfolioQuote } from "./types.ts";
+import { portfolioCloseView } from "./portfolioClose.ts";
 
 function pendingReturn(quote: PortfolioQuote, market: StockMarket, close: ReturnType<typeof reviewDailyClose>, now: Date) {
   const pending = provisionalProfitReason(quote);
@@ -38,9 +39,11 @@ function pendingReturn(quote: PortfolioQuote, market: StockMarket, close: Return
 // Only derive the display/analysis view. Retain the provider quote intact so a
 // refresh, a late daily response or a corrected holding cannot apply cash twice.
 export function reviewPortfolioPrices(raw: Record<string, PortfolioQuote>, holdings: StockHoldings, now = new Date()) {
-  return Object.fromEntries(Object.entries(raw).map(([key, quote]): [string, PortfolioQuote] => {
+  return Object.fromEntries(Object.entries(raw).map(([key, row]): [string, PortfolioQuote] => {
     const stock = parseStockRoute(key);
-    if (!stock || !quote.price) return [key, quote];
+    if (!stock) return [key, row];
+    const quote = portfolioCloseView(row, stock.market, now);
+    if (!quote.price) return [key, quote];
     const close = reviewDailyClose(quote.dailyHistory, quote, stock.market, now);
     const corporate = reviewPrice(stock.code, stock.market, quote, quote.dailyHistory, holdings[key]);
     const priceReview = close.conflict ? {
@@ -54,7 +57,10 @@ export function reviewPortfolioPrices(raw: Record<string, PortfolioQuote>, holdi
     const context = quote.dailyHistory?.liveContext;
     const turnover = context && context.date === quote.date && quote.volume && quote.volume > 0
       ? quote.volume / context.listedAShares * 100 : null;
-    const verifiedCloseDate = close.verified && close.date === quote.date && !profitPending && !blocked
+    // Older gaps can disqualify a historical model without affecting the
+    // holding's price basis. reviewPrice still rejects gaps since acquisition.
+    const verifiedCloseDate = close.verified && close.date === quote.date && !profitPending && !priceReview?.issue
+      && !quote.dailyHistory?.unverifiedDates?.includes(quote.date)
       && quote.dailyFetch === "ready" && quote.realtimeFetch === "ready" && !quote.dailyHistoryRetained ? quote.date : undefined;
     if (!priceReview && !blocked && turnover === null && !profitPending && !verifiedCloseDate && !quote.verifiedCloseDate) return [key, quote];
     return [key, {

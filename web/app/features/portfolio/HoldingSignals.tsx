@@ -35,12 +35,14 @@ function delayText(ms: number | null) {
   return ms < 60_000 ? `${+(ms / 1000).toFixed(1)} 秒` : `${+(ms / 60_000).toFixed(1)} 分`;
 }
 
-function TimelineLatency({ records }: { records: TimelineRecord[] }) {
+function TimelineLatency({ records, historical }: { records: TimelineRecord[]; historical: TimelineRecord[] }) {
   const { minutes, confirmed, initial, rows, events, audit } = summarizeMinuteLatency(records);
   if (!minutes) return null;
+  const historicalConfirmed = historical.filter(({ record }) => record.period === "1m" && record.firstConfirmedAt).length;
   return <details className={styles.latency}>
-    <summary>分钟时效与撤回 · 首次确认 {confirmed}/{minutes} 条 · 初始化补录 {initial} 条 · 缺口补采、重传或撤回 {events.length} 次</summary>
+    <summary>已加载 · 分钟时效与撤回 · 首次确认 {confirmed}/{minutes} 条，其中补录或晚到 {historicalConfirmed} 条</summary>
     <p>按已加载且符合筛选的分钟记录统计，每根只取首次确认，含随后撤回的记录。
+      初始化补录 {initial} 条，缺口补采、重传或撤回 {events.length} 次。同一条记录可发生多次变更。
       上游未提供信号生成时间，以触发 K 线结束时刻为起点。本机可用指计算完成进入同步队列，账户接收指服务器收到请求。旧记录缺时间或时钟顺序异常时，该段不计。</p>
     <p>同一证券同秒接收双向首次确认 {audit.mixed} 条 · 无独立首次确认 {audit.missingConfirmation} 条 ·
       缺规则版本 {audit.missingRule} 条 · 确认后撤销 {audit.withdrawn} 条。双向按账户接收秒统计，不能据此推断成交顺序。</p>
@@ -88,7 +90,11 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
   const catalog = [...new Set([...byKey.keys(), ...(page?.stockKeys ?? [])])].sort();
   const order = stocks.map(stockRouteKey);
   const { counts, recent, historical, selected } = selectTimelineCategory(page?.records ?? [], category);
-  const dates = page?.tradeDates ?? overview?.tradeDates;
+  // While the next snapshot loads, keep the counters and the rows on one read watermark.
+  const status = timelineOpen && page ? page : overview;
+  const dates = status?.tradeDates;
+  const updating = !!page && !!overview && page.version !== overview.version;
+  const historicalUnread = historical.filter(entry => entry.revision > (page?.readThrough ?? 0)).length;
 
   function filter<K extends keyof SignalTimelineFilters>(key: K, value: SignalTimelineFilters[K]) {
     setFilters((previous) => ({ ...previous, [key]: value }));
@@ -176,12 +182,17 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
         timeline.scrollIntoView({ block: "start" });
       }
     }}>
-      <summary>持仓信号时间线 · 含自选观察记录{overview?.unreadByKind && ` · 实时新增 ${overview.unreadByKind.fresh}`}</summary>
-      {overview?.unreadByKind && <p>全账户未读 · 实时新增 {overview.unreadByKind.fresh} · 恢复 {overview.unreadByKind.recovery}
-        {" · "}历史回填或晚到 {overview.unreadByKind.history} · 失效 {overview.unreadByKind.invalid}
-        {" · "}撤销 {overview.unreadByKind.withdrawn} · 其他或证据不足 {overview.unreadByKind.other}</p>}
+      <summary>持仓信号时间线 · 含自选观察记录{status?.unreadByKind && ` · 全账户未读 ${status.unread} 条，实时新增 ${status.unreadByKind.fresh} 条`}</summary>
+      {status?.unreadByKind && <>
+        <p>全账户共 {status.accountTotal} 条，未读 {status.unread} 条 · 当日共 {status.todayTotal} 条，未读 {status.todayUnread} 条
+          {dates && `（A 股 ${dates.CN || "交易日待核验"} · 美股 ${dates.US || "交易日待核验"}）`}</p>
+        <p>全部交易日的未读记录按以下顺序归类，每条只计一次，不受下方筛选影响。<br />
+          撤销 {status.unreadByKind.withdrawn} · 失效 {status.unreadByKind.invalid} · 恢复 {status.unreadByKind.recovery}
+          {" · "}补录或晚到 {status.unreadByKind.history} · 实时新增 {status.unreadByKind.fresh} · 其他或证据不足 {status.unreadByKind.other}</p>
+      </>}
+      {updating && <p role="status">账户与列表版本不同，当前显示列表快照。同步后可标记已读。</p>}
       <div className={styles.controls} aria-label="时间线范围">
-        <button type="button" aria-pressed={filters.scope === "today" && filters.view === "all"} onClick={() => setFilters((current) => ({ ...current, scope: "today", view: "all" }))}>今日全部</button>
+        <button type="button" aria-pressed={filters.scope === "today"} onClick={() => filter("scope", "today")}>仅看当日</button>
         <button type="button" aria-pressed={filters.scope === "all"} onClick={() => filter("scope", filters.scope === "all" ? "today" : "all")}>含历史交易日</button>
         <button type="button" aria-pressed={filters.view === "unread"} onClick={() => filter("view", filters.view === "unread" ? "all" : "unread")}>只看未读</button>
         <button type="button" aria-pressed={filters.view === "important"} onClick={() => filter("view", filters.view === "important" ? "all" : "important")}>只看反转／收盘确认</button>
@@ -205,20 +216,20 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
           <option value="">全部状态</option><option value="confirmed">已确认</option><option value="forming">形成中</option><option value="watch">观察</option><option value="withdrawn">已撤销</option>
         </select></label>
       </div>
+      {page && <p>当前筛选（{filters.scope === "today" ? "当日" : "全部交易日"}）共 {page.total} 条，未读 {page.matchingUnread} 条
+        {" · "}已加载 {page.records.length}/{page.total} 条{page.next ? " · 还有记录未加载" : ""}</p>}
       <div className={styles.controls} aria-label="已加载信号分类">
         {(Object.keys(timelineCategories) as (keyof typeof timelineCategories)[]).map((key) =>
           <button key={key} type="button" aria-pressed={category === key} onClick={() => {
             setCategory(category === key ? "" : key);
             setShowHistorical(category !== key);
-          }}>{timelineCategories[key]} {counts[key]}</button>)}
+          }} disabled={!page}>{timelineCategories[key]} {page ? counts[key] : "—"}</button>)}
         <button type="button" onClick={() => { setFilters(defaultFilters); setCategory(""); setShowHistorical(false); }}>清空筛选</button>
       </div>
-      <p>分类按已加载记录统计，可重叠。初始化补录、缺口补采及首次确认到达晚于触发 K 线超过 2 分钟的记录归入补录或延迟。未确认看首次到达，旧数据缺接收时间时按观测估算，时间未知不计新增。导出包含全部匹配页。</p>
-      {timelineOpen ? <TimelineLatency records={selected} /> : null}
-      <p>{dates ? [filters.market !== "US" && `A 股 ${dates.CN || "交易日待核验"}`,
-        filters.market !== "CN" && `美股 ${dates.US || "交易日待核验"}`].filter(Boolean).join(" · ") : "正在确认市场交易日"}
-        {page ? ` · 已加载 ${page.records.length}/${page.total} 条${page.next ? " · 还有历史未加载" : ""}` : ""}
-      </p>
+      {page && <p>已加载记录中，{category ? timelineCategories[category] : "全部分类"}共 {selected.length} 条，补录或晚到 {historical.length} 条
+        （已读 {historical.length - historicalUnread}，未读 {historicalUnread}）。分类可重叠，例如补录的信号也可能已失效。导出包含全部匹配页。</p>}
+      <p>补录或晚到包括初始化补录、缺口补采及首次确认到达晚于触发 K 线超过 2 分钟的记录。未确认看首次到达，旧数据缺接收时间时按观测估算，时间未知不计新增。</p>
+      {timelineOpen ? <TimelineLatency records={selected} historical={historical} /> : null}
       {page && filters.scope === "today" ? <TimelineCoverage page={page} keys={catalog} stocks={byKey} filters={filters} /> : null}
       {filters.scope === "all" ? <p>历史记录来自账号留存。早期时段缺少逐段采集证据时，覆盖未知。</p> : null}
       {syncError ? <p role="status">采集同步失败。<button type="button" className={styles.more} disabled={busy} onClick={() => void act("retry")}>重试同步</button></p> : null}
@@ -226,14 +237,14 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
       <div className={styles.controls}>
         <button type="button" aria-pressed={expandAll} onClick={() => { setExpandAll((open) => !open); setExpanded({}); }}>{expandAll ? "折叠同方向续发" : "展开全部"}</button>
         <button type="button" disabled={!page || exportState === "loading"} onClick={() => void download()}>{exportState === "loading" ? "正在导出…" : "导出筛选结果 CSV"}</button>
-        <button type="button" disabled={!overview?.unread || busy} onClick={() => void act("mark")}>全部标记已读</button>
+        <button type="button" disabled={!overview?.unread || busy || updating} onClick={() => void act("mark")}>全账户标记已读</button>
       </div>
       {exportState === "error" ? <p role="status">CSV 导出失败，请重试。</p> : null}
       {timelineOpen && userId ? <MinuteReplay key={userId} userId={userId} /> : null}
       {timelineOpen && recent.length ? signalList(recent) : null}
       {timelineOpen && historical.length ? <details className={styles.coverage} open={showHistorical}
         onToggle={(event) => setShowHistorical(event.currentTarget.open)}>
-        <summary>历史补录或延迟到达 · {historical.length} 条</summary>
+        <summary>已加载 · 补录或晚到 {historical.length} 条，未读 {historicalUnread} 条</summary>
         {showHistorical ? signalList(historical) : null}
       </details> : null}
       {timelineOpen && page && !selected.length ? <p>已加载记录中暂无匹配。{page.next ? "可加载更早记录。" : ""}</p> : null}

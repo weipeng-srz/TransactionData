@@ -110,7 +110,7 @@ export default function GlobalMarketsPage() {
     ...quotes.map((quote) => ({ name: quote.name, changePct: quote.changePct })),
     ...usQuotes.flatMap((quote) => quote.cashChangePct == null ? [] : [{ name: quote.name, changePct: quote.cashChangePct }]),
   ];
-  const { open: openMarketMoves, snapshot, venues } = summarizeIndexBreadth(
+  const { open: openMarketMoves, snapshot, venues, statuses } = summarizeIndexBreadth(
     quotes, usQuotes, fetchedAt && Number.isFinite(Date.parse(fetchedAt)) ? new Date(fetchedAt) : null,
   );
   const leader = [...marketMoves].sort((left, right) => Math.abs(right.changePct) - Math.abs(left.changePct))[0];
@@ -121,13 +121,13 @@ export default function GlobalMarketsPage() {
       const quote = quoteById.get(definition.id);
       return {
         id: definition.id, city: definition.city, name: definition.name, ...definition.map!,
-        changePct: quote?.changePct, status: quote?.marketStatus ?? "缺失", time: localCollectionTime(fetchedAt, definition.timezone),
+        changePct: quote?.changePct, status: statuses.get(definition.id) ?? "缺失", time: localCollectionTime(fetchedAt, definition.timezone),
       };
     }),
     ...US_INDEXES.filter((item) => item.map).map((definition) => ({
       id: definition.id, city: "纽约", name: definition.name, ...definition.map!,
       changePct: usQuoteById.get(definition.id)?.cashChangePct ?? undefined,
-      status: usQuoteById.get(definition.id)?.phase ?? "缺失", time: localCollectionTime(fetchedAt, "America/New_York"),
+      status: statuses.get(definition.id) ?? "缺失", time: localCollectionTime(fetchedAt, "America/New_York"),
     })),
   ];
   const hasMarketData = quotes.length + usQuotes.length > 0;
@@ -166,6 +166,7 @@ export default function GlobalMarketsPage() {
 
         <WorkspacePanel id="global" view="overview" active={globalView}>
           <MarketOverview loading={loading} hasMarketData={hasMarketData} open={openMarketMoves} snapshot={snapshot}
+            pendingCalendars={[...statuses.values()].filter((status) => status === "日历待核验").length}
             venues={venues} leader={leader} shanghaiQuote={shanghaiQuote} usFearGauge={usFearGauge} />
         </WorkspacePanel>
 
@@ -173,11 +174,11 @@ export default function GlobalMarketsPage() {
         <section id="global-regions" className={`global-region-board ${styles.regions}`} aria-label="全球指数行情列表" tabIndex={-1}>
           <nav className="global-region-jumps" aria-label="选择市场区域"><span>按区域查看</span><a href="#a-share-indexes">A 股</a><a href="#us-indexes">美股核心</a><a href="#americas-indexes">美洲</a><a href="#europe-indexes">欧洲</a><a href="#asia-indexes">亚太</a></nav>
           <section id="a-share-indexes" className="global-a-share-board" aria-label="A股核心指数行情" tabIndex={-1}>
-            <RegionPanel fetchedAt={fetchedAt} region="A股" definitions={GLOBAL_INDEXES.filter((item) => item.region === "A股")} quoteById={quoteById} fearGauge={fearGaugeByMarket.get("A股")} feedState={feedState} onRetry={() => void refresh()} />
+            <RegionPanel fetchedAt={fetchedAt} statuses={statuses} region="A股" definitions={GLOBAL_INDEXES.filter((item) => item.region === "A股")} quoteById={quoteById} fearGauge={fearGaugeByMarket.get("A股")} feedState={feedState} onRetry={() => void refresh()} />
           </section>
           <USMarketPanel fetchedAt={fetchedAt} quotes={usQuotes} fearGauge={fearGaugeByMarket.get("美股")} feedState={feedState} onRetry={() => void refresh()} />
           {(["美洲", "欧洲", "亚太"] as GlobalRegion[]).map((region) => (
-            <RegionPanel fetchedAt={fetchedAt} key={region} region={region} definitions={GLOBAL_INDEXES.filter((item) => item.region === region)} quoteById={quoteById} feedState={feedState} onRetry={() => void refresh()} />
+            <RegionPanel fetchedAt={fetchedAt} statuses={statuses} key={region} region={region} definitions={GLOBAL_INDEXES.filter((item) => item.region === region)} quoteById={quoteById} feedState={feedState} onRetry={() => void refresh()} />
           ))}
         </section>
         </WorkspacePanel>
@@ -501,7 +502,7 @@ function USMarketPanel({ quotes, fearGauge, feedState, onRetry, fetchedAt }: { f
         <small>{phase ? `当前阶段 · ${phase}` : feedState === "loading" || feedState === "refreshing" ? "正在连接美股行情" : "美股行情暂不可用"}</small>
       </header>
       <div className="global-us-disclosure">
-        <span>盘中显示现货指数；盘前、盘后使用对应 ETF，夜盘使用指数期货作为方向代理。</span>
+        <span>盘中显示现货，盘前、盘后参考对应 ETF，夜盘参考指数期货。休市或日历待核验时仅列最近现货。</span>
         <b>代理值与现货指数点位口径不同</b>
       </div>
       <FearGaugeCard gauge={fearGauge} market="美股" feedState={feedState} onRetry={onRetry} />
@@ -539,21 +540,23 @@ function USMarketPanel({ quotes, fearGauge, feedState, onRetry, fetchedAt }: { f
   );
 }
 
-function RegionPanel({ region, definitions, quoteById, fearGauge, feedState, onRetry, fetchedAt }: { fetchedAt: string; region: GlobalRegion; definitions: typeof GLOBAL_INDEXES; quoteById: Map<string, GlobalIndexQuote>; fearGauge?: FearGaugeQuote; feedState: FeedState; onRetry: () => void }) {
-  const open = definitions.filter((definition) => quoteById.get(definition.id)?.marketStatus === "交易中").length;
-  const available = definitions.filter((definition) => quoteById.has(definition.id)).length;
+function RegionPanel({ region, definitions, statuses, quoteById, fearGauge, feedState, onRetry, fetchedAt }: { fetchedAt: string; region: GlobalRegion; definitions: typeof GLOBAL_INDEXES; statuses: Map<string, string>; quoteById: Map<string, GlobalIndexQuote>; fearGauge?: FearGaugeQuote; feedState: FeedState; onRetry: () => void }) {
+  const phases = definitions.map((definition) => statuses.get(definition.id));
+  const open = phases.filter((phase) => phase === "交易中").length;
   const waiting = feedState === "loading" || feedState === "refreshing";
+  const summary = !phases.some(Boolean) ? (waiting ? "正在连接行情" : "暂无可用行情")
+    : open ? `${open} 交易中` : phases.includes("日历待核验") ? "日历待核验" : "暂无开市";
   const anchorId = region === "美洲" ? "americas-indexes" : region === "欧洲" ? "europe-indexes" : region === "亚太" ? "asia-indexes" : undefined;
   return (
     <section id={anchorId} className={`global-region-card ${region === "A股" ? "is-a-share" : ""}`} tabIndex={-1}>
-      <header><div><span>{regionCode(region)}</span><h3>{region === "A股" ? "A股核心指数" : `${region}市场`}</h3></div><small>{!available ? waiting ? "正在连接行情" : "暂无可用行情" : open ? `${open} 交易中` : "当前休市"}</small></header>
+      <header><div><span>{regionCode(region)}</span><h3>{region === "A股" ? "A股核心指数" : `${region}市场`}</h3></div><small>{summary}</small></header>
       {region === "A股" ? <FearGaugeCard gauge={fearGauge} market="A股" feedState={feedState} onRetry={onRetry} /> : null}
       <div className="global-index-list">
         {definitions.map((definition) => {
           const quote = quoteById.get(definition.id);
           return (
             <article id={`quote-${definition.id}`} tabIndex={-1} key={definition.id}>
-              <div><span className="global-country-code">{definition.code}</span><strong>{definition.name}</strong><small>{definition.city} · {quote?.marketStatus ?? (waiting ? "等待行情" : "暂无行情")} · 现货</small>{quote ? <small>新浪财经 · {quoteClock(quote)}{quote.timestampKind === "quote" ? ` · 当地采集 ${localCollectionTime(fetchedAt, quote.timezone)}` : ""}</small> : null}</div>
+              <div><span className="global-country-code">{definition.code}</span><strong>{definition.name}</strong><small>{definition.city} · {statuses.get(definition.id) ?? (waiting ? "等待行情" : "暂无行情")} · 现货</small>{quote ? <small>新浪财经 · {quoteClock(quote)}{quote.timestampKind === "quote" ? ` · 当地采集 ${localCollectionTime(fetchedAt, quote.timezone)}` : ""}</small> : null}</div>
               <div className="global-index-value"><strong>{quote ? formatPrice(quote.price) : "—"}</strong><span className={tone(quote?.changePct)}>{quote ? signedPercent(quote.changePct) : "—"}</span></div>
             </article>
           );

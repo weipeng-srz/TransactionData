@@ -1,18 +1,21 @@
 "use client";
 
 import {
-  accountStorage, flushAccountStorageKey, getAccountStorageStatus, isAccountStorageKeyPending, refreshAccountStorageKey,
+  accountStorage, flushAccountStorageKey, getAccountStorageStatus, getConfirmedAccountEntry,
+  isAccountStorageKeyPending, refreshAccountStorageKey,
 } from "../lib/accountStorage";
 
 import { useEffect, useMemo, useState } from "react";
 import { holdingsStorageKey, type StockHoldings } from "../lib/holdings";
 import {
-  earningsStorageKey, parseEarningsHistory, recordPortfolioEarnings,
+  earningsStorageKey, observePortfolioEarnings, parseEarningsHistory, recordPortfolioEarnings,
   type EarningsHistory, type EarningsQuote,
 } from "../lib/portfolioEarnings";
 
 export type EarningsRecorderState = {
   history: EarningsHistory;
+  current: ReturnType<typeof observePortfolioEarnings>["current"];
+  holdingsRevision?: number;
   now: Date | null;
   storageError: boolean;
 };
@@ -54,9 +57,12 @@ export function usePortfolioEarningsRecorder(
     return () => { cancelAnimationFrame(frame); window.clearInterval(timer); };
   }, []);
 
-  const observed = useMemo(() => ready && hydrated && now
-    ? recordPortfolioEarnings(history, holdings, quotes, now) : history,
-  [history, holdings, hydrated, now, quotes, ready]);
+  // Never label an optimistic local edit with the previous server revision.
+  const holdingsRevision = ready && hydrated && !isAccountStorageKeyPending(holdingsStorageKey)
+    ? getConfirmedAccountEntry(holdingsStorageKey)?.revision : undefined;
+  const { history: observed, current } = useMemo(() => ready && hydrated && now
+    ? observePortfolioEarnings(history, holdings, quotes, now, holdingsRevision) : { history, current: {} },
+  [history, holdings, holdingsRevision, hydrated, now, quotes, ready]);
 
   useEffect(() => {
     if (!ready || !hydrated || !now || observed === history) return;
@@ -78,7 +84,8 @@ export function usePortfolioEarningsRecorder(
       // useHoldingsSync will provide the newer positions on the next render.
       if (accountStorage.getItem(holdingsStorageKey) !== initialHoldings) return;
       const latest = readHistory(accountStorage.getItem(earningsStorageKey));
-      const updated = recordPortfolioEarnings(latest, holdings, quotes, now);
+      const observedAt = new Date();
+      const updated = recordPortfolioEarnings(latest, holdings, quotes, observedAt, getConfirmedAccountEntry(holdingsStorageKey)?.revision);
       if (updated !== latest) {
         // Another window may win between the GET and PUT without Web Locks.
         // Reuse its history and recompute on the next render with refreshed holdings.
@@ -92,12 +99,14 @@ export function usePortfolioEarningsRecorder(
         const confirmed = accountStorage.getItem(earningsStorageKey);
         if (confirmed !== value) {
           setHistory(readHistory(confirmed));
+          setNow(observedAt);
           setStorageError(false);
           return;
         }
       }
       if (!obsolete()) {
         setHistory(updated);
+        setNow(observedAt);
         setStorageError(false);
       }
     };
@@ -108,5 +117,5 @@ export function usePortfolioEarningsRecorder(
     return () => { cancelled = true; };
   }, [history, holdings, hydrated, now, observed, quotes, ready]);
 
-  return { history: observed, now, storageError };
+  return { history: observed, current, holdingsRevision, now, storageError };
 }

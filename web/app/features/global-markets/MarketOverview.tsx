@@ -8,6 +8,7 @@ type Props = {
   open: IndexBreadth;
   snapshot: IndexBreadth;
   venues: string[];
+  pendingCalendars?: number;
   leader?: { name: string; changePct: number };
   shanghaiQuote?: GlobalIndexQuote;
   usFearGauge?: FearGaugeQuote;
@@ -21,14 +22,14 @@ function Breadth({ label, values, empty }: { label: string; values: IndexBreadth
   </article>;
 }
 
-export default function MarketOverview({ loading, hasMarketData, open, snapshot, venues, leader, shanghaiQuote, usFearGauge }: Props) {
+export default function MarketOverview({ loading, hasMarketData, open, snapshot, venues, pendingCalendars = 0, leader, shanghaiQuote, usFearGauge }: Props) {
   const unavailable = loading && !hasMarketData ? "正在获取行情" : "暂无报价";
   const empty = hasMarketData ? undefined : unavailable;
   return <section id="global-overview" aria-label="全球市场概览" tabIndex={-1} aria-busy={loading}>
     <div className="global-summary" aria-label="全球股指实时汇总">
-      <Breadth label="当前开市广度" values={open} empty={empty ?? (venues.length ? undefined : "暂无开市交易所")} />
+      <Breadth label="当前开市广度" values={open} empty={empty ?? (venues.length ? undefined : pendingCalendars ? "暂无已核实开市的交易所" : "暂无开市交易所")} />
       <Breadth label="跨市场最近快照" values={snapshot} empty={empty} />
-      <article><span>开市交易所 · 去重</span><strong>{hasMarketData ? venues.length : "—"}</strong><small>{empty ?? (venues.join("、") || "常规时段内暂无开市")}</small></article>
+      <article><span>开市交易所 · 去重</span><strong>{hasMarketData ? venues.length : "—"}</strong><small>{empty ?? (venues.join("、") || (pendingCalendars ? "部分日历待核验" : "常规时段内暂无开市"))}</small></article>
       <article><span>波动焦点</span><strong className={tone(leader?.changePct)}>{leader ? signedPercent(leader.changePct) : "—"}</strong><small>{leader?.name ?? unavailable}</small></article>
       <article><span>覆盖指数 · 可用 / 全部</span><strong>{hasMarketData ? snapshot.available : "—"} / {snapshot.available + snapshot.missing}</strong><small>仅计现货 · 不含延长时段代理</small></article>
     </div>
@@ -46,6 +47,6 @@ export default function MarketOverview({ loading, hasMarketData, open, snapshot,
         <small>查看美股行情与波动历史 →</small>
       </a>
     </div>
-    <p className={styles.note}>广度按可用现货指数计算，含平盘，不含缺失。按采集时当地常规时段估计开市，节假日及临时停市待核验。沪深跨市指数覆盖上海与深圳，美股整体覆盖纽交所与纳斯达克。各地快照时点不同。</p>
+    <p className={styles.note}>{pendingCalendars > 0 && `${pendingCalendars} 个指数的日历待核验，已排除在开市统计外。`}开市广度按采集时各交易所当地日历和常规时段计算，平盘计入，休市和缺失报价排除。跨市场快照保留最近现货。沪深跨市指数覆盖上海与深圳，美股覆盖纽交所与纳斯达克。临时停市和特殊时段以交易所公告为准。</p>
   </section>;
 }

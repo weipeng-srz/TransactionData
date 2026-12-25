@@ -40,6 +40,21 @@ const context = (report) => new Map([[stock.symbol, { turnover: report, announce
 const ranked = rankCandidates(feed, [stock, other], context(turnover));
 const [batch] = freezeCandidates(feed, false, "今日精选", ranked, [], now);
 
+test("quote freshness gates validation and retention even while a version can still be scored", () => {
+  const round = { snapshotKind: "versioned", startedAt: fetchedAt, freshUntil: now.toISOString(), expiresAt: tradeDate + "T08:00:00Z" };
+  const version = { ...feed, diagnostics: { ...feed.diagnostics, round } };
+  assert.deepEqual(validation.roundStatus(round, +now - 1), { stale: false, closed: false });
+  assert.deepEqual(validation.roundStatus(round, +now), { stale: true, closed: false });
+  assert.deepEqual(validation.roundStatus(round, Date.parse(round.expiresAt)), { stale: true, closed: true });
+  assert.throws(() => freezeCandidates(version, false, "本轮精选", ranked, [], now), /当日/);
+  const afterClose = tradeDate + "T07:01:00Z";
+  const fixed = { ...feed, fetchedAt: afterClose, diagnostics: { ...feed.diagnostics,
+    round: { ...round, startedAt: afterClose, freshUntil: undefined, snapshotKind: "post-close" } } };
+  assert.equal(freezeCandidates(fixed, false, "本轮精选", ranked, [], new Date(tradeDate + "T07:10:00Z")).length, 1);
+  assert.throws(() => freezeCandidates({ ...feed, diagnostics: { resumedFrom: fetchedAt } }, false, "本轮精选", ranked, [], now), /当日/);
+  assert.throws(() => freezeCandidates({ ...feed, diagnostics: { roundUnavailable: true } }, false, "本轮精选", ranked, [], now), /当日/);
+});
+
 test("ranking excludes original volume and counts risk once, showing additive evidence and source gaps", () => {
   assert.equal(rankCandidates(feed, [stock, other])[0].stock.symbol, other.symbol);
   assert.equal(ranked[0].stock.symbol, stock.symbol);
@@ -209,6 +224,17 @@ test("candidate panel renders with explicit boundaries, without a request or acc
   assert.match(markup, /次日表现/);
   assert.match(markup, /附加项/);
   assert.match(markup, /disabled=""[^>]*>留存本次排名/);
+});
+
+test("an oversized combined list stays visible and asks for filtering before retention", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: now.valueOf() });
+  const stocks = Array.from({ length: 101 }, (_, index) => ({ ...stock, symbol: String(600000 + index), name: "证券" + index }));
+  const markup = renderToStaticMarkup(React.createElement(panelComponent(), {
+    stocks, feed, strategy: "全部评分", previous: false, onOpen() {},
+  }));
+  assert.match(markup, /disabled=""[^>]*>留存本次排名/);
+  assert.match(markup, /完整排名共 101 只。留存前请筛至 100 只以内。/);
+  assert.match(markup, /证券100/);
 });
 
 test("explicit save and follow-up use separate acknowledged account revisions even if the new scan fails", async (t) => {

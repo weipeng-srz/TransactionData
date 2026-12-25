@@ -81,6 +81,9 @@ export type SignalTimelineStatus = {
   revision: number;
   version: string;
   reviewedAt?: string | null;
+  accountTotal: number;
+  todayTotal: number;
+  todayUnread: number;
   unread: number;
   unreadByKind: Record<"fresh" | "recovery" | "history" | "invalid" | "withdrawn" | "other", number>;
   tradeDates: SignalTradeDates;
@@ -89,6 +92,7 @@ export type SignalTimelineStatus = {
 export type SignalTimelinePage = SignalTimelineStatus & {
   next: string | null;
   total: number;
+  matchingUnread: number;
   records: TimelineRecord[];
   stockKeys: string[];
   coverage: SignalCoverage[];

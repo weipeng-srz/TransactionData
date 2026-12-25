@@ -402,6 +402,18 @@ test("the previous close excludes late news, unknown same-day clocks and later p
   assert.equal(items[0].duplicateCount, 2);
 });
 
+test("reprinting a dated personnel announcement cannot increase its weight against another event", () => {
+  const candles = candlesEndingOn("2026-06-30");
+  const predict = newsItems => buildNextDayPrediction(candles, { market: "CN", mode: "today", newsItems }).externalContext.news;
+  const resignation = { ...story("2026-06-29 10:00:00", -1), title: "测试公司总裁张小明辞职", url: "https://example.test/1" };
+  const copy = { ...resignation, title: "测试公司：张小明辞去公司总裁职务", url: "https://example.test/2" };
+  const other = { ...story("2026-06-29 11:00:00"), title: "测试公司业绩预增" };
+  const baseline = predict([resignation, other]);
+  assert.equal(baseline.itemCount, 2);
+  assert.equal(baseline.weightedScore, 0);
+  assert.deepEqual(predict([resignation, other, copy]), baseline);
+});
+
 test("a live intraday cutoff is inclusive to the snapshot second, not the close of the same day", () => {
   const candles = candlesEndingOn("2026-06-29");
   const previousClose = candles.at(-1).close;

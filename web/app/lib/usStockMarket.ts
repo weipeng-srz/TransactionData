@@ -4,7 +4,8 @@ import { lookupUSStock } from "./usStockLookup.ts";
 import { adjustUSDailyRows, fetchUSActions } from "./usCorporateActions.ts";
 import { exchangeCorrections } from "./corporateActions.ts";
 import { dailyReviewSession } from "./holdingDailyLevels.ts";
-import { officialUSCloses } from "./usCloseEvidence.ts";
+import { officialUSCloses, publicUSClose } from "./usCloseEvidence.ts";
+import { exchangeClock } from "./quoteEvidence.ts";
 
 const dailyEndpoint = "https://stock.finance.sina.com.cn/usstock/api/jsonp.php/var%20_trendsight=/US_MinKService.getDailyK";
 const maxResponseBytes = 12 * 1024 * 1024;
@@ -107,7 +108,7 @@ async function fetchClosingFile(code: string) {
     if (url.protocol !== "https:" || url.username || url.password) return;
     url.searchParams.set("code", code);
     return await guard.run(async () => {
-      const response = await fetch(url, { redirect: "error", signal: guard.signal, headers: { Accept: "application/json" } });
+      const response = await fetch(url, { redirect: "manual", signal: guard.signal, headers: { Accept: "application/json" } });
       if (!response.ok || Number(response.headers.get("Content-Length")) > 512 * 1024) return;
       const json = await response.text();
       return json.length <= 512 * 1024 ? json : undefined;
@@ -116,12 +117,58 @@ async function fetchClosingFile(code: string) {
   finally { guard.dispose(); }
 }
 
+// Cross-check only the most recently completed session. Older Yahoo prices may
+// have been split-adjusted, and the extended and adjusted fields are not closes.
+async function fetchPublicClose(code: string) {
+  const session = dailyReviewSession("US");
+  const delayed = exchangeClock("US", new Date(Date.now() - 20 * 60_000));
+  if (!session || delayed.date + delayed.time < session.date + session.closeTime) return;
+  const guard = createRequestDeadline(undefined, 1900);
+  try {
+    return await guard.run(async () => {
+      const symbol = code.replaceAll(".", "-");
+      const url = "https://query1.finance.yahoo.com/v8/finance/chart/" + encodeURIComponent(symbol) + "?range=5d&interval=1d";
+      const response = await fetch(url, { cache: "no-store", redirect: "manual", signal: guard.signal,
+        headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)" } });
+      if (!response.ok || Number(response.headers.get("Content-Length")) > 128 * 1024) return;
+      const body = await response.text();
+      if (body.length > 128 * 1024) return;
+      const { chart } = JSON.parse(body);
+      if (chart?.error || chart?.result?.length !== 1) return;
+      const { meta, indicators, timestamp } = chart.result[0];
+      const period = meta?.currentTradingPeriod?.regular;
+      if (meta?.symbol !== symbol || meta.currency !== "USD" || meta.exchangeTimezoneName !== "America/New_York"
+        || meta.dataGranularity !== "1d" || !["EQUITY", "ETF"].includes(meta.instrumentType)
+        || !Array.isArray(timestamp) || !period || timestamp.at(-1) !== period.start
+        || ![period.start, period.end, meta.regularMarketTime].every(Number.isSafeInteger)
+        || !Number.isFinite(meta.regularMarketPrice) || indicators?.quote?.length !== 1) return;
+      const at = (seconds: number) => exchangeClock("US", new Date(seconds * 1000));
+      const start = at(period.start), end = at(period.end), last = at(meta.regularMarketTime);
+      if (start.date !== session.date || start.time !== "09:30:00" || end.date !== session.date
+        || end.time !== session.closeTime || last.date !== session.date) return;
+      const daily = indicators.quote[0];
+      const values = ["open", "high", "low", "close", "volume"].map(field => {
+        const series = daily[field];
+        const raw = Array.isArray(series) && series.length === timestamp.length ? series.at(-1) : null;
+        return Number.isFinite(raw) ? Number(raw.toFixed(4)) : NaN;
+      });
+      const [open, high, low, price, volume] = values;
+      if (price !== meta.regularMarketPrice) return;
+      const collected = new Date();
+      const clock = exchangeClock("US", collected);
+      return publicUSClose(JSON.stringify({ provider: "Yahoo Finance", code, date: session.date, time: last.time,
+        open, high, low, price, volume, fetchedAt: collected.toISOString() }), code, clock.date + " " + clock.time);
+    });
+  } catch { return; }
+  finally { guard.dispose(); }
+}
+
 export async function fetchUSMarketCsv(input: unknown): Promise<string> {
   const { code, days } = normalizeUSMarketRequest(input);
-  const [rows, identity, actions, closingFile] = await Promise.all([
+  const [rows, identity, actions, closingFile, publicClose] = await Promise.all([
     fetchUSDailyRows(code, days),
     lookupUSStock(code).catch(() => ({ code, name: code, market: "US" as const, currency: "USD" as const })),
-    fetchUSActions(code), fetchClosingFile(code),
+    fetchUSActions(code), fetchClosingFile(code), fetchPublicClose(code),
   ]);
   const adjustments = adjustUSDailyRows(rows, code, actions);
   const pending = [...adjustments.values()].some(item => item.uncertain);
@@ -160,6 +207,7 @@ export async function fetchUSMarketCsv(input: unknown): Promise<string> {
     `数据截止=${rows.at(-1)?.date ?? ""}`,
     `采集时间=${fetchedAt}`,
     ...(official.length ? [`官方收盘记录=${JSON.stringify(official)}`] : []),
+    ...(publicClose && publicClose.date === rows.at(-1)?.date ? [`公开收盘记录=${JSON.stringify(publicClose)}`] : []),
   ];
   const header = ["交易日期", "成交时间", "股票代码", "股票名称", "性质", "成交价格(元)", "成交量(股)", "成交金额(元)", "前复权成交价格(元)", "前复权因子", "交易时段", "数据级别", "原始成交价格(元)"];
   const sessions = [

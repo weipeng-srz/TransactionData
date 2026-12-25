@@ -1,4 +1,5 @@
 import { createRequestDeadline } from "./requestDeadline.ts";
+import { indexSession } from "./globalMarketCalendars.ts";
 import { parseUSMarketResponse, resolveUSMarketPhase, US_INDEXES, US_QUOTE_SYMBOLS, type USIndexSessionQuote } from "./usMarketIndexes.ts";
 
 const quoteEndpoint = "https://hq.sinajs.cn/list=";
@@ -134,6 +135,7 @@ export function summarizeIndexBreadth(quotes: GlobalIndexQuote[], usQuotes: USIn
   const global = new Map(quotes.map((quote) => [quote.id, quote]));
   const us = new Map(usQuotes.map((quote) => [quote.id, quote]));
   const venues = new Set<string>();
+  const statuses = new Map<string, string>();
   const snapshot: Array<number | null> = [];
   const open: Array<number | null> = [];
   const record = (pct: number | null | undefined, trading: boolean, exchanges: string[]) => {
@@ -145,15 +147,17 @@ export function summarizeIndexBreadth(quotes: GlobalIndexQuote[], usQuotes: USIn
   };
   for (const definition of GLOBAL_INDEXES) {
     const quote = global.get(definition.id);
-    const status = quote?.marketStatus ?? (collected ? resolveMarketStatus(definition, collected) : "");
+    const status = collected ? resolveMarketStatus(definition, collected) : quote?.marketStatus;
+    if (status) statuses.set(definition.id, status);
     record(quote?.changePct, status === "交易中", definition.city === "沪深" ? ["上海", "深圳"] : [definition.city]);
   }
-  const phase = usQuotes[0]?.phase ?? (collected ? resolveUSMarketPhase(collected) : null);
+  const phase = collected ? resolveUSMarketPhase(collected) : usQuotes[0]?.phase;
   for (const definition of US_INDEXES) {
     const quote = us.get(definition.id);
-    record(quote?.cashChangePct, (quote?.phase ?? phase) === "盘中", ["纽交所", "纳斯达克"]);
+    if (phase) statuses.set(definition.id, phase);
+    record(quote?.cashChangePct, phase === "盘中", ["纽交所", "纳斯达克"]);
   }
-  return { venues: [...venues], open: countBreadth(open), snapshot: countBreadth(snapshot) };
+  return { venues: [...venues], open: countBreadth(open), snapshot: countBreadth(snapshot), statuses };
 }
 
 export async function fetchGlobalIndexFeed(now = new Date(), signal?: AbortSignal): Promise<GlobalIndexFeed> {
@@ -522,22 +526,13 @@ export function parseGlobalIndexResponse(body: string, now = new Date()): Global
 }
 
 function resolveMarketStatus(definition: GlobalIndexDefinition, now: Date): string {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: definition.timezone,
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(now);
-  const weekday = parts.find((item) => item.type === "weekday")?.value ?? "";
-  const hour = parts.find((item) => item.type === "hour")?.value ?? "00";
-  const minute = parts.find((item) => item.type === "minute")?.value ?? "00";
-  const clock = `${hour}:${minute}`;
-  if (weekday === "Sat" || weekday === "Sun") return "周末休市";
-  if (definition.session.breakStart && definition.session.breakEnd && clock >= definition.session.breakStart && clock < definition.session.breakEnd) return "午间休市";
-  if (clock >= definition.session.open && clock < definition.session.close) return "交易中";
-  if (clock < definition.session.open) return "等待开盘";
-  return "已收盘";
+  const session = indexSession(definition, zonedDate(now, definition.timezone));
+  if (typeof session === "string") return session;
+  const clock = zonedTime(now, definition.timezone).slice(0, 5);
+  if (clock < session.open) return "等待开盘";
+  if (clock >= session.close) return "已收盘";
+  if (session.breakStart && session.breakEnd && clock >= session.breakStart && clock < session.breakEnd) return "午间休市";
+  return "交易中";
 }
 
 async function fetchQuoteText(endpoint: string, signal?: AbortSignal): Promise<string> {

@@ -1,4 +1,7 @@
-import type { ScreenerOpportunity } from "./screenerTypes.ts";
+import { equitySessionLabel } from "./equitySessions.ts";
+import { clockMinuteOfDay } from "./cnTradingSession.ts";
+import { exchangeClock } from "./quoteEvidence.ts";
+import type { ScreenerFeed, ScreenerOpportunity } from "./screenerTypes.ts";
 
 export type CandidateStage = "待分时核验" | "关注" | "等待回踩" | "待突破确认" | "涨停不可追" | "停牌或无成交";
 
@@ -12,34 +15,69 @@ export function isSpecialTreatment(stock: ScreenerOpportunity) {
 
 export function hasTradingBarrier(stock: ScreenerOpportunity) {
   return stock.limitStatus?.state === "sealed" || /停牌|暂停交易|halted/i.test(stock.quoteEvidence?.session ?? "")
-    || stock.amountValue <= 0 || stock.price <= 0;
+    || !Number.isFinite(stock.amountValue) || stock.amountValue <= 0 || !Number.isFinite(stock.price) || stock.price <= 0;
+}
+
+// A frozen round can still be scored after its quotes stop being live evidence.
+export function freshCandidateCapture(stamp: string | undefined, now: Date) {
+  const age = now.getTime() - Date.parse(stamp ?? "");
+  return age >= 0 && age < 5 * 60_000;
+}
+
+export function candidateSnapshotIssue(feed: ScreenerFeed, now: Date) {
+  if (feed.delivery === "fallback" || feed.diagnostics.resumedFrom) return "回退或跨时点快照";
+  if (!freshCandidateCapture(feed.fetchedAt, now)) return "快照已过期，请刷新";
+  return candidateSessionIssue(feed.market, feed.tradeDate, now);
+}
+
+function candidateSessionIssue(market: ScreenerFeed["market"], date: string | undefined, now: Date) {
+  const clock = exchangeClock(market, now);
+  if (date !== clock.date) return "非当前交易日";
+  const session = equitySessionLabel(market, clock.date, clock.time);
+  if (session !== (market === "CN" ? "连续竞价" : "常规盘")) return `${session}，暂停当前候选`;
+  return "";
+}
+
+export function candidateQuoteIssue(stock: ScreenerOpportunity, now = new Date()) {
+  const quote = stock.quoteEvidence;
+  if (stock.market === "CN") {
+    if (!stock.check?.ready) return stock.check?.reason || "展开详情核验报价和分钟 K";
+    if (stock.limitStatus?.state !== "not-listed" || stock.limitStatus.date !== stock.check.date) return "涨停状态未排除";
+    if (quote?.tradeDate && quote.tradeDate !== stock.check.date) return "报价与核验日不同";
+    if (!stock.check.validUntil || stock.check.validUntil <= now.getTime()) return "分时核验已过期";
+  } else {
+    if (!quote?.tradeDate) return stock.limitStatus?.date ? "事件日已知，价格日期待核实" : "报价日期未知";
+    if (quote.tradeDate !== stock.audit.lastBarDate) return "报价与评分日不同";
+    if (/日 K/.test(quote.session)) return "仅有日 K 参考价";
+    if (!quote.time || !quote.finality || /待核验/.test(quote.finality)) return "报价待核验";
+    const minute = clockMinuteOfDay(quote.time);
+    const current = clockMinuteOfDay(exchangeClock("US", now).time);
+    if (minute == null || current == null || current < minute || current - minute > 2) return "报价时点未知或已延迟";
+  }
+  if (!freshCandidateCapture(quote?.capturedAt, now)) return "评分报价采集时点未知或已过期";
+  return candidateSessionIssue(stock.market, stock.market === "CN" ? stock.check?.date : quote?.tradeDate, now);
 }
 
 /** The daily phase by itself is not an executable signal. */
-export function candidateStage(stock: ScreenerOpportunity): CandidateStage {
+export function candidateStage(stock: ScreenerOpportunity, now = new Date()): CandidateStage {
   if (stock.limitStatus?.state === "sealed") return "涨停不可追";
   if (hasTradingBarrier(stock)) return "停牌或无成交";
-  if (stock.market === "CN" && !stock.check?.ready) return "待分时核验";
+  if (candidateQuoteIssue(stock, now)) return "待分时核验";
   if (stock.phaseAnalysis.mainUptrend.overheat || (stock.check?.price ?? stock.price) > stock.plan.watchHigh) return "等待回踩";
   if (stock.strategies.some((value) => value === "趋势突破" || value === "突破新高")
     || stock.phaseAnalysis.accumulation.stage === "突破准备") return "待突破确认";
   return "关注";
 }
 
-/** No order book is available. A signal or a daily close cannot prove an executable quote. */
+/** A signal or a daily close cannot prove an executable quote. */
 export function candidateCondition(stock: ScreenerOpportunity, previous = false) {
-  const quote = stock.quoteEvidence;
   const reasons: string[] = [];
   if (previous) reasons.push("历史快照");
   if (stock.limitStatus?.state === "sealed") reasons.push("已封涨停");
   if (stock.limitStatus?.state === "below-limit") reasons.push("涨停事件与报价不一致");
-  if (/停牌/.test(quote?.session ?? "")) reasons.push("停牌");
-  if (stock.market === "CN") {
-    if (!stock.check?.ready) reasons.push(stock.check?.reason || "展开详情核验报价和分钟 K");
-  } else if (!quote?.tradeDate) reasons.push(stock.limitStatus?.date ? "事件日已知，价格日期待核实" : "报价日期未知");
-  else if (quote.tradeDate !== stock.audit.lastBarDate) reasons.push("报价与评分日不同");
-  else if (/日 K/.test(quote.session)) reasons.push("仅有日 K 参考价");
-  else if (/待核验/.test(quote.finality)) reasons.push("报价待核验");
+  if (/停牌|暂停交易|halted/i.test(stock.quoteEvidence?.session ?? "")) reasons.push("停牌");
+  const quoteIssue = candidateQuoteIssue(stock);
+  if (quoteIssue) reasons.push(quoteIssue);
   if (stock.phaseAnalysis.mainUptrend.overheat) reasons.push("阶段过热");
   return `${candidateStage(previous ? { ...stock, check: undefined } : stock)} · ${reasons.length ? `待条件满足 · ${reasons.join(" · ")}` : "成交条件需另行核实"}`;
 }

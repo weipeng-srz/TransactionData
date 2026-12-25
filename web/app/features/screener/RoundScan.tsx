@@ -5,8 +5,9 @@ import { mainBoard, mergeRound, scoreQueue } from "../../lib/scanRanking";
 import type { ScreenerFeed } from "../../lib/screenerTypes";
 import styles from "../../screener/screener.module.css";
 
-export default function RoundScan({ first, current, page, mainOnly, onResult }: {
+export default function RoundScan({ first, current, page, mainOnly, closed, onResult }: {
   first: ScreenerFeed; current: ScreenerFeed; page: number; mainOnly: boolean;
+  closed: boolean;
   onResult: (feed: ScreenerFeed, page: number) => void;
 }) {
   const active = useRef<AbortController | null>(null);
@@ -29,10 +30,14 @@ export default function RoundScan({ first, current, page, mainOnly, onResult }: 
   const scored = current.opportunities.filter(item => fits(item.symbol)).length;
   const retries = sampling.failedHistory.filter(fits);
   const skipped = [...sampling.basisExcluded, ...sampling.shortHistory].filter(fits).length;
-  const total = pending.length + scored + skipped + retries.length;
+  const us = current.market === "US";
+  const total = us ? current.diagnostics.expandedQualityCount : pending.length + scored + skipped + retries.length;
+  const clock = (time: string) => new Date(time).toLocaleTimeString("zh-CN", {
+    timeZone: us ? "America/New_York" : "Asia/Shanghai", hour12: false,
+  });
 
   async function run(continuous: boolean, retry = false) {
-    if (active.current || !round || !sampling) return;
+    if (active.current || !round || !sampling || closed) return;
     const controller = new AbortController();
     active.current = controller;
     setFailure("");
@@ -52,7 +57,7 @@ export default function RoundScan({ first, current, page, mainOnly, onResult }: 
         setProgress("正在连接");
         try {
           const result = await deadline.run(async () => {
-            const response = await fetch("/api/screener?market=CN&refresh=1", {
+            const response = await fetch(`/api/screener?market=${current.market}&refresh=1`, {
               headers: { Accept: "application/x-ndjson", "X-TrendSight-Sample": symbols, "X-TrendSight-Round": round!.token },
               signal: deadline.signal, cache: "no-store",
             });
@@ -87,19 +92,21 @@ export default function RoundScan({ first, current, page, mainOnly, onResult }: 
     }
   }
   return <div className={styles.batchScan}>
-    <div><strong>{mainOnly ? "沪深主板" : "有效报价"}已评分 {scored}/{total} · 待评 {pending.length} · 失败 {retries.length} · 样本或口径不足 {skipped}</strong>
-      <span>覆盖 {total ? (scored / total * 100).toFixed(1) + "%" : "待核验"} · {pending.length
+    <div><strong>{us ? `涨幅榜去重 ${current.diagnostics.scannedCount} · 门槛排除 ${current.diagnostics.scannedCount - total} · 有效证券 ${total} · ` : mainOnly ? "沪深主板去重有效报价 · " : "去重有效报价 · "}已评分 {scored}/{total} · 待评 {pending.length} · 失败 {retries.length} · 样本或口径不足 {skipped}</strong>
+      <span>覆盖 {total ? (scored / total * 100).toFixed(1) + "%" : "待核验"} · {closed ? "本轮评分已截止" : pending.length
         ? rate && progress ? "按本轮速度预计剩余 " + Math.ceil(pending.length / rate) + " 秒（不含失败重试，可能超出有效期）" : "剩余时间待测"
         : "待评队列已清空"}{(pending.length || retries.length || skipped || round.completedPages < round.totalPages) ? " · 尚未完整覆盖，空结果仅适用于已评分样本" : ""}</span>
       <progress max={total || 1} value={scored} aria-label="实际评分覆盖" />
-      {progress ? <><span role="status">{progress}</span><button type="button" onClick={() => active.current?.abort()}>暂停</button></> :
+      {progress ? <><span role="status">{progress}</span><button type="button" onClick={() => active.current?.abort()}>暂停</button></> : closed ? null :
         <>{pending.length > 0 && <><button type="button" onClick={() => run(false)}>评分下一批</button>
           <button type="button" onClick={() => run(true)}>连续评分</button></>}
           {retries.length > 0 && <button type="button" onClick={() => run(false, true)}>重试失败日 K</button>}</>}
     </div>
     {current.diagnostics.incomplete && <span>数据不完整 · {current.diagnostics.warnings.slice(0, 3).join(" · ")}</span>}
-    <small>已取得 {round.completedPages}/{round.totalPages} 页。按本轮已评分样本统一排名，先评预筛池，再扩展至其余有效报价。
-      主板模式在报价页齐全后自动连续评分，可暂停。需保持页面打开，报价有效至 {new Date(round.expiresAt).toLocaleTimeString("zh-CN", { hour12: false })}。补缺页请用「继续扫描」，重新计算排名。</small>
+    <small>{round.snapshotKind === "post-close" ? "固定盘后快照（不代表个股收盘已定稿）" : round.snapshotKind === "versioned" ? "盘中报价版本" : "报价版本"} · {us ? "美东" : "北京"}时间 {clock(round.startedAt)} · 已取得 {round.completedPages}/{round.totalPages} 页 · 已完成补评 {page} 批。按本轮已评分样本统一排名。
+      {us ? "只补评通过扩展门槛的证券。" : "主板模式在报价页齐全后自动连续评分，可暂停。"}
+      {!closed && <>请保持页面打开。报价有效至 {clock(round.freshUntil ?? round.expiresAt)}，本轮评分截止 {clock(round.expiresAt)}。</>}
+      {round.completedPages < round.totalPages && "补缺页将开启新的排名。"}</small>
     {failure && <span role="alert">{failure} · 已保留完成批次</span>}
   </div>;
 }

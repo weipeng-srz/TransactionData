@@ -6,6 +6,8 @@ import vm from "node:vm";
 import ts from "typescript";
 import { createRequestDeadline } from "../app/lib/requestDeadline.ts";
 import { readScanStream } from "../app/lib/screenerScan.ts";
+import { roundStatus } from "../app/lib/candidateValidation.ts";
+import * as ranking from "../app/lib/scanRanking.ts";
 import * as scanRecovery from "../app/features/screener/scanRecovery.ts";
 import { GET } from "../app/api/screener/route.ts";
 import { fetchText } from "../app/lib/screenerData.ts";
@@ -170,7 +172,7 @@ test("US history, SEC financials and global index requests honor caller cancella
   assert.ok(signals.length >= 5 && signals.every((signal) => signal.aborted));
 });
 
-function pageHarness({ cache, view = "candidates" } = {}) {
+function pageHarness({ cache, view = "candidates", browser } = {}) {
   const source = readFileSync(new URL("../app/screener/page.tsx", import.meta.url), "utf8");
   const names = [...source.matchAll(/const \[(\w+), \w+\] = useState/g)].map((match) => match[1]);
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
@@ -181,7 +183,7 @@ function pageHarness({ cache, view = "candidates" } = {}) {
   let effects = [];
   const exports = {};
   vm.runInNewContext(code, {
-    exports, AbortController, DOMException, Error, Promise, Date,
+    exports, AbortController, DOMException, Error, Promise, Date, window: browser, document: browser,
     fetch: (...args) => globalThis.fetch(...args),
     require(name) {
       if (name === "react") return {
@@ -200,6 +202,9 @@ function pageHarness({ cache, view = "candidates" } = {}) {
       if (name.endsWith("useCandidateQuotes")) return { useCandidateQuotes: () => undefined };
       if (name.endsWith("scanRecovery")) return scanRecovery;
       if (name.endsWith("screenerScan")) return { readScanStream };
+      if (name.endsWith("scanRanking")) return ranking;
+      if (name.endsWith("candidateValidation")) return { roundStatus };
+      if (name.endsWith("RoundScan")) return { default: "RoundScan" };
       if (name.endsWith("StrategyEvidenceView")) return { default: "StrategyEvidenceView" };
       if (name.endsWith("CandidateValidation")) return { default: "CandidateValidation" };
       if (name.includes("AppearanceProvider")) return { useAppearance: () => ({ appearance: "light", toggleAppearance() {} }) };
@@ -212,6 +217,7 @@ function pageHarness({ cache, view = "candidates" } = {}) {
     render() { stateIndex = 0; refIndex = 0; effects = []; return exports.default(); },
     startRequest() { return effects[1](); },
     readCache() { return effects[2](); },
+    watchRound() { return effects[5](); },
     get(name) { assert.ok(names.includes(name)); return states[names.indexOf(name)]; },
     set(name, value) { assert.ok(names.includes(name)); states[names.indexOf(name)] = value; },
   };
@@ -537,4 +543,122 @@ test("cross-time and refreshing snapshots keep the same warning in list, cards, 
     assert.equal(component(updated, "ComparePanel").props.stocks[0].price, 110);
     assert.equal(component(updated, "Gate").props.previous, false);
   }
+});
+
+test("a completed intraday version becomes historical while scoring stays open, then closes", async t => {
+  const { fetchScreenerFeed } = await import(`../app/lib/screenerData.ts?version-ui=${Date.now()}`);
+  t.mock.method(globalThis, "fetch", async input => fixture(input));
+  const baseline = await fetchScreenerFeed("US");
+  const clock = Date.parse("2026-12-25T05:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now: clock });
+  const round = { ...scanPoint(), snapshotKind: "versioned", completedPages: 56,
+    freshUntil: new Date(clock + 300_000).toISOString(), expiresAt: new Date(clock + 7_200_000).toISOString() };
+  const first = { ...baseline, market: "CN", fetchedAt: round.startedAt, tradeDate: "2026-12-25", opportunities: [],
+    diagnostics: { ...baseline.diagnostics, round, analyzedCount: 0 } };
+  const timers = new Map(), listeners = new Map();
+  const page = pageHarness({ browser: {
+    setTimeout: (callback, wait) => { timers.set(wait, callback); return wait; },
+    clearTimeout: timer => timers.delete(timer),
+    addEventListener: (type, callback) => listeners.set(type, callback),
+    removeEventListener: type => listeners.delete(type),
+  } });
+  const validator = tree => findElement(tree, node => node.type === "CandidateValidation" && node.props.feed).props;
+  const scanner = tree => findElement(tree, node => node.type === "RoundScan").props;
+  page.set("feeds", { CN: first });
+  page.set("loadingMarket", null);
+  const initial = page.render();
+  const stop = page.watchRound();
+  assert.equal(validator(initial).previous, false);
+  assert.equal(scanner(initial).closed, false);
+  assert.equal(timers.size, 2);
+  t.mock.timers.setTime(clock + 301_000);
+  timers.get(Math.min(...timers.keys()))();
+  const historical = page.render();
+  assert.match(elementText(historical), /历史版本.*仍可按原报价继续评分/);
+  assert.equal(validator(historical).previous, true);
+  assert.equal(scanner(historical).closed, false);
+  assert.equal(scanner(historical).first, first);
+  t.mock.timers.setTime(clock + 7_200_000);
+  listeners.get("visibilitychange")();
+  const expired = page.render();
+  assert.equal(scanner(expired).closed, true);
+  assert.match(elementText(expired), /本轮评分已截止/);
+  stop();
+  assert.equal(timers.size + listeners.size, 0);
+});
+
+test("US page requests a round, keeps merged ranks on market switches and isolates the next version", async t => {
+  const { fetchScreenerFeed } = await import(`../app/lib/screenerData.ts?round-ui=${Date.now()}`);
+  t.mock.method(globalThis, "fetch", async input => fixture(input));
+  const baseline = await fetchScreenerFeed("US");
+  const round = { ...scanPoint(), completedPages: 14, totalPages: 14 };
+  const first = { ...baseline, diagnostics: { ...baseline.diagnostics, round } };
+  const page = pageHarness();
+  page.set("market", "US");
+  page.set("scope", "main");
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    requests.push({ url, headers: init.headers });
+    return stream({ result: first });
+  });
+  const scanner = tree => findElement(tree, node => node.type === "RoundScan").props;
+  page.render();
+  const cleanup = page.startRequest();
+  await setImmediate();
+  assert.equal(requests[0].headers["X-TrendSight-Round"], "new");
+  const initial = scanner(page.render());
+  assert.equal(initial.mainOnly, false);
+  const result = { ...initial.current, opportunities: [...first.opportunities, { ...first.opportunities[0], symbol: "MSFT" }],
+    diagnostics: { ...first.diagnostics, scannedCount: 2, analyzedCount: 2, prefilterCount: 2, expandedQualityCount: 2 } };
+  initial.onResult(result, 1);
+  let tree = page.render();
+  assert.equal(scanner(tree).current, result);
+  assert.match(elementText(tree), /按本轮已评分证券统一排名.*累计送评 2/);
+  assert.doesNotMatch(elementText(tree), /在本批内有效|单独排名/);
+  page.set("market", "CN");
+  page.render();
+  page.set("market", "US");
+  assert.equal(scanner(page.render()).current, result);
+  page.set("feeds", { US: { ...first, diagnostics: { ...first.diagnostics, round: { ...round, token: "next-round" } } } });
+  tree = page.render();
+  assert.equal(scanner(tree).page, 0);
+  assert.equal(scanner(tree).current.opportunities.length, 1);
+  cleanup();
+});
+
+test("US next-batch control submits eligible symbols and the same round, then ranks both batches", async () => {
+  const code = ts.transpileModule(readFileSync(new URL("../app/features/screener/RoundScan.tsx", import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const round = { ...scanPoint(), completedPages: 14, totalPages: 14 };
+  const scored = { symbol: "AAPL", market: "US", strategies: [], score: 65, phaseAnalysis: { mainUptrend: {}, accumulation: {} } };
+  const sampling = { cap: 32, groups: [{ label: "首批", count: 3 }], shortHistory: ["SHORT"], failedHistory: ["FAIL"], basisExcluded: [],
+    excluded: [{ symbols: ["MSFT"], eligible: true, count: 1 }, { symbols: ["WARRANT"], count: 1 }] };
+  const first = { market: "US", tradeDate: "2026-12-24", fetchedAt: round.startedAt, opportunities: [scored],
+    diagnostics: { round, modelVersion: "same", scannedCount: 5, expandedQualityCount: 4, warnings: [], sampling } };
+  const next = { ...first, opportunities: [{ ...scored, symbol: "MSFT", score: 82 }],
+    diagnostics: { ...first.diagnostics, sampling: { ...sampling, requested: ["MSFT"], shortHistory: [], failedHistory: [] } } };
+  const requests = [], results = [];
+  const modules = {
+    react: { useEffect() {}, useRef: current => ({ current }), useEffectEvent: callback => callback, useState: value => [value, () => {}] },
+    "react/jsx-runtime": await import("react/jsx-runtime"),
+    "../../lib/requestDeadline": { createRequestDeadline }, "../../lib/scanRanking": ranking,
+    "../../lib/screenerScan": { readScanStream }, "../../screener/screener.module.css": { default: {} },
+  };
+  const exports = {};
+  vm.runInNewContext(code, {
+    exports, require: name => modules[name], AbortController, Date, performance,
+    fetch: async (url, init) => { requests.push({ url, headers: init.headers }); return stream({ result: next }); },
+  });
+  const panel = (current, closed = false) => exports.default({ first, current, closed, mainOnly: false, page: results.length,
+    onResult: value => results.push(value) });
+  const initial = panel(first);
+  assert.match(elementText(initial), /涨幅榜去重 5 · 门槛排除 1 · 有效证券 4 · 已评分 1\/4 · 待评 1 · 失败 1 · 样本或口径不足 1/);
+  await findElement(initial, item => item.type === "button" && elementText(item) === "评分下一批").props.onClick();
+  assert.equal(requests[0].url, "/api/screener?market=US&refresh=1");
+  assert.equal(requests[0].headers["X-TrendSight-Round"], round.token);
+  assert.equal(requests[0].headers["X-TrendSight-Sample"], "MSFT");
+  assert.deepEqual(results[0].opportunities.map(item => item.symbol), ["MSFT", "AAPL"]);
+  assert.match(elementText(panel(results[0])), /已评分 2\/4 · 待评 0 · 失败 1/);
+  assert.doesNotMatch(elementText(panel(first, true)), /评分下一批|重试失败日 K|连续评分/);
 });

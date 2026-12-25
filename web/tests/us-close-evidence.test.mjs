@@ -14,6 +14,7 @@ import { usMinuteSources } from "../app/lib/usMinuteSession.ts";
 import { fetchUSMarketCsv } from "../app/lib/usStockMarket.ts";
 import { parseMarketCsv } from "../app/lib/market.ts";
 import { candidateResult } from "../app/lib/candidateEvidence.ts";
+import { calculatePortfolioTotals } from "../app/lib/watchlist.ts";
 
 const date = "2026-12-22";
 const now = new Date(date + "T21:05:00Z");
@@ -317,4 +318,113 @@ test("early close tie-break uses the configured exchange extract for valuation o
     assert.equal(reviewDailyClose(day, { ...raw, ...edit }, "US", captured).evidence.valuationOnly, false);
   assert.equal(reviewDailyClose({ ...day, officialCloses: [] }, raw, "US", captured).evidence.valuationOnly, false);
   assert.deepEqual(officialUSCloses(JSON.stringify([{ ...official, venue: "Nasdaq" }]), "SOXL", day.observedAt), []);
+});
+
+const halfDay = "2026-12-24";
+const afterClose = new Date(halfDay + "T18:25:00Z");
+const regularStart = Date.parse(halfDay + "T14:30:00Z") / 1000;
+const regularEnd = Date.parse(halfDay + "T18:00:00Z") / 1000;
+
+function publicChart(code, { o, h, l, c, v }, meta = {}) {
+  return { chart: { result: [{
+    meta: { symbol: code, currency: "USD", exchangeTimezoneName: "America/New_York", instrumentType: "ETF",
+      dataGranularity: "1d", regularMarketTime: regularEnd, regularMarketPrice: Number(c),
+      currentTradingPeriod: { regular: { start: regularStart, end: regularEnd } }, ...meta },
+    timestamp: [regularStart],
+    indicators: { quote: [{ open: [Number(o)], high: [Number(h)], low: [Number(l)], close: [Number(c)], volume: [v] }],
+      adjclose: [{ adjclose: [1] }] },
+  }] } };
+}
+
+async function halfDayHistory(code) {
+  const csv = await fetchUSMarketCsv({ code, days: 20 });
+  return readHoldingDailyHistory(parseMarketCsv(csv), code, "US", "fixture", afterClose.toISOString(), csv);
+}
+
+test("the public regular close can corroborate valuation without replacing a disputed daily candle", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: afterClose.getTime() });
+  const code = "SOXL";
+  const row = { d: halfDay, o: "39.45", h: "40.60", l: "37.94", c: "38.84", v: 500 };
+  const feed = publicChart(code, { ...row, c: 38.77 });
+  feed.chart.result[0].indicators.quote[0].close[0] = 38.77000045776367;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url).includes("getDailyK")) return Response.json([row]);
+    if (String(url).includes("finance.yahoo.com")) {
+      assert.equal(init.redirect, "manual");
+      return Response.json(feed);
+    }
+    return new Response("", { status: 503 });
+  });
+  const day = await halfDayHistory(code);
+  const raw = { ...quote, code, date: halfDay, time: "13:00:00", fetchedAt: afterClose.toISOString(),
+    open: 39.45, high: 40.60, low: 37.94, price: 38.77, previousClose: 40.05,
+    minuteFetchedAt: afterClose.toISOString(), minuteCandles: [{ time: "13:00", volume: 1, close: 38.84 }],
+    usExtended: { price: 38.36 }, dailyFetch: "ready", realtimeFetch: "ready", dailyHistory: day };
+  const review = reviewDailyClose(day, raw, "US", afterClose);
+  assert.equal(review.conflict, true);
+  assert.equal(review.verified, false);
+  assert.equal(review.evidence.valuationOnly, true);
+  assert.equal(review.evidence.official, undefined);
+  assert.equal(day.bars.get(halfDay).close, 38.84);
+  assert.match(review.reason, /price \$38\.7700.*日 K close \$38\.8400.*Yahoo Finance 日线 close \$38\.7700.*仅按常规报价估值/);
+  const resolved = reviewPortfolioPrices({ "US:SOXL": raw }, {}, afterClose)["US:SOXL"];
+  assert.equal(resolved.price, 38.77);
+  assert.equal(resolved.verifiedCloseDate, undefined);
+  assert.equal(resolved.score, null);
+  assert.match(describePortfolioFeeds(resolved, "US", afterClose).quote.label, /公开核对.*仅估值/);
+  const total = calculatePortfolioTotals([], { "US:SOXL": { ...owner[key], code, shares: 100 } },
+    { "US:SOXL": resolved }).byCurrency.USD;
+  assert.deepEqual([total.priced, total.marketValue, total.dayProfit], [1, 38.77 * 100, null]);
+  const official = { ...record, code, date: halfDay, publishedAt: halfDay + "T18:02:00Z", price: 38.84 };
+  for (const change of [{ officialCloses: [official] }, { publicClose: undefined },
+    { publicClose: { ...day.publicClose, observedAt: halfDay + " 13:26:00" } },
+    { publicClose: { ...day.publicClose, low: 37.92 } }, { publicClose: { ...day.publicClose, price: 38.80 } }]) {
+    const dailyHistory = { ...day, ...change };
+    const blocked = reviewPortfolioPrices({ "US:SOXL": { ...raw, dailyHistory } }, {}, afterClose)["US:SOXL"];
+    assert.equal(blocked.price, null);
+  }
+});
+
+test("an early last print requires separate close evidence and cannot confirm minute signals", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: afterClose.getTime() });
+  const code = "AXTC";
+  const row = { d: halfDay, o: "2.70", h: "2.70", l: "2.40", c: "2.42", v: 4093 };
+  let patch = { regularMarketTime: regularEnd - 14 };
+  t.mock.method(globalThis, "fetch", async url => {
+    if (String(url).includes("getDailyK")) return Response.json([row]);
+    if (String(url).includes("finance.yahoo.com")) return Response.json(publicChart(code, row, patch));
+    return new Response("", { status: 503 });
+  });
+  const day = await halfDayHistory(code);
+  const raw = { ...quote, code, date: halfDay, time: "12:59:00", fetchedAt: afterClose.toISOString(),
+    open: 2.699, high: 2.699, low: 2.4, price: 2.42, previousClose: 2.63, volume: 4094,
+    minuteFetchedAt: afterClose.toISOString(), minuteCandles: [{ time: "13:00", volume: 1, close: 2.42 }],
+    dailyFetch: "ready", realtimeFetch: "ready", dailyHistory: day };
+  const review = reviewDailyClose(day, raw, "US", afterClose);
+  assert.equal(review.verified, true);
+  assert.equal(review.evidence.independentClose, true);
+  assert.match(review.reason, /常规末笔早于收盘.*12:59:00.*Yahoo Finance.*12:59:46/);
+  assert.equal(buildHoldingDailyLevels(day, raw, "US", afterClose).closed, true);
+  assert.equal(inspectMinuteSignals(raw, "US").closed, false);
+  const owner = { "US:AXTC": { code, market: "US", currency: "USD", shares: 1, cost: 2, updatedAt: "2026-12-12T16:00:00Z" } };
+  const status = date => reviewPortfolioPrices({ "US:AXTC": { ...raw, dailyHistory: { ...day, unverifiedDates: [date] } } }, owner, afterClose)["US:AXTC"];
+  assert.equal(status("2026-11-23").verifiedCloseDate, halfDay);
+  assert.equal(status("2026-11-23").score, null);
+  assert.equal(status("2026-12-17").verifiedCloseDate, undefined);
+  assert.equal(status(halfDay).verifiedCloseDate, undefined);
+  assert.equal(reviewDailyClose(day, { ...raw, price: 2.41 }, "US", afterClose).conflict, true);
+  for (const edit of [{ code: "XYZ" }, { open: 2.6 }, { time: "12:58:00" }, { time: "13:01:00" },
+    { quoteKind: "daily-close" }, { fetchedAt: halfDay + "T17:59:59Z" }, { quoteRefreshFailed: true }, { volume: 0 }]) {
+    assert.equal(reviewDailyClose(day, { ...raw, ...edit }, "US", afterClose).verified, false);
+  }
+  for (patch of [{ symbol: "XYZ" }, { currency: "CAD" }, { dataGranularity: "1m" }, { regularMarketPrice: 2.44 },
+    { regularMarketTime: regularEnd + 1 }, { regularMarketTime: regularEnd - 61 },
+    { currentTradingPeriod: { regular: { start: regularStart, end: regularEnd + 10800 } } }]) {
+    const incomplete = await halfDayHistory(code);
+    assert.equal(incomplete.publicClose, undefined);
+    assert.equal(reviewDailyClose(incomplete, raw, "US", afterClose).verified, false);
+  }
+  patch = {};
+  t.mock.timers.setTime(Date.parse(halfDay + "T18:19:59Z"));
+  assert.equal((await halfDayHistory(code)).publicClose, undefined);
 });

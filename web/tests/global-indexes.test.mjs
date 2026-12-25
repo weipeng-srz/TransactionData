@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { analyzeShanghaiIndexHistory, GLOBAL_INDEXES, mergeShanghaiIndexWithShenzhenTurnover, parseGlobalIndexResponse, parseShanghaiIndexHistory } from "../app/lib/globalIndexes.ts";
-import { parseUSMarketResponse, resolveUSMarketPhase, US_INDEXES } from "../app/lib/usMarketIndexes.ts";
+import { analyzeShanghaiIndexHistory, GLOBAL_INDEXES, mergeShanghaiIndexWithShenzhenTurnover, parseGlobalIndexResponse, parseShanghaiIndexHistory, summarizeIndexBreadth } from "../app/lib/globalIndexes.ts";
+import { parseUSMarketResponse, resolveUSMarketPhase, usIndexEvidence, US_INDEXES } from "../app/lib/usMarketIndexes.ts";
 
 test("parses mixed global index quote formats and keeps catalog metadata", () => {
   const body = [
@@ -134,3 +134,73 @@ test("uses index futures at night and labels the prior cash index close separate
 function quoteLine(symbol, fields) {
   return `var hq_str_${symbol}="${fields.join(",")}";`;
 }
+
+test("Christmas at 17:09 Beijing excludes the four weekday markets and New York from open breadth, retaining cash", () => {
+  const now = new Date("2026-12-25T17:09:00+08:00");
+  const body = ["b_FTSE", "b_DAX", "b_CAC", "b_SENSEX"].map((symbol, i) =>
+    quoteLine(symbol, ["x", "100", "1", i ? "1" : "-1", "", "", "2026-12-24", "12:00:00"])).join("\n");
+  const quotes = parseGlobalIndexResponse(body, now);
+  assert.deepEqual(quotes.map(({ marketStatus }) => marketStatus), Array(4).fill("节假日休市"));
+  const us = parseUSMarketResponse([
+    quoteLine("gb_$dji", ["DJI", "100", "1", "Dec 24 01:00PM EST"]),
+    quoteLine("gb_dia", Object.assign(Array(25).fill(""), { 21: "99", 22: "-1", 24: "Dec 25 04:09AM EST" })),
+  ].join("\n"), now);
+  assert.equal(us[0].phase, "节假日休市");
+  assert.equal(us[0].phaseIsProxy, false);
+  assert.equal(us[0].phaseValue, 100);
+  assert.equal(usIndexEvidence(us[0], "道指").input, null);
+  const { venues, open, snapshot, statuses } = summarizeIndexBreadth(quotes, us, now);
+  assert.equal(statuses.get("dow"), "节假日休市");
+  assert.equal(statuses.get("ftse"), "节假日休市");
+  assert.deepEqual(venues, []);
+  assert.deepEqual(open, { rising: 0, flat: 0, falling: 0, available: 0, missing: 0, risingPct: null });
+  assert.equal(snapshot.available, 5);
+  assert.equal(snapshot.risingPct, 80);
+  // A stale phase on a received quote cannot reopen a closed venue.
+  assert.equal(summarizeIndexBreadth(
+    quotes.map((quote) => ({ ...quote, marketStatus: "交易中" })),
+    [{ ...us[0], phase: "盘中" }], now,
+  ).open.available, 0);
+});
+
+test("cash calendars use local dates, summer time and market-specific closures even when prices are missing", () => {
+  const at = (instant) => summarizeIndexBreadth([], [], new Date(instant));
+  const boxingDay = at("2026-12-28T09:00:00Z");
+  assert.equal(boxingDay.statuses.get("ftse"), "节假日休市");
+  assert.equal(boxingDay.statuses.get("tsx"), "节假日休市");
+  assert.deepEqual(boxingDay.venues, ["法兰克福", "巴黎", "孟买"]);
+  assert.equal(boxingDay.open.missing, 3);
+  assert.equal(at("2026-07-22T07:00:00Z").statuses.get("ftse"), "交易中");
+  assert.equal(at("2026-12-23T07:00:00Z").statuses.get("ftse"), "等待开盘");
+  const asia = at("2026-12-25T02:00:00Z").statuses;
+  for (const market of ["kospi", "hsi", "sti", "asx"]) assert.equal(asia.get(market), "节假日休市", market);
+  for (const market of ["shanghai", "nikkei"]) assert.equal(asia.get(market), "交易中", market);
+  assert.equal(at("2026-12-24T23:30:00Z").statuses.get("asx"), "节假日休市");
+  assert.equal(at("2026-12-25T14:30:00Z").statuses.get("bovespa"), "节假日休市");
+  assert.equal(at("2026-10-01T02:00:00Z").statuses.get("csi300"), "节假日休市");
+  assert.equal(at("2026-07-22T04:00:00Z").statuses.get("shanghai"), "午间休市");
+  assert.equal(at("2027-03-26T09:00:00Z").statuses.get("dax"), "节假日休市");
+  assert.equal(at("2026-02-01T05:00:00Z").statuses.get("sensex"), "交易中");
+  const unknown = at("2030-12-25T09:00:00Z");
+  assert.equal(unknown.statuses.get("ftse"), "日历待核验");
+  assert.equal(unknown.statuses.get("dow"), "日历待核验");
+  assert.deepEqual(unknown.venues, []);
+});
+
+test("early closes supersede lunch and regular hours, US overnight respects the next day's calendar", () => {
+  const at = (instant) => summarizeIndexBreadth([], [], new Date(instant)).statuses;
+  assert.equal(at("2026-12-24T04:00:00Z").get("hsi"), "已收盘");
+  assert.equal(at("2026-12-24T12:29:00Z").get("ftse"), "交易中");
+  assert.equal(at("2026-12-24T12:30:00Z").get("ftse"), "已收盘");
+  assert.equal(at("2026-12-24T12:30:00Z").get("dax"), "节假日休市");
+  assert.equal(at("2026-12-24T13:00:00Z").get("cac"), "已收盘");
+  assert.equal(at("2026-12-30T13:00:00Z").get("dax"), "已收盘");
+  assert.equal(at("2026-12-24T18:00:00Z").get("tsx"), "已收盘");
+  assert.equal(resolveUSMarketPhase(new Date("2026-12-24T17:59:59Z")), "盘中");
+  assert.equal(resolveUSMarketPhase(new Date("2026-12-24T18:00:00Z")), "盘后");
+  assert.equal(resolveUSMarketPhase(new Date("2026-12-24T22:00:00Z")), "提前休市");
+  assert.equal(resolveUSMarketPhase(new Date("2026-12-25T01:00:00Z")), "节假日休市");
+  assert.equal(resolveUSMarketPhase(new Date("2026-12-25T15:00:00Z")), "节假日休市");
+  assert.equal(resolveUSMarketPhase(new Date("2026-09-06T23:00:00Z")), "节假日休市");
+  assert.equal(resolveUSMarketPhase(new Date("2026-09-13T23:00:00Z")), "夜盘");
+});

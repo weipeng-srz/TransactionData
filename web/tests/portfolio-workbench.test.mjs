@@ -4,8 +4,11 @@ import test from "node:test";
 import {
   buildPortfolioSignalAvailability,
   buildPortfolioWorkbenchDigest,
+  discoveryReviewPool,
   selectPortfolioDiscoveryIdeas,
 } from "../app/lib/portfolioWorkbench.ts";
+import { candidateCondition, candidateStage } from "../app/lib/screenerAssessment.ts";
+import { checkCandidate } from "../app/lib/candidateQuote.ts";
 
 const cnStock = { code: "600519", name: "贵州茅台", addedAt: "2026-08-25T00:00:00.000Z" };
 const bankStock = { code: "000001", name: "平安银行", addedAt: "2026-08-25T00:00:00.000Z" };
@@ -232,7 +235,9 @@ test("filters an all-stale news set against the latest quote date", () => {
   assert.equal(digest.negativeNewsCount, 0);
 });
 
-test("selects balanced new ideas and excludes current watchlist and high-risk names", () => {
+test("selects new ideas per active market and excludes current watchlist and high-risk names", () => {
+  const now = { CN: new Date("2026-12-23T02:00:00Z"), US: new Date("2026-12-23T15:00:00Z") };
+  const tradeDate = "2026-12-23";
   const opportunity = (market, symbol, scoreValue, risk) => ({
     market,
     symbol,
@@ -243,16 +248,67 @@ test("selects balanced new ideas and excludes current watchlist and high-risk na
     confidence: 70,
     qualityTier: "standard",
     plan: { rewardRisk: 1.8 },
+    price: 12, amountValue: 1e8, audit: { lastBarDate: tradeDate },
+    phaseAnalysis: { mainUptrend: { overheat: false } },
+    quoteEvidence: { capturedAt: now[market].toISOString(), tradeDate, time: "10:00:00", session: "交易中", finality: "已核验" },
+    limitStatus: market === "CN" ? { state: "not-listed", date: tradeDate } : undefined,
+    check: market === "CN" ? { ready: true, date: tradeDate, validUntil: now.CN.getTime() + 120000 } : undefined,
   });
   const feeds = {
-    CN: { opportunities: [opportunity("CN", "600519", 92, 40), opportunity("CN", "000001", 82, 45), opportunity("CN", "300750", 99, 88)] },
-    US: { opportunities: [opportunity("US", "MSFT", 88, 42), opportunity("US", "NVDA", 86, 48)] },
+    CN: { market: "CN", tradeDate, fetchedAt: now.CN.toISOString(), diagnostics: {},
+      opportunities: [opportunity("CN", "600519", 92, 40), opportunity("CN", "000001", 82, 45), opportunity("CN", "300750", 99, 88)] },
+    US: { market: "US", tradeDate, fetchedAt: now.US.toISOString(), diagnostics: {},
+      opportunities: [opportunity("US", "MSFT", 88, 42), opportunity("US", "NVDA", 86, 48)] },
   };
+  assert.deepEqual(selectPortfolioDiscoveryIdeas(feeds, [cnStock], 4, now.CN).map(item => item.symbol), ["000001"]);
+  assert.deepEqual(selectPortfolioDiscoveryIdeas(feeds, [cnStock], 4, now.US).map(item => item.symbol), ["MSFT", "NVDA"]);
+  assert.equal(selectPortfolioDiscoveryIdeas(feeds, [cnStock], 2, now.US).length, 1);
+  const daily = { ...feeds.US, opportunities: feeds.US.opportunities.map(item => ({
+    ...item, quoteEvidence: { ...item.quoteEvidence, session: "常规会话（日 K）" },
+  })) };
+  assert.deepEqual(selectPortfolioDiscoveryIdeas({ US: daily }, [], 6, now.US), []);
+});
 
-  const ideas = selectPortfolioDiscoveryIdeas(feeds, [cnStock], 4);
-  assert.deepEqual(ideas.map((item) => item.symbol).sort(), ["000001", "MSFT", "NVDA"].sort());
-  assert.ok(ideas.some((item) => item.market === "CN"));
-  assert.ok(ideas.some((item) => item.market === "US"));
+test("workbench and screener do not promote sealed, unverified or stale candidates", () => {
+  const tradeDate = "2026-12-25";
+  const now = new Date(tradeDate + "T01:31:05Z");
+  const fetchedAt = now.toISOString();
+  const idea = {
+    market: "CN", symbol: "000001", name: "样本", price: 10, amountValue: 1e8, score: 88, confidence: 70, risk: 20,
+    recommendation: "值得关注", plan: { rewardRisk: 2, watchHigh: 11 }, audit: { lastBarDate: tradeDate },
+    phaseAnalysis: { mainUptrend: { overheat: false }, accumulation: {} }, strategies: [],
+    quoteEvidence: { capturedAt: fetchedAt, session: "待核验", tradeDate: "" },
+    limitStatus: { state: "not-listed", date: tradeDate },
+  };
+  const snapshot = {
+    code: idea.symbol, date: tradeDate, time: "09:31:05", fetchedAt, marketStatus: "交易中", minuteStatus: "ready",
+    minuteCandles: [{ time: "09:31", close: 10, volume: 100 }], price: 10, volume: 100, amount: 1000,
+    asks: [{ price: 10.01, volume: 200 }],
+  };
+  const check = checkCandidate(idea, snapshot, now);
+  assert.equal(check.ready, true, check.reason);
+  const ready = { ...idea, check };
+  const sealed = ["中化装备", "维科技术"].map((name, index) => ({
+    ...ready, name, symbol: "60000" + index, score: 99, limitStatus: { state: "sealed", date: tradeDate },
+  }));
+  assert.equal(candidateStage(sealed[0]), "涨停不可追");
+  assert.match(candidateCondition(sealed[0]), /已封涨停/);
+  const feed = { market: "CN", tradeDate, fetchedAt, diagnostics: {}, opportunities: [...sealed, ready] };
+  const select = (overrides, at = now) => selectPortfolioDiscoveryIdeas({ CN: { ...feed, ...overrides } }, [], 6, at);
+  assert.deepEqual(discoveryReviewPool(feed, []), [ready]);
+  assert.deepEqual(select({}), [ready]);
+  for (const patch of [
+    { check: undefined }, { check: checkCandidate(idea, { ...snapshot, asks: [] }, now) },
+    { name: "ST样本" }, { amountValue: 0 }, { price: NaN }, { quoteEvidence: { ...idea.quoteEvidence, session: "停牌" } },
+    { limitStatus: { state: "unknown", date: tradeDate } }, { limitStatus: { state: "below-limit", date: tradeDate } },
+    { quoteEvidence: { ...idea.quoteEvidence, tradeDate: "2026-12-24" } },
+    { quoteEvidence: { ...idea.quoteEvidence, capturedAt: "2026-12-25T01:26:05Z" } },
+  ]) assert.deepEqual(select({ opportunities: [{ ...ready, ...patch }] }), []);
+  for (const patch of [
+    { delivery: "fallback" }, { diagnostics: { resumedFrom: fetchedAt } }, { tradeDate: "2026-12-24" },
+    { fetchedAt: "2026-12-25T01:26:05Z" }, { fetchedAt: "2026-12-25T01:31:06Z" },
+  ]) assert.deepEqual(select(patch), []);
+  assert.deepEqual(select({}, new Date(now.getTime() + 120_000)), []);
 });
 
 test("uses a profit color that meets normal-text contrast on the light workbench surface", () => {

@@ -11,7 +11,9 @@ import SignalBacktestCard from "./components/SignalBacktestCard";
 import AdvancedResearchPanel from "./components/AdvancedResearchPanel";
 import HoldingProfitCard from "./components/HoldingProfitCard";
 import PriceReviewNote from "./components/PriceReviewNote";
-import { currentExtendedQuote, fundObjectives } from "./lib/usMinuteSession";
+import { currentExtendedQuote } from "./lib/usMinuteSession";
+import { fundObjectives, fundTarget, isUSFund } from "./lib/usFundProfiles";
+import USFundPanel from "./components/USFundPanel";
 import { rawDailyQuote, reviewPrice } from "./lib/corporateActions";
 import HoldingSyncReceipt from "./features/portfolio/HoldingSyncReceipt";
 import AnnouncementAlignment from "./features/portfolio/AnnouncementAlignment";
@@ -27,6 +29,7 @@ import { readHoldingDailyHistory, type HoldingDailyHistory } from "./lib/holding
 import { dailyRefreshDue, refreshStockDailyHistory, reviewDailyClose, reviewedDailyBars } from "./lib/dailyCloseReview";
 import { describeQuote, exchangeClock } from "./lib/quoteEvidence";
 import { realtimeFeed, type RealtimeView } from "./lib/realtimeFeed";
+import { selectCloseProof, type CloseProof } from "./lib/closeContinuity";
 import { realtimePollDelay } from "./lib/minuteQuality";
 import { inspectDailySignals, inspectMinuteSignals, type MinuteSignalSeries } from "./lib/signalEvidence";
 import HoldingRiskSummary from "./components/HoldingRiskSummary";
@@ -318,6 +321,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   const [benchmarkDataset, setBenchmarkDataset] = useState<(ParsedDataset & { requestedAt: Date }) | null>(null);
   const [newsDataset, setNewsDataset] = useState<ParsedNewsDataset>(() => emptyNewsDataset());
   const [financialDataset, setFinancialDataset] = useState<FinancialDataset>(() => emptyFinancialDataset());
+  const [identifiedFundCode, setIdentifiedFundCode] = useState("");
   const [marketSourceLabel, setMarketSourceLabel] = useState("演示行情");
   const [newsSourceLabel, setNewsSourceLabel] = useState("等待查询");
   const [financialSourceLabel, setFinancialSourceLabel] = useState("等待查询");
@@ -342,8 +346,15 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   const [selectedMarket, setSelectedMarket] = useState<StockMarket>(initialIdentity.market);
   const activeRealtime = !isDemo && realtimeEvidence?.key === stockStorageKey({ code: selectedCode, market: selectedMarket })
     ? realtimeEvidence : null;
-  const displaySnapshot = activeRealtime?.view.quote ?? null;
-  const realtimeSnapshot = activeRealtime?.view.quoteStale ? null : displaySnapshot;
+  const receivedQuote = activeRealtime?.view.quote ?? null;
+  const [previousCloseProof, setPreviousCloseProof] = useState<CloseProof<NonNullable<RealtimeView["quote"]>>>();
+  const closeProof = selectCloseProof(previousCloseProof, selectedCode, selectedMarket,
+    dataset.dailyHistory, receivedQuote, !activeRealtime?.view.quoteStale && !isDemo && marketLoad.phase === "success");
+  if (previousCloseProof !== closeProof) setPreviousCloseProof(closeProof);
+  const retainedClose = closeProof && (activeRealtime?.view.quoteStale || closeProof.quote !== receivedQuote
+    || closeProof.history !== dataset.dailyHistory) ? closeProof : undefined;
+  const displaySnapshot = retainedClose?.quote ?? receivedQuote;
+  const realtimeSnapshot = activeRealtime?.view.quoteStale || retainedClose ? null : receivedQuote;
   const [timeframe, setTimeframe] = useState<Timeframe>("1d");
   const [bsVersion, setBsVersion] = useState<"stable" | "v2" | "v3">("stable");
   const [lowerIndicator, setLowerIndicator] = useState<LowerIndicator>("VOL");
@@ -555,12 +566,13 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   useEffect(() => { reportTelemetry("app_loaded", performance.now()); }, []);
 
   const liveQuote = realtimeSnapshot?.code === selectedCode ? realtimeSnapshot : null;
-  const closeReview = useMemo(() => reviewDailyClose(dataset.dailyHistory,
-    liveQuote ?? (displaySnapshot ? { ...displaySnapshot, quoteRefreshFailed: true } : null), selectedMarket),
-    [dataset.dailyHistory, liveQuote, displaySnapshot, selectedMarket]);
+  const closeReview = useMemo(() => reviewDailyClose(retainedClose?.history ?? dataset.dailyHistory,
+    retainedClose?.quote ?? liveQuote ?? (displaySnapshot ? { ...displaySnapshot, quoteRefreshFailed: true } : null), selectedMarket),
+    [dataset.dailyHistory, retainedClose, liveQuote, displaySnapshot, selectedMarket]);
   const verifiedDate = closeReview.verified ? closeReview.date : "";
   const isolated = closeReview.conflict && !closeReview.evidence?.valuationOnly;
-  const stopReviewDate = closeReview.conflict ? closeReview.evidence?.date ?? "" : verifiedDate;
+  const stopReviewDate = closeReview.conflict && (closeReview.evidence?.official || closeReview.evidence?.secondary)
+    ? closeReview.evidence.date : verifiedDate;
   useEffect(() => {
     const history = dataset.dailyHistory;
     if (!history?.covered || isDemo || marketLoad.phase !== "success") return;
@@ -784,7 +796,8 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     date: latestDaily.date, time: "", price: latestDaily.close, previousClose: dailyCandles.at(-2)?.close ?? null,
     source: marketSourceLabel, quoteKind: dailySignalSeries.closed ? "daily-close" : "daily-bar",
   } : undefined), selectedMarket);
-  const closeQuoteLabel = closeReview.evidence?.valuationOnly ? "交易所收盘核对 · 仅估值" : closeReview.conflict ? "收盘价冲突 · 仅供核对"
+  const closeQuoteLabel = closeReview.evidence?.valuationOnly ? "收盘交叉核对 · 仅估值" : closeReview.conflict ? "收盘价冲突 · 仅供核对"
+    : retainedClose && verifiedDate ? "沿用已核验收盘" : closeReview.evidence?.independentClose ? "独立收盘已核对"
     : closeDate && closeDate === closeReview.date && !staleQuote
     ? selectedMarket === "US" ? "常规收盘报价已到（延时源）" : "收盘报价已到"
     : quoteEvidence.kind === "close" && !closeDate && liveQuote && !liveQuote.quoteKind ? "收盘时刻待核验" : quoteEvidence.label;
@@ -959,10 +972,12 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
       setPendingQuery(resolvedLabel);
       setNewsSourceLabel(`${resolvedLabel} · 最新新闻`);
       const objective = market === "US" ? fundObjectives.get(normalizedCode) : undefined;
-      setFinancialSourceLabel(`${resolvedLabel} · ${objective ? "基金资料" : "基本面"}`);
+      const isFund = market === "US" && isUSFund(normalizedCode, resolved.name);
+      setFinancialSourceLabel(`${resolvedLabel} · ${isFund ? "基金资料" : "基本面"}`);
       setMarketLoad({ phase: "loading", detail: `正在获取 ${resolvedLabel} 最多约 5 年的${market === "US" ? "美股" : "前复权"}日 K；旧图表暂时保留` });
       setNewsLoad({ phase: "loading", detail: "正在从 HTTPS 新闻服务获取并去重…" });
-      setFinancialLoad(objective ? { phase: "idle", detail: `${objective[0]} · 单日目标 ${objective[1]}× · 公司财报不适用` }
+      setFinancialLoad(isFund ? { phase: "idle", detail: objective
+        ? `${objective.underlying} · ${fundTarget(objective)} · 公司财报不适用` : "ETF 资料待核验 · 公司财报不适用" }
         : { phase: "loading", detail: market === "US" ? "正在从 SEC 获取 Company Facts…" : "正在获取估值、分红与三张财务报表…" });
       const sourceStartedAt = performance.now();
 
@@ -979,6 +994,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
           const source = `${resultName ? `${resultName} · ` : ""}${resultCode} · ${market === "US" ? "美股日 K" : "最多5年前复权日K"}`;
           const dailyHistory = readHoldingDailyHistory(parsed, resultCode, market, source, new Date().toISOString(), csv);
           applyDataset({ ...parsed, dailyHistory }, source);
+          setIdentifiedFundCode(isFund ? normalizedCode : "");
           setReviewFailed(false);
           rememberRecentStock(resultCode, resultName, market);
           setMarketLoad({
@@ -1023,7 +1039,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
           throw new Error(`新闻：${message}`);
         });
 
-      const financialTask = objective ? Promise.resolve() : requestJson<FinancialDataset>(
+      const financialTask = isFund ? Promise.resolve() : requestJson<FinancialDataset>(
         endpoints.financials,
         { code: normalizedCode },
         "获取基本面数据失败",
@@ -1338,7 +1354,8 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   }
 
   const fund = selectedMarket === "US" ? fundObjectives.get(selectedCode) : undefined;
-  const sources = fund ? [marketLoad, newsLoad] : [marketLoad, financialLoad, newsLoad];
+  const showFund = Boolean(fund) || (selectedMarket === "US" && identifiedFundCode === selectedCode);
+  const sources = showFund ? [marketLoad, newsLoad] : [marketLoad, financialLoad, newsLoad];
   const requestsReady = sources.filter(item => item.phase === "success").length;
   const marketOrder = [...new Set([...(order ?? []), ...Object.keys(holdings)])]
     .filter((code) => parseStockRoute(code)?.market === selectedMarket);
@@ -1404,9 +1421,10 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
           {item.date} · 每旧股换 {Number(item.ratio.toFixed(8))} 股 · 派现 {item.cash} USD · {item.source}
         </div>)}
       </details>}
-      {closeReview.conflict ? <p className="study-note" role="alert">{closeReview.evidence?.date} 美东 · 日 K 未定稿 · {closeReview.reason}。
-        {isolated ? "暂停估值、B/S、评分和回测。" : "仅限估值，暂停日收益定稿、B/S、评分和回测。"}已停止本交易日自动日 K 复核，取得新证据后请手动刷新。{reviewFailed && "上次复核失败，保留旧行情。"}</p>
+      {closeReview.conflict ? <p className="study-note" role="alert">{closeReview.evidence?.date || closeReview.date} {selectedMarket === "US" ? "美东" : "北京"} · 日 K 未定稿 · {closeReview.reason}。
+        {isolated ? "暂停估值、B/S、评分和回测。" : "仅限估值，暂停日收益定稿、B/S、评分和回测。"}{stopReviewDate ? "已停止本交易日自动日 K 复核，取得新证据后请手动刷新。" : "等待独立收盘证据，将自动重试。"}{reviewFailed && "上次复核失败，保留旧行情。"}</p>
         : pricePending && !closeReview.pendingUSClose && <p className="study-note" role="status">权益或价格口径待核验，暂停日线信号、评分、持仓参考和回测。{!priceReview?.valuationBlocked && displayPrice != null && !staleQuote && "原始报价可用于估算市值和成本浮盈，不代表含权益的总回报。"}</p>}
+      {retainedClose && <p className="study-note" role="status">本次刷新未取得完整证据，沿用 {new Date(retainedClose.at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}（北京时间）的收盘核验。</p>}
       {dataset.dailyHistory?.covered && closeReview.verified && <p className="study-note">{verifiedDate} 日 K 已定稿 · {closeReview.reason}</p>}
       {dataset.dailyHistory?.covered && !closeReview.verified && !closeReview.conflict && (latestDaily?.provisional || closeReview.postClose) && (
         <p className="study-note">{closeReview.date || latestDaily?.date} 日 K 未定稿 · {closeReview.reason}。
@@ -1433,11 +1451,12 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
           </div>
           <div className="source-divider" aria-hidden="true" />
           <div className="query-source financial-source">
-            <div className={`source-icon financial-icon ${financialLoad.phase === "loading" ? "is-loading" : ""}`}>{fund ? "基金" : "基本面"}</div>
+            <div className={`source-icon financial-icon ${financialLoad.phase === "loading" ? "is-loading" : ""}`}>{showFund ? "基金" : "基本面"}</div>
             <div>
               <div className="source-title-row">
                 <strong title={financialSourceLabel}>{financialSourceLabel}</strong>
-                {fund ? <a href={fund[2]} target="_blank" rel="noreferrer">发行人资料 ↗</a> : <LoadBadge phase={financialLoad.phase} />}
+                {fund ? <a href={fund.url} target="_blank" rel="noreferrer">发行人资料 ↗</a>
+                  : showFund ? <span>待核验</span> : <LoadBadge phase={financialLoad.phase} />}
               </div>
               <p title={financialLoad.detail}>{financialLoad.detail}</p>
             </div>
@@ -1856,18 +1875,14 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
       </WorkspacePanel>
 
       <WorkspacePanel id="stock" view="financials" active={stockView}>
-        {fund ? <section className="rail-card">
-          <h3>{selectedCode} · ETF 投资目标</h3>
-          <p>{fund[0]} · 单日目标 {fund[1]}×。跨日表现受复利和费用影响。</p>
-          <p>此处仅展示基金目标。公司财报及估值指标不适用，底层证券的报表也不计入本基金评分。</p>
-          <a href={fund[2]} target="_blank" rel="noreferrer">查看发行人资料 ↗</a> · 2026-12-22 核对
-        </section> : <FinancialDashboard dataset={financialDataset} load={financialLoad} currency={selectedIdentity.currency} />}
+        {showFund ? <USFundPanel key={selectedCode} code={selectedCode} profile={fund} active={stockView === "financials"} />
+          : <FinancialDashboard dataset={financialDataset} load={financialLoad} currency={selectedIdentity.currency} />}
         {selectedMarket === "CN" ? <details className="legacy-financial-summary">
           <summary>查看原始报告摘要、估值与分红明细</summary>
           <FundamentalsPanel dataset={financialDataset} load={financialLoad} />
           <FinancialReports dataset={financialDataset} load={financialLoad} />
         </details> : null}
-        {!fund && <section className={`rail-card ${workspaceStyles.supplement}`}><HolderMix structure={financialDataset.holderStructure} loading={financialLoad.phase === "loading"} market={selectedMarket} failed={financialLoad.phase === "error"} /></section>}
+        {!showFund && <section className={`rail-card ${workspaceStyles.supplement}`}><HolderMix structure={financialDataset.holderStructure} loading={financialLoad.phase === "loading"} market={selectedMarket} failed={financialLoad.phase === "error"} /></section>}
       </WorkspacePanel>
 
       <WorkspacePanel id="stock" view="notes" active={stockView}>
@@ -1929,7 +1944,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
                 <Detail label="跳过异常记录" value={String(newsDataset.skipped)} />
               </dl>
               <div className={workspaceStyles.newsSummary}><span>正面 {newsDataset.summary.positive}</span><span>中性 {newsDataset.summary.neutral}</span><span>负面 {newsDataset.summary.negative}</span></div>
-              <p>当前筛选有 {visibleNews.length} 个事件。相同原文、同一公告编号或标的与份额明确的同一交易归并展示。阶段取自标题，时间按来源记录。舆情统计保留各日的报道。</p>
+              <p>当前筛选有 {visibleNews.length} 个事件。同一原文、同一公告或可核对的交易和人事变动归并展示。舆情按事件计分，可展开来源核对各报道和阶段。</p>
               <p>中性表示未识别出明确的情绪方向，消息仍可能有重要影响。请结合原文判断。</p>
               <p>新闻来自公开检索入口，相关性与情绪分数用于排序和初筛。请打开原文核验事实、发布时间及上下文。</p>
             </aside>

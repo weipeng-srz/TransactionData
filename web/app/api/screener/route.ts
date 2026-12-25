@@ -9,7 +9,7 @@ export async function GET(request: Request) {
   const market = normalizeScreenerMarket(params.get("market"));
   const force = params.get("refresh") === "1";
   const round = request.headers.get("X-TrendSight-Round");
-  if (round !== null && (market !== "CN" || request.headers.get("Accept") !== "application/x-ndjson"
+  if (round !== null && (request.headers.get("Accept") !== "application/x-ndjson"
     || (round === "new") === request.headers.has("X-TrendSight-Sample"))) {
     return Response.json({ error: "本轮扫描参数无效" }, { status: 400, headers: { "Cache-Control": "no-store" } });
   }

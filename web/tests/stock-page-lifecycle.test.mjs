@@ -468,3 +468,33 @@ test("premarket quote is separate from the regular stock price and cannot leak t
     usExtended: { ...snapshot.usExtended, session: "夜盘时段", date: "2026-12-22", time: "23:59:00" } };
   assert.equal(currentExtendedQuote(night, false, new Date(night.fetchedAt)).price, 103);
 });
+
+test("AXTC and a named ETF without a registered profile both skip company facts and shareholder diagnosis", async context => {
+  for (const [code, name] of [["AXTC", "AXTC"], ["TESTX", "Example Long ETF"]]) {
+    const page = harness({ query: `?stock=US:${code}&tab=financials`, fetchImpl(endpoint) {
+      if (endpoint.includes("lookup")) return jsonResponse({ code, name, market: "US" });
+      if (endpoint.includes("news")) return textResponse([
+        "股票代码,股票名称,检索入口,频道,媒体来源,发布时间,相关性得分,情绪倾向,情绪得分,正向词,负向词,新闻标题,新闻摘要,原文链接,采集时间",
+        `${code},${name},门户,财经,媒体,2026-10-20,1,中性,0,,,测试,摘要,https://example.test/article,2026-10-20`,
+      ].join("\n"));
+      return textResponse(csv.replaceAll("AAPL", code).replaceAll("Apple", code));
+    } });
+    context.after(page.unmount);
+    await page.settle();
+    assert.equal(page.requests.some(({ endpoint }) => endpoint.includes("financials")), false, "initial company request is skipped");
+    assert.equal(page.find("HolderMix"), undefined);
+    assert.match(page.text(), /2\/2 项数据已就绪/);
+    const panel = page.find("./components/USFundPanel");
+    assert.equal(panel.props.code, code);
+    assert.equal(panel.props.active, true);
+    if (code === "AXTC") {
+      assert.equal(panel.props.profile.issuer, "Corgi Asset Management");
+      assert.match(panel.props.profile.underlying, /AXTI/);
+      assert.equal(panel.props.profile.dailyMultiple, 2);
+      assert.equal(panel.props.profile.expensePct, 0.45);
+    } else {
+      assert.equal(panel.props.profile, undefined);
+      assert.match(page.text(), /ETF 资料待核验/);
+    }
+  }
+});

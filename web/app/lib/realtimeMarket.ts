@@ -41,6 +41,14 @@ export type RealtimeSnapshot = {
   asks: OrderBookLevel[];
   minuteCandles: RealtimeMinuteCandle[];
   noTradeMinutes?: string[];
+  minuteBackupNote?: string;
+  minuteSupplement?: {
+    primaryFetchedAt: string;
+    source: string;
+    fetchedAt: string;
+    traded: string[];
+    noTrade: string[];
+  };
   minuteStatus?: "ready" | "empty" | "error";
   minuteSource?: string;
   minuteFetchedAt?: string;

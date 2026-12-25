@@ -591,3 +591,65 @@ test("initial history across all pages never inflates fresh alerts", async t => 
   assert.equal(result.unreadByKind.fresh, 1);
   assert.equal((await api.post({ observations: [{ ...batch, ruleVersion: "invented" }] })).status, 400);
 });
+
+test("account, trading dates, filtered pages and overlapping confirmations have distinct denominators", async t => {
+  const api = service(); t.after(() => api.sqlite.close());
+  await api.write([]);
+  api.at(utc("06:00"));
+  await api.write([snapshot(utc("06:00"), [["13:30", signal("S", 2)]])]);
+  const at = caseDay + "T06:45:30.000Z";
+  api.at(at);
+  // 277 morning bars, plus 38 timely records of which 9 have confirmed.
+  await api.write([120, 120, 37].map((length, i) => audit(`60000${i}`,
+    morning.slice(0, length).map(time => [time, signal("B", 3)]), at)));
+  const earlier = await api.read({ overview: "1" });
+  assert.equal(earlier.accountTotal, 278);
+  assert.equal(earlier.todayTotal, 277);
+  assert.equal(earlier.unreadByKind.history, 278);
+  await api.post({ readThrough: earlier.revision });
+  await api.write(Array.from({ length: 19 }, (_, i) => audit(String(600010 + i), [
+    ["14:44", i < 9 ? signal("B", 3) : signal("b", 1, "watch")],
+    ["14:45", signal("b", 1, "watch")],
+  ], at)));
+  const page = await api.read(todayFilters);
+  const overview = await api.read({ overview: "1" });
+  for (const result of [page, overview]) {
+    assert.deepEqual([result.accountTotal, result.unread, result.todayTotal, result.todayUnread], [316, 38, 315, 38]);
+    assert.equal(result.unreadByKind.history, 0);
+    assert.equal(Object.values(result.unreadByKind).reduce((a, b) => a + b), result.unread);
+  }
+  assert.deepEqual([page.total, page.matchingUnread, page.records.length], [315, 38, 150]);
+  const { historical, selected } = selectTimelineCategory(page.records, "");
+  assert.equal(historical.length, 112);
+  assert.equal(historical.filter(row => row.revision > page.readThrough).length, 0);
+  assert.equal(summarizeMinuteLatency(selected).confirmed, 121);
+  assert.equal(summarizeMinuteLatency(historical).confirmed, 112);
+  const next = await api.read({ ...todayFilters, before: page.next, version: page.version });
+  assert.deepEqual([next.total, next.matchingUnread, next.records.length], [315, 38, 150]);
+  const filtered = await api.read({ ...todayFilters, side: "B" });
+  assert.deepEqual([filtered.total, filtered.matchingUnread, filtered.todayTotal], [286, 9, 315]);
+  const unread = await api.read({ ...todayFilters, view: "unread", state: "confirmed" });
+  assert.deepEqual([unread.total, unread.matchingUnread, unread.unread], [9, 9, 38]);
+  api.identify("bob");
+  const empty = await api.read(todayFilters);
+  assert.deepEqual([empty.accountTotal, empty.todayTotal, empty.total, empty.matchingUnread], [0, 0, 0, 0]);
+});
+
+test("late classification uses the first confirmation, with a strict two-minute boundary, even after score changes", async t => {
+  const api = service(); t.after(() => api.sqlite.close());
+  await api.write([]);
+  api.at(utc("06:10"));
+  await api.write([snapshot(utc("06:10"), [["14:10", signal("B", 2, "forming"), true]])]);
+  api.at(utc("06:12"));
+  await api.write([snapshot(utc("06:12"), [["14:10", signal("B", 3)]])]);
+  const late = date + "T06:13:00.001Z";
+  api.at(late);
+  await api.write([snapshot(late, [["14:11", signal("S", 3)]])]);
+  api.at(utc("06:35"));
+  await api.write([snapshot(utc("06:35"), [["14:10", signal("B", 4)], ["14:11", signal("S", 4)]])]);
+  const page = await api.read(todayFilters);
+  assert.equal(page.unreadByKind.history, 1);
+  assert.equal(page.unreadByKind.fresh, 0);
+  assert.equal(page.unreadByKind.other, 1);
+  assert.deepEqual(selectTimelineCategory(page.records, "").historical.map(row => row.record.time), ["14:11"]);
+});

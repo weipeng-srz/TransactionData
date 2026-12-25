@@ -10,10 +10,8 @@ export async function POST(request: Request) {
   }
 
   try {
-    const [quote, minutes] = await Promise.all([
-      fetchUSRealtimeSnapshot(code, request.signal),
-      loadUSMinutes(code, request.signal),
-    ]);
+    const pendingQuote = fetchUSRealtimeSnapshot(code, request.signal);
+    const [quote, minutes] = await Promise.all([pendingQuote, loadUSMinutes(code, request.signal, pendingQuote)]);
     return Response.json(combineUSMinutes(quote, minutes), { headers: { "Cache-Control": "no-store", "X-TrendSight-Market": "US" } });
   } catch (reason) {
     return Response.json({ error: reason instanceof Error ? reason.message : "获取美股报价失败" }, { status: 502, headers: { "Cache-Control": "no-store" } });

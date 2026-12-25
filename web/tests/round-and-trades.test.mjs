@@ -160,6 +160,7 @@ test("main board and late filters, date, gaps and quote freshness gate promotion
   assert.deepEqual(["600018","600895","002747","688001","300001","920001","830001"].map(mainBoard),
     [true,true,true,false,false,false,false]);
   const stock = { symbol: quote.code, name: "样本", market: "CN", price: 29.44, change: 2, amountValue: 1e8,
+    quoteEvidence: { capturedAt: now.toISOString() },
     plan: { breakoutPrice: 30, rewardRisk: 2 }, limitStatus: { state: "not-listed", date }, audit: { lastBarDate: date }, volumeRatio: 1.3 };
   assert.equal(closeCandidate(stock), true);
   assert.equal(closeCandidate({ ...stock, limitStatus: { state: "sealed", date } }), false);
@@ -167,9 +168,10 @@ test("main board and late filters, date, gaps and quote freshness gate promotion
     const m = 571 + index + (index >= 120 ? 90 : 0);
     return { time: String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0"), close: 29.44 };
   });
-  const feed = { ...quote, minuteCandles: minutes, minuteStatus: "ready" };
+  const feed = { ...quote, minuteCandles: minutes, minuteStatus: "ready", asks: [{ price: 29.45, volume: 100 }] };
   assert.equal(checkCandidate(stock, feed, now).ready, true);
-  for (const change of [{ date: "2026-12-23" }, { code: "600018" }, { minuteCandles: [] }, { time: "14:48:00" },
+  assert.equal(checkCandidate({ ...stock, quoteEvidence: undefined }, feed, now).ready, false);
+  for (const change of [{ asks: undefined }, { asks: [] }, { date: "2026-12-23" }, { code: "600018" }, { minuteCandles: [] }, { time: "14:48:00" },
     { minuteCandles: minutes.filter((_, i) => i !== 110) }, { minuteCandles: minutes.slice(100) }])
     assert.equal(checkCandidate(stock, { ...feed, ...change }, now).ready, false);
 });

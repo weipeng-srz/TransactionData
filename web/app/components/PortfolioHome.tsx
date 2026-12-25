@@ -1,14 +1,15 @@
 "use client";
 
-import { accountStorage, getConfirmedAccountEntry, refreshAccountStorageKey, subscribeAccountStorageChanges } from "../lib/accountStorage";
+import { accountStorage, getAccountStorageStatus, getConfirmedAccountEntry, refreshAccountStorageKey, subscribeAccountStorageChanges } from "../lib/accountStorage";
 import { benchmarkSignalBars } from "../lib/dailyFinality";
 import { dailyRefreshDue, reviewDailyClose, reviewedDailyBars } from "../lib/dailyCloseReview";
 import { writeCachedText } from "../lib/browserCache";
 import { reviewPortfolioPrices } from "../features/portfolio/reviewPrices";
+import { updatePortfolioFeeds } from "../features/portfolio/portfolioClose";
 import { rawDailyQuote } from "../lib/corporateActions";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   aggregateCandles,
   analyzeMarketIntent,
@@ -53,7 +54,7 @@ import { buildPortfolioWorkbenchDigest } from "../lib/portfolioWorkbench";
 import PortfolioStockList from "../features/portfolio/PortfolioStockList";
 import HoldingSignals from "../features/portfolio/HoldingSignals";
 import HoldingImportPreview from "../features/portfolio/HoldingImportPreview";
-import { submitHoldingChanges, type HoldingChanges } from "../lib/holdingReconciliation";
+import { confirmCsvCoverage, submitHoldingChanges, type HoldingChanges } from "../lib/holdingReconciliation";
 import HoldingSyncReceipt from "../features/portfolio/HoldingSyncReceipt";
 import { useHoldingsSync } from "../hooks/useHoldingsSync";
 import { buildQuoteCoverage, buildSessionProfits, exchangeClock, preferIncomingQuote } from "../lib/quoteEvidence";
@@ -247,14 +248,19 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
   const holdingsSync = useHoldingsSync(active);
   const { holdings, commit: commitHoldings } = holdingsSync;
   const portfolioStocks = useMemo(() => buildPortfolioStocks(watchlist, holdings), [watchlist, holdings]);
-  const [feedQuotes, setQuotes] = useState<Record<string, PortfolioQuote>>({});
+  const [feedQuotes, setQuotes] = useReducer(
+    (current: Record<string, PortfolioQuote>, update: Parameters<typeof updatePortfolioFeeds>[1]) => updatePortfolioFeeds(current, update),
+    {},
+  );
   const quotes = useMemo(() => reviewPortfolioPrices(feedQuotes, holdings), [feedQuotes, holdings]);
   const latestQuotes = useRef(quotes);
   const [hydrated, setHydrated] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [pageRefreshAt, setPageRefreshAt] = useState("");
   const [editor, setEditor] = useState<PositionEditor | null>(null);
-  const [csv, setCsv] = useState<{ data: HoldingsCsvImport; filename: string; id: string } | null>(null);
+  const [csv, setCsv] = useState<{ data: HoldingsCsvImport; filename: string; id: string; userId: string } | null>(null);
+  const [csvReceipt, setCsvReceipt] = useState<Awaited<ReturnType<typeof confirmCsvCoverage>> | null>(null);
+  const importRequest = useRef(0);
   const [reconciling, setReconciling] = useState(false);
   const [removedStock, setRemovedStock] = useState<RemovedStock | null>(null);
   const [notice, setNotice] = useState("");
@@ -277,7 +283,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
   const editorRestoreFocusRef = useRef<HTMLElement | null>(null);
   const editorOpen = editor !== null;
 
-  useEffect(() => { latestQuotes.current = quotes; }, [quotes]);
+  useEffect(() => { latestQuotes.current = feedQuotes; }, [feedQuotes]);
 
   useEffect(() => {
     let storedFxPreference: FxPreference = { enabled: true, usdCny: "7.20", updatedAt: "" };
@@ -683,7 +689,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
         if (!quote?.dailyRequestedAt || (quote.dailyFetch === "loading" && now.getTime() - quote.dailyRequestedAt < 30_000)) return false;
         if (market === "US") {
           const review = reviewDailyClose(quote.dailyHistory, quote, market, now);
-          if (review.conflict && review.evidence?.date === review.date) return false;
+          if (review.conflict && review.evidence?.date === review.date && (review.evidence.official || review.evidence.secondary)) return false;
         }
         if ((quote.dailyFetch === "error" || quote.dailyFetch === "delayed" || (quote.dailyFetch === "ready" && !quote.candles.length))
           && now.getTime() - quote.dailyRequestedAt >= 60_000) return true;
@@ -896,22 +902,28 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
   };
 
   const importPositions = async (file: File) => {
+    if (!user || reconciling) return;
+    const request = ++importRequest.current;
+    const current = () => request === importRequest.current && getAccountStorageStatus().userId === user.id;
+    setCsv(null);
+    setCsvReceipt(null);
     try {
       const imported = parseHoldingsCsv(await file.text(), new Date().toISOString(), true);
-      setCsv({ data: imported, filename: file.name, id: crypto.randomUUID() });
+      if (current()) setCsv({ data: imported, filename: file.name, id: crypto.randomUUID(), userId: user.id });
     } catch (reason) {
-      setCsv(null);
-      commitHoldings({}, [reason instanceof Error ? reason.message : "持仓 CSV 导入失败"]);
+      if (current()) commitHoldings({}, [reason instanceof Error ? reason.message : "持仓 CSV 导入失败"]);
     } finally {
-      if (holdingsFileRef.current) holdingsFileRef.current.value = "";
+      if (request === importRequest.current && holdingsFileRef.current) holdingsFileRef.current.value = "";
     }
   };
 
   async function confirmImport(changes: HoldingChanges) {
+    if (!csv || csv.userId !== user?.id || reconciling) throw new Error("导入状态已变化，请重新预览。");
     setReconciling(true);
     try {
-      await submitHoldingChanges(changes, { userId: user?.id, revision: holdingsSync.revision, watchlist }, setWatchlist, commitHoldings);
+      await submitHoldingChanges(changes, { userId: csv.userId, revision: holdingsSync.revision, holdings, watchlist }, setWatchlist, commitHoldings);
       if (changes.watch.length) setNotice(`自选已确认新增 ${changes.watch.length} 只。持仓以服务端回执为准。`);
+      setCsvReceipt(await confirmCsvCoverage(csv.data, csv.userId));
       setCsv(null);
       setHoldingFilter("all");
     } finally {
@@ -965,7 +977,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
   const observations = useMemo(() => portfolioStocks.flatMap((stock) => {
     const key = stockStorageKey(stock);
     const quote = quotes[key];
-    if (!quote || quote.quoteRefreshFailed || quote.priceReview?.issue) return [];
+    if (!quote || quote.retainedClose || quote.quoteRefreshFailed || quote.priceReview?.issue) return [];
     const minute = buildSignalObservation(key, "1m", currentMinuteSignals(quote));
     if (minute) annotateMinuteObservation(minute, quote, marketOf(stock));
     const daily = quote.dailyFetch === "ready" && !quote.dailyHistoryRetained ? buildSignalObservation(key, "1d", quote.dailySignals) : undefined;
@@ -1072,10 +1084,15 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
             </div>
           </header>
 
-          {workspaceView === "holdings" && csv ? <HoldingImportPreview key={csv.id} csv={csv.data} filename={csv.filename} holdings={holdings} watchlist={watchlist}
+          {workspaceView === "holdings" && csv && csv.userId === user?.id ? <HoldingImportPreview key={csv.id} csv={csv.data} filename={csv.filename} holdings={holdings} watchlist={watchlist}
             revision={holdingsSync.revision} pending={holdingsSync.pending || holdingsSync.undoPending} busy={reconciling}
             onCancel={() => setCsv(null)} onCommit={confirmImport} /> : null}
           {workspaceView === "holdings" ? <HoldingSyncReceipt sync={holdingsSync} /> : null}
+          {workspaceView === "holdings" && !csv && csvReceipt && csvReceipt.userId === user?.id
+            && !holdingsSync.pending && csvReceipt.revision === holdingsSync.revision ? <p role="status">
+              服务器持仓 v{csvReceipt.revision} · {csvReceipt.complete ? "与本次 CSV 完全一致" : "本次 CSV 仅部分匹配"} ·
+              {" "}有效记录匹配 {csvReceipt.matched}/{csvReceipt.total} 只 · 账户额外保留 {csvReceipt.extra} 只 · 文件错误 {csvReceipt.rejected} 行
+            </p> : null}
           {workspaceView === "holdings" && holdingStocks.length ? <div className={styles.holdingFilter}>
             <label>快速筛选 <select value={holdingFilter} onChange={(event) => setHoldingFilter(event.target.value as HoldingQuickFilter)}>
               <option value="all">全部持仓</option>
@@ -1219,9 +1236,9 @@ function QuoteCoverageSummary({ stocks, quotes, onRetry }: {
   stocks: WatchlistStock[]; quotes: Record<string, PortfolioQuote>;
   onRetry: (stock: WatchlistStock, target: PortfolioRetryTarget) => void;
 }) {
-  const { items, dates, direct, daily, verified, minute, dailyFailed, dailyLoading } = summarizePortfolioFeeds(stocks, quotes);
+  const { items, dates, direct, daily, verified, retained, minute, dailyFailed, dailyLoading } = summarizePortfolioFeeds(stocks, quotes);
   const older = items.filter(row => row.kind === "stale" || row.kind === "previous");
-  const issues = items.filter(item => !item.direct || !item.daily || !item.minute || item.kind === "unverified"
+  const issues = items.filter(item => item.feeds.retained || !item.direct || !item.daily || !item.minute || item.kind === "unverified"
     || item.kind === "stale" || item.kind === "previous" || item.feeds.daily.state === "pending");
   return <details className={styles.quoteCoverage}>
     <summary>
@@ -1231,7 +1248,7 @@ function QuoteCoverageSummary({ stocks, quotes, onRetry }: {
       {older.length > 0 && ` · 旧价或此前交易日 ${older.length} 只`}
     </summary>
     <p>{[dates.CN ? `A 股最近报价日 ${dates.CN}` : "", dates.US ? `美股最近报价日 ${dates.US}` : ""].filter(Boolean).join(" · ") || "等待各市场有效报价"}</p>
-    <p>按当前列表全部证券统计本次独立报价、日 K 数据和连续分钟 K。失败后保留的旧值不算成功。日 K 已定稿 {verified}/{items.length}，估值和收益覆盖另行核验。</p>
+    <p>按当前列表全部证券统计本次独立报价、日 K 数据和连续分钟 K。失败后保留的旧值不算成功。日 K 已定稿 {verified}/{items.length}{retained > 0 && `（含同交易日沿用核验 ${retained} 只）`}，估值和收益覆盖另行核验。</p>
     {issues.map(({ key, stock, feeds, retryDaily, retryRealtime }) => {
       const quote = quotes[key];
       return <div className={styles.feedIssue} key={key}>

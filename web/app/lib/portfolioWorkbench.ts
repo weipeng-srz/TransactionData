@@ -5,6 +5,7 @@ import type { NextDayPredictionReport } from "./nextDayPrediction.ts";
 import { buildPortfolioPredictionConclusion } from "./portfolioPrediction.ts";
 import { provisionalProfitReason, type ProfitEvidence } from "./quoteEvidence.ts";
 import { currencyOf, marketOf, stockStorageKey, type StockCurrency, type StockMarket } from "./security.ts";
+import { candidateQuoteIssue, candidateSnapshotIssue, hasTradingBarrier, isSpecialTreatment } from "./screenerAssessment.ts";
 import type { ScreenerFeed, ScreenerOpportunity } from "./screenerTypes.ts";
 import type { StockScoreReport } from "./stockScore.ts";
 import { calculatePortfolioTotals, convertPortfolioTotalsToCny, type PortfolioTotals, type WatchlistStock } from "./watchlist.ts";
@@ -261,21 +262,33 @@ export function buildPortfolioWorkbenchDigest(
   };
 }
 
+// Filter known barriers before allocating the limited independent quote checks.
+export function discoveryReviewPool(feed: ScreenerFeed, watchlist: WatchlistStock[]) {
+  const watched = new Set(watchlist.map(stockStorageKey));
+  return feed.opportunities
+    .filter((idea) => idea.market === feed.market && !hasTradingBarrier(idea) && !isSpecialTreatment(idea))
+    .filter((idea) => idea.market !== "CN" || (idea.limitStatus?.state === "not-listed" && idea.limitStatus.date === feed.tradeDate))
+    .filter((idea) => !watched.has(stockStorageKey({ code: idea.symbol, market: idea.market })))
+    .filter((idea) => ["强烈关注", "值得关注"].includes(idea.recommendation))
+    .filter((idea) => idea.risk <= 70 && idea.plan.rewardRisk >= 1 && !idea.phaseAnalysis.mainUptrend.overheat)
+    .filter((idea) => idea.market === "CN" || idea.qualityTier === "standard")
+    .sort((left, right) => discoveryRank(right) - discoveryRank(left));
+}
+
 export function selectPortfolioDiscoveryIdeas(
   feeds: Partial<Record<StockMarket, ScreenerFeed>>,
   watchlist: WatchlistStock[],
   limit = 6,
+  now = new Date(),
 ): ScreenerOpportunity[] {
-  const watched = new Set(watchlist.map(stockStorageKey));
-  const eligible = Object.values(feeds).flatMap((feed) => feed?.opportunities ?? [])
-    .filter((idea) => !watched.has(stockStorageKey({ code: idea.symbol, market: idea.market })))
-    .filter((idea) => ["强烈关注", "值得关注"].includes(idea.recommendation))
-    .filter((idea) => idea.risk <= 70 && idea.plan.rewardRisk >= 1)
-    .filter((idea) => idea.market === "CN" || idea.qualityTier === "standard")
-    .sort((left, right) => discoveryRank(right) - discoveryRank(left));
   const selected: ScreenerOpportunity[] = [];
   for (const market of ["CN", "US"] as StockMarket[]) {
-    selected.push(...eligible.filter((idea) => idea.market === market).slice(0, Math.ceil(limit / 2)));
+    const feed = feeds[market];
+    if (!feed || feed.market !== market || candidateSnapshotIssue(feed, now)) continue;
+    selected.push(...discoveryReviewPool(feed, watchlist)
+      .filter(idea => !candidateQuoteIssue(idea, now)
+        && (market === "CN" ? idea.check?.date : idea.quoteEvidence?.tradeDate) === feed.tradeDate)
+      .slice(0, Math.ceil(limit / 2)));
   }
   return selected.sort((left, right) => discoveryRank(right) - discoveryRank(left)).slice(0, limit);
 }

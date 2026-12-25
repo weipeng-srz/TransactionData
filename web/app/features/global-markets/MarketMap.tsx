@@ -68,7 +68,7 @@ function MarketMapMarker({ id, city, name, longitude, latitude, changePct, activ
     <div className={`global-map-marker ${tone(changePct)}`} style={style} data-map-id={id}>
       <a className="global-marker-label" data-active={active} href={`#quote-${id}`} onFocus={onActivate} onPointerEnter={onActivate} onClick={onActivate}
         aria-label={`${city}，${name}，现货${changeLabel}，当地采集 ${time}，${status}，前往区域行情`}>
-        <small>{city}</small>
+        <small>{city} · {status}</small>
         <span className="global-marker-desktop-value"><strong>{compactIndexName(name)}</strong><b>{changePct == null ? "—" : changeLabel}</b></span>
         <span className="global-marker-mobile-value"><strong>{mapTickerLabels[id] ?? compactIndexName(name)}</strong><b>{changePct == null ? "—" : changeLabel}</b></span>
       </a>

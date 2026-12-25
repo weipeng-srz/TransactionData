@@ -1,4 +1,11 @@
 .source { overflow-wrap: anywhere; }
+.source summary { cursor: pointer; font-size: .875rem; margin-bottom: .6rem; }
+.coverage { width: 100%; border-collapse: collapse; font-size: .875rem; font-variant-numeric: tabular-nums; }
+.coverage caption { text-align: start; color: var(--portfolio-secondary); padding-bottom: .35rem; }
+.coverage :is(th, td) { padding: .35rem; border-bottom: 1px solid var(--portfolio-border); text-align: end; }
+.coverage th:first-child { text-align: start; }
+.summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 .75rem; margin-top: .65rem; }
+.confirm span { display: block; overflow-wrap: anywhere; }
 .row { align-items: center; font-variant-numeric: tabular-nums; }
 .row label { display: flex; align-items: center; gap: .5rem; min-width: 0; cursor: pointer; }
 .row span { text-align: end; }
@@ -7,7 +14,7 @@
 @media (min-width: 980px) {
   .row span { width: 54%; text-align: start; }
 }
-.row[data-action="一致"], .row[data-action="跳过"] { color: var(--portfolio-secondary); }
+.row[data-action="一致"] { color: var(--portfolio-secondary); }
 .row[data-action="更新"] strong, .row[data-action="新增"] strong { color: var(--portfolio-blue, #0071e3); }
 .actions button:disabled { opacity: .6; cursor: default; }
 .actions button:enabled { cursor: pointer; }

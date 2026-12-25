@@ -5,12 +5,19 @@ import type { RealtimeMinuteCandle, RealtimeSnapshot } from "./realtimeMarket.ts
 
 export const usMinuteSources = {
   eastmoney: "东方财富美股 1 分钟 K（常规盘，美东时间）",
+  eastmoneyTrends: "东方财富美股分时（常规盘，美东时间）",
   sina: "新浪美股 1 分钟 K（常规盘，美东时间）",
+  supplemented: "新浪美股 + 东方财富补缺（常规盘，美东时间，仅供查看）",
   unavailable: "新浪 / 东方财富美股 1 分钟 K",
 };
 
 export function usMinuteSource(source?: string) {
   return source === usMinuteSources.eastmoney || source === usMinuteSources.sina;
+}
+
+// Keep mixed observations out of the signal ledger and independent close checks.
+export function usMinuteDisplaySource(source?: string) {
+  return source === usMinuteSources.supplemented || usMinuteSource(source);
 }
 
 // Input times are end-of-minute labels in New York, including on half days.
@@ -98,13 +105,4 @@ function usDataAgeMinutes(date: string, time: string, at: string) {
   return null;
 }
 
-const nvidia = "https://www.direxion.com/product/daily-nvda-bull-and-bear-leveraged-single-stock-etfs";
-const tesla = "https://www.direxion.com/product/daily-tsla-bull-and-bear-leveraged-single-stock-etfs";
-const chips = "https://www.direxion.com/product/daily-semiconductor-bull-bear-3x-etfs";
-export const fundObjectives: ReadonlyMap<string, [string, number, string]> = new Map<string, [string, number, string]>([
-  ["LNOK", ["NOK · Nokia ADR", 2, "https://www.defianceetfs.com/lnok/"]],
-  ["NVDU", ["NVDA", 2, nvidia]], ["NVDD", ["NVDA", -1, nvidia]],
-  ["TSLL", ["TSLA", 2, tesla]], ["TSLS", ["TSLA", -1, tesla]],
-  ["SOXL", ["NYSE 半导体指数", 3, chips]], ["SOXS", ["NYSE 半导体指数", -3, chips]],
-  ["TQQQ", ["纳斯达克 100 指数", 3, "https://www.proshares.com/our-etfs/leveraged-and-inverse/tqqq"]],
-]);
+export { fundObjectives } from "./usFundProfiles.ts";

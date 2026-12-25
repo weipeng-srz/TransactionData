@@ -28,11 +28,20 @@ TrendSight 使用公开可访问的数据接口。代码保留少量带来源的
 
 [MSOX 发行人资料](https://advisorshares.com/etfs/MSOX/)列出的上市地为 NYSE Arca。按 [NYSE Arca 官方收盘价规则](https://www.nyse.com/data-insights/product-innovation-nyse-arca-official-closing-price-calculation)，ETF 官方收盘价可能与末笔成交不同。报价与日 K 可能同源。服务未自动订阅交易所收盘文件，可选导入[已核实的公开记录](data-formats.md#美股日-k-和权益事件)。可选 `US_OFFICIAL_CLOSE_URL` 由部署方提供授权的交易所记录，按 `code` 请求，单次 2.5 秒，无重定向。只接受校验通过的公开字段。MSOX 美东 2026-12-22 和 SOXL 美东 2026-12-24 的登记仅校验记录的交易所，不预设价格或强制隔离。外部历史行情页用于人工对照。
 
+- [美股日 K 接口](../web/app/lib/usStockMarket.ts)可在收盘至少 20 分钟后并行核对 Yahoo Finance chart 的 USD 常规末笔和同日未调整日线，限最近已结束的交易日，预算 1.9 秒。验证证券、美东开收时点、交易日、正量和开高低，末笔须在收盘前一分钟至收盘之间且与日线收价一致。交易所记录优先。该源是公开交叉证据，不是交易所原始文件。未取得时仍可按原有常规收盘与日 K 规则核验。批量选股不请求此接口。
 - 新浪常规时段延时报价用字段 25 的美东时间，成交额优先用字段 30，缺失时以价格乘股数估算。字段 21、24、27 用于扩展价格、时刻和成交量核对，只展示上游最近一条可识别的夜盘、盘前或盘后报价。日 K 备用价只标日期。页面列出的时间差是采集时数据的年龄，不能当作供应商固定延迟。
-- [美股分钟源](../web/app/lib/usMinuteMarket.ts)优先请求新浪 `US_MinKService.getMinK?type=1`，使用美东分钟末。请求失败、无可用分钟、明确零成交或从 09:31 起有缺口时，再核对东方财富美股代码及市场编号，取不复权分钟并将北京时间转换为纽约当地分钟末。每源预算 1.9 秒，只取一个来源的整段记录，与常规报价不同日时不合并。明确零成交与未返回分列，均不补造 K。收盘后还计入至交易所收盘的未知尾段，提前收盘按日历。只有分钟缺口时不影响独立核实的日 K。非空分钟通常复用 10 秒，盘后历史缺口按[缓存与重试](architecture.md#行情缓存与重试)降频。扩展报价不参与常规盘估值。
+- [美股分钟源](../web/app/lib/usMinuteMarket.ts)优先请求新浪 `US_MinKService.getMinK?type=1`。请求失败、空结果、明确零成交、从 09:31 起有缺口、滞后于常规报价或收盘后缺尾段时，核对东方财富代码和市场编号，读取不复权分钟 K。新浪和东方财富各限 1.9 秒。东方财富分钟 K 未取得且新浪已有有效成交时，在备用源剩余预算内查 `trends2` 分时。其有量分钟须量额均为正且 OHLC 有效，量额双零只记为该源报零。北京时间统一转换为美东常规盘分钟末，提前收盘按日历，扩展报价不参与常规盘估值。
+- **分钟补缺**　只合并同证券、同美东交易日的数据。重叠有量分钟的收价按美元四位小数核对，异价时保留新浪并提示时点和两价。东方财富分钟 K 可覆盖主源全部已知时段、保留已有成交且增加覆盖时，优先整段采用。否则必须有同刻成交可核对，才从备用源补未知时段，保留主源已有的成交和零成交记录。`trends2` 仅可参与此补缺。双源曲线只供查看，两源都缺的时段仍为未知。常规报价与分钟日期不符时不合并。分钟缺口不影响独立核实的日 K。盘后[缓存与重试](architecture.md#行情缓存与重试)保留原采集时间。
 - [美股复权源](../web/app/lib/usCorporateActions.ts)并行请求新浪 `<代码>_qfq.js`，预算 3.5 秒。按相邻区间的乘数与偏移量推算每旧股派现和换股比，图表按[比例折算](data-formats.md#美股日-k-和权益事件)。上游可能遗漏或迟报，因子不是券商分配流水。按证券及除息日优先采用有依据的交易所更正，避免后续补录重复计现。
 - [Cboe BZX 2026-12-21 更正](https://www.cboe.com/us/equities/notices/newlistings/)记录 LNOK 每旧股分配 3.77718462 美元。[更正表](../web/app/lib/corporateActions.ts)与[已撤销时段过滤](../web/app/lib/usMinuteSession.ts)只覆盖已登记事件，不保证自动跟踪全部交易所通知。历史权益还原不能证明当时已取得更正。
-- [美股分时说明](../web/app/components/USSessionQuotes.tsx)对已核对的少数 ETF 列底层标的、单日目标倍数和发行人资料链接。[基金资料表](../web/app/lib/usMinuteSession.ts)含 LNOK、NVDU、NVDD、TSLL、TSLS、SOXL、SOXS、TQQQ。个股财务页对这 8 只展示基金目标和发行人链接，跳过企业 SEC Company Facts 请求，不借用底层公司报表。缺资料不推断，单日倍数不外推到多日。
+
+### 美股 ETF 资料与净值
+
+[财务页](../web/app/components/USFundPanel.tsx)与[分时说明](../web/app/components/USSessionQuotes.tsx)共用[基金档案](../web/app/lib/usFundProfiles.ts)。发行人、底层标的、单日目标和年化费率按档案核对日展示，出处见产品页或招募说明书链接。费率、产品目标和代码对应关系可能变更。新增产品需重新核实，不能从代码、名称或底层公司报表推算。
+
+例如 [AXTC 发行人页面](https://corgiam.com/axtc)的基金资料列明底层 AXTI、单日目标 2 倍及费用率 0.45%。2026-12-25 核对到的 12 月 24 日每份净值为 2.42 美元。净值和市场价格的披露日可能不同，即使金额相同也不能将净值用作独立收盘价证据。
+
+打开财务页后，带净值快照的产品单独发起请求，客户端限时 5 秒。[服务端](../web/app/lib/usFundNav.ts)从指定发行人页面核对每份净值，单次限 2.5 秒和 2 MiB。核对产品代码、净值字段与日期，只接受美东已收盘交易日、日期不早于快照的正值。成功时响应可缓存 300 秒。无法核验时 API 退回带日期的档案快照，未覆盖时净值留空，两者均不缓存。面板若已有同一产品更新的披露，刷新失败会保留它并注明原因。详见[基金响应契约](data-formats.md#美股-etf-财务)。
 
 ### 沪深成交、量能与披露
 
@@ -63,6 +72,7 @@ L1 以东方财富为主，按切片价格乘股数估算金额，备用腾讯�
 | A 股历史 / 实时 / 成交 | [remoteMarket.ts](../web/app/lib/remoteMarket.ts)、[realtimeMarket.ts](../web/app/lib/realtimeMarket.ts)、[dailyTrades.ts](../web/app/lib/dailyTrades.ts)、[holdingTurnoverSource.ts](../web/app/lib/holdingTurnoverSource.ts) | `remote-market`、`realtime-market`、`daily-trades-fetch`、`level-one-flow`、`stock-disclosures`、`holding-turnover` |
 | A 股财务 / 新闻 | [financials.ts](../web/app/lib/financials.ts)、[remoteNews.ts](../web/app/lib/remoteNews.ts) | `financials`、`financial-analysis`、`news-parser` 测试 |
 | 美股独立链路 | [usStockMarket.ts](../web/app/lib/usStockMarket.ts)、[usStockRealtime.ts](../web/app/lib/usStockRealtime.ts)、[usStockNews.ts](../web/app/lib/usStockNews.ts)、[usStockFinancials.ts](../web/app/lib/usStockFinancials.ts) | `us-stocks`、`us-stock-news` 测试 |
+| 美股 ETF | [usFundProfiles.ts](../web/app/lib/usFundProfiles.ts)、[usFundNav.ts](../web/app/lib/usFundNav.ts) | `us-fund-profiles`、`stock-page-lifecycle` |
 | 选股 / 全球市场 | [screenerData.ts](../web/app/lib/screenerData.ts)、[globalIndexes.ts](../web/app/lib/globalIndexes.ts)、[usMarketIndexes.ts](../web/app/lib/usMarketIndexes.ts) | `screener-data`、`global-indexes`、`fear-gauges` 测试 |
 
 表中测试位于 `web/tests/<名称>.test.mjs`。接口契约见 [数据格式](data-formats.md)，逐功能追踪顺序见 [功能研究地图](feature-research-map.md)。本页说明仓库使用方式，不保证上游目前可用；更换来源时需同时核对解析、覆盖、降级和回归夹具。
@@ -77,7 +87,12 @@ L1 以东方财富为主，按切片价格乘股数估算金额，备用腾讯�
 - 财务规则和技术信号是研究辅助，不能检测所有会计问题，也不能预测收益。
 - 名称检索和主要行情研究范围以沪深 A 股为主。
 - A 股分钟以结束时刻标记，14:57 栏仍属连续竞价。竞价成交可仅出现一根 15:00 K 线，须有成交量且与收盘后取得的报价核对。交易所规定的收盘集合竞价时段见 [上交所交易时间](https://english.sse.com.cn/start/trading/schedule/)。
-- 智能选股读新浪沪深京公开分页，最多取 6,000 条报价。A 股首批依次按昨日涨停涨幅前 7、涨停连板及封单前 7、趋势前 14、平台前 12 去重，趋势和平台依次补位，上限 36。美股取新浪涨幅榜 14 页，每页 20 条，标准池前 22、仅扩展池前 10，标准池补位，上限 32。首批和补充批次都可能因日 K 历史不足而减少实际评分数。A 股分页报价分别记录采集时间。日 K 用新浪不复权高价，严格排除评估日。报价未带日期时标待核验，不能从采集日倒推。见[同口径核对](market-workflows.md#2026-12-25-对账与收盘核验)。A 股页面的同轮批次共用报价和市场背景，按已完成日 K 评分的并集比较。未读、未评和失败的证券不进入排名。美股仍比较各自批次。
+
+### 选股与跨市场报价
+
+- 智能选股读新浪沪深京公开分页，最多取 6,000 条报价。A 股首批依次按昨日涨停涨幅前 7、涨停连板及封单前 7、趋势前 14、平台前 12 去重，趋势和平台依次补位，上限 36。美股取新浪涨幅榜 14 页，每页 20 条，标准池前 22、仅扩展池前 10，标准池补位，上限 32。首批和补充批次都可能因日 K 历史不足而减少实际评分数。A 股分页报价分别记录采集时间。日 K 用新浪不复权高价，严格排除评估日。报价未带日期时标待核验，不能从采集日倒推。见[同口径核对](market-workflows.md#2026-12-25-对账与收盘核验)。
+- 两市同轮补评固定首批报价、市场指数和基准，A 股还固定涨跌停池。两市个股与基准的日 K 均按首次采集开始时刻截取，排除当时尚未收盘的交易日。A 股固定盘后快照须在交易日收盘后开始，分页齐全且去重后至少覆盖目标数的 80%（不足目标总数仍需告警），有日期的报价均须同日。若部分报价无日期，至少需同日涨停池、跌停池或沪深 300 日线之一佐证。列表还需至少一只有成交的证券，报价落在 15:00:00 至 15:59:59 之间且不晚于采集。个股缺失的报价日期仍保留未知。这种快照不能替代正式收盘核验。
+- 美股同轮只在涨幅榜扩展质量池内补评，常规盘日 K 末根日期须符合本轮评分日。该日期优先取首批 SPY 基准末根日期，缺少基准时取首批观测到的最新日 K 日期。补评按已评分证券的并集排名，未读、待评或失败均不参与。
 - 选股详情的 A 股最新价和分时走共享实时源，单列来源、交易日、分钟根数与末根。评分列表本身没有交易日时保留未知，禁止从涨停池日期推定。分时核验不改变原评分和突破位。
 - [候选交叉验证](../web/app/lib/candidateValidation.ts)仅对当前筛后样本另行排序。沪深可按需查询同行、同刻成交额和巨潮公告。未取得行业指数时可参考已评分同行，广度只覆盖可比样本。美股不补造同刻量能和公告。主扫描可能含未定稿日 K。美股批量评分不额外下载复权文件，原始日 K 跨已识别权益事件且因子不为 1 或有异常跳空时排除该标的，仍可能漏检小额或未知事件。次日核验按目标日原始开盘到收盘衡量标的变化，沪深以外 A 股暂不覆盖。
 - 选股服务端整体预算 25 秒，浏览器等待上限 30 秒；取消会透传到分页、日 K、财务和指数链路，主批可用[短期断点](data-formats.md#json-接口)复用已解析的报价页。任何分页或候选历史失败都会显示“数据不完整”及失败数量，普通请求的服务端部分结果短缓存 20 秒并禁用 HTTP 缓存，带本轮令牌的请求不进共享快照缓存；零候选不意味着全市场没有机会。整体超时/取消不回退旧快照，普通请求的上游错误可回退 15 分钟内快照并标注来源。个股查询对网络异常、408 和 502–504 在原截止时间内重试一次，遵守 Retry-After。
@@ -103,5 +118,6 @@ L1 以东方财富为主，按切片价格乘股数估算金额，备用腾讯�
 ## 检索和时段代理的降级
 
 - 多候选名称检索将东方财富 A 股结果和新浪类型 11 的沪深结果按代码去重。美股采用新浪类型 41。SEC 的 [公开代码与交易所目录](https://www.sec.gov/files/company_tickers_exchange.json)仅用于补充交易所名称，读取超时 1.8 秒，成功缓存 6 小时，失败后 1 分钟再尝试。来源不足时不猜测证券类别或场所。
-- 全球页和选股页分列指数现货与盘前、盘后或期货代理。缺值、时段不符、时点不明、超过 30 分钟、领先超过 5 分钟或代理绝对涨跌幅达到 5% 时降级。两条指数使用同一有效时段后才能计入相应情绪输入。这是产品的保守阈值。全球开市统计按当地常规时段估计，无法覆盖所有假日或临时停市。
+- 全球页和选股页分列指数现货与盘前、盘后或期货代理。缺值、时段不符、时点不明、超过 30 分钟、领先超过 5 分钟或代理绝对涨跌幅达到 5% 时降级。两条指数使用同一有效时段后才能计入相应情绪输入。这是产品的保守阈值。
+- [场所日历](../web/app/lib/globalMarketCalendars.ts)按年度维护当地休市日和部分特殊时段。中美复用[股票交易日历](../web/app/lib/equitySessions.ts)，另外 11 个市场覆盖 2026–2027 年。圣诞日可对照[伦敦](https://www.londonstockexchange.com/en/resources/markets-products/business-days)、[法兰克福](https://www.cashmarket.deutsche-boerse.com/resource/blob/4580826/3e974decb414d6769cc2bc8e601f6c9a/data/xetra-trading-calendar-2026.pdf)、[巴黎](https://www.euronext.com/en/trading/trading-hours-holidays)、[印度 NSE 现金市场](https://archives.nseindia.com/content/circulars/CMTR71775.pdf)和[纽约](https://www.nyse.com/markets/hours-calendars)的公告。孟买 SENSEX 参考 NSE 日历。韩国节日另参考 [2026 年](https://www.kospi24.com/guide/krx-holidays-2026)与 [2027 年](https://koreamarketsbrief.com/krx-holidays-2027/)第三方资料。巴黎 2027 年末半日截止时刻待年度附录复核。不能据此判断临时停市或所有特别交易安排。
 - 见[选股与全球市场复验](investor-markets-implementation.md)。个人情景不上传资产和现金试算值，行业重合仅核对当前评分覆盖。

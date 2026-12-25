@@ -6,7 +6,7 @@ import { analyzeRealtimeSignals, type RealtimeSignalAnalysis } from "./realtimeS
 import type { Candle, GuidePoint } from "./market.ts";
 import type { RealtimeSnapshot } from "./realtimeMarket.ts";
 import type { StockMarket } from "./security.ts";
-import { nextUSClose, usableUSMinute, usMinuteSource } from "./usMinuteSession.ts";
+import { nextUSClose, usableUSMinute, usMinuteDisplaySource } from "./usMinuteSession.ts";
 
 export type SignalState = "forming" | "confirmed" | "withdrawn" | "watch";
 export type SignalPeriod = "1m" | "1d";
@@ -143,7 +143,7 @@ export function inspectMinuteSignals(snapshot: MinuteSignalInput, market: StockM
   const observedAt = minuteObservedAt(snapshot);
   const minuteStamp = snapshot.minuteFetchedAt || snapshot.fetchedAt;
   const clock = Number.isFinite(Date.parse(minuteStamp)) ? exchangeClock(market, new Date(minuteStamp)) : null;
-  const usStamp = us && snapshot.minuteStatus === "ready" && usMinuteSource(snapshot.minuteSource) ? clock : null;
+  const usStamp = us && snapshot.minuteStatus === "ready" && usMinuteDisplaySource(snapshot.minuteSource) ? clock : null;
   // Both markets use local minute-end labels. US data must have an identified minute source.
   const candles = [...new Map((snapshot.minuteCandles ?? [])
     .filter((bar) => us ? usStamp && usableUSMinute(snapshot.date, bar, usStamp)

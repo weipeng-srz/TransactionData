@@ -44,6 +44,7 @@ export function closeCandidate(stock: ScreenerOpportunity) {
 
 export function scoreQueue(feed: ScreenerFeed, mainOnly: boolean) {
   const groups = feed.diagnostics.sampling?.excluded ?? [];
+  if (feed.market === "US") return groups.filter(group => group.eligible).flatMap(group => group.symbols);
   return [...groups.filter(g => g.eligible), ...groups.filter(g => !g.eligible)]
     .flatMap(group => group.symbols).filter(code => !mainOnly || mainBoard(code));
 }
@@ -52,17 +53,27 @@ export function mergeRound(current: ScreenerFeed, next: ScreenerFeed): ScreenerF
   const a = current.diagnostics;
   const b = next.diagnostics;
   const batch = b.sampling;
-  if (current.market !== "CN" || next.market !== "CN" || !a.round || a.round.token !== b.round?.token
+  if (current.market !== next.market || !a.round?.token || a.round.token !== b.round?.token
+    || a.round.startedAt !== b.round.startedAt || a.round.expiresAt !== b.round.expiresAt
+    || a.round.totalPages !== b.round.totalPages || a.round.snapshotKind !== b.round.snapshotKind
+    || (current.market === "US" && ((current.tradeDate && current.tradeDate !== next.tradeDate)
+      || a.expandedQualityCount !== b.expandedQualityCount))
     || !a.sampling || !batch?.requested || a.modelVersion !== b.modelVersion || current.fetchedAt !== next.fetchedAt
     || a.scannedCount !== b.scannedCount || a.round.completedPages !== b.round.completedPages) throw new Error("本轮报价或模型不一致，请刷新");
   const requested = new Set(batch.requested);
-  const settled = [...batch.failedHistory, ...batch.shortHistory, ...batch.basisExcluded, ...next.opportunities.map(s => s.symbol)];
-  if (new Set(settled).size !== requested.size || settled.length !== requested.size || settled.some(code => !requested.has(code)))
-    throw new Error("补充评分未能对账，保留原排名");
   const byCode = new Map(current.opportunities.map(item => [item.symbol, item]));
-  for (const item of next.opportunities) byCode.set(item.symbol, item);
-  const opportunities = rankPhaseOpportunities([...byCode.values()])
-    .sort((x, y) => y.score - x.score || x.symbol.localeCompare(y.symbol));
+  const allowed = new Set([...scoreQueue(current, false), ...a.sampling.failedHistory, ...byCode.keys()]);
+  const failed = [...batch.failedHistory, ...batch.shortHistory, ...batch.basisExcluded];
+  const settled = [...failed, ...next.opportunities.map(s => s.symbol)];
+  if (!requested.size || requested.size !== batch.requested.length || new Set(settled).size !== requested.size
+    || settled.length !== requested.size || settled.some(code => !requested.has(code) || !allowed.has(code))
+    || failed.some(code => byCode.has(code)) || next.opportunities.some(item => item.market && item.market !== current.market))
+    throw new Error("补充评分未能对账，保留原排名");
+  for (const item of next.opportunities) if (!byCode.has(item.symbol)) byCode.set(item.symbol, item);
+  // Start from a deterministic order even when parallel batches finish in
+  // reverse order. Stable phase sorts must break ties the same way each time.
+  const opportunities = rankPhaseOpportunities([...byCode.values()]
+    .sort((x, y) => y.score - x.score || x.symbol.localeCompare(y.symbol)));
   opportunities.forEach((item, index) => {
     item.strategies = item.strategies.filter(label => label !== "今日精选");
     if (index < 12) item.strategies.unshift("今日精选");
@@ -81,6 +92,8 @@ export function mergeRound(current: ScreenerFeed, next: ScreenerFeed): ScreenerF
   };
   const failedHistoryCount = sampling.shortHistory.length + sampling.failedHistory.length + sampling.basisExcluded.length;
   const prefilterCount = opportunities.length + failedHistoryCount;
+  if (prefilterCount + excluded.reduce((total, group) => total + group.count, 0) !== a.scannedCount)
+    throw new Error("本轮评分与报价数量不符，保留原排名");
   sampling.groups = [...sampling.groups.filter(g => g.label !== "补充评分"),
     { label: "补充评分", count: prefilterCount - sampling.groups.filter(g => g.label !== "补充评分").reduce((n, g) => n + g.count, 0) }];
   // Page coverage is fixed for this round. Recompute history errors after retries.
@@ -91,7 +104,7 @@ export function mergeRound(current: ScreenerFeed, next: ScreenerFeed): ScreenerF
   if (sampling.researchTimedOut) warnings.push("八维研究超时，仅展示已完成的评分");
   const incomplete = warnings.length > 0;
   if (a.resumedFrom) warnings.push("续扫合并了不同采集时点的报价，已重新获取候选日 K 并独立排名");
-  return { ...current, opportunities, diagnostics: {
+  return { ...current, tradeDate: current.tradeDate || next.tradeDate, opportunities, diagnostics: {
     ...a, sampling, prefilterCount, failedHistoryCount, analyzedCount: opportunities.length,
     incomplete, warnings,
   } };

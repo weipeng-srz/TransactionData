@@ -5,6 +5,9 @@ export type ScreenerSecurityType = "股票" | "ETF" | "杠杆ETF" | "信托";
 export type ScanCheckpoint = {
   token: string;
   startedAt: string;
+  /** A completed CN round can still be scored for research after its live window. */
+  snapshotKind?: "post-close" | "versioned";
+  freshUntil?: string;
   expiresAt: string;
   completedPages: number;
   totalPages: number;
@@ -232,6 +235,7 @@ export type ScreenerFeed = {
     quoteWarnings?: string[];
     checkpoint?: ScanCheckpoint;
     round?: ScanCheckpoint;
+    roundUnavailable?: boolean;
     resumedFrom?: string;
     sampling?: ScreenerSampling;
     failedStage?: ScanProgress["stage"];

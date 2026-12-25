@@ -22,6 +22,10 @@
 .positive { color: var(--portfolio-red); }
 .negative { color: var(--portfolio-green); }
 .neutral { color: var(--portfolio-text); }
+.coverage { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 12px 20px; border-bottom: 1px solid var(--portfolio-border); font-size: 13px; line-height: 1.6; color: var(--portfolio-secondary); }
+.coverage strong, .snapshot strong { color: var(--portfolio-text); }
+.caution { color: var(--portfolio-amber); }
+.snapshot { display: grid; gap: 3px; margin-top: 12px; padding: 10px 12px; border-radius: 9px; font-size: 12px; line-height: 1.7; color: var(--portfolio-secondary); background: var(--portfolio-muted-surface); }
 .content { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(270px, 1fr); }
 .calendarPanel, .monthPanel { padding: 24px 26px; min-width: 0; }
 .monthPanel { border-left: 1px solid var(--portfolio-border); }
@@ -31,7 +35,9 @@
 .calendarHeader input { width: 134px; min-height: 34px; background: var(--portfolio-surface-solid); color: var(--portfolio-text); padding: 4px 7px; border: 1px solid var(--portfolio-border-strong); border-radius: 8px; font-size: 12px; }
 .calendar { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
 .weekday { text-align: center; padding: 0 0 5px; font-size: 11px; color: var(--portfolio-secondary); }
-.day { min-height: 62px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; padding: 7px 2px; border-radius: 9px; background: var(--portfolio-muted-surface); border: 1px solid transparent; }
+.day { width: 100%; min-height: 62px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; padding: 7px 2px; border-radius: 9px; background: var(--portfolio-muted-surface); border: 1px solid transparent; }
+.day:enabled { cursor: pointer; }
+.day[aria-pressed="true"], .day:enabled:hover { outline: 2px solid var(--portfolio-blue); outline-offset: 1px; }
 .day > span { font-size: 11px; color: var(--portfolio-secondary); }
 .day > strong { font-size: clamp(10px, 1vw, 13px); font-weight: 620; letter-spacing: -.03em; }
 .day.positive { background: color-mix(in srgb, var(--portfolio-red) 7%, transparent); }

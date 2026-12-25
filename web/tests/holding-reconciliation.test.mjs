@@ -3,10 +3,12 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
+import * as jsx from "react/jsx-runtime";
+import { renderToStaticMarkup } from "react-dom/server";
 import * as client from "../app/lib/accountStorage.ts";
 import * as positions from "../app/lib/holdings.ts";
 import * as security from "../app/lib/security.ts";
-import { defaultSelection, reconcileHoldings, submitHoldingChanges } from "../app/lib/holdingReconciliation.ts";
+import { confirmCsvCoverage, defaultSelection, previewSelection, reconcileHoldings, submitHoldingChanges } from "../app/lib/holdingReconciliation.ts";
 
 const stamp = "2026-12-20T05:00:00Z";
 const header = "code,name,shares,cost";
@@ -217,4 +219,118 @@ test("closing without adding to a full watchlist only writes the position book",
   await client.flushAccountStorageKey(holdKey);
   assert.deepEqual(service.writes, [holdKey]);
   assert.ok(positions.readPositionBook(service.records.get(holdKey).value).closed.has("US:XYZ"));
+});
+
+test("22 to 24 mixed positions require individual changes and exact coverage, even when the counts already match", async t => {
+  const cn = Array.from({ length: 12 }, (_, i) => `${600010 + i},测试${i},10,3.4`);
+  const us = Array.from({ length: 8 }, (_, i) => `TEST${i},Sample${i},50,7`);
+  const holdings = parse(...cn, "600030,旧记录,2,1", ...us, "OLD,旧记录,8,1").holdings;
+  const csv = parse("600010,测试0,11,3.4", ...cn.slice(1), "TEST0,Sample0,50,7.05", ...us.slice(1),
+    "NEW1,新增1,1,1", "NEW2,新增2,1,1", "NEW3,新增3,1,1", "NEW4,新增4,1,1");
+  const untouched = reconcileHoldings(csv, holdings, [], previewSelection(csv, holdings));
+  assert.equal(untouched.changeCount, 0);
+  assert.deepEqual(untouched.coverage.markets, [
+    { market: "CN", before: 13, file: 12, after: 13, matched: 11 },
+    { market: "US", before: 9, file: 12, after: 9, matched: 7 },
+  ]);
+  assert.equal(untouched.coverage.complete, false);
+  assert.equal(untouched.coverage.unmatched.length, 6);
+  assert.deepEqual(untouched.coverage.retained, ["600030", "US:OLD"]);
+  const sameSize = reconcileHoldings(csv, holdings, [], { ...defaultSelection, skipped: ["US:NEW1", "US:NEW2"] });
+  assert.equal(sameSize.after, 24);
+  assert.equal(sameSize.coverage.complete, false);
+  const closeOnly = ["600030", "US:OLD"];
+  const sameKeys = reconcileHoldings(csv, holdings, [], { ...defaultSelection, closeOnly, skipped: ["US:TEST0"] });
+  assert.equal(sameKeys.after, 24);
+  assert.deepEqual(sameKeys.coverage.unmatched, ["US:TEST0"]);
+  assert.equal(sameKeys.coverage.complete, false);
+  const full = reconcileHoldings(csv, holdings, [], { ...defaultSelection, closeOnly });
+  assert.equal(full.coverage.complete, true);
+  assert.deepEqual(full.coverage.markets.map(row => row.matched), [12, 12]);
+  const service = await demoAccount(t, holdings);
+  await submitHoldingChanges(full.changes, { ...base, holdings }, assert.fail, getCommit());
+  assert.deepEqual(await confirmCsvCoverage(csv, base.userId), {
+    userId: "demo", revision: 5, matched: 24, total: 24, extra: 0, rejected: 0, complete: true,
+  });
+  assert.deepEqual(service.writes, [holdKey]);
+});
+
+test("a rejected row prevents a full-match claim and discarded local drafts cannot authorize a later import", async t => {
+  const invalid = parse("000001,甲,100,10", "ABC,乙,20,4.225", "XYZ,丙,8,12", "XYZ,重复,1,1");
+  assert.equal(reconcileHoldings(invalid, before, []).coverage.complete, false);
+  const service = await demoAccount(t);
+  const receipt = await confirmCsvCoverage(invalid, base.userId);
+  assert.equal(receipt.matched, 3);
+  assert.equal(receipt.rejected, 1);
+  assert.equal(receipt.complete, false);
+  await assert.rejects(confirmCsvCoverage(file, "other"), /账户已变更/);
+  const draft = { ...before, "000001": { ...before["000001"], cost: 123 } };
+  const plan = reconcileHoldings(file, draft, [], transfer);
+  await assert.rejects(submitHoldingChanges(plan.changes, { ...base, holdings: draft }, assert.fail, assert.fail), /预览余额/);
+  assert.deepEqual(service.writes, []);
+});
+
+test("the CSV receipt never treats an unconfirmed account write as a complete match", async t => {
+  const service = await demoAccount(t);
+  service.failHolding = true;
+  const aligned = reconcileHoldings(file, before, [], { ...defaultSelection, closeOnly: ["US:XYZ"] });
+  assert.equal(aligned.coverage.complete, true);
+  await submitHoldingChanges(aligned.changes, { ...base, holdings: before }, assert.fail, getCommit());
+  await assert.rejects(confirmCsvCoverage(file, "demo"), /版本冲突/);
+  assert.equal(client.getConfirmedAccountEntry(holdKey).revision, 4);
+});
+
+test("CSV preview requires opt-in changes, resets a partial acknowledgement and blocks stale drafts", () => {
+  const code = ts.transpileModule(readFileSync(new URL("../app/features/portfolio/HoldingImportPreview.tsx", import.meta.url), "utf8"), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const slots = [];
+  let cursor;
+  const react = {
+    useState(initial) {
+      const i = cursor++;
+      if (!(i in slots)) slots[i] = typeof initial === "function" ? initial() : initial;
+      return [slots[i], value => { slots[i] = value; }];
+    },
+    useMemo: fn => fn(), useEffect() {}, useRef: current => ({ current }),
+  };
+  const imports = {
+    react, "react/jsx-runtime": jsx, "../../lib/security": security, "../../lib/holdings": positions,
+    "../../lib/holdingReconciliation": { reconcileHoldings, previewSelection },
+  };
+  const exports = {};
+  vm.runInNewContext(code, { exports, require: name => name.endsWith(".css") ? { default: {} } : imports[name] });
+  const commits = [];
+  const props = {
+    csv: file, filename: "fixture.csv", holdings: before, watchlist: [], revision: 4, pending: false, busy: false,
+    onCancel: assert.fail, onCommit: async changes => { commits.push(changes); },
+  };
+  const render = () => { cursor = 0; return exports.default(props); };
+  const find = (node, type) => Array.isArray(node) ? node.flatMap(child => find(child, type))
+    : !node?.props ? [] : node.type === type ? [node] : find(node.props.children, type);
+  const submit = () => find(render(), "button")[0].props;
+  const checkbox = text => {
+    const label = find(render(), "label").find(item => renderToStaticMarkup(item).includes(text));
+    return find(label, "input")[0].props;
+  };
+  assert.equal(submit().disabled, true);
+  assert.equal(checkbox("更新 · 000001").checked, false);
+  assert.equal(checkbox("新增 · 600000").checked, false);
+  checkbox("新增 · 600000").onChange();
+  assert.equal(submit().disabled, true);
+  checkbox("确认仅提交已选项").onChange({ target: { checked: true } });
+  assert.equal(submit().disabled, false);
+  checkbox("更新 · 000001").onChange();
+  assert.equal(submit().disabled, true);
+  props.revision++;
+  assert.equal(submit().children, "重新预览");
+  submit().onClick();
+  assert.equal(checkbox("更新 · 000001").checked, false);
+  assert.equal(checkbox("新增 · 600000").checked, false);
+  assert.equal(commits.length, 0);
+  checkbox("新增 · 600000").onChange();
+  checkbox("确认仅提交已选项").onChange({ target: { checked: true } });
+  submit().onClick();
+  assert.deepEqual(Object.keys(commits[0].updates), ["600000"]);
+  assert.deepEqual(commits[0].closeOnly, []);
 });

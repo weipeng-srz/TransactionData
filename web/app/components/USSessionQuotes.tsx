@@ -1,6 +1,7 @@
 import type { RealtimeSnapshot } from "../lib/realtimeMarket";
 import { equitySessionClose } from "../lib/equitySessions";
-import { fundObjectives, usDataAge } from "../lib/usMinuteSession";
+import { usDataAge } from "../lib/usMinuteSession";
+import { fundObjectives, fundReviewDate, fundTarget } from "../lib/usFundProfiles";
 
 export default function USSessionQuotes({ quote }: { quote: RealtimeSnapshot }) {
   const ext = quote.usExtended;
@@ -28,9 +29,9 @@ export default function USSessionQuotes({ quote }: { quote: RealtimeSnapshot }) 
       <span>仅常规盘参与 B/S 和持仓估算。扩展时段只展示上游最新一条。</span>
     </div></div>
     {fund && <div className="orderbook-heading"><div>
-      <a target="_blank" rel="noreferrer" href={fund[2]}>{quote.code} 发行人资料 ↗</a>
-      <strong>{fund[0]} · 单日目标 {fund[1]}×</strong>
-      <span>2026-12-22 核对。跨日表现受复利和费用影响。</span>
+      <a target="_blank" rel="noreferrer" href={fund.url}>{quote.code} 发行人资料 ↗</a>
+      <strong>{fund.underlying} · {fundTarget(fund)}</strong>
+      <span>{fundReviewDate} 核对。{fund.dailyMultiple != null && "跨日表现受复利和费用影响。"}</span>
     </div></div>}
   </aside>;
 }

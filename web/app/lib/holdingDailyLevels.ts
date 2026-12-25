@@ -5,7 +5,7 @@ import { equitySessionClose, getHoldingDailySession, isObservedRegularClose, pre
 import { aggregateCandles, type Candle, type DailyContext, type ParsedDataset } from "./market.ts";
 import { exchangeClock, wasQuoteObserved, type QuoteEvidence } from "./quoteEvidence.ts";
 import type { StockMarket } from "./security.ts";
-import { disputedUSClose, matchesUSDailyPrice, officialUSCloses, reviewUSCloseEvidence } from "./usCloseEvidence.ts";
+import { disputedUSClose, matchesUSDailyPrice, officialUSCloses, publicUSClose, reviewUSCloseEvidence } from "./usCloseEvidence.ts";
 
 export { getHoldingDailySession };
 
@@ -17,6 +17,7 @@ type PriceBasis = "不复权" | "待核验";
 export type HoldingDailyHistory = {
   code?: string;
   officialCloses?: ReturnType<typeof officialUSCloses>;
+  publicClose?: ReturnType<typeof publicUSClose>;
   liveContext?: { date: string; factor: number; listedAShares: number };
   actions?: CorporateAction[];
   unverifiedDates?: string[];
@@ -97,10 +98,11 @@ export function readHoldingDailyHistory(
   const actions = usRawColumn ? contexts.flatMap(item => item.action ? [item.action] : []) : [];
   const unverifiedDates = contexts.filter(item => item.actionUnverified).map(item => item.date);
   const observedAt = csvObservedAt(csv, market);
-  const records = market === "US" && csv.includes("官方收盘记录=")
-    ? parseCsvRecords(csv.split(/\r?\n/, 1)[0])[0]?.find(cell => cell.startsWith("官方收盘记录=")) : undefined;
+  const metadata = market === "US" ? parseCsvRecords(csv.split(/\r?\n/, 1)[0])[0] : undefined;
+  const record = (key: string) => metadata?.find(cell => cell.startsWith(key))?.slice(key.length);
   return { bars, priceBasis, source, dataAt: candles.at(-1)?.date ?? "", updatedAt, observedAt,
-    ...(market === "US" ? { code, officialCloses: officialUSCloses(records?.slice("官方收盘记录=".length), code, observedAt) } : {}),
+    ...(market === "US" ? { code, officialCloses: officialUSCloses(record("官方收盘记录="), code, observedAt),
+      publicClose: publicUSClose(record("公开收盘记录="), code, observedAt) } : {}),
     covered: dailyAggregate, actions, unverifiedDates, liveContext };
 }
 
@@ -123,14 +125,14 @@ function closeFromIndependentBars(history: HoldingDailyHistory | undefined, quot
   const close = `${session.date} ${session.closeTime}`;
   const asOf = `${session.localDate} ${session.localTime}`;
   if (!history.observedAt || history.observedAt < close || history.observedAt > asOf
-      || !isObservedRegularClose(quote, market, { date: session.localDate, time: session.localTime })
       || !quoteWasObserved(quote, market, time)) return false;
   const fetched = exchangeClock(market, new Date(quote.fetchedAt!));
   if (`${fetched.date} ${fetched.time}` > asOf) return false;
   const bar = history.bars.get(session.date);
   if (!bar) return false;
-  if (market === "US" && ((quote.code && history.code && quote.code !== history.code)
-    || reviewUSCloseEvidence(history, quote, session.date, session.closeTime, asOf)?.conflict)) return false;
+  const evidence = market === "US" ? reviewUSCloseEvidence(history, quote, session.date, session.closeTime, asOf) : undefined;
+  if (market === "US" && ((quote.code && history.code && quote.code !== history.code) || evidence?.conflict)) return false;
+  if (!evidence?.independentClose && !isObservedRegularClose(quote, market, { date: session.localDate, time: session.localTime })) return false;
   return (["open", "high", "low", "close"] as const).every((field) => {
     const value = field === "close" ? quote.price : quote[field];
     return value != null && (market === "US" ? matchesUSDailyPrice(value, bar[field], bar.rawPriceDigits?.[field], field)
@@ -206,8 +208,8 @@ export function buildHoldingDailyLevels(
   minimumVolumeRatio?: number,
 ) {
   const session = getHoldingDailySession(market, now);
-  const currentQuote = session && usableQuote(quote, session, market) ? quote : null;
-  const closed = !!session && closeFromIndependentBars(history, currentQuote, session, market);
+  const closed = !!session && closeFromIndependentBars(history, quote, session, market);
+  const currentQuote = session && (closed || usableQuote(quote, session, market)) ? quote : null;
   const afterUSClose = market === "US" && session
     && (session.localDate > session.date || session.localTime >= session.closeTime);
   const conflict = afterUSClose && !closed && reviewUSCloseEvidence(history, quote, session.date, session.closeTime,

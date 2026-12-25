@@ -21,9 +21,22 @@ export function reviewDailyClose(
   const prior = previous && previousClose ? reviewUSCloseEvidence(history, quote, previous, previousClose, asOf) : undefined;
   const evidence = prior?.conflict ? prior : market === "US" && session
     ? reviewUSCloseEvidence(history, quote, session.date, session.closeTime, asOf) : undefined;
+  const bar = session && history?.bars.get(session.date);
+  // A missing response cannot revoke a complete observation. Two independently
+  // observed, volume-bearing closing prices that disagree can.
+  const cnPriceConflict = Boolean(market === "CN" && postClose && !verified && session && bar
+    && history?.priceBasis === "不复权" && history.covered !== false && history.dataAt === session.date
+    && history.observedAt >= target && history.observedAt <= asOf && bar.volume && bar.volume > 0
+    && quote?.date === session.date && (!history.code || history.code === quote.code)
+    && quote.volume && quote.volume > 0 && quote.price && Date.parse(quote.fetchedAt ?? "") <= now.getTime()
+    && isObservedRegularClose(quote, market, { date: session.localDate, time: session.localTime })
+    && Math.abs(quote.price - bar.close) >= 0.00011);
   const reason = !session ? "交易日历待补充"
+    : cnPriceConflict ? `收盘价冲突 · ${quote?.source} 报价 ${quote?.price} 元 · ${history?.source} 原始日 K 收盘 ${bar?.close} 元`
+    : evidence?.valuationOnly ? "日 K 收盘价冲突，暂停收益定稿和破位与突破判断"
     : evidence?.conflict ? "收盘价冲突，暂停破位与突破判断"
     : !postClose ? `常规时段尚未收盘（${session.closeTime.slice(0, 5)}）`
+    : verified && evidence?.independentClose ? "收盘后独立记录已核对开高低收，常规末笔早于收盘"
     : verified && evidence?.rounded ? "开高低收在日 K 来源精度内相符，估值采用常规收盘报价"
     : verified && evidence ? (evidence.official ? "官方收盘价与报价、原始日 K 一致" : "常规报价与原始日 K 开高低收一致")
     : verified ? market === "CN" && quote && quote.time > "15:00:00"
@@ -36,7 +49,7 @@ export function reviewDailyClose(
       ? `等待独立的 ${session.closeTime.slice(0, 5)} 常规收盘报价`
     : !(quote.volume && quote.volume > 0) ? "收盘报价缺有效成交量"
     : "开高低收或采集时点未通过核验";
-  const conflict = evidence?.conflict ?? false;
+  const conflict = cnPriceConflict || !!evidence?.conflict;
   const pendingUSClose = market === "US" && postClose && !verified
     && (quote?.date === session?.date || history?.dataAt === session?.date);
   return { date: session?.date ?? "", postClose, verified, conflict, pendingUSClose, evidence,

@@ -6,7 +6,8 @@ import { buildQuoteCoverage, describeQuote, exchangeClock, hasQuotePrice } from 
 import { marketOf, type StockMarket } from "../../lib/security.ts";
 import type { WatchlistStock } from "../../lib/watchlist.ts";
 import type { PortfolioQuote } from "./types.ts";
-import { usMinuteSource, usMinuteSources } from "../../lib/usMinuteSession.ts";
+import { portfolioCloseView } from "./portfolioClose.ts";
+import { usMinuteDisplaySource, usMinuteSources } from "../../lib/usMinuteSession.ts";
 import { minuteIssueText } from "../../lib/minuteQuality.ts";
 
 type FeedState = "loading" | "failed" | "not-covered" | "delayed" | "empty" | "ready" | "pending" | "close" | "unavailable" | "insufficient";
@@ -63,7 +64,7 @@ export function describePortfolioFeeds(quote: PortfolioQuote | undefined, market
   const cnOffset = cnTradingMinuteOffset(clock.time) ?? (clock.time > "11:30:00" && clock.time < "13:00:00" ? 120 : null);
   const minuteOffset = market === "US" ? clockMinuteOfDay(minute?.lastTime ?? "") : cnTradingMinuteOffset(minute?.lastTime ?? "");
   const currentOffset = market === "US" ? clockMinuteOfDay(clock.time) : cnOffset;
-  const knownUS = usMinuteSource(minute?.source) || usMinuteSource(minuteFetch?.source) || minuteFetch?.source === usMinuteSources.unavailable;
+  const knownUS = usMinuteDisplaySource(minute?.source) || usMinuteDisplaySource(minuteFetch?.source) || minuteFetch?.source === usMinuteSources.unavailable;
   const outsideToday = clock.time < "09:30:00" && Boolean(equitySessionClose(market, clock.date));
   const previousIssue = minuteFetch && minuteFetch.status !== "ready" && minute?.date === session?.date;
   if ((market === "US" && !knownUS && !quoteFailed && minuteFetch?.status !== "error") || (outsideToday && !previousIssue)) minuteStatus = { ...minuteStatus, state: "not-covered", label: market === "US" && !knownUS ? "分钟信号未覆盖" : "当前时段未覆盖分钟信号" };
@@ -71,7 +72,7 @@ export function describePortfolioFeeds(quote: PortfolioQuote | undefined, market
   else if (minuteFetch?.status === "empty") minuteStatus = { ...minuteStatus, state: minute?.count ? "delayed" : "unavailable",
     label: minute?.count ? "分钟 K 延迟，保留旧值" : "本次未取得分钟 K" };
   else if (minuteFetch && minuteFetch.status !== "ready") {
-    minuteStatus = { ...minuteStatus, state: minuteFetch.status === "gap" || minuteFetch.status === "no-trade" ? "insufficient" : "delayed",
+    minuteStatus = { ...minuteStatus, state: ["gap", "no-trade", "supplemented"].includes(minuteFetch.status) ? "insufficient" : "delayed",
       label: [minuteIssueText(minuteFetch.status, market), minuteFetch.coverage, minute?.count && !minute.minuteIssue ? "保留旧值" : ""].filter(Boolean).join(" · ") };
   } else if (minute?.count && session && (minute.date < session.date
     || (clock.date === session.date && !minute.closed && currentOffset != null && (minuteOffset == null || currentOffset - minuteOffset > 2))
@@ -79,11 +80,15 @@ export function describePortfolioFeeds(quote: PortfolioQuote | undefined, market
     minuteStatus = { ...minuteStatus, state: "delayed", label: "分钟 K 延迟或待核验" };
   } else if (minute?.count) minuteStatus = { ...minuteStatus, state: minute.closed ? "close" : "ready", label: minute.closed ? "分钟 K 已确认至收盘" : "分钟 K 已更新" };
   if ((minuteFetch && minuteFetch.status !== "ready") || minuteStatus.state === "failed") {
-    minuteStatus.finality = (minute?.minuteIssue === "no-trade" ? "有量分钟不连续" : minute?.count ? "快照已过期" : "无可定稿数据") + " · 暂停分钟 B/S 判断";
+    const reason = minuteFetch?.source === usMinuteSources.supplemented ? "双源补缺仅供查看"
+      : minute?.minuteIssue === "no-trade" ? "有量分钟不连续" : minute?.count ? "快照已过期" : "无可定稿数据";
+    minuteStatus.finality = reason + " · 暂停分钟 B/S 判断";
   }
 
-  const history = quote?.dailyHistory;
-  const review = reviewDailyClose(history, quote ?? null, market, now);
+  const view = quote && portfolioCloseView(quote, market, now);
+  const history = view?.dailyHistory;
+  const review = reviewDailyClose(history, view ?? null, market, now);
+  const retained = view?.retainedClose && (review.verified || review.evidence?.valuationOnly) ? view.retainedClose : undefined;
   if (review.verified && review.evidence?.minuteDiffers && minuteFetch?.status === "ready") {
     minuteStatus = { ...minuteStatus, state: "pending", label: "末分钟与常规收盘价不同", finality: "仅分钟末根待核验" };
   }
@@ -103,10 +108,13 @@ export function describePortfolioFeeds(quote: PortfolioQuote | undefined, market
     else if (!review.verified) dailyStatus = { ...dailyStatus, state: "pending", label: "当日 K 线未定稿", finality: review.reason };
     else dailyStatus = { ...dailyStatus, state: "close", label: "日 K 已定稿", finality: review.reason };
   }
+  if (review.verified && review.evidence?.independentClose) {
+    quoteStatus = { ...quoteStatus, state: "close", label: "独立收盘已核对", finality: review.reason };
+  }
   if (review.conflict) {
     quoteStatus = review.evidence?.valuationOnly
-      ? { ...quoteStatus, state: "close", label: "官方核对 · 仅估值", finality: review.reason }
-      : { ...quoteStatus, state: "unavailable", label: "收盘价冲突", finality: "暂停价格判断" };
+      ? { ...quoteStatus, state: "close", label: review.evidence.official ? "官方核对 · 仅估值" : "公开核对 · 仅估值", finality: review.reason }
+      : { ...quoteStatus, state: "unavailable", label: "收盘价冲突", finality: review.reason };
     dailyStatus = { ...dailyStatus, state: "pending", label: "日 K 未定稿", finality: review.reason };
   }
   if ((quoteFailed || quote?.dailyFetch === "error" || quote?.dailyFetch === "delayed" || quote?.dailyHistoryRetained)
@@ -116,7 +124,14 @@ export function describePortfolioFeeds(quote: PortfolioQuote | undefined, market
   if ((review.conflict || review.pendingUSClose) && minuteFetch?.status === "ready" && minuteStatus.state !== "not-covered") {
     minuteStatus = { ...minuteStatus, state: "pending", label: "分钟 B/S 暂停", finality: "等待收盘价核验" };
   }
-  return { quote: quoteStatus, minute: minuteStatus, daily: dailyStatus };
+  if (retained) {
+    const at = exchangeClock(market, new Date(retained.at));
+    const reason = `${retained.reason} · 沿用 ${at.date} ${at.time} ${zone} 的核验结果`;
+    dailyStatus = { ...dailyStatus, ...(review.verified ? { state: "close" as const, label: "日 K 已定稿 · 沿用核验" } : {}),
+      finality: reason + " · " + review.reason, updatedAt: history?.updatedAt ?? "" };
+    minuteStatus = { ...minuteStatus, finality: "沿用收盘核验，暂停新增分钟判断" };
+  }
+  return { quote: quoteStatus, minute: minuteStatus, daily: dailyStatus, retained };
 }
 
 export type PortfolioRetryTarget = "daily" | "realtime";
@@ -148,7 +163,8 @@ export function summarizePortfolioFeeds(stocks: WatchlistStock[], quotes: Record
     items, dates,
     direct: items.filter(item => item.direct).length,
     daily: items.filter(item => item.daily).length,
-    verified: items.filter(item => item.daily && item.feeds.daily.state === "close").length,
+    verified: items.filter(item => (item.daily || item.feeds.retained) && item.feeds.daily.state === "close").length,
+    retained: items.filter(item => item.feeds.retained && item.feeds.daily.state === "close").length,
     minute: items.filter(item => item.minute).length,
     dailyFailed: items.filter(item => quotes[item.key]?.dailyFetch === "error").length,
     dailyLoading: items.filter(item => !quotes[item.key]?.dailyFetch || quotes[item.key].dailyFetch === "loading").length,

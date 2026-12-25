@@ -1,6 +1,9 @@
+import { equitySessionClose } from "./equitySessions.ts";
+import { exchangeClock } from "./quoteEvidence.ts";
+
 const usTimezone = "America/New_York";
 
-export type USMarketPhase = "盘前" | "盘中" | "盘后" | "夜盘" | "周末休市";
+export type USMarketPhase = "盘前" | "盘中" | "盘后" | "夜盘" | "周末休市" | "节假日休市" | "提前休市" | "日历待核验";
 
 export type USIndexDefinition = {
   id: string;
@@ -84,7 +87,7 @@ export function parseUSMarketResponse(body: string, now = new Date()): USIndexSe
       } else {
         phaseInstrument = `${definition.code} 最近现货收盘 · 等待夜盘报价`;
       }
-    } else if (phase === "周末休市") {
+    } else if (phase !== "盘中") {
       phaseInstrument = `${definition.code} 最近现货收盘`;
     }
 
@@ -113,7 +116,8 @@ export function parseUSMarketResponse(body: string, now = new Date()): USIndexSe
 
 // Quality guard for the mood calculation. Keep an available raw quote visible with its warning.
 function checkPhaseQuote(phase: USMarketPhase, proxy: boolean, updatedAt: string, change: number | null, now: Date) {
-  if (phase === "周末休市") return "休市";
+  if (phase.endsWith("休市")) return "休市";
+  if (phase === "日历待核验") return phase;
   if (phase !== "盘中" && !proxy) return "代理缺失或日期过期";
   if (change == null) return "涨跌幅缺失";
   if (proxy && Math.abs(change) >= 5) return "代理波动异常（绝对涨跌幅 ≥5%）";
@@ -145,22 +149,20 @@ export function usIndexEvidence(quote: USIndexSessionQuote | undefined, name: st
 }
 
 export function resolveUSMarketPhase(now: Date): USMarketPhase {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: usTimezone,
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(now);
-  const weekday = parts.find((item) => item.type === "weekday")?.value ?? "";
-  const hour = parts.find((item) => item.type === "hour")?.value ?? "00";
-  const minute = parts.find((item) => item.type === "minute")?.value ?? "00";
-  const clock = `${hour}:${minute}`;
-
-  if (weekday === "Sat" || (weekday === "Sun" && clock < "18:00") || (weekday === "Fri" && clock >= "20:00")) return "周末休市";
-  if (weekday === "Sun" || clock < "04:00" || clock >= "20:00") return "夜盘";
-  if (clock < "09:30") return "盘前";
-  if (clock < "16:00") return "盘中";
+  const { date, time } = exchangeClock("US", now);
+  const localDay = new Date(date + "T00:00:00Z");
+  const weekday = localDay.getUTCDay();
+  if (weekday === 6 || (weekday === 0 && time < "18:00:00") || (weekday === 5 && time >= "20:00:00")) return "周末休市";
+  // Evening futures are a directional proxy for the next session only.
+  const nextSession = weekday === 0 || time >= "20:00:00";
+  if (nextSession) localDay.setUTCDate(localDay.getUTCDate() + 1);
+  const close = equitySessionClose("US", localDay.toISOString().slice(0, 10));
+  if (close === undefined) return "日历待核验";
+  if (close === null) return "节假日休市";
+  if (nextSession || time < "04:00:00") return "夜盘";
+  if (time < "09:30:00") return "盘前";
+  if (time < close) return "盘中";
+  if (close === "13:00:00" && time >= "17:00:00") return "提前休市";
   return "盘后";
 }
 

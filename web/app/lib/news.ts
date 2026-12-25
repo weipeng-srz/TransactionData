@@ -159,7 +159,7 @@ export function parseNewsCsv(content: string): ParsedNewsDataset {
       averageScore,
       tone,
       portals: portals.size,
-      latestAt: groupedItems[0]?.publishedAt ?? "",
+      latestAt: items[0]?.publishedAt ?? "",
     },
   };
 }
@@ -239,17 +239,124 @@ export function repurchaseKeys(items: NewsItem[]): Map<NewsItem, string> {
   return keys;
 }
 
+function filingNumber(text: string): string | null {
+  const numbers = new Set(Array.from(
+    text.matchAll(/(?:公告编号|证券简称:[^:]{1,15}编号):?(?:临)?(\d{4})[-—–](\d{1,6})(?!\d)/g),
+    match => `${match[1]}-${match[2]}`,
+  ));
+  return numbers.size > 1 ? null : [...numbers][0] ?? "";
+}
+
+type Departure = {
+  item: NewsItem;
+  day: string;
+  action: string;
+  role: string;
+  person: string;
+  filing: string;
+};
+
+function departureEvidence(item: NewsItem, title: string, text: string, day: string, filing: string): Departure | null {
+  // A resignation and the temporary assignment of its duties are often one headline.
+  // Match the departing officer, never the name after the acting-role clause.
+  if (!/离任|辞去|辞任|辞职|卸任|离职/.test(title)
+    || /否认|辟谣|传闻|网传|澄清|更正|修订|补充|撤回|取消|拟辞|将辞|未辞|未离任|并未|子公司/.test(title)) return null;
+  const primary = title.split(/暨|代行|代任|接任|接替|暂代/)[0];
+  const role = primary.match(/副总裁|总裁|副总经理|总经理|副董事长|董事长|董事会秘书|董秘|财务总监/)?.[0];
+  if (!role) return null;
+  const issuer = item.stockName?.normalize("NFKC").replace(/\s+/g, "");
+  if (!issuer || (!text.includes(issuer) && !text.includes(item.code))) return null;
+  const person = (value: string) => {
+    const subject = value.replaceAll(issuer, " ").replace(/\((?:SH|SZ|BJ)?\d{6}(?:\.\w+)?\)/gi, " ");
+    const candidates = subject.matchAll(/(?:副?总裁|副?总经理|副?董事长|董事会秘书|董秘|财务总监|^|[ :,])([\p{Script=Han}]{2,4}?)(?=先生|女士|因|于\d|递交|提交|申请辞|辞职|辞去|辞任|离任|卸任|离职)/gu);
+    for (const [, candidate] of candidates) {
+      if (!/总裁|董事|经理|董秘|总监|公司|公告|调整|原因/.test(candidate)) return candidate;
+    }
+    return "";
+  };
+  const name = person(primary) || person(text.slice(title.length));
+  const actions = new Set<string>();
+  const announcements = new Set<string>();
+  const dates = /(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日|(\d{4})-(\d{2})-(\d{2})(?!\d)/g;
+  for (const match of text.matchAll(dates)) {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    const before = text.slice(Math.max(0, start - 5), start);
+    const after = text.slice(end, end + 32).split(/(?:(?:\d{4})年)?\d{1,2}月\d{1,2}日|\d{4}-\d{2}-\d{2}|。/)[0];
+    const action = /(?:离任|离职|辞职|生效)(?:时间|日期)?[为:于]?$/.test(before) || /收到|辞|离任|离职|卸任|生效/.test(after);
+    if (!action && !after.includes("公告")) continue;
+    const date = match[4] ? match[0] : `${match[1] ?? day.slice(0, 4)}-${match[2].padStart(2, "0")}-${match[3].padStart(2, "0")}`;
+    if (date > day || !Number.isFinite(Date.parse(date)) || !new Date(date).toISOString().startsWith(date)) return null;
+    (action ? actions : announcements).add(date);
+  }
+  // A report about yesterday's resignation can also mention today's notice.
+  const candidates = actions.size ? actions : announcements;
+  if (candidates.size > 1) return null;
+  return { item, day, action: [...candidates][0] ?? "", role: role === "董秘" ? "董事会秘书" : role, person: name, filing };
+}
+
+// Build evidence within the supplied slice. A report without a name or filing
+// must never connect conflicting officers, action dates or document numbers.
+export function announcementKeys(items: NewsItem[], scope: "copies" | "timeline") {
+  const keys = new Map<NewsItem, string>();
+  const departures: Departure[] = [];
+  for (const item of items) {
+    if (!cnStockCodePattern.test(item.code)) continue;
+    const day = item.publishedAt.slice(0, 10);
+    if (!/^\d{4}-\d\d-\d\d$/.test(day) || !Number.isFinite(Date.parse(day)) || !new Date(day).toISOString().startsWith(day)) continue;
+    const title = item.title.normalize("NFKC").replace(/\s+/g, "");
+    const text = title + " " + (item.summary ?? "").normalize("NFKC").replace(/\s+/g, "");
+    const filing = filingNumber(text);
+    if (filing == null) continue;
+    const departure = departureEvidence(item, title, text, day, filing);
+    if (departure) departures.push(departure);
+    else if (filing) keys.set(item, scope === "timeline"
+      ? "filing:公告编号" + filing
+      : JSON.stringify([item.code, filing, day, disclosureStageText(title)]));
+  }
+  const unique = (values: string[]) => {
+    const known = new Set(values.filter(Boolean));
+    return known.size === 1 ? [...known][0] : "";
+  };
+  // Resolve dates before linking names and filing numbers. A dated report
+  // and a next-day numbered one may each contribute a different field.
+  const dated = departures.map(entry => {
+    const peers = departures.filter(other => entry.item.code === other.item.code && entry.role === other.role);
+    const action = entry.action || unique(peers.filter(other => other.action && (
+      (entry.filing && entry.filing === other.filing)
+      || (entry.person && entry.person === other.person && [0, 86_400_000].includes(Date.parse(entry.day) - Date.parse(other.action)))
+    )).map(other => other.action)) || entry.day;
+    return { ...entry, action };
+  });
+  for (const entry of dated) {
+    const sameDay = dated.filter(other => entry.item.code === other.item.code && entry.role === other.role && entry.action === other.action);
+    const person = entry.person || unique(sameDay.map(other => other.person));
+    const filing = entry.filing || unique(sameDay.filter(other => !other.person || other.person === person).map(other => other.filing));
+    const identity = [entry.item.code, entry.role, entry.action, person, filing];
+    if (!person && !filing) identity.push(entry.item.url);
+    keys.set(entry.item, "departure:" + JSON.stringify(identity));
+  }
+  return keys;
+}
+
+// Later coverage must not lend a quotation or sentiment to an earlier day.
+export function compareNewsCopies(a: NewsItem, b: NewsItem) {
+  return a.publishedAt.slice(0, 10).localeCompare(b.publishedAt.slice(0, 10))
+    || (b.sourceQualityScore ?? 0) - (a.sourceQualityScore ?? 0)
+    || b.publishedAt.localeCompare(a.publishedAt);
+}
+
 export function groupRelatedNews(items: NewsItem[]): NewsItem[] {
   const groups: NewsItem[] = [];
   const evidence: string[] = [];
-  const repurchases = repurchaseKeys(items);
+  const eventKeys = new Map([...announcementKeys(items, "copies"), ...repurchaseKeys(items)]);
   for (const item of items) {
     const date = item.publishedAt.slice(0, 10);
     const titleKey = normalizedNewsTitle(item.title, item.stockName);
     const identity = copyEvidence(item.title);
-    const repurchase = repurchases.get(item);
+    const eventKey = eventKeys.get(item);
     const existingIndex = groups.findIndex((candidate, index) => {
-      if (repurchase || repurchases.has(candidate)) return repurchase != null && repurchase === repurchases.get(candidate);
+      if (eventKey || eventKeys.has(candidate)) return eventKey != null && eventKey === eventKeys.get(candidate);
       if (candidate.code !== item.code || candidate.publishedAt.slice(0, 10) !== date
         || candidate.eventType !== item.eventType || evidence[index] !== identity) return false;
       const other = normalizedNewsTitle(candidate.title, candidate.stockName);
@@ -264,12 +371,12 @@ export function groupRelatedNews(items: NewsItem[]): NewsItem[] {
     const existing = groups[existingIndex];
     const sources = [...(existing.sources ?? [newsSource(existing)]), newsSource(item)];
     const reports = [...(existing.reports ?? [existing]), item];
-    const preferred = (item.sourceQualityScore ?? 0) > (existing.sourceQualityScore ?? 0) ? item : existing;
+    const preferred = compareNewsCopies(item, existing) < 0 ? item : existing;
     const grouped = { ...preferred, duplicateCount: sources.length, sources, reports };
-    if (repurchase) repurchases.set(grouped, repurchase);
+    if (eventKey) eventKeys.set(grouped, eventKey);
     groups[existingIndex] = grouped;
   }
-  return groups;
+  return groups.sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
 }
 
 function normalizedNewsTitle(title: string, stockName: string): string {

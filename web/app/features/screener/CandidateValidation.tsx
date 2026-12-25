@@ -7,7 +7,7 @@ import {
 } from "../../lib/accountStorage";
 import { fetchCandidateEvidence, verifyCandidateBatch } from "../../lib/candidateEvidence";
 import {
-  freezeCandidates, outcomeSummary, rankCandidates, readBatches, trackingKey, trackingLimit, type CandidateBatch,
+  freezeCandidates, outcomeSummary, rankCandidates, readBatches, roundStatus, trackingKey, trackingLimit, trackingRowLimit, type CandidateBatch,
 } from "../../lib/candidateValidation";
 import { exchangeClock } from "../../lib/quoteEvidence";
 import type { ScreenerFeed, ScreenerMarket, ScreenerOpportunity } from "../../lib/screenerTypes";
@@ -29,7 +29,7 @@ export default function CandidateValidation(props: Props) {
   const market = feed ? feed.market : props.market;
   const tradeDate = feed?.tradeDate ?? "";
   const stocks = feed ? props.stocks : [];
-  const previous = !feed || props.previous;
+  const previous = !feed || props.previous || roundStatus(feed.diagnostics.round).stale;
   const key = trackingKey(market);
   const stored = useSyncExternalStore(subscribeAccountStorage, () => accountStorage.getItem(key), () => null);
   const pending = useSyncExternalStore(subscribeAccountStorage, () => isAccountStorageKeyPending(key), () => false);
@@ -44,7 +44,8 @@ export default function CandidateValidation(props: Props) {
   const ranked = feed ? rankCandidates(feed, stocks, reports) : [];
   const batch = batches?.find((item) => item.date === selected) ?? batches?.[0];
   const recorded = batches?.some((item) => item.date === tradeDate);
-  const ready = !previous && stocks.length > 0 && tradeDate === exchangeClock(market).date;
+  const overLimit = stocks.length > trackingRowLimit;
+  const ready = !previous && stocks.length > 0 && !overLimit && tradeDate === exchangeClock(market).date;
   const eligible = stocks.map((stock) => stock.symbol).filter((symbol) => /^[036]\d{5}$/.test(symbol));
 
   const run = async (action: "validate" | "freeze" | "verify") => {
@@ -60,8 +61,10 @@ export default function CandidateValidation(props: Props) {
     setMessage("");
     try {
       if (action === "validate") {
+        if (!feed || previous || roundStatus(feed.diagnostics.round).stale) throw new Error("历史报价不可交叉验证，请刷新");
         const next = await fetchCandidateEvidence(eligible, tradeDate, job);
         job.signal.throwIfAborted();
+        if (roundStatus(feed.diagnostics.round).stale) throw new Error("报价已过期，未采用迟到的核验结果");
         setReports((current) => new Map([...current, ...next]));
         const covered = [...next.values()];
         setMessage("完成 " + next.size + " 只查询，取得量能报告 " + covered.filter((v) => v.turnover && !v.turnover.turnoverFailed).length
@@ -107,6 +110,7 @@ export default function CandidateValidation(props: Props) {
         onClick={() => void run("validate")}>核验同行、同刻成交额和公告（{eligible.length}）</button> : null}
       {feed ? <button type="button" disabled={!ready || !batches || pending || recorded || !!progress}
         onClick={() => void run("freeze")}>{pending ? "等待同步确认" : recorded ? "已留存当日首份排名" : feed.diagnostics.incomplete ? "留存部分扫描排名（今日仅一次）" : "留存本次排名"}</button> : null}
+      {overLimit && !recorded && <span>完整排名共 {stocks.length} 只。留存前请筛至 {trackingRowLimit} 只以内。</span>}
       {progress && progress !== "正在保存" ? <button type="button" onClick={() => active.current?.abort()}>停止核验</button> : null}
       <span role="status">{progress || message}</span>
     </div>

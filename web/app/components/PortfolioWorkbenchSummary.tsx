@@ -2,12 +2,15 @@
 
 import Link from "next/link";
 import { useEffect, useId, useMemo, useState } from "react";
+import { useCandidateQuotes } from "../features/screener/useCandidateQuotes";
 import {
   buildPortfolioSignalAvailability,
+  discoveryReviewPool,
   selectPortfolioDiscoveryIdeas,
   type PortfolioWorkbenchActionName,
   type PortfolioWorkbenchDigest,
 } from "../lib/portfolioWorkbench";
+import { candidateSnapshotIssue } from "../lib/screenerAssessment";
 import { stockRouteKey, stockStorageKey, type StockMarket } from "../lib/security";
 import type { ScreenerFeed } from "../lib/screenerTypes";
 import type { WatchlistStock } from "../lib/watchlist";
@@ -54,10 +57,26 @@ export default function PortfolioWorkbenchSummary({
   const [showAllNews, setShowAllNews] = useState(false);
   const [mobileChapter, setMobileChapter] = useState<"priority" | "evidence" | "discovery">("priority");
   const workbenchId = useId();
-  const ideas = useMemo(
-    () => selectPortfolioDiscoveryIdeas(discovery.feeds, watchlist),
-    [discovery.feeds, watchlist],
-  );
+  const [reviewTime, setReviewTime] = useState(() => new Date());
+  const { CN, US } = discovery.feeds;
+  const cnTargets = useMemo(() => CN && { ...CN, opportunities: discoveryReviewPool(CN, watchlist).slice(0, 3) }, [CN, watchlist]);
+  const cnIssue = CN && candidateSnapshotIssue(CN, reviewTime);
+  const usIssue = US && candidateSnapshotIssue(US, reviewTime);
+  const checks = useCandidateQuotes(cnTargets, null, Boolean(cnIssue || !cnTargets?.opportunities.length));
+  const ideas = useMemo(() => selectPortfolioDiscoveryIdeas({
+    CN: cnTargets && { ...cnTargets, opportunities: cnTargets.opportunities.map(stock => ({ ...stock, check: checks?.[stock.symbol] })) },
+    US,
+  }, watchlist, 6, reviewTime), [cnTargets, checks, US, watchlist, reviewTime]);
+
+  useEffect(() => {
+    const tick = () => { if (!document.hidden) setReviewTime(new Date()); };
+    const timer = window.setInterval(tick, 15_000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -66,12 +85,14 @@ export default function PortfolioWorkbenchSummary({
       const abortMarket = () => marketController.abort();
       const timeout = window.setTimeout(abortMarket, 25_000);
       controller.signal.addEventListener("abort", abortMarket, { once: true });
-      fetch(`/api/screener?market=${market}`, { signal: marketController.signal })
+      fetch(`/api/screener?market=${market}${scanRequest.version ? "&refresh=1" : ""}`, { signal: marketController.signal })
         .then(async (response) => {
           const payload = await response.json() as ScreenerFeed | { error?: string };
-          if (!response.ok || !("opportunities" in payload)) {
+          if (!response.ok || !("opportunities" in payload) || payload.market !== market) {
             throw new Error("error" in payload && payload.error ? payload.error : `${marketName(market)}选股数据暂不可用`);
           }
+          if (controller.signal.aborted) return;
+          setReviewTime(new Date());
           setDiscovery((current) => ({
             feeds: { ...current.feeds, [market]: payload },
             markets: { ...current.markets, [market]: "ready" },
@@ -132,19 +153,20 @@ export default function PortfolioWorkbenchSummary({
   const discoveryErrors = markets.flatMap((market) => discovery.errors[market] ? [`${marketName(market)}：${discovery.errors[market]}`] : []);
   const signalKpi = buildPortfolioSignalAvailability(digest.quoteCoverage, digest.technicalSignalCount, digest.evidenceSignalCount);
   const newsKpi = newsKpiValue(digest.newsCoverage, digest.attentionNews.length, digest.negativeNewsCount);
-  const retryDiscovery = () => {
-    const failedMarkets = markets.filter((market) => discovery.markets[market] === "error");
-    if (!failedMarkets.length) return;
+  const retryDiscovery = (failedOnly: boolean) => {
+    const requested = failedOnly ? markets.filter((market) => discovery.markets[market] === "error") : markets;
     setDiscovery((current) => {
       const nextMarkets = { ...current.markets };
       const nextErrors = { ...current.errors };
-      failedMarkets.forEach((market) => {
+      const feeds = { ...current.feeds };
+      requested.forEach((market) => {
         nextMarkets[market] = "loading";
         delete nextErrors[market];
+        delete feeds[market];
       });
-      return { ...current, markets: nextMarkets, errors: nextErrors };
+      return { feeds, markets: nextMarkets, errors: nextErrors };
     });
-    setScanRequest((current) => ({ version: current.version + 1, markets: failedMarkets }));
+    setScanRequest((current) => ({ version: current.version + 1, markets: requested }));
   };
   const retryFailedNews = async () => {
     for (const stock of newsFailedStocks) {
@@ -337,16 +359,24 @@ export default function PortfolioWorkbenchSummary({
       </div>
 
       <article className={`${styles.panel} ${styles.discoveryPanel} platform-mobile-visibility`} data-active={mobileChapter === "discovery"}>
-        <PanelHeader eyebrow="DISCOVERY" title="新票研究候选" meta="排除现有自选；评分、风险与赔率共同达标后才进入候选" />
+        <PanelHeader eyebrow="DISCOVERY" title="新票研究候选" meta="排除自选、ST、封板和停牌股。A 股预筛前三另核报价和分时，快照有效期 5 分钟。" />
         <div className={styles.discoveryStatus} role="status">
-          <div><span>{markets.map((market) => `${marketName(market)}${marketLoadText(discovery.markets[market])}`).join(" · ")}</span>{discoveryErrors.length ? <small>{discoveryErrors.join("；")}</small> : null}</div>
-          {discoveryHasError ? <button type="button" onClick={retryDiscovery}>重试失败市场</button> : null}
+          <div>
+            <span>A 股 · {cnIssue || marketLoadText(discovery.markets.CN)}　美股 · {usIssue || marketLoadText(discovery.markets.US)}</span>
+            {CN && <small>本批剔除封板股 {CN.opportunities.filter(stock => stock.limitStatus?.state === "sealed").length} 只
+              {cnTargets && !cnIssue && ` · 核验分时 ${cnTargets.opportunities.length} 只 · 通过 ${ideas.filter(idea => idea.market === "CN").length} 只`}
+            </small>}
+            {US?.opportunities.some(stock => stock.quoteEvidence?.session.includes("日 K")) && <small>美股仅有日 K 参考价的样本不列入分级候选。</small>}
+            {discoveryErrors.length ? <small>{discoveryErrors.join("；")}</small> : null}
+          </div>
+          {!discoveryLoading && discoveryHasError && <button type="button" onClick={() => retryDiscovery(true)}>重试失败市场</button>}
+          {!discoveryLoading && (CN || US) && <button type="button" onClick={() => retryDiscovery(false)}>刷新候选</button>}
         </div>
         {ideas.length ? (
           <div className={styles.ideaGrid}>
             {ideas.map((idea) => (
               <div key={`${idea.market}:${idea.symbol}`} className={styles.ideaCard}>
-                <header><span>{idea.market === "US" ? "美股" : "A股"} · {idea.sector} · {idea.audit.lastBarDate}</span><b>{idea.recommendation === "强烈关注" ? "A级候选" : "B级候选"}</b></header>
+                <header><span>{idea.market === "US" ? "美股" : "A股"} · {idea.sector} · 报价 {idea.check?.date || idea.quoteEvidence?.tradeDate} {idea.check?.time || idea.quoteEvidence?.time}</span><b>{idea.recommendation === "强烈关注" ? "A级候选" : "B级候选"}</b></header>
                 <button type="button" onClick={() => onOpenStock(stockRouteKey({ code: idea.symbol, market: idea.market }))}><strong>{idea.name}</strong><small>{idea.symbol} · {idea.signal}</small></button>
                 <div><span><small>评分 /100</small><b>{idea.score}</b></span><span><small>风险 /100 ↑</small><b>{idea.risk}</b></span><span><small>风险收益比</small><b>{idea.plan.rewardRisk.toFixed(1)}x</b></span><span><small>成交额</small><b>{idea.amount}</b></span></div>
                 <p>模型研究候选，非买入建议。观察 {price(idea.plan.watchLow, idea.currency)}–{price(idea.plan.watchHigh, idea.currency)}；失效/止损参考 {price(idea.plan.stopPrice, idea.currency)}。</p>
@@ -354,7 +384,7 @@ export default function PortfolioWorkbenchSummary({
               </div>
             ))}
           </div>
-        ) : discoveryLoading ? <div className={styles.discoveryLoading}>候选按市场渐进返回，已完成的市场会立即展示…</div> : <EmptyCopy>{Object.values(discovery.errors).filter(Boolean).join("；") || "当前没有同时满足关注等级、风险与赔率门槛的新候选。"}</EmptyCopy>}
+        ) : discoveryLoading ? <div className={styles.discoveryLoading}>候选按市场渐进返回，已完成的市场会立即展示…</div> : <EmptyCopy>本批暂无通过报价、交易状态和模型门槛的候选。可在智能选股中查看未核验样本。</EmptyCopy>}
         <div className={styles.discoveryFooter}>
           <span>候选不结合你的现金、行业暴露和个人风险预算，因此不提供“建议仓位”。</span>
           <Link href="/screener">打开智能选股 <b aria-hidden="true">→</b></Link>
