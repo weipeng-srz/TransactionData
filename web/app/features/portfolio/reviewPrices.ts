@@ -44,7 +44,7 @@ export function reviewPortfolioPrices(raw: Record<string, PortfolioQuote>, holdi
     const close = reviewDailyClose(quote.dailyHistory, quote, stock.market, now);
     const corporate = reviewPrice(stock.code, stock.market, quote, quote.dailyHistory, holdings[key]);
     const priceReview = close.conflict ? {
-      price: quote.price, splitPending: false, ...corporate, result: undefined, valuationBlocked: true,
+      price: quote.price, splitPending: false, ...corporate, result: undefined, valuationBlocked: !close.evidence?.valuationOnly || !!corporate?.valuationBlocked,
       issue: [corporate?.issue, close.reason].filter(Boolean).join(" · "),
     } : corporate;
     const profitPending = !priceReview?.issue && !quote.quoteRefreshFailed ? pendingReturn(quote, stock.market, close, now) : undefined;
@@ -54,9 +54,12 @@ export function reviewPortfolioPrices(raw: Record<string, PortfolioQuote>, holdi
     const context = quote.dailyHistory?.liveContext;
     const turnover = context && context.date === quote.date && quote.volume && quote.volume > 0
       ? quote.volume / context.listedAShares * 100 : null;
-    if (!priceReview && !blocked && turnover === null && !profitPending) return [key, quote];
+    const verifiedCloseDate = close.verified && close.date === quote.date && !profitPending && !blocked
+      && quote.dailyFetch === "ready" && quote.realtimeFetch === "ready" && !quote.dailyHistoryRetained ? quote.date : undefined;
+    if (!priceReview && !blocked && turnover === null && !profitPending && !verifiedCloseDate && !quote.verifiedCloseDate) return [key, quote];
     return [key, {
       ...quote,
+      verifiedCloseDate,
       turnoverPct: turnover ?? quote.turnoverPct,
       priceReview,
       profitPending,

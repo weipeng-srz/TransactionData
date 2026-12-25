@@ -15,8 +15,8 @@ export default function SignalInspection({ signal, currency, source, annotation,
   const period = signal.period === "1m" ? "1 分钟" : "日 K";
   const zone = currency === "USD" ? "美东时间" : "北京时间";
   const clock = signal.time ? `${signal.date} ${signal.time}` : signal.date;
-  const status = signalStateLabels[signal.state];
-  const followUp = minuteFollowUp(signal, minuteSeries, currency === "USD" ? "US" : "CN", review ?? null);
+  const status = signal.period === "1m" && signal.state === "confirmed" ? "历史确认" : signalStateLabels[signal.state];
+  const followUp = signal.invalidatedTime ? signal.invalidatedTime + " 两根 5 分钟 K 确认失效" : minuteFollowUp(signal, minuteSeries, currency === "USD" ? "US" : "CN", review ?? null);
   const money = new Intl.NumberFormat("zh-CN", { style: "currency", currency, maximumFractionDigits: 3 });
   const price = signal.price != null && signal.price > 0 ? money.format(signal.price) : "未取得";
   const timestamp = (value: string) => new Date(value).toLocaleString("zh-CN", { hour12: false, timeZone: currency === "USD" ? "America/New_York" : "Asia/Shanghai" });
@@ -25,22 +25,27 @@ export default function SignalInspection({ signal, currency, source, annotation,
       <span className={styles.badge} data-state={signal.state}>{signalLabel(signal)} · {status}</span>
       <span>{clock} · {period}</span>
       {review ? <span className={styles.context} data-risk={review.highRisk || Boolean(followUp)}>{review.label} · {followUp || review.warning}</span> : null}
+      {!review && followUp && <small>{followUp}</small>}
       {annotation ? <small>{annotation}</small> : null}
     </summary>
     <dl>
       <div><dt>触发 K 线</dt><dd>{clock} · {zone} · {period}</dd></div>
       <div><dt>{signal.state === "withdrawn" ? "撤销前触发价" : signal.state === "forming" ? "暂态触发价" : "触发价"}</dt><dd>{price}</dd></div>
       <div><dt>证据范围</dt><dd>{signal.evidenceScope === "account" ? "账户时间线" : "本页观测，可能含历史补算"}</dd></div>
+      <div><dt>事件 ID</dt><dd>{signal.eventId ?? signal.key}</dd></div>
+      <div><dt>规则版本</dt><dd>{signal.ruleVersion ?? "未知"}</dd></div>
+      {signal.recoveredAt && <div><dt>数据恢复</dt><dd>{timestamp(signal.recoveredAt)} · 保留原事件</dd></div>}
+      {followUp && <div><dt>后续状态</dt><dd>{followUp}</dd></div>}
       <div><dt>首次观测</dt><dd>{signal.firstSeenAt ? timestamp(signal.firstSeenAt) : "未知"}</dd></div>
       <div><dt>首次本机可用</dt><dd>{signal.firstAvailableAt ? timestamp(signal.firstAvailableAt) : "无送达记录"}</dd></div>
       <div><dt>首次账户接收</dt><dd>{signal.firstReceivedAt ? timestamp(signal.firstReceivedAt) : "无接收记录"}</dd></div>
       {signal.withdrawnAt && <div><dt>最近撤回</dt><dd>{timestamp(signal.withdrawnAt)}</dd></div>}
-      <div><dt>首次确认</dt><dd>{signal.firstConfirmedAt ? <time dateTime={signal.firstConfirmedAt}>{timestamp(signal.firstConfirmedAt)} · {zone}</time> : "未知"}</dd></div>
+      <div><dt>首次确认</dt><dd>{signal.firstConfirmedAt ? <time dateTime={signal.firstConfirmedAt}>{timestamp(signal.firstConfirmedAt)} · {zone}{signal.confirmationSource === "derived" && " · 由旧变更推算"}</time> : "未知"}</dd></div>
       <div><dt>最近复核</dt><dd>{signal.lastReviewedAt ? <time dateTime={signal.lastReviewedAt}>{timestamp(signal.lastReviewedAt)} · {zone}</time> : "未知"}</dd></div>
       {source ? <div><dt>K 线来源</dt><dd>{source}</dd></div> : null}
       <div><dt>得分依据</dt><dd>{signal.reasons.join("、")}</dd></div>
       {signal.period === "1m" ? <>
-        <div><dt>规则确认</dt><dd>下一根有效分钟线到达时复核，尾根需独立收盘核验。撤回即失效。</dd></div>
+        <div><dt>规则确认</dt><dd>下一根有效分钟线到达时复核，尾根需独立收盘核验。撤销表示原规则消失，后续价格失效单独记录。</dd></div>
         {review ? <>
           <div><dt>触发时方向</dt><dd>{review.directions.map((direction, index) =>
             `${["5 分", "15 分", "60 分", "日线"][index]} ${direction ?? "待核验"}`).join(" · ")}

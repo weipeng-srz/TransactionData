@@ -1,9 +1,13 @@
 import { confirmationDelivery } from "./holdingSignalLatency.ts";
 import { nextUSClose } from "./usMinuteSession.ts";
 import type { StockMarket } from "./security.ts";
-import type { SignalPeriod, SignalRecord, SignalSeries, SignalState } from "./signalEvidence.ts";
+import { signalRules, type SignalPeriod, type SignalRecord, type SignalSeries, type SignalState } from "./signalEvidence.ts";
 
 type SignalDelivery = {
+  ruleVersion?: string;
+  recovered?: boolean;
+  barEndAt?: string;
+  invalidatedTime?: string;
   /** The first local enqueue of this evaluation, preserved across failed uploads. */
   availableAt?: string | null;
   /** Assigned by the receiving API, never copied from the request. */
@@ -27,7 +31,7 @@ export type SignalObservation = SignalDelivery & {
     date: string;
     time: string;
     provisional: boolean;
-    signal: Pick<TimelineSignal, "side" | "score" | "state" | "price" | "reasons"> & { atClose: boolean } | null;
+    signal: Pick<TimelineSignal, "side" | "score" | "state" | "price" | "reasons"> & { atClose: boolean; invalidatedTime?: string } | null;
   }>;
 };
 
@@ -78,6 +82,7 @@ export type SignalTimelineStatus = {
   version: string;
   reviewedAt?: string | null;
   unread: number;
+  unreadByKind: Record<"fresh" | "recovery" | "history" | "invalid" | "withdrawn" | "other", number>;
   tradeDates: SignalTradeDates;
 };
 
@@ -99,6 +104,7 @@ export function buildSignalObservation(stockKey: string, period: SignalPeriod, s
     stockKey,
     period,
     observedAt: series.observedAt,
+    ruleVersion: signalRules[period],
     source: series.source,
     audit: true,
     bars: series.evaluatedBars.map((bar) => {
@@ -146,7 +152,7 @@ export function groupRepeatedSignals(records: readonly TimelineRecord[]): Timeli
 }
 
 
-export const timelineCategories = { new: "新增", reversal: "反转", close: "收盘确认", withdrawn: "已撤销" } as const;
+export const timelineCategories = { new: "新增", recovery: "恢复", invalid: "失效", reversal: "反转", close: "收盘确认", withdrawn: "已撤销" } as const;
 export type TimelineCategory = keyof typeof timelineCategories | "";
 
 export function signalArrival(entry: TimelineRecord) {
@@ -161,7 +167,7 @@ export function signalArrival(entry: TimelineRecord) {
 }
 
 export function selectTimelineCategory(records: TimelineRecord[], category: TimelineCategory) {
-  const counts = { new: 0, reversal: 0, close: 0, withdrawn: 0 };
+  const counts = { new: 0, recovery: 0, invalid: 0, reversal: 0, close: 0, withdrawn: 0 };
   const recent: TimelineRecord[] = [];
   const historical: TimelineRecord[] = [];
   const selected: TimelineRecord[] = [];
@@ -169,7 +175,10 @@ export function selectTimelineCategory(records: TimelineRecord[], category: Time
     const arrival = signalArrival(entry);
     const withdrawn = entry.record.state === "withdrawn";
     const matches = {
-      new: arrival.historical === false && !withdrawn,
+      new: arrival.historical === false && !withdrawn && !entry.record.invalidatedTime
+        && !entry.record.recoveredAt && !entry.record.withdrawnAt && entry.record.state === "confirmed",
+      recovery: !withdrawn && Boolean(entry.record.recoveredAt || entry.record.withdrawnAt),
+      invalid: Boolean(entry.record.invalidatedTime),
       reversal: Boolean(entry.reversal),
       close: entry.atClose,
       withdrawn,

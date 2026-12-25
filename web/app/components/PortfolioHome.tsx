@@ -62,7 +62,8 @@ import { applyPortfolioSnapshot, currentMinuteSignals } from "../features/portfo
 import { readCachedPortfolioDailyHistory } from "../features/portfolio/cachedDailyHistory";
 import { summarizePortfolioFeeds, type PortfolioRetryTarget } from "../features/portfolio/portfolioFeedStatus";
 import { requestPortfolioText, runPortfolioLoads } from "../features/portfolio/portfolioLoads";
-import { buildHoldingRowEvidence, matchesHoldingFilter, filterHoldingLevels, type HoldingQuickFilter } from "../features/portfolio/holdingRowEvidence";
+import PositionMonitor from "../features/portfolio/PositionMonitor";
+import { annotateMinuteObservation, buildHoldingRowEvidence, matchesHoldingFilter, filterHoldingLevels, type HoldingQuickFilter } from "../features/portfolio/holdingRowEvidence";
 import { buildSignalObservation } from "../lib/holdingSignalTimeline";
 import { useHoldingSignalTimeline } from "../features/portfolio/useHoldingSignalTimeline";
 import { buildHoldingDailyLevels, holdingLevelOptions, readHoldingDailyHistory,
@@ -680,6 +681,10 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
         const market = marketOf(stock);
         const quote = latestQuotes.current[stockStorageKey(stock)];
         if (!quote?.dailyRequestedAt || (quote.dailyFetch === "loading" && now.getTime() - quote.dailyRequestedAt < 30_000)) return false;
+        if (market === "US") {
+          const review = reviewDailyClose(quote.dailyHistory, quote, market, now);
+          if (review.conflict && review.evidence?.date === review.date) return false;
+        }
         if ((quote.dailyFetch === "error" || quote.dailyFetch === "delayed" || (quote.dailyFetch === "ready" && !quote.candles.length))
           && now.getTime() - quote.dailyRequestedAt >= 60_000) return true;
         const verified = quote.dailyFetch === "ready" && !quote.dailyHistoryRetained
@@ -827,7 +832,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
   };
 
   const savePosition = () => {
-    if (!editor) return;
+    if (!editor || reconciling || holdingsSync.pending || holdingsSync.undoPending) return;
     const shares = Number(editor.shares);
     const cost = Number(editor.cost);
     if (!Number.isInteger(shares) || shares <= 0) {
@@ -852,7 +857,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
       ...position,
       updatedAt: new Date().toISOString(),
     };
-    commitHoldings({ [stockStorageKey(holding)]: holding });
+    if (!commitHoldings({ [stockStorageKey(holding)]: holding }).length) return;
     setWorkspaceView("holdings");
     setEditor(null);
   };
@@ -962,6 +967,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
     const quote = quotes[key];
     if (!quote || quote.quoteRefreshFailed || quote.priceReview?.issue) return [];
     const minute = buildSignalObservation(key, "1m", currentMinuteSignals(quote));
+    if (minute) annotateMinuteObservation(minute, quote, marketOf(stock));
     const daily = quote.dailyFetch === "ready" && !quote.dailyHistoryRetained ? buildSignalObservation(key, "1d", quote.dailySignals) : undefined;
     return [minute, daily].filter((entry) => entry !== undefined);
   }), [portfolioStocks, quotes]);
@@ -1032,6 +1038,9 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
           <div id="portfolio-overview" className={styles.holdingsOverview} data-empty={!holdingStocks.length} hidden={workspaceView !== "holdings"} tabIndex={-1}>
             <FxConversionPanel totals={digest.totals} preference={fxPreference} sessionProfits={sessionProfits} onChange={changeFxPreference} />
           </div>
+          {hydrated && user && <PositionMonitor sync={holdingsSync} stocks={holdingStocks} watchlist={watchlist}
+            quotes={quotes} evidence={evidenceByKey} monitoring={workspaceView === "holdings"}
+            open={key => onOpenStock(key, undefined, holdingStocks.map(stockRouteKey))} />}
           {hydrated && user && <PriceMonitors key={user.id} stocks={portfolioStocks} holdings={holdings} quotes={quotes}
             positions={workspaceView === "holdings"} userId={user.id} />}
         <section className={`${styles.watchlistCard} ${styles.chapterAnchor}`} id="watchlist" tabIndex={-1}
@@ -1167,7 +1176,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
             {editor.clearing ? <div className={styles.positionPreview} role="alert">
               <span>确认清空 {stockStorageKey(editor.clearing)}？</span>
               <strong>{editor.clearing.shares} 股 × {editor.clearing.cost} {currencyOf(editor.clearing)}</strong>
-              <small>成本合计 {formatCurrency(editor.clearing.shares * editor.clearing.cost, currencyOf(editor.clearing))}。清空会移除关联流水。已有自选保留，可在本页撤销最近一次清空。</small>
+              <small>成本合计 {formatCurrency(editor.clearing.shares * editor.clearing.cost, currencyOf(editor.clearing))}。清仓后归档持仓和关联流水，保留已有自选，可在本页撤销最近一次清空。</small>
               {!watchlist.some((stock) => stockStorageKey(stock) === stockStorageKey(editor.stock)) ?
                 <button type="button" className={styles.cancelButton} disabled={reconciling || holdingsSync.pending || holdingsSync.undoPending || watchlist.length >= maxWatchlistSize}
                   onClick={() => void confirmTransfer()}>{watchlist.length >= maxWatchlistSize ? "自选已满，无法转入" : reconciling ? "正在核对…" : "确认清仓并转自选"}</button> : null}
@@ -1189,7 +1198,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
             <footer>
               {holdings[stockStorageKey(editor.stock)] ? <button className={styles.clearButton} type="button" onClick={clearPosition} disabled={reconciling || holdingsSync.pending || holdingsSync.undoPending}>{editor.clearing ? "确认清空" : "清空持仓"}</button> : <span />}
               {editor.clearing ? <button type="button" className={styles.cancelButton} onClick={() => setEditor({ ...editor, clearing: undefined, error: "" })}>返回编辑</button>
-                : <div><button className={styles.cancelButton} type="button" onClick={() => setEditor(null)}>取消</button><button className={styles.saveButton} type="submit">保存持仓</button></div>}
+                : <div><button className={styles.cancelButton} type="button" onClick={() => setEditor(null)}>取消</button><button className={styles.saveButton} type="submit" disabled={reconciling || holdingsSync.pending || holdingsSync.undoPending}>保存持仓</button></div>}
             </footer>
           </form>
         </div>

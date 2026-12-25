@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { createRequestDeadline } from "../../lib/requestDeadline";
 import { readScanStream } from "../../lib/screenerScan";
 import { mainBoard, mergeRound, scoreQueue } from "../../lib/scanRanking";
@@ -13,7 +13,16 @@ export default function RoundScan({ first, current, page, mainOnly, onResult }: 
   const [progress, setProgress] = useState("");
   const [failure, setFailure] = useState("");
   useEffect(() => () => { active.current?.abort(); active.current = null; }, [mainOnly, first]);
+  const [rate, setRate] = useState<number>();
   const { round, sampling } = current.diagnostics;
+  const startMainBoard = useEffectEvent(() => {
+    if (mainOnly && round && sampling && round.completedPages === round.totalPages
+      && Date.parse(round.expiresAt) > Date.now() && scoreQueue(current, true).length) void run(true);
+  });
+  useEffect(() => {
+    const timer = window.setTimeout(startMainBoard, 400);
+    return () => window.clearTimeout(timer);
+  }, [first, mainOnly]);
   if (!round || !sampling) return <p>暂无可用的本轮报价，请重新扫描。</p>;
   const pending = scoreQueue(current, mainOnly);
   const fits = (code: string) => !mainOnly || mainBoard(code);
@@ -29,18 +38,22 @@ export default function RoundScan({ first, current, page, mainOnly, onResult }: 
     setFailure("");
     let feed = current;
     let number = page;
+    const started = performance.now();
+    let processed = 0;
     try {
-      do {
+      const queue = retry ? retries : scoreQueue(current, mainOnly);
+      const nextBatch = async () => {
+        const slice = queue.splice(0, sampling!.cap);
+        if (!slice.length) return;
+        const symbols = slice.join(",");
         controller.signal.throwIfAborted();
-        if (Date.now() >= Date.parse(round.expiresAt)) throw new Error("本轮报价已过期，请刷新后重新排名");
-        const symbols = (retry ? retries : scoreQueue(feed, mainOnly)).slice(0, sampling.cap).join(",");
-        if (!symbols) break;
+        if (Date.now() >= Date.parse(round!.expiresAt)) throw new Error("本轮报价已过期，请刷新后重新排名");
         const deadline = createRequestDeadline(controller.signal, 30_000);
         setProgress("正在连接");
         try {
           const result = await deadline.run(async () => {
             const response = await fetch("/api/screener?market=CN&refresh=1", {
-              headers: { Accept: "application/x-ndjson", "X-TrendSight-Sample": symbols, "X-TrendSight-Round": round.token },
+              headers: { Accept: "application/x-ndjson", "X-TrendSight-Sample": symbols, "X-TrendSight-Round": round!.token },
               signal: deadline.signal, cache: "no-store",
             });
             if (!response.ok) throw new Error(response.status === 401 ? "登录已过期" : "补充扫描服务暂不可用");
@@ -50,21 +63,34 @@ export default function RoundScan({ first, current, page, mainOnly, onResult }: 
           });
           controller.signal.throwIfAborted();
           if (result.diagnostics.sampling?.requested?.join(",") !== symbols) throw new Error("返回批次不匹配");
+          if (Date.now() >= Date.parse(round!.expiresAt)) throw new Error("本轮报价已过期，未合入迟到结果");
           feed = mergeRound(feed, result);
+          processed += slice.length;
+          setRate(processed * 1000 / Math.max(1, performance.now() - started));
           onResult(feed, ++number);
           if (!result.opportunities.length && result.diagnostics.sampling.failedHistory.length) {
             throw new Error("本批日 K 请求全部失败，已暂停");
           }
         } finally { deadline.dispose(); }
-      } while (continuous);
+      };
+      // Disjoint requests share only the completed ranking. Cancel the sibling
+      // on error or pause and never accept a late response from a previous run.
+      const work = async () => {
+        do { await nextBatch(); } while (continuous && queue.length && !controller.signal.aborted);
+      };
+      await Promise.all(continuous ? [work(), work()] : [work()]);
     } catch (error) {
       if (!controller.signal.aborted) setFailure(error instanceof Error ? error.message : "补充评分中断");
+      controller.abort();
     } finally {
       if (active.current === controller) { active.current = null; setProgress(""); }
     }
   }
   return <div className={styles.batchScan}>
     <div><strong>{mainOnly ? "沪深主板" : "有效报价"}已评分 {scored}/{total} · 待评 {pending.length} · 失败 {retries.length} · 样本或口径不足 {skipped}</strong>
+      <span>覆盖 {total ? (scored / total * 100).toFixed(1) + "%" : "待核验"} · {pending.length
+        ? rate && progress ? "按本轮速度预计剩余 " + Math.ceil(pending.length / rate) + " 秒（不含失败重试，可能超出有效期）" : "剩余时间待测"
+        : "待评队列已清空"}{(pending.length || retries.length || skipped || round.completedPages < round.totalPages) ? " · 尚未完整覆盖，空结果仅适用于已评分样本" : ""}</span>
       <progress max={total || 1} value={scored} aria-label="实际评分覆盖" />
       {progress ? <><span role="status">{progress}</span><button type="button" onClick={() => active.current?.abort()}>暂停</button></> :
         <>{pending.length > 0 && <><button type="button" onClick={() => run(false)}>评分下一批</button>
@@ -73,7 +99,7 @@ export default function RoundScan({ first, current, page, mainOnly, onResult }: 
     </div>
     {current.diagnostics.incomplete && <span>数据不完整 · {current.diagnostics.warnings.slice(0, 3).join(" · ")}</span>}
     <small>已取得 {round.completedPages}/{round.totalPages} 页。按本轮已评分样本统一排名，先评预筛池，再扩展至其余有效报价。
-      连续评分需保持页面打开，报价有效至 {new Date(round.expiresAt).toLocaleTimeString("zh-CN", { hour12: false })}。补缺页请用「继续扫描」，重新计算排名。</small>
+      主板模式在报价页齐全后自动连续评分，可暂停。需保持页面打开，报价有效至 {new Date(round.expiresAt).toLocaleTimeString("zh-CN", { hour12: false })}。补缺页请用「继续扫描」，重新计算排名。</small>
     {failure && <span role="alert">{failure} · 已保留完成批次</span>}
   </div>;
 }

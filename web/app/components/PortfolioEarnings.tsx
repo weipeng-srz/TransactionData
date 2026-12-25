@@ -40,7 +40,7 @@ export default function PortfolioEarnings({ holdings, recorder }: {
         </div>
       </header>
       <div className={styles.metrics}>
-        <Metric label="今日持仓估算" value={money(todayRow?.profit ?? null, currency)} tone={tone(todayRow?.profit)} detail={dailyPct !== null ? `${dailyPct >= 0 ? "+" : ""}${dailyPct.toFixed(2)}% · 最近完整观察 ${todayRow?.quoteTime || ""}` : dayStatus(todayRow)} />
+        <Metric label={todayRow?.closeVerified ? "收盘已核验 · 税费前" : "今日持仓估算"} value={money(todayRow?.profit ?? null, currency)} tone={tone(todayRow?.profit)} detail={dailyPct !== null ? `${dailyPct >= 0 ? "+" : ""}${dailyPct.toFixed(2)}% · 最近完整观察 ${todayRow?.quoteTime || ""}` : dayStatus(todayRow)} />
         <Metric label={`${month ? `${Number(month.slice(5))} 月` : "本月"}已记录合计`} value={money(summary.profit, currency)} tone={tone(summary.profit)} detail={`${summary.recordedDays} 个有效记录日${summary.unavailableDays ? ` · ${summary.unavailableDays} 日不完整` : ""}`} />
         <Metric label="全部记录合计" value={money(lifetime.profit, currency)} tone={tone(lifetime.profit)} detail={lifetime.rows[0] ? `自 ${lifetime.rows[0].date} 开始 · ${lifetime.recordedDays} 日` : "从首次有效行情开始记录"} />
         <Metric label="所选月盈利 / 亏损日" value={`${summary.winningDays} / ${summary.losingDays}`} detail={summary.recordedDays ? `盈利日占比 ${(summary.winningDays / summary.recordedDays * 100).toFixed(0)}% · 持平 ${summary.flatDays} 日` : "等待有效日收益"} />
@@ -55,10 +55,10 @@ export default function PortfolioEarnings({ holdings, recorder }: {
               if (!cell) return <span key={`empty-${index}`} aria-hidden="true" />;
               const row = rows.get(cell.date);
               const future = cell.date > today;
-              return <div key={cell.date} role="listitem" className={`${styles.day} ${styles[tone(row?.profit)]}`} data-today={cell.date === today} data-future={future} title={`${cell.date}：${row?.profit != null ? `${money(row.profit, currency)}，${row.quoteTime || "观察时点"}` : future ? "尚未到来" : dayStatus(row)}`} aria-label={`${cell.date}，${row?.profit != null ? money(row.profit, currency) : future ? "尚未到来" : dayStatus(row)}`}><span>{cell.day}</span><strong>{row?.profit != null ? calendarMoney(row.profit) : row ? "待核验" : "—"}</strong></div>;
+              return <div key={cell.date} role="listitem" className={`${styles.day} ${styles[tone(row?.profit)]}`} data-today={cell.date === today} data-future={future} title={`${cell.date}：${row?.profit != null ? `${money(row.profit, currency)}，${row.closeVerified ? "收盘已核验 · 税费前" : "估算"}，${row.quoteTime || "观察时点"}` : future ? "尚未到来" : dayStatus(row)}`} aria-label={`${cell.date}，${row?.profit != null ? money(row.profit, currency) : future ? "尚未到来" : dayStatus(row)}`}><span>{cell.day}{row?.closeVerified && " ✓"}</span><strong>{row?.profit != null ? calendarMoney(row.profit) : row ? "待核验" : "—"}</strong></div>;
             })}
           </div>
-          <p className={styles.caption}>红色为盈利，绿色为亏损；— 表示未记录，不代表收益为零。</p>
+          <p className={styles.caption}>✓ 表示当日全部持仓收盘核验通过，金额未扣税费。红色为盈利，绿色为亏损。— 表示未记录。</p>
         </div>
         <div className={styles.monthPanel}>
           <h3>月度收益</h3>

@@ -296,3 +296,15 @@ test("the latest sparse sample has its own coverage even when the chart retains 
   assert.equal(restored.minuteFetch.status, "ready");
   assert.equal(restored.minuteFetch.coverage, undefined);
 });
+
+test("sparse half-day ETF coverage accounts for all 210 slots and never generates a minute confirmation", () => {
+  for (const [code, count] of [["AXTC", 9], ["LNOK", 25], ["MSOX", 150], ["SKHU", 146], ["SPCF", 165]]) {
+    const snapshot = { ...snap, code, date: "2026-12-24", time: "13:00:00", fetchedAt: "2026-12-24T18:02:00Z",
+      minuteCandles: session(count) };
+    assert.ok(describeUSMinuteCoverage(snapshot).includes("共 210 分钟 · 有量 " + count + " 根 · 明确零成交 0 分钟 · 未知缺失 " + (210 - count)));
+    assert.deepEqual(inspectMinuteSignals(snapshot, "US").evaluatedBars, []);
+    const earlier = { ...snapshot, time: snapshot.minuteCandles.at(-1).time + ":00" };
+    assert.match(describeUSMinuteCoverage(earlier), /全盘 210 分钟/);
+    assert.equal(inspectMinuteSignals(earlier, "US").minuteIssue, "gap");
+  }
+});

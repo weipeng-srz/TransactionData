@@ -780,7 +780,7 @@ export default function ScreenerPage() {
                   </div>
                 </div> : null}
                 {!visibleStocks.length ? <div className={styles.emptyState}>
-                  <strong>{!feed.diagnostics.analyzedCount ? "缺少评分样本，无法判断候选" : feed.diagnostics.incomplete ? "已评分样本中暂无匹配候选" : "当前快照筛选无候选"}</strong>
+                  <strong>{!feed.diagnostics.analyzedCount ? "缺少评分样本，无法判断候选" : feed.diagnostics.incomplete || feed.diagnostics.sampling?.excluded.some(group => group.count > 0) ? "已评分样本中暂无匹配候选，不能推断全市场" : "当前快照筛选无候选"}</strong>
                   <FilterExplanation strategy={strategy === "今日精选" ? featuredLabel : strategy} stocks={strategyStocks} total={marketStocks.length} rules={rules} />
                   <span>保留当前门槛。可手动调整单项或切换策略。</span><button type="button" onClick={clearFilters}>恢复默认筛选</button>
                 </div> : null}
@@ -791,7 +791,7 @@ export default function ScreenerPage() {
             <header><div><span>NEXT RESEARCH ACTION</span><h2 id="decision-deck-title">先看候选，再看证据</h2></div><button type="button" aria-expanded={showFeatured} onClick={() => setShowFeatured((value) => !value)}>{showFeatured ? "收起精选" : "展开精选"}</button></header>
             <div className={styles.decisionDeckGrid} hidden={!showFeatured}>
               {featured.map((stock, index) => <CompactCandidateCard key={`${stock.market}-${stock.symbol}`} stock={stock} rank={index + 1} showingPrevious={historicalQuotes} onScore={() => openScore(stock)} watched={isWatched(stock)} observed={isObserved(stock)} compared={compareKeys.includes(`${stock.market}:${stock.symbol}`)} onOpen={() => setSelected(stock)} onWatch={() => addToWatchlist(stock)} onObserve={() => toggleResearchPool(stock)} onCompare={() => toggleCompare(stock)} />)}
-              {!featured.length ? <div className={styles.emptyState}><strong>{feed.diagnostics.analyzedCount ? "当前筛选未匹配候选" : "缺少评分样本，无法判断候选"}</strong><span>可进入策略池查看其他信号，或刷新获取最新快照。</span></div> : null}
+              {!featured.length ? <div className={styles.emptyState}><strong>{feed.diagnostics.analyzedCount ? "当前已评分样本未匹配候选" : "缺少评分样本，无法判断候选"}</strong><span>可进入策略池查看其他信号，或刷新获取最新快照。</span></div> : null}
             </div>
             <a hidden={!showFeatured} className={styles.jumpToPool} href="#stock-pool-title" onClick={(event) => { event.preventDefault(); goToChapter("candidates", "stock-pool-title"); }}>返回完整策略池 ↑</a>
           </section>
@@ -980,7 +980,15 @@ function CandidateEvidence({ stock, previous, compact }: { stock: ScreenerOpport
   const states = { sealed: "已封涨停", "below-limit": "涨停池有记录 · 现价有差异", "not-listed": "未在涨停池", unknown: "涨停状态待核验" };
   return <div className={styles.candidateEvidence}>
     {!compact ? <strong className={styles.gate}>{candidateCondition(stock, previous)}</strong> : null}
-    <span>入选参考日 K {stock.audit.lastBarDate || "未知"}<br />报价日 {stock.quoteEvidence?.tradeDate || "待核实"}</span>
+    <span>触发日 {stock.audit.triggerDate || "待核验"} · 评估日 {stock.audit.evaluationDate || "未知"} · 末根日 K {stock.audit.lastBarDate || "未知"}</span>
+    <span>评分报价 {stock.price} · 报价日 {stock.quoteEvidence?.tradeDate || "待核实"} {stock.quoteEvidence?.time}
+      {" · "}采集 {stock.quoteEvidence?.capturedAt ? new Date(stock.quoteEvidence.capturedAt).toLocaleString("zh-CN", {
+        timeZone: stock.market === "CN" ? "Asia/Shanghai" : "America/New_York", hour12: false,
+      }) + (stock.market === "CN" ? " 北京" : " 美东") : "未知"}</span>
+    <span>{stock.audit.priceBasis || "复权口径待核验"} · {stock.audit.highs?.map(point =>
+      `前${point.days}日高 ${point.high}（${point.date}）${point.comparison}`).join(" · ") || "前高样本不足"}</span>
+    {stock.plan.reference && <span>模型突破位 {stock.plan.breakout} · 前 {stock.plan.reference.count} 根高点 {stock.plan.reference.high} 与报价高点 {stock.plan.reference.quoteHigh} 取大 × 1.003</span>}
+    {!previous && stock.check?.date && <span>另行核验 {stock.check.date} {stock.check.time} · {stock.check.price}</span>}
     {stock.market === "CN" ? <span className={styles.limitEvidence} data-sealed={stock.limitStatus?.state === "sealed"}>{states[stock.limitStatus?.state ?? "unknown"]}{stock.limitStatus?.date ? ` · 事件池 ${stock.limitStatus.date}` : ""}</span> : null}
     {stock.reasons[0] ? <span>入选 · {stock.reasons[0]}</span> : null}
     <span>{leadingRisk ? `主要风险 · ${leadingRisk.label} ${leadingRisk.value}（+${leadingRisk.points}）` : stock.risks[0] ? `风险 · ${stock.risks[0]}` : "风险明细待刷新"}</span>

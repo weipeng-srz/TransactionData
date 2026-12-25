@@ -380,7 +380,9 @@ test("14:51 batch confirmation keeps trigger, local availability, upload and lat
   assert.equal(delivery.receivedAt, utc("06:52")); // The caller's timestamp was ignored.
   assert.equal(delivery.snapshotMs, 27 * 60_000);
   assert.equal(delivery.arrivalMs, 28 * 60_000);
-  const { events, rows } = summarizeMinuteLatency(page.records);
+  const { events, rows, audit } = summarizeMinuteLatency(page.records);
+  assert.deepEqual(audit, { mixed: 2, missingConfirmation: 0, missingRule: 2, withdrawn: 1 });
+  assert.equal(summarizeMinuteLatency([buy, { ...page.records[0], stockKey: "600001-else" }]).audit.mixed, 0);
   assert.equal(events.filter(({ change }) => change.retried).length, 2);
   assert.deepEqual(events.filter(({ change }) => change.to.endsWith("已撤销")).map(({ change }) => change.at), [utc("06:53")]);
   assert.deepEqual(rows.map(({ count, p50, p95 }) => [count, p50, p95]), [
@@ -529,4 +531,63 @@ test("US minute ingestion archives the full 390-bar regular session and half-day
     assert.equal(page.coverage[0].spans.at(-1).through, close);
     assert.equal(page.coverage[0].spans.length, 2);
   }
+});
+
+test("one minute event survives data recovery, price invalidation and rule withdrawal without another entry", async t => {
+  const api = service(); t.after(() => api.sqlite.close());
+  await api.write([]);
+  const send = async (time, row, recovered = false) => {
+    const at = utc(time);
+    api.at(at);
+    const series = snapshot(at, [["14:12", row], ...(time >= "06:21" ? [["14:15", null], ["14:20", null]] : [])]);
+    await api.write([{ ...series, ruleVersion: "minute-bs/2026-12-25.1", availableAt: at, recovered }]);
+    return api.read();
+  };
+  const sell = signal("S", 2);
+  const initial = await send("06:13", sell);
+  const first = initial.records[0].record;
+  assert.equal(initial.unreadByKind.fresh, 1);
+  assert.equal(first.ruleVersion, "minute-bs/2026-12-25.1");
+  assert.equal(first.changes[0].barEndAt, utc("06:12"));
+  const recovered = await send("06:18", sell, true);
+  assert.equal(recovered.unreadByKind.recovery, 1);
+  assert.equal(selectTimelineCategory(recovered.records, "recovery").selected.length, 1);
+  assert.equal(recovered.unreadByKind.fresh, 0);
+  assert.equal(recovered.records[0].record.recoveredAt, utc("06:18"));
+  assert.equal(recovered.records[0].record.eventId, first.eventId);
+  assert.equal(recovered.records[0].record.firstConfirmedAt, utc("06:13"));
+  assert.equal(replayEvents(recovered.records).events.length, 1);
+  const invalid = await send("06:21", { ...sell, invalidatedTime: "14:20" });
+  assert.equal(invalid.unreadByKind.invalid, 1);
+  assert.equal(selectTimelineCategory(invalid.records, "invalid").selected.length, 1);
+  assert.equal(invalid.records[0].record.state, "confirmed");
+  assert.equal(invalid.records[0].record.invalidatedTime, "14:20");
+  const later = await send("06:22", sell);
+  assert.equal(later.records[0].record.invalidatedTime, "14:20");
+  assert.equal(later.records[0].record.changes.length, 3);
+  assert.deepEqual(replayEvents(later.records).events.map(e => e.kind), ["confirm", "withdraw"]);
+  const withdrawn = await send("06:23", null);
+  assert.equal(withdrawn.unreadByKind.withdrawn, 1);
+  assert.equal(withdrawn.records[0].record.withdrawnAt, utc("06:23"));
+  assert.equal(withdrawn.records[0].record.changes.length, 4);
+  const csv = exportHoldingSignalCsv(withdrawn, todayFilters);
+  assert.ok(csv.includes(first.eventId) && csv.includes(first.ruleVersion) && csv.includes("14:20"));
+  await api.post({ readThrough: withdrawn.revision });
+  assert.equal((await api.read()).unreadByKind.withdrawn, 0);
+  const late = await send("06:24", signal("B", 4));
+  assert.equal(late.unreadByKind.fresh, 0);
+  assert.equal(late.unreadByKind.recovery, 1);
+});
+
+test("initial history across all pages never inflates fresh alerts", async t => {
+  const api = service(); t.after(() => api.sqlite.close());
+  await api.write([]);
+  const at = utc("06:45");
+  api.at(at);
+  const batch = snapshot(at, [["14:20", signal("B", 4)], ["14:44", signal("S", 2)]]);
+  await api.write([{ ...batch, availableAt: at, ruleVersion: "minute-bs/2026-12-25.1" }]);
+  const result = await api.read({ overview: "1" });
+  assert.equal(result.unreadByKind.history, 1);
+  assert.equal(result.unreadByKind.fresh, 1);
+  assert.equal((await api.post({ observations: [{ ...batch, ruleVersion: "invented" }] })).status, 400);
 });

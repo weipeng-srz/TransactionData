@@ -1,0 +1,30 @@
+.audit {
+  scroll-margin-top: 150px;
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding: 14px 18px;
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 16px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.audit > span { color: var(--portfolio-secondary); }
+.audit details { min-width: 0; }
+.audit summary { cursor: pointer; font-weight: 600; }
+.audit button { background: transparent; border: 0; cursor: pointer; color: var(--portfolio-blue, #0071e3); padding: 3px 6px; font: inherit; }
+.audit button:hover { text-decoration: underline; }
+.scroll { overflow: auto; max-height: 72vh; margin-top: 8px; }
+.scroll table { border-spacing: 0; font-size: 12px; text-align: left; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.scroll th, .scroll td { padding: 4px 9px; border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
+.scroll th { position: sticky; z-index: 1; background: var(--apple-surface, Canvas); }
+.scroll thead th { top: 0; }
+.scroll th:first-child { left: 0; }
+.scroll thead th:first-child { z-index: 2; }
+.scroll b { color: var(--portfolio-blue, #0071e3); }
+
+@media (min-width: 1000px) and (pointer: fine) {
+  .scroll { max-height: 80vh; }
+  .scroll th, .scroll td { padding-block: 1px; }
+  .audit .scroll button { min-height: 23px; height: 23px; padding-block: 0; }
+}

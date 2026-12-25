@@ -280,3 +280,41 @@ test("a disputed close cannot seed the portfolio model cache or restore old scor
   assert.equal(quotes[key].score, null);
   assert.equal(quotes[key].prediction, null);
 });
+
+test("early close tie-break uses the configured exchange extract for valuation only", async t => {
+  const early = "2026-12-24";
+  const captured = new Date(early + "T18:05:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now: captured.getTime() });
+  const official = { code: "SOXL", venue: "NYSE Arca", date: early, price: 38.77,
+    reference: "synthetic primary close", publishedAt: early + "T18:02:00Z" };
+  const old = process.env.US_OFFICIAL_CLOSE_URL;
+  t.after(() => {
+    if (old === undefined) delete process.env.US_OFFICIAL_CLOSE_URL;
+    else process.env.US_OFFICIAL_CLOSE_URL = old;
+  });
+  process.env.US_OFFICIAL_CLOSE_URL = "https://exchange.example/close";
+  t.mock.method(globalThis, "fetch", async url => {
+    if (String(url) === "https://exchange.example/close?code=SOXL") return Response.json([official]);
+    if (String(url).includes("getDailyK")) return Response.json([{ d: early, o: 39.45, h: 40.6, l: 37.94, c: 38.84, v: 500 }]);
+    return new Response("", { status: 503 });
+  });
+  const csv = await fetchUSMarketCsv({ code: "SOXL", days: 20 });
+  const day = readHoldingDailyHistory(parseMarketCsv(csv), "SOXL", "US", "fixture", captured.toISOString(), csv);
+  const raw = { ...quote, code: "SOXL", date: early, time: "13:00:00", open: 39.45, high: 40.6, low: 37.94,
+    fetchedAt: captured.toISOString(), price: 38.77, previousClose: 40.05, minuteFetchedAt: captured.toISOString(),
+    minuteCandles: [{ time: "13:00", volume: 1, close: 38.84 }], dailyHistory: day, dailyFetch: "ready" };
+  assert.deepEqual(day.officialCloses, [official]);
+  const review = reviewDailyClose(day, raw, "US", captured);
+  assert.equal(review.evidence.valuationOnly, true);
+  assert.equal(review.verified, false);
+  assert.match(review.reason, /synthetic primary close.*仅按常规报价估值/);
+  assert.equal(day.bars.get(early).close, 38.84);
+  const resolved = reviewPortfolioPrices({ "US:SOXL": raw }, {}, captured)["US:SOXL"];
+  assert.equal(resolved.price, 38.77);
+  assert.equal(resolved.score, null);
+  assert.ok(resolved.priceReview.issue);
+  for (const edit of [{ open: 39 }, { volume: 0 }, { quoteRefreshFailed: true }, { price: 38.78 }])
+    assert.equal(reviewDailyClose(day, { ...raw, ...edit }, "US", captured).evidence.valuationOnly, false);
+  assert.equal(reviewDailyClose({ ...day, officialCloses: [] }, raw, "US", captured).evidence.valuationOnly, false);
+  assert.deepEqual(officialUSCloses(JSON.stringify([{ ...official, venue: "Nasdaq" }]), "SOXL", day.observedAt), []);
+});

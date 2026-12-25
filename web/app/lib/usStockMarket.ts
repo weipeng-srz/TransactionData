@@ -86,12 +86,42 @@ export async function fetchUSDailyRows(code: string, days = 180, signal?: AbortS
   }
 }
 
+// Deployment-owned HTTPS bridge to the licensed primary-market close file.
+// It supplies the same dated, public record schema as US_OFFICIAL_CLOSES.
+function combineClosingFiles(...files: (string | undefined)[]) {
+  return JSON.stringify(files.flatMap(file => {
+    if (!file) return [];
+    try {
+      const rows: unknown = JSON.parse(file);
+      return Array.isArray(rows) ? rows : [];
+    } catch { return []; }
+  }));
+}
+
+async function fetchClosingFile(code: string) {
+  const endpoint = typeof process === "undefined" ? undefined : process.env?.US_OFFICIAL_CLOSE_URL;
+  if (!endpoint) return;
+  const guard = createRequestDeadline(undefined, 2500);
+  try {
+    const url = new URL(endpoint);
+    if (url.protocol !== "https:" || url.username || url.password) return;
+    url.searchParams.set("code", code);
+    return await guard.run(async () => {
+      const response = await fetch(url, { redirect: "error", signal: guard.signal, headers: { Accept: "application/json" } });
+      if (!response.ok || Number(response.headers.get("Content-Length")) > 512 * 1024) return;
+      const json = await response.text();
+      return json.length <= 512 * 1024 ? json : undefined;
+    });
+  } catch { return; }
+  finally { guard.dispose(); }
+}
+
 export async function fetchUSMarketCsv(input: unknown): Promise<string> {
   const { code, days } = normalizeUSMarketRequest(input);
-  const [rows, identity, actions] = await Promise.all([
+  const [rows, identity, actions, closingFile] = await Promise.all([
     fetchUSDailyRows(code, days),
     lookupUSStock(code).catch(() => ({ code, name: code, market: "US" as const, currency: "USD" as const })),
-    fetchUSActions(code),
+    fetchUSActions(code), fetchClosingFile(code),
   ]);
   const adjustments = adjustUSDailyRows(rows, code, actions);
   const pending = [...adjustments.values()].some(item => item.uncertain);
@@ -114,7 +144,8 @@ export async function fetchUSMarketCsv(input: unknown): Promise<string> {
     contexts.push(["#DAY", `交易日期=${action.date}`, `旧股派现=${action.cash}`, `新旧股比=${action.ratio}`, `权益来源=${action.source}`]);
   }
   const fetchedAt = now.toLocaleString("sv-SE", { timeZone: "America/New_York", hour12: false }).replace("T", " ");
-  const official = officialUSCloses(typeof process === "undefined" ? undefined : process.env?.US_OFFICIAL_CLOSES, code, fetchedAt)
+  const local = typeof process === "undefined" ? undefined : process.env?.US_OFFICIAL_CLOSES;
+  const official = officialUSCloses(combineClosingFiles(local, closingFile), code, fetchedAt)
     .filter(record => rows.some(row => row.date === record.date));
   const metadata = [
     `股票代码=${code}`,

@@ -2,13 +2,13 @@ import {
   accountStorage, flushAccountStorageKey, getAccountStorageStatus, getConfirmedAccountEntry,
   isAccountStorageKeyPending, refreshAccountStorageKey,
 } from "./accountStorage.ts";
-import { holdingsStorageKey, parseHoldings, type HoldingImportStock, type HoldingsCsvImport, type StockHoldings } from "./holdings.ts";
+import { holdingsStorageKey, parseHoldings, readPositionBook, type HoldingImportStock, type HoldingsCsvImport, type StockHoldings } from "./holdings.ts";
 import { stockStorageKey } from "./security.ts";
 import { buildPortfolioStocks, maxWatchlistSize, parseWatchlist, planHoldingImport, type WatchlistStock } from "./watchlist.ts";
 
-type Selection = { skipped: string[]; transfers: string[]; alsoWatch: boolean };
-export type HoldingChanges = { updates: StockHoldings; transfers: string[]; watch: HoldingImportStock[]; rejected: string[] };
-export const defaultSelection: Selection = { skipped: [], transfers: [], alsoWatch: false };
+type Selection = { skipped: string[]; closeOnly: string[]; transfers: string[]; alsoWatch: boolean };
+export type HoldingChanges = { updates: StockHoldings; closeOnly?: string[]; transfers: string[]; watch: HoldingImportStock[]; rejected: string[] };
+export const defaultSelection: Selection = { skipped: [], closeOnly: [], transfers: [], alsoWatch: false };
 
 /** Only a separately selected, genuinely absent position may be closed. */
 export function reconcileHoldings(csv: HoldingsCsvImport, holdings: StockHoldings, watchlist: WatchlistStock[], selection = defaultSelection) {
@@ -20,9 +20,11 @@ export function reconcileHoldings(csv: HoldingsCsvImport, holdings: StockHolding
   const canTransfer = !csv.rejected?.length && csv.stocks.length > 0;
   const closing = absent.filter(({ key }) => canTransfer && selection.transfers.includes(key));
   const transfers = closing.map(({ key }) => key);
+  const closeOnly = absent.filter(({ key }) => canTransfer && !transfers.includes(key) && selection.closeOnly?.includes(key)).map(({ key }) => key);
+  const closed = [...transfers, ...closeOnly];
   const reserved = closing.filter(({ watched }) => !watched).map(({ stock }) => stock);
   const remaining = { ...holdings };
-  for (const key of transfers) delete remaining[key];
+  for (const key of closed) delete remaining[key];
   const candidates = csv.stocks.filter((stock) => !selection.skipped.includes(stockStorageKey(stock)));
   const plan = planHoldingImport({ ...csv, stocks: candidates }, remaining, [...watchlist, ...reserved]);
   const accepted = new Set(plan.rows.map(({ key }) => key));
@@ -42,13 +44,13 @@ export function reconcileHoldings(csv: HoldingsCsvImport, holdings: StockHolding
   });
   const watch: HoldingImportStock[] = [...reserved];
   if (selection.alsoWatch) watch.push(...plan.watch.map(({ stock }) => stock));
-  const changes: HoldingChanges = { updates, transfers, watch, rejected: plan.rejected };
+  const changes: HoldingChanges = { updates, transfers, closeOnly, watch, rejected: plan.rejected };
   const before = Object.keys(holdings).length;
-  const after = before + plan.additions - transfers.length;
+  const after = before + plan.additions - closed.length;
   return {
-    ...plan, rows, absent, before, after, changes, canTransfer,
+    ...plan, rows, absent, before, after, changes, closed, canTransfer,
     overCapacity: watchlist.length + watch.length > maxWatchlistSize,
-    changeCount: Object.keys(updates).length + transfers.length,
+    changeCount: Object.keys(updates).length + closed.length,
   };
 }
 
@@ -74,6 +76,7 @@ export async function submitHoldingChanges(
   commit: (updates: Record<string, StockHoldings[string] | null>, rejected: string[]) => unknown[],
 ) {
   const { updates, transfers, watch, rejected } = changes;
+  const closed = [...transfers, ...(changes.closeOnly ?? [])];
   const needsWatchlist = transfers.length > 0 || watch.length > 0;
   const checkBase = () => {
     if (!base.userId || base.userId !== getAccountStorageStatus().userId) throw new Error("账户已变更，请重新打开。");
@@ -89,9 +92,9 @@ export async function submitHoldingChanges(
     needsWatchlist ? refreshAccountStorageKey(watchlistKey) : true]);
   checkBase();
   if (!verified.every(Boolean)) throw new Error("无法确认最新账户版本，请重新核对。");
-  const rows = confirmedRows(holdingsStorageKey);
+  const { active: rows } = readPositionBook(JSON.stringify(confirmedRows(holdingsStorageKey)));
   const saved = parseHoldings(rows);
-  if (Object.keys(saved).length !== rows.length || transfers.some((key) => !Object.hasOwn(saved, key))) {
+  if (Object.keys(saved).length !== rows.length || closed.some((key) => !Object.hasOwn(saved, key) || Object.hasOwn(updates, key))) {
     throw new Error("服务器持仓有无效、重复或缺失记录，未覆盖现有数据。");
   }
   const updatedAt = new Date().toISOString();
@@ -117,7 +120,7 @@ export async function submitHoldingChanges(
     }
   }
   const writes: Record<string, StockHoldings[string] | null> = {};
-  for (const key of transfers) writes[key] = null;
-  for (const [key, holding] of Object.entries(updates)) writes[key] = { ...holding, updatedAt };
+  for (const key of closed) writes[key] = null;
+  for (const [key, holding] of Object.entries(updates)) writes[key] = { ...holding, origin: "csv", updatedAt };
   if (Object.keys(writes).length && !commit(writes, rejected).length) throw new Error("持仓未提交，请检查录入明细。");
 }

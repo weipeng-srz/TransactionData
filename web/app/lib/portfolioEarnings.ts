@@ -6,6 +6,7 @@ import { provisionalProfitReason, type ProfitEvidence } from "./quoteEvidence.ts
 import { currencyOf, stockStorageKey, type StockCurrency } from "./security.ts";
 
 export type EarningsQuote = ProfitEvidence & {
+  verifiedCloseDate?: string;
   realtimeFetch?: string;
   dailyHistory?: { unverifiedDates?: string[] };
   priceReview?: PriceReview;
@@ -28,6 +29,7 @@ export type EarningsDay = {
   positions: number;
   priced: number;
   provisional?: number;
+  closeVerified?: true;
   unrecordedExit?: true;
   signature: string;
   status: "estimated" | "holdings_changed" | "incomplete_quotes";
@@ -72,6 +74,7 @@ export function parseEarningsHistory(value: unknown): EarningsHistory {
       profit: complete ? row.profit : null,
       openingValue: complete ? row.openingValue : null,
       positions: row.positions, priced: row.priced, signature: row.signature,
+      ...(complete && row.closeVerified === true ? { closeVerified: true } : {}),
       ...(row.provisional ? { provisional: row.provisional } : {}),
       ...(row.unrecordedExit ? { unrecordedExit: true } : {}),
       observedAt: row.observedAt, quoteTime: row.quoteTime,
@@ -149,6 +152,8 @@ export function recordPortfolioEarnings(
       date, currency, signature, positions: positions.length, priced,
       ...(provisional ? { provisional } : {}),
       ...(unrecordedExit ? { unrecordedExit: true } : {}),
+      ...(!changed && complete && currentQuotes.every(quote => quote?.verifiedCloseDate === date)
+        ? { closeVerified: true as const } : {}),
       status: changed ? "holdings_changed" : complete ? "estimated" : "incomplete_quotes",
       profit: !changed && complete ? profit : null,
       openingValue: !changed && complete ? openingValue : null,
@@ -158,6 +163,7 @@ export function recordPortfolioEarnings(
     // A slower tab may have less coverage, or an earlier quote than the one already saved.
     if (existing && existing.signature === signature && existing.status === next.status
       && (next.priced < existing.priced || (next.priced === existing.priced && next.quoteTime < existing.quoteTime))) continue;
+    if (existing?.closeVerified && existing.signature === signature && next.status === "estimated" && !next.closeVerified) continue;
     if (existing && sameObservation(existing, next)) continue;
     days = [...days.filter((row) => row.currency !== currency || row.date !== date), next];
   }
@@ -219,5 +225,5 @@ function compareDays(a: EarningsDay, b: EarningsDay): number { return a.date.loc
 function sameObservation(a: EarningsDay, b: EarningsDay): boolean {
   return a.signature === b.signature && a.unrecordedExit === b.unrecordedExit && a.profit === b.profit && a.openingValue === b.openingValue
     && a.status === b.status && a.positions === b.positions && a.priced === b.priced
-    && a.provisional === b.provisional && a.quoteTime === b.quoteTime;
+    && a.closeVerified === b.closeVerified && a.provisional === b.provisional && a.quoteTime === b.quoteTime;
 }

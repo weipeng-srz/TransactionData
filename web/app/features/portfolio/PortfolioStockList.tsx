@@ -159,7 +159,7 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
         <div className={styles.dayProfitCell}>
           <span className={styles.cellLabel}>交易日浮动盈亏</span>
           <strong className={toneClass(dayProfit)}>{dayProfit == null ? "—" : `${quote.profitPending ? "暂估 " : ""}${signedCurrency(dayProfit, currency)}`}</strong>
-          <small>{quote.date || "交易日待核验"}</small>
+          <small>{quote.date || "交易日待核验"}{quote.verifiedCloseDate && dayProfit != null ? " · 收盘已核验" : ""}</small>
           {dayProfit != null && quote.profitPending && <small className={styles.provisional}>{quote.profitPending}，未计入正式收益覆盖</small>}
           {trades && (trades.bought || trades.sold) ? <details>
             <summary>{trades.overnight ? "隔夜持仓及当日成交" : "当日新建仓"} · 税费前</summary>
@@ -185,16 +185,17 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
       {holdingEvidence ? <div className={styles.holdingEvidence}>
         <section className={styles.signalEvidence} aria-label="分钟 B/S">
           <div>
-            <span>最近方向反转</span>
+            <span>历史方向反转</span>
             {reversal ? <strong className={styles.reversal}>{reversal.reversal} · {reversal.record.side}{reversal.record.score}</strong>
               : <strong>{feeds.minute.state === "not-covered" ? "分钟 K 未覆盖" : "暂无已存档反转"}</strong>}
             {reversal ? <small>{reversal.record.date} {reversal.record.time} {marketOf(stock) === "US" ? "美东时间" : "北京时间"}</small> : null}
           </div>
           <div>
-            <span>最新已确认分钟 B/S</span>
+            <span>当前有效分钟 B/S</span>
             {latest ? <small>{latest.side}{latest.score} · {latest.date} {latest.time} {marketOf(stock) === "US" ? "美东时间" : "北京时间"}</small>
-              : <small>{feeds.minute.state === "ready" || feeds.minute.state === "close" ? "暂无已保存的确认信号" : feeds.minute.label}</small>}
-            {holdingEvidence.minuteReview ? <>
+              : <small>{holdingEvidence.reason}</small>}
+            {!latest && holdingEvidence.history && <small>历史记录 · {holdingEvidence.history.date} {holdingEvidence.history.time} {holdingEvidence.history.side}{holdingEvidence.history.score}</small>}
+            {latest && holdingEvidence.minuteReview ? <>
               <strong>{holdingEvidence.minuteReview.label} · {holdingEvidence.followUp || holdingEvidence.minuteReview.warning}</strong>
               <small>触发时机会 {holdingEvidence.minuteReview.opportunity} · 风险 {holdingEvidence.minuteReview.risk}（命中项 / 可核验项）</small>
             </> : null}

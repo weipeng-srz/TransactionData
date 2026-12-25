@@ -5,7 +5,7 @@ import {
   accountStorage, getAccountStorageStatus, getAccountStorageKeyError, getConfirmedAccountEntry, isAccountStorageKeyPending,
   refreshAccountStorageKey, retryAccountStorage, subscribeAccountStorage,
 } from "../lib/accountStorage";
-import { compareHoldingRemoval, holdingsStorageKey, maxHoldings, normalizeHolding, parseHoldings, type StockHolding, type StockHoldings } from "../lib/holdings";
+import { compareHoldingRemoval, holdingsStorageKey, maxHoldings, normalizeHolding, readPositionBook, parseHoldings, type StockHolding, type StockHoldings } from "../lib/holdings";
 import { stockStorageKey } from "../lib/security";
 
 type Edit = { key: string; name: string; action: "新增" | "更新" | "删除"; acknowledged?: boolean; value: StockHolding | null };
@@ -35,6 +35,9 @@ export function useHoldingsSync(active: boolean) {
   const error = useSyncExternalStore(subscribeAccountStorage, getError, serverSnapshot);
   const pending = useSyncExternalStore(subscribeAccountStorage, isPending, serverPending);
   const holdings = useMemo(() => readHoldings(stored), [stored]);
+  const book = useMemo(() => {
+    try { return readPositionBook(stored); } catch { return null; }
+  }, [stored]);
   const confirmed = useMemo(() => readHoldings(entry?.value ?? null), [entry]);
   const [operation, setOperation] = useState<Operation | null>(null);
   const [verifyMessage, setVerifyMessage] = useState("");
@@ -93,7 +96,14 @@ export function useHoldingsSync(active: boolean) {
     const { userId } = getAccountStorageStatus();
     if (!userId) throw new Error("请先登录账户");
     let removed: StockHolding | null = null;
-    const next = readHoldings(getStoredValue());
+    let current;
+    try { current = readPositionBook(getStoredValue()); }
+    catch {
+      setOperation({ edits: [], rejected: ["持仓有无效或重复记录，已阻止覆盖。请核对服务器数据。"] });
+      return [];
+    }
+    const { closed } = current;
+    const next = parseHoldings(current.active);
     const edits: Edit[] = [];
     const rejected = [...invalidRows];
     let count = Object.keys(next).length;
@@ -105,6 +115,7 @@ export function useHoldingsSync(active: boolean) {
       if (value === null) {
         if (existing) {
           edits.push({ key, name: existing.name || existing.code, action: "删除", value });
+          closed.set(key, { position: existing, closedAt: new Date().toISOString() });
           removed = existing;
           delete next[key];
           count--;
@@ -121,12 +132,15 @@ export function useHoldingsSync(active: boolean) {
         continue;
       }
       if (!existing) count++;
+      closed.delete(key);
+      normalized.origin ??= normalized.trades?.length ? "trade" : "manual";
+      normalized.recordRevision = (getConfirmed()?.revision ?? 0) + 1;
       next[key] = normalized;
       edits.push({ key, name: normalized.name || normalized.code, action: existing ? "更新" : "新增", value: normalized });
     }
     setVerifyMessage("");
     try {
-      if (edits.length) accountStorage.setItem(holdingsStorageKey, JSON.stringify(Object.values(next)));
+      if (edits.length) accountStorage.setItem(holdingsStorageKey, JSON.stringify([...Object.values(next), ...closed.values()]));
       if (removed) {
         setRemoval({ stock: removed, after: next, revision: (getConfirmed()?.revision ?? 0) + 1, userId });
         setUndoMessage("");
@@ -181,6 +195,7 @@ export function useHoldingsSync(active: boolean) {
   }) ?? [];
   return {
     holdings, commit, verify, verifyMessage, pending, rows,
+    closed: [...(book?.closed.values() ?? [])], invalidBook: !book,
     removed: removal?.stock ?? null, undoRemoval, undoMessage, undoPending,
     rejected: operation?.rejected ?? [],
     confirmedCount: Object.keys(confirmed).length,

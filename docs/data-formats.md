@@ -46,7 +46,7 @@ Web 页面通过同域 API 获取数据。历史行情、成交下载和新闻�
 `POST /api/us-stock-data` 在兼容原始 `成交价格(元)` 列的同时提供 `原始成交价格(元)`、`前复权成交价格(元)`，币种以 `#META` 的 USD 为准。原始 OHLC 用于核对收盘，图表按日因子折算。旧版「新浪美股日K」两列相同的文件仍可读。新文件另有以下证据。
 
 - `#META` 的 `复权源`、`价格口径` 分别说明数据来源和行情可比性。源未取得时不能推断期间没有权益事件。
-- 可选 `#META` 字段 `官方收盘记录=` 后跟 JSON 数组，按 CSV 规则转义。服务端变量 `US_OFFICIAL_CLOSES` 使用同一数组格式。每项含 `code`（证券代码）、`date`（美东交易日 YYYY-MM-DD）、`venue`（上市交易所）、`price`（正数，不复权美元，最多四位小数）、`publishedAt`（UTC，YYYY-MM-DDTHH:mm:ssZ）和 `reference`（公开出处或公告号，1–160 字符）。发布须在该交易日收盘至采集之间。只输出对应代码和本次日 K 覆盖日期的有效记录。同日多条有效记录全部弃用。更正时替换原记录。
+- 可选 `#META` 字段 `官方收盘记录=` 后跟 JSON 数组，按 CSV 规则转义。服务端 `US_OFFICIAL_CLOSES` 和可选 HTTPS 接口 `US_OFFICIAL_CLOSE_URL` 返回值使用同一数组格式，合并后执行下述去重。每项含 `code`（证券代码）、`date`（美东交易日 YYYY-MM-DD）、`venue`（上市交易所）、`price`（正数，不复权美元，最多四位小数）、`publishedAt`（UTC，YYYY-MM-DDTHH:mm:ssZ）和 `reference`（公开出处或公告号，1–160 字符）。发布须在该交易日收盘至采集之间。只输出对应代码和本次日 K 覆盖日期的有效记录。同日多条有效记录全部弃用。更正时替换原记录。
 - [记录校验](../web/app/lib/usCloseEvidence.ts)接受 NYSE、NYSE Arca、NYSE American、Nasdaq、Cboe BZX。部署方须先核实证券上市地、原文和发布时刻。程序校验格式和已登记的上市交易所，无法验证原文真伪。字段会随行情下发，禁止填入凭据或私有链接。
 - 可选 `#DAY` 字段 `原始OHLC小数位=2/2/2/2` 按开、高、低、收记录各字段的比对精度，顺序独立于四条合成价格行。只有新浪原始字符串明确保留 2 或 3 位小数时采用该位数，其余字段、无效标记及旧文件按 4 位核对。仅对有原始价格列的新浪美股日 K 启用。不能从 CSV 补零、数值大小或前复权展示值推断精度。
 - 常规报价与交易所价按美元四位小数核对。与低精度原始日 K 比较时，低于 1 美元的收盘价按该字段精度四舍五入，恰好半个单位向上舍入。开高低各容许半个末位单位，含边界。持仓保留常规报价原值，日 K 保留原始值。末分钟另核，不参与上述舍入。
@@ -141,6 +141,9 @@ A 股实时报价响应可带 `minuteStatus` 和 `minuteSource`。当报价可�
 
 ### 持仓导入和选股跟踪
 
+- `ticklens.holdings.v1` 兼容旧数组和按证券键保存的对象。新写入为活跃持仓在前、归档 `{ closedAt, position }` 在后的数组。`position` 保留清仓前股数、成本和可选流水，`closedAt` 为归档时间。相同证券重新建仓时移出归档。无效记录、证券重复、活跃与归档重叠会阻止写入。普通持仓 CSV 仅导出活跃余额。
+- 持仓可含 `origin`（`csv`、`trade`、`manual`）及 `recordRevision`（本次变更拟写入的持仓版本，提交后核对服务器回执）。旧字段缺失保留未知。导入更新和清仓需要额外确认，清仓可不新增自选。收益日历 `closeVerified: true` 表示同币种当日完整估算均已通过收盘核验，仍为税费前估算。
+- 选股记录 `audit.evaluationDate`、`triggerDate`、`priceBasis` 和 `highs[]`（`days/date/high/comparison`），单独保留 `quoteEvidence.tradeDate/time/capturedAt`。缺值不得推定为今日。`plan.reference` 保留模型前高区间、样本数和盘中高点。
 - [持仓对账](../web/app/lib/holdingReconciliation.ts)按证券键比较名称、股数和成本。未变化项保留更新时间，文件缺失项默认保留。含拒绝行的文件仍可导入有效项，但不能据缺失项清仓。逐只选择清仓转自选并确认后，先核对账户和持仓版本，再核对自选内容及容量。自选先保存并核验回执，持仓随后独立写入。后者冲突时已成功的自选仍保留。
 - [次日跟踪](../web/app/lib/candidateValidation.ts)使用 `ticklens.screener-followup.v1.CN` 或 `ticklens.screener-followup.v1.US`，按市场保存最多 30 期 `CandidateBatch[]`。手动留存当日首次排名，记录交易日、目标日、快照与留存时刻、策略、完整性以及证券、分数和证据覆盖项数。核验所得 `result` 含原始开盘、收盘和核验时刻，缺证据仍保留该行。
 
@@ -149,6 +152,8 @@ A 股实时报价响应可带 `minuteStatus` 和 `minuteSource`。当报价可�
 - `POST /api/holding-signals` 接收 `{ userId, observations }`。空批次初始化账户覆盖起点 `startedAt`。每组观察带证券键、周期 `1m` 或 `1d`、观察时点、数据源以及实际评估过的 K 线。分钟 K 线按交易所本地日期和分钟标识，日 K 使用交易日。已评估而规则不再出现用 `signal: null` 表达。分钟异常时跳过该证券本批 `1m` 观察，避免把未评估误记为撤销。
 - 观察可带本机入队时间 `availableAt`（UTC ISO 字符串，含毫秒）与重传标志 `retried`。服务端生成 `receivedAt`，不采信客户端接收时间。`availableAt` 超出观察至接收区间时置空。实质变更在原 `changes` JSON 中保留上述字段与 `backfill`，`initial` 为初始化补录、`gap` 为已知缺口补采。旧记录缺证据保持未知。
 - `GET /api/holding-signals?userId=...` 返回账本状态、交易日覆盖和 `records`。每页最多 150 条，后续查询携带 `before=next` 和同一分页 `version`。记录包含 K 线时点、触发价、依据、状态历史、固定的 `firstConfirmedAt` 和独立的 `lastReviewedAt`。从变更链另取首次观测 `firstSeenAt`、首次本机可用 `firstAvailableAt`、首次账户接收 `firstReceivedAt`、最近撤回 `withdrawnAt`。首次观测可能仍是形成中，确认后的送达须匹配首次确认那条变更。缺失触发价或无法核实的时间用 `null`。只有观察记录的实质变更影响未读条数。
+- `eventId` 沿用账户内的 `timelineKey`，由交易日、市场序号、结束时刻、周期、证券键拼接。变更保留 `ruleVersion`、分钟结束 `barEndAt`、恢复 `recovered` 以及失效 K 当地时刻 `invalidatedTime`。首条版本缺失不补填。`confirmationSource` 区分独立字段 `recorded`、旧变更推算 `derived` 和 `unknown`。CSV 分列首次本机可用、最近恢复和撤销、时钟完整性。
+- `unread` 仍为总未读记录数。`unreadByKind` 跨页互斥统计撤销 `withdrawn`、失效 `invalid`、恢复 `recovery`、回填或超过 120 秒 `history`、有时钟和版本证据的实时首次确认 `fresh`、其他 `other`。与已加载页面的可重叠筛选计数分开。
 - `scope=today` 按各自市场交易日筛选，`overview=1` 返回状态和每只持仓的已存档摘要。覆盖由 [holdingSignalCoverage.ts](../web/app/lib/holdingSignalCoverage.ts) 根据已评估 K 线计算。CSV 沿同一游标读取匹配记录，保留覆盖间隔，附首次确认的本机可用、账户接收、分段延迟毫秒、重传次数、撤回次数及补录依据。
 - `POST` 另支持 `{ userId, readThrough }`，用于确认用户操作时看到的账本版本。这样在操作之后到达的新增信号和变化仍显示未读。读取、筛选或刷新不移动已读版本。
 - 所有请求均从会话解析账户，`userId` 用于检测账户切换，响应使用 `private, no-store`。联动证据及边界见 [F08](feature-research-map.md#f08-评分信号与隔日统计)。

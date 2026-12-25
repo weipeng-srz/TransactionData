@@ -10,8 +10,20 @@ import { nextUSClose, usableUSMinute, usMinuteSource } from "./usMinuteSession.t
 
 export type SignalState = "forming" | "confirmed" | "withdrawn" | "watch";
 export type SignalPeriod = "1m" | "1d";
+export const signalRules = { "1m": "minute-bs/2026-12-25.1", "1d": "daily-bs/2026-12-25.1" } as const;
+
+export function signalEventId(stockKey: string, period: SignalPeriod, date: string, end: string) {
+  return [date, stockKey.startsWith("US:") ? 1 : 0, end, period, stockKey].join("|");
+}
+
 export type SignalRecord = {
   setup?: GuidePoint["setup"];
+  eventId?: string;
+  ruleVersion?: string;
+  invalidatedTime?: string;
+  recoveredAt?: string;
+  quality?: "continuous" | "recovered";
+  confirmationSource?: "recorded" | "derived" | "unknown";
   key: string;
   period: SignalPeriod;
   date: string;
@@ -43,12 +55,13 @@ export type SignalSeries = {
   observedAt?: string;
   minuteFetchedAt?: string;
   minuteIssue?: MinuteIssue;
+  retainedRecords?: SignalRecord[];
   evaluatedBars?: Array<{ date: string; time: string; provisional: boolean }>;
 };
 
 type SignalBar = { date: string; time: string; close: number; guide: GuidePoint | null; provisional: boolean };
 type MinuteSignalInput = Pick<RealtimeSnapshot, "date" | "fetchedAt" | "minuteCandles" | "source">
-  & Partial<Pick<RealtimeSnapshot, "time" | "price" | "minuteSource" | "minuteFetchedAt" | "minuteStatus" | "quoteKind" | "noTradeMinutes">>;
+  & Partial<Pick<RealtimeSnapshot, "code" | "time" | "price" | "minuteSource" | "minuteFetchedAt" | "minuteStatus" | "quoteKind" | "noTradeMinutes">>;
 export type MinuteSignalSeries = SignalSeries & { analysis: RealtimeSignalAnalysis; candles: RealtimeSnapshot["minuteCandles"] };
 
 export const signalStateLabels: Record<SignalState, string> = {
@@ -68,7 +81,7 @@ function labelWithState(record: SignalRecord) {
 }
 
 function updateSignals(bars: SignalBar[], period: SignalPeriod, observedAt: string, previous?: SignalSeries): SignalRecord[] {
-  const earlier = new Map(previous?.records.map((record) => [record.key, record]));
+  const earlier = new Map((previous?.retainedRecords ?? previous?.records)?.map((record) => [record.key, record]));
   return bars.flatMap((bar) => {
     const key = `${period}:${bar.date}:${bar.time}`;
     const prior = earlier.get(key);
@@ -84,6 +97,11 @@ function updateSignals(bars: SignalBar[], period: SignalPeriod, observedAt: stri
     // This timestamp is the first observed confirmation, never the bar's trigger.
     // Delivery clocks come from the durable queue and API, not the chart.
     next.evidenceScope = "window";
+    next.ruleVersion = prior?.ruleVersion ?? signalRules[period];
+    if (period === "1m") {
+      next.recoveredAt = prior && previous?.retainedRecords ? observedAt : prior?.recoveredAt;
+      next.quality = next.recoveredAt ? "recovered" : "continuous";
+    }
     next.firstSeenAt = prior?.firstSeenAt ?? prior?.observedAt ?? observedAt;
     next.firstConfirmedAt = prior?.firstConfirmedAt ?? (next.state === "confirmed" ? observedAt : null);
     next.withdrawnAt = next.state === "withdrawn" && prior?.state !== "withdrawn" ? observedAt : prior?.withdrawnAt;
@@ -151,12 +169,19 @@ export function inspectMinuteSignals(snapshot: MinuteSignalInput, market: StockM
     date: snapshot.date, time: bar.time, close: bar.close,
     guide: analysis.guidePoints[index], provisional: index === eligible.length - 1 && !closed,
   }));
+  const records = updateSignals(bars, "1m", observedAt, previous);
+  if (snapshot.code) {
+    const stockKey = us ? "US:" + snapshot.code : snapshot.code;
+    for (const row of records) row.eventId = signalEventId(stockKey, row.period, row.date, row.time);
+  }
   return {
     analysis, candles, date: snapshot.date, firstTime: candles[0]?.time, lastTime: candles.at(-1)?.time ?? "", count: candles.length, closed,
     source: snapshot.minuteSource || snapshot.source,
     observedAt, minuteFetchedAt: minuteStamp, minuteIssue,
     evaluatedBars: bars.map(({ date, time, provisional }) => ({ date, time, provisional })),
-    records: updateSignals(bars, "1m", observedAt, previous),
+    ...(!eligible.length && previous?.date === snapshot.date
+      ? { retainedRecords: previous.retainedRecords ?? previous.records } : {}),
+    records,
   };
 }
 

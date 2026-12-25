@@ -207,3 +207,25 @@ test("US postmarket times are excluded using the actual close on regular and sho
     assert.equal(recordPortfolioEarnings(empty, owner, rows, new Date(received)).days.length, 0);
   }
 });
+
+test("a documented first purchase earns 20 before fees, with a separate verified closing observation", async () => {
+  const { recordTrade } = await import("../app/lib/holdingTrades.ts");
+  const code = "600018";
+  const date = "2026-12-25";
+  const clock = new Date(date + "T07:05:00Z");
+  const owner = { [code]: { code, ...recordTrade(null, { mode: "open", date }, 500, 6.19, "CN", clock), updatedAt: date + "T02:00:00Z" } };
+  const bar = { date, open: 6.18, high: 6.25, low: 6.17, close: 6.23, volume: 10000, factor: 1 };
+  const prior = { ...bar, date: "2026-12-24", close: 6.2 };
+  const raw = { ...bar, code, status: "ready", price: 6.23, previousClose: 6.2, time: "15:00:00",
+    source: "fixture", dailyFetch: "ready", realtimeFetch: "ready", fetchedAt: clock.toISOString(), candles: [prior, bar],
+    dailyHistory: { code, dataAt: date, covered: true, priceBasis: "不复权", observedAt: date + " 15:02:00",
+      bars: new Map([[prior.date, prior], [date, bar]]) } };
+  const pending = reviewPortfolioPrices({ [code]: { ...raw, dailyFetch: "error" } }, owner, clock);
+  assert.equal(sessionHoldingProfit(owner[code], pending[code]), 20);
+  const before = recordPortfolioEarnings(empty, owner, pending, clock);
+  assert.equal(before.days[0].profit, null);
+  const final = recordPortfolioEarnings(before, owner, reviewPortfolioPrices({ [code]: raw }, owner, clock), clock);
+  assert.equal(final.days[0].profit, 20);
+  assert.equal(final.days[0].openingValue, 3095);
+  assert.equal(parseEarningsHistory(final).days[0].closeVerified, true);
+});

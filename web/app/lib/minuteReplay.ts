@@ -110,7 +110,7 @@ export function replayEvents(entries: readonly TimelineRecord[]) {
     const { date, time, changes } = record;
     const confirmed = /^([BS])(\d+) 已确认$/;
     const first = record.firstConfirmedAt ?? record.confirmedAt;
-    if (!first || !changes.length || changes[0].from !== "") {
+    if (record.confirmationSource === "derived" || !first || !changes.length || changes[0].from !== "") {
       if (first || record.state === "confirmed" || changes.some((c) => confirmed.test(c.to) || confirmed.test(c.from))) unknown++;
       continue;
     }
@@ -137,7 +137,8 @@ export function replayEvents(entries: readonly TimelineRecord[]) {
       }
       last = change.to;
       prior = at;
-      const match = confirmed.exec(change.to);
+      // Cancel open orders only when the failure became available. Earlier fills stand.
+      const match = change.invalidatedTime ? null : confirmed.exec(change.to);
       if (active && match?.[1] === active.side) continue;
       if (active) {
         history.push({ ...active, at, estimated, kind: "withdraw" });

@@ -559,6 +559,8 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     liveQuote ?? (displaySnapshot ? { ...displaySnapshot, quoteRefreshFailed: true } : null), selectedMarket),
     [dataset.dailyHistory, liveQuote, displaySnapshot, selectedMarket]);
   const verifiedDate = closeReview.verified ? closeReview.date : "";
+  const isolated = closeReview.conflict && !closeReview.evidence?.valuationOnly;
+  const stopReviewDate = closeReview.conflict ? closeReview.evidence?.date ?? "" : verifiedDate;
   useEffect(() => {
     const history = dataset.dailyHistory;
     if (!history?.covered || isDemo || marketLoad.phase !== "success") return;
@@ -567,7 +569,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     let lastRequest = Date.parse(history.updatedAt);
     let running = false;
     const refresh = async () => {
-      if (document.hidden || running || !dailyRefreshDue(selectedMarket, lastRequest, verifiedDate)) return;
+      if (document.hidden || running || !dailyRefreshDue(selectedMarket, lastRequest, stopReviewDate)) return;
       running = true;
       lastRequest = Date.now();
       try {
@@ -591,7 +593,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
       document.removeEventListener("visibilitychange", refresh);
       controller.abort();
     };
-  }, [dataset.dailyHistory, isDemo, marketLoad.phase, selectedCode, selectedMarket, verifiedDate]);
+  }, [dataset.dailyHistory, isDemo, marketLoad.phase, selectedCode, selectedMarket, stopReviewDate]);
 
   const analyticalDataset = useMemo(
     () => selectedMarket === "CN" && realtimeSnapshot?.code === selectedCode && closeDate && !verifiedDate
@@ -782,7 +784,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     date: latestDaily.date, time: "", price: latestDaily.close, previousClose: dailyCandles.at(-2)?.close ?? null,
     source: marketSourceLabel, quoteKind: dailySignalSeries.closed ? "daily-close" : "daily-bar",
   } : undefined), selectedMarket);
-  const closeQuoteLabel = closeReview.conflict ? "收盘价冲突 · 仅供核对"
+  const closeQuoteLabel = closeReview.evidence?.valuationOnly ? "交易所收盘核对 · 仅估值" : closeReview.conflict ? "收盘价冲突 · 仅供核对"
     : closeDate && closeDate === closeReview.date && !staleQuote
     ? selectedMarket === "US" ? "常规收盘报价已到（延时源）" : "收盘报价已到"
     : quoteEvidence.kind === "close" && !closeDate && liveQuote && !liveQuote.quoteKind ? "收盘时刻待核验" : quoteEvidence.label;
@@ -1338,12 +1340,13 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   const fund = selectedMarket === "US" ? fundObjectives.get(selectedCode) : undefined;
   const sources = fund ? [marketLoad, newsLoad] : [marketLoad, financialLoad, newsLoad];
   const requestsReady = sources.filter(item => item.phase === "success").length;
-  const marketOrder = order?.filter((code) => parseStockRoute(code)?.market === selectedMarket);
+  const marketOrder = [...new Set([...(order ?? []), ...Object.keys(holdings)])]
+    .filter((code) => parseStockRoute(code)?.market === selectedMarket);
   const orderIndex = marketOrder?.indexOf(initialStockCode) ?? -1;
   const openNeighbor = (code: string) => onOpenStock(code, stockView, undefined, stockView === "market" && window.location.hash === "#realtime-trading", timeframe);
   const navigation = marketOrder && orderIndex >= 0 && marketOrder.length > 1 ? <nav className={workspaceStyles.positionNavigation} aria-label="持仓证券切换">
     <button type="button" disabled={orderIndex === 0} onClick={() => openNeighbor(marketOrder[orderIndex - 1])}>上一只</button>
-    <span>{orderIndex + 1}/{marketOrder.length}</span>
+    <span>{orderIndex + 1}/{marketOrder.length} · 列表及持仓</span>
     <button type="button" disabled={orderIndex === marketOrder.length - 1} onClick={() => openNeighbor(marketOrder[orderIndex + 1])}>下一只</button>
   </nav> : null;
   return (
@@ -1357,7 +1360,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
         name={selectedName || selectedCode} code={selectedCode} market={marketLabel(selectedMarket)}
         status={`${closeQuoteLabel} · ${sidebarMarketStatus}`} quoteStamp={quoteEvidence.stamp} navigation={navigation} source={displaySnapshot?.source ?? marketSourceLabel} dataLevel={dataset.dataLevel}
         dateRange={`${firstRow?.date ?? "—"} → ${lastRow?.date ?? "—"}`}
-        price={displayPrice == null || closeReview.conflict ? "—" : `${currencySymbol(selectedIdentity.currency)}${formatNumber(displayPrice, selectedMarket === "US" && displayPrice < 1 ? 4 : 3)}`}
+        price={displayPrice == null || isolated ? "—" : `${currencySymbol(selectedIdentity.currency)}${formatNumber(displayPrice, selectedMarket === "US" && displayPrice < 1 ? 4 : 3)}`}
         change={closeReview.conflict ? "涨跌待核验" : priceReview?.result ? `含现金理论总回报 ${formatNumber(priceReview.result.totalPct, 2)}%` : priceReview?.issue || (sidebarChangePct == null ? "等待行情" : `${displayChange >= 0 ? "+" : ""}${formatNumber(displayChange, 3)} · ${sidebarChangePct >= 0 ? "+" : ""}${formatNumber(sidebarChangePct, 2)}%${selectedMarket === "US" ? " · 延时报价" : ""}`)}
         direction={directionClass} viewMode={viewMode} onViewModeChange={changeViewMode}
         onBack={onBackHome} onRefresh={() => void fetchStockData(stockRouteKey(selectedIdentity))} onShare={() => void copyWorkspaceLink()} busy={busy}
@@ -1402,7 +1405,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
         </div>)}
       </details>}
       {closeReview.conflict ? <p className="study-note" role="alert">{closeReview.evidence?.date} 美东 · 日 K 未定稿 · {closeReview.reason}。
-        暂停估值、B/S、评分和回测。{reviewFailed && "上次复核失败，保留旧行情。"}</p>
+        {isolated ? "暂停估值、B/S、评分和回测。" : "仅限估值，暂停日收益定稿、B/S、评分和回测。"}已停止本交易日自动日 K 复核，取得新证据后请手动刷新。{reviewFailed && "上次复核失败，保留旧行情。"}</p>
         : pricePending && !closeReview.pendingUSClose && <p className="study-note" role="status">权益或价格口径待核验，暂停日线信号、评分、持仓参考和回测。{!priceReview?.valuationBlocked && displayPrice != null && !staleQuote && "原始报价可用于估算市值和成本浮盈，不代表含权益的总回报。"}</p>}
       {dataset.dailyHistory?.covered && closeReview.verified && <p className="study-note">{verifiedDate} 日 K 已定稿 · {closeReview.reason}</p>}
       {dataset.dailyHistory?.covered && !closeReview.verified && !closeReview.conflict && (latestDaily?.provisional || closeReview.postClose) && (
@@ -1779,7 +1782,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
             key={`${selectedCode}-${currentHolding?.updatedAt ?? "new"}`}
             code={selectedCode}
             name={selectedName}
-            currentPrice={closeReview.conflict || priceReview?.valuationBlocked ? null : displayPrice}
+            currentPrice={isolated || priceReview?.valuationBlocked ? null : displayPrice}
             quoteStamp={[closeQuoteLabel, quoteEvidence.stamp].filter(Boolean).join(" · ")}
             holding={currentHolding}
             currency={selectedIdentity.currency}

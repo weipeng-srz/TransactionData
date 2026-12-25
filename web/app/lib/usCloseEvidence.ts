@@ -13,7 +13,7 @@ type OfficialClose = {
 };
 
 // Listing evidence constrains the venue of a notice, never the price or its availability.
-const knownListings = new Map([["MSOX:2026-12-22", "NYSE Arca"]]);
+const knownListings = new Map([["MSOX:2026-12-22", "NYSE Arca"], ["SOXL:2026-12-24", "NYSE Arca"]]);
 const venues = new Set(["NYSE", "NYSE Arca", "NYSE American", "Nasdaq", "Cboe BZX"]);
 
 function localStamp(instant?: string) {
@@ -103,6 +103,18 @@ export function reviewUSCloseEvidence(
   const reference = official?.price ?? reported;
   const conflict = Boolean((official && reported && !samePrice(official.price, reported))
     || (reference && daily && !matchesUSDailyPrice(reference, daily, bar?.rawPriceDigits?.close)));
+  // Settle only the valuation leg. A bad daily close remains disputed for
+  // returns, charts, models and bars. Never patch a provider price in place.
+  const valuationOnly = Boolean(conflict && official && reported && bar && quote && history?.code
+    && official.code === history.code && quote.code === history.code && !quote.quoteRefreshFailed
+    && quote.quoteKind === "delayed" && quote.price === reported && quote.volume && quote.volume > 0
+    && bar.volume && bar.volume > 0 && samePrice(official.price, reported)
+    && reported >= bar.low && reported <= bar.high
+    && (["open", "high", "low"] as const).every(field => matchesUSDailyPrice(quote[field] ?? NaN,
+      bar[field], bar.rawPriceDigits?.[field], field)));
+  const resolution = valuationOnly ? "官方与常规报价一致，仅按常规报价估值，隔离异价日 K"
+    : conflict ? official ? "官方记录未能验证常规报价，维持隔离" : "等待上市交易所证据，维持隔离"
+    : official && reported && daily ? "三方收盘价一致" : "";
   const minuteDiffers = Boolean(minute && reference && !samePrice(minute, reference));
   const rounded = Boolean(!conflict && bar && reported && (["open", "high", "low", "close"] as const).some(field => {
     const value = field === "close" ? reported : quote?.[field];
@@ -111,6 +123,7 @@ export function reviewUSCloseEvidence(
   const authority = official ? `${official.reference} · 发布于 ${official.publishedAt}`
     : conflict ? `${expected ?? "上市交易所"} 官方收盘价待核验` : "未提供交易所官方记录";
   const values = prices.map(item => item.label + " $" + item.price.toFixed(4));
-  const detail = [...values, authority, minuteDiffers && "末分钟与收盘价不同，分钟末根未确认"].filter(Boolean).join(" · ");
-  return { date, conflict, official, detail, minuteDiffers, rounded };
+  const detail = [...values, authority, resolution, conflict && fetched && "报价采集 " + fetched,
+    conflict && bar && "日 K 采集 " + history?.observedAt, minuteDiffers && "末分钟与收盘价不同，分钟末根未确认"].filter(Boolean).join(" · ");
+  return { date, conflict, official, detail, minuteDiffers, rounded, valuationOnly, resolution };
 }

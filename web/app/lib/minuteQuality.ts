@@ -42,9 +42,13 @@ export function describeUSMinuteCoverage(input: MinuteInput) {
   let through = usMinuteOffset(input.date, time) == null ? "" : time > cutoff ? cutoff : time;
   for (const end of traded) if (end > through) through = end;
   for (const end of zero) if (end > through) through = end;
+  const closed = observed.date > input.date || observed.time >= close + ":00";
   const expected = usMinuteOffset(input.date, through);
   if (!expected) return;
-  return `本次截至美东 ${through} 共 ${expected} 分钟 · 有量 ${traded.size} 根 · 明确零成交 ${zero.size} 分钟 · 未知缺失 ${expected - traded.size - zero.size} 分钟`;
+  const session = usMinuteOffset(input.date, close);
+  const tail = closed && session && session > expected
+    ? ` · 全盘 ${session} 分钟，含未覆盖尾段共 ${session - traded.size - zero.size} 分钟未知` : "";
+  return `本次截至美东 ${through} 共 ${expected} 分钟 · 有量 ${traded.size} 根 · 明确零成交 ${zero.size} 分钟 · 未知缺失 ${expected - traded.size - zero.size} 分钟${tail}`;
 }
 
 export function realtimePollDelay(market: StockMarket, status?: string, quoteStale = false, minutesStale = false) {
@@ -97,6 +101,10 @@ export function minuteRefreshIssue(input: MinuteInput, market: StockMarket, prio
   // Compare with the observed regular quote, not wall time. A delayed US
   // quote and a similarly delayed minute series can still agree.
   const close = market === "US" ? nextUSClose(input.date) : "15:00";
+  if (market === "US" && !coverage && close && last < close) {
+    const captured = exchangeClock("US", new Date(stamp));
+    if (captured.date > input.date || (captured.date === input.date && captured.time >= close + ":00")) return "gap";
+  }
   if (!close || !input.time) return coverage ? "no-trade" : undefined;
   const time = input.time.slice(0, 5);
   if (time >= close && last < close) return coverage ? "gap" : "delayed";

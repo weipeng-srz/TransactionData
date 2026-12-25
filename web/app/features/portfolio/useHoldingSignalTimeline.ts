@@ -40,6 +40,7 @@ export function useHoldingSignalTimeline(userId: string | undefined, observation
     const request = <T,>(query = "", payload?: object) => signalRequest<T>(userId, abort.signal, query, payload);
     const pending: SignalObservation[] = [];
     const enqueued = new Map<string, { observedAt: string; signature: string }>();
+    let present = new Set<string>();
     const encoder = new TextEncoder();
     let running: Promise<void> | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -104,14 +105,17 @@ export function useHoldingSignalTimeline(userId: string | undefined, observation
     syncRef.current = {
       enqueue(next) {
         const availableAt = new Date().toISOString();
+        const priorKeys = present;
+        present = new Set(next.map(item => item.stockKey + ":" + item.period));
         for (const entry of next) {
           const key = `${entry.stockKey}:${entry.period}`;
           const previous = enqueued.get(key);
           if (previous && previous.observedAt >= entry.observedAt) continue;
           const signature = JSON.stringify([entry.source, entry.bars]);
-          if (previous?.signature === signature && Date.parse(entry.observedAt) - Date.parse(previous.observedAt) < 60_000) continue;
+          const recovered = !!previous && entry.period === "1m" && !priorKeys.has(key);
+          if (!recovered && previous?.signature === signature && Date.parse(entry.observedAt) - Date.parse(previous.observedAt) < 60_000) continue;
           enqueued.set(key, { observedAt: entry.observedAt, signature });
-          pending.push({ ...entry, availableAt });
+          pending.push({ ...entry, availableAt, ...(recovered ? { recovered } : {}) });
         }
         scheduleFlush();
       },

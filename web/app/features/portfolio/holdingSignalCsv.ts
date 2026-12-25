@@ -21,10 +21,11 @@ export function exportHoldingSignalCsv(
       "分类", category ? timelineCategories[category] : "全部", "已读至版本", page.readThrough],
     ["导出时刻（UTC）", exportedAt.toISOString(), "命中数", selected.length, "数据版本", page.version],
     ["覆盖限制", "仅导出本账户实际保存的匹配记录。没有采集证据的时段覆盖未知；未保存记录不代表无信号。"],
-    ["证券", "交易日", "周期", "信号发生时间（市场当地）", "方向", "评分", "状态", "K 线触发价", "首次确认（UTC）",
+    ["证券", "交易日", "周期", "触发 K 结束（市场当地）", "方向", "评分", "状态", "K 线触发价", "首次确认（UTC）",
       "最近复核（UTC）", "最近变更时间（UTC）", "反转", "同方向续发", "收盘确认", "来源", "依据", "历史状态变更", "本账户首次看到（UTC）", "记录版本",
       "首次确认本机可用（UTC）", "首次确认账户接收（UTC）", "分钟触发到确认快照（毫秒）", "确认快照到本机（毫秒）",
-      "本机到账户（毫秒）", "分钟触发到账户（毫秒）", "重传变更数", "撤回次数", "补录依据"],
+      "本机到账户（毫秒）", "分钟触发到账户（毫秒）", "重传变更数", "撤回次数", "补录依据", "事件 ID", "首次规则版本", "首次确认来源",
+      "首次可见（本机入队 UTC）", "最近撤销（UTC）", "失效 K（当地）", "最近恢复（UTC）", "数据质量", "时钟完整性"],
     ...selected.map((entry) => {
       const { stockKey, record, reversal, sameDirection, atClose, source } = entry;
       const delivery = confirmationDelivery(entry);
@@ -38,6 +39,10 @@ export function exportHoldingSignalCsv(
         record.changes.filter((change) => change.retried).length,
         record.changes.filter((change) => / 已撤销$/.test(change.to) && !/ 已撤销$/.test(change.from)).length,
         record.changes[0]?.backfill === "initial" ? "初始化补录" : record.changes[0]?.backfill === "gap" ? "缺口补采" : "",
+        entry.timelineKey, record.ruleVersion ?? "未知", record.confirmationSource ?? "未知",
+        record.firstAvailableAt ?? "未知", record.withdrawnAt ?? "", record.invalidatedTime ?? "", record.recoveredAt ?? "",
+        record.quality ?? "未知", record.confirmationSource === "recorded" && record.firstAvailableAt
+          && delivery.availableAt && delivery.receivedAt && record.ruleVersion ? "齐全" : "缺证据",
       ];
     }),
     [],

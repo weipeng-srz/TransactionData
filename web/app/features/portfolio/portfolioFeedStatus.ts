@@ -104,7 +104,9 @@ export function describePortfolioFeeds(quote: PortfolioQuote | undefined, market
     else dailyStatus = { ...dailyStatus, state: "close", label: "日 K 已定稿", finality: review.reason };
   }
   if (review.conflict) {
-    quoteStatus = { ...quoteStatus, state: "unavailable", label: "收盘价冲突", finality: "暂停价格判断" };
+    quoteStatus = review.evidence?.valuationOnly
+      ? { ...quoteStatus, state: "close", label: "官方核对 · 仅估值", finality: review.reason }
+      : { ...quoteStatus, state: "unavailable", label: "收盘价冲突", finality: "暂停价格判断" };
     dailyStatus = { ...dailyStatus, state: "pending", label: "日 K 未定稿", finality: review.reason };
   }
   if ((quoteFailed || quote?.dailyFetch === "error" || quote?.dailyFetch === "delayed" || quote?.dailyHistoryRetained)

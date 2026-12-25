@@ -61,7 +61,7 @@ test("screener scoring is derived from daily prices and exposes transparent fact
   assert.ok(opportunity.plan.stopDistancePercent > 0);
   assert.ok(opportunity.plan.suggestedPositionPercent > 0 && opportunity.plan.suggestedPositionPercent <= 20);
   assert.equal(opportunity.chart.prices.length, 30);
-  assert.equal(opportunity.audit.modelVersion, "rules-2026.12.1");
+  assert.equal(opportunity.audit.modelVersion, "rules-2026.12.2");
   assert.equal(opportunity.securityType, "股票");
   assert.ok(opportunity.phaseAnalysis.mainUptrend.score >= 0 && opportunity.phaseAnalysis.mainUptrend.score <= 100);
   assert.ok(opportunity.phaseAnalysis.accumulation.score >= 0 && opportunity.phaseAnalysis.accumulation.score <= 100);
@@ -109,7 +109,7 @@ test("screener builds disclosed rolling evidence from real daily rows without in
   const rows = Array.from({ length: 90 }, (_, index) => ({
     date: `2026-${String(Math.floor(index / 28) + 1).padStart(2, "0")}-${String(index % 28 + 1).padStart(2, "0")}`,
     open: 10 + index * .08,
-    high: 10.3 + index * .08,
+    high: 10.25 + index * .08,
     low: 9.8 + index * .08,
     close: 10.2 + index * .08,
     volume: index % 7 === 0 ? 2_200_000 : 1_000_000,
@@ -146,4 +146,28 @@ test("screener retries transient upstream blocks without retrying permanent clie
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("an absent current bar never drops yesterday's high or awards an abbreviated window a new high", () => {
+  const rows = Array.from({ length: 60 }, (_, i) => ({
+    date: new Date(Date.UTC(2026, 11, 24 - 59 + i)).toISOString().slice(0, 10),
+    open: 10, low: 9, high: i === 59 ? 15.38 : 14.57, close: 11, volume: 1000, amount: 11000,
+  }));
+  const seed = { market: "CN", symbol: "600001", price: 15.02, name: "样本", themes: [], volume: 1200,
+    change: 2, high: 15.1, low: 10, open: 11, previousClose: 11, amount: 12000, turnover: 2, evaluationDate: "2026-12-25" };
+  const result = scoreScreenerOpportunity(seed, rows);
+  assert.equal(result.plan.reference.high, 15.38);
+  assert.equal(result.plan.reference.through, "2026-12-24");
+  assert.equal(result.audit.highs[1].comparison, "未突破");
+  assert.doesNotMatch(result.signal, /新高/);
+  for (const [price, comparison] of [[15.36, "接近"], [15.38, "触及"], [15.39, "突破"]]) {
+    const current = { ...seed, price, high: 16 };
+    const scored = scoreScreenerOpportunity(current, [...rows, { ...rows[0], high: 16, date: seed.evaluationDate }]);
+    assert.equal(scored.audit.highs[1].comparison, comparison);
+    assert.equal(scored.signal.includes("新高"), price > 15.38);
+    assert.equal(scoreScreenerOpportunity(current, rows.slice(1)).audit.highs.length, 1);
+  }
+  const second = scoreScreenerOpportunity({ ...seed, price: 12.12 }, rows.slice(-20).map((row, i) => ({ ...row, high: i === 19 ? 12.84 : 12 })));
+  assert.equal(second.plan.reference.high, 12.84);
+  assert.doesNotMatch(second.signal, /新高/);
 });

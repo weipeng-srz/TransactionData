@@ -20,6 +20,8 @@ export type StockHolding = {
   cost: number;
   updatedAt: string;
   trades?: HoldingTrade[];
+  origin?: "csv" | "manual" | "trade";
+  recordRevision?: number;
 };
 
 export type StockHoldings = Record<string, StockHolding>;
@@ -88,7 +90,47 @@ export function normalizeHolding(value: unknown): StockHolding | null {
   ) return null;
   if (candidate.trades !== undefined && !validTrades(candidate.trades, shares, cost, market, exchangeClock(market, new Date(updatedAt)).date)) return null;
   return { code, ...(name ? { name } : {}), ...(market === "US" ? { market, currency } : {}), shares, cost, updatedAt,
+    ...(["csv", "manual", "trade"].includes(candidate.origin ?? "") ? { origin: candidate.origin } : {}),
+    ...(Number.isSafeInteger(candidate.recordRevision) && candidate.recordRevision! > 0 ? { recordRevision: candidate.recordRevision } : {}),
     ...(candidate.trades ? { trades: candidate.trades } : {}) };
+}
+
+export type ClosedPosition = { closedAt: string; position: StockHolding };
+
+// Active rows stay first and retain the v1 shape. An archive has no top-level
+// shares/code and can never be valued by an older holdings reader.
+export function readPositionBook(raw: string | null) {
+  const closed = new Map<string, ClosedPosition>();
+  const active: StockHolding[] = [];
+  try {
+    const value = JSON.parse(raw ?? "[]");
+    if (!value || typeof value !== "object") throw new Error();
+    const keys = new Set<string>();
+    for (const row of Object.values(value) as Record<string, unknown>[]) {
+      const archive = row && Object.hasOwn(row, "closedAt");
+      const position = normalizeHolding(archive ? row.position : row);
+      if (!position) throw new Error();
+      const key = stockStorageKey(position);
+      if (keys.has(key)) throw new Error();
+      keys.add(key);
+      if (!archive) active.push(position);
+      else {
+        if (typeof row.closedAt !== "string" || !Number.isFinite(Date.parse(row.closedAt)) || normalizeHolding(row)) throw new Error();
+        closed.set(key, { closedAt: row.closedAt, position });
+      }
+    }
+    if (active.length > maxHoldings) throw new Error();
+    return { active, closed };
+  } catch {
+    throw new Error("服务器持仓有无效或重复记录，未覆盖现有数据。");
+  }
+}
+
+export function holdingProvenance(position: StockHolding) {
+  const origin = position.origin === "csv" ? "CSV 对账" : position.origin === "trade" ? "成交录入"
+    : position.origin === "manual" ? "手动余额" : "旧记录 · 来源未知";
+  return origin + (position.recordRevision ? " · v" + position.recordRevision : " · 版本未知")
+    + " · " + new Date(position.updatedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }) + " 北京时间";
 }
 
 export function exportHoldingsCsv(

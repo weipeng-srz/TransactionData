@@ -81,7 +81,7 @@ export type ScreenerOpportunity = {
   currency: "CNY" | "USD";
   change: number;
   check?: import("./candidateQuote.ts").CandidateCheck;
-  quoteEvidence?: { source: string; tradeDate: string; time: string; session: string; finality: string };
+  quoteEvidence?: { capturedAt?: string; source: string; tradeDate: string; time: string; session: string; finality: string };
   score: number;
   risk: number;
   riskEvidence?: {
@@ -155,6 +155,10 @@ export type ScreenerOpportunity = {
   };
   audit: {
     lastBarDate: string;
+    evaluationDate?: string;
+    triggerDate?: string;
+    priceBasis?: string;
+    highs?: { days: number; date: string; high: number; comparison: string }[];
     benchmarkWindow?: { from: string; to: string };
     barCount: number;
     modelVersion: string;

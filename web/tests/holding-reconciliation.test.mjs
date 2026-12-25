@@ -183,3 +183,38 @@ test("at the 200-position cap, closing a US holding frees the slot before a nume
   assert.equal(result["US:XYZ"], undefined);
   assert.equal(result["600000"].cost, 1.323);
 });
+
+test("confirmed closures share the holdings revision and cannot leak into valuation or disappear in the next import", async t => {
+  const service = await demoAccount(t);
+  const commit = getCommit();
+  await submitHoldingChanges(reconcileHoldings(file, before, [], transfer).changes, base, () => {}, commit);
+  await client.flushAccountStorageKey(holdKey);
+  const book = positions.readPositionBook(service.records.get(holdKey).value);
+  assert.equal(book.closed.get("US:XYZ").position.shares, 8);
+  const live = positions.parseHoldings(book.active);
+  assert.equal(live["000001"].recordRevision, 5);
+  assert.equal(live["000001"].origin, "csv");
+  const change = parse("000001,甲,260,14.2");
+  await submitHoldingChanges(reconcileHoldings(change, live, []).changes, { ...base, revision: 5 }, () => {}, commit);
+  await client.flushAccountStorageKey(holdKey);
+  assert.ok(positions.readPositionBook(service.records.get(holdKey).value).closed.has("US:XYZ"));
+  commit({ "US:XYZ": before["US:XYZ"] });
+  await client.flushAccountStorageKey(holdKey);
+  assert.equal(positions.readPositionBook(service.records.get(holdKey).value).closed.size, 0);
+  assert.throws(() => positions.readPositionBook(JSON.stringify([before["US:XYZ"], ...book.closed.values()])), /重复/);
+});
+
+test("closing without adding to a full watchlist only writes the position book", async t => {
+  const service = await demoAccount(t);
+  const full = Array.from({ length: 50 }, (_, i) => ({ code: String(610000 + i), name: "自选", addedAt: stamp }));
+  const selection = { ...defaultSelection, closeOnly: ["US:XYZ", "000001"] };
+  const plan = reconcileHoldings(file, before, full, selection);
+  assert.deepEqual(plan.closed, ["US:XYZ"]);
+  assert.equal(plan.overCapacity, false);
+  assert.equal(plan.after, 3);
+  assert.deepEqual(reconcileHoldings(parse("000001,甲,1,1", "XYZ,丙,0,12"), before, full, selection).closed, []);
+  await submitHoldingChanges(plan.changes, { ...base, watchlist: full }, assert.fail, getCommit());
+  await client.flushAccountStorageKey(holdKey);
+  assert.deepEqual(service.writes, [holdKey]);
+  assert.ok(positions.readPositionBook(service.records.get(holdKey).value).closed.has("US:XYZ"));
+});

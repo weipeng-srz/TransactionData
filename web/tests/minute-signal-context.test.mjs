@@ -159,8 +159,24 @@ test("a verified session close can complete a pair, and detail renders reasons, 
   const html = renderToStaticMarkup(React.createElement(sandbox.exports.default,
     { signal: record, source: "fixture", currency: "CNY", minuteReview }));
   assert.match(html, /突破 B/);
-  assert.match(html, /B4 · 已确认/);
+  assert.match(html, /B4 · 历史确认/);
   assert.match(html, /11\.23/);
   assert.match(html, /失效条件/);
   assert.match(html, /买入机会.*卖出风险/);
+});
+
+test("two complete five-minute closes retire S signals without undoing their confirmations", () => {
+  for (const [trigger, end, failure] of [[97, 105, "11:15"], [192, 200, "14:20"], [228, 235, "14:55"]]) {
+    const series = session(end + 1, i => i > trigger ? 11.2 : 10);
+    const record = signal(series, trigger, "S");
+    const review = reviewMinuteSignal(record, series, "CN", daily);
+    const before = { ...series, candles: series.candles.slice(0, end) };
+    assert.equal(minuteContext.minuteDecision(record, before, "CN", review, false).active, record);
+    const decision = minuteContext.minuteDecision(record, series, "CN", review, false);
+    assert.equal(decision.active, undefined);
+    assert.equal(decision.invalidatedTime, failure);
+    assert.equal(record.state, "confirmed");
+    assert.match(minuteContext.minuteDecision(record, before, "CN", review, true).reason, /暂停/);
+    assert.match(minuteContext.minuteDecision({ ...record, state: "withdrawn" }, series, "CN", null, false).reason, /撤销/);
+  }
 });

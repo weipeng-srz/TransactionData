@@ -36,12 +36,14 @@ function delayText(ms: number | null) {
 }
 
 function TimelineLatency({ records }: { records: TimelineRecord[] }) {
-  const { minutes, confirmed, initial, rows, events } = summarizeMinuteLatency(records);
+  const { minutes, confirmed, initial, rows, events, audit } = summarizeMinuteLatency(records);
   if (!minutes) return null;
   return <details className={styles.latency}>
     <summary>分钟时效与撤回 · 首次确认 {confirmed}/{minutes} 条 · 初始化补录 {initial} 条 · 缺口补采、重传或撤回 {events.length} 次</summary>
     <p>按已加载且符合筛选的分钟记录统计，每根只取首次确认，含随后撤回的记录。
       上游未提供信号生成时间，以触发 K 线结束时刻为起点。本机可用指计算完成进入同步队列，账户接收指服务器收到请求。旧记录缺时间或时钟顺序异常时，该段不计。</p>
+    <p>同一证券同秒接收双向首次确认 {audit.mixed} 条 · 无独立首次确认 {audit.missingConfirmation} 条 ·
+      缺规则版本 {audit.missingRule} 条 · 确认后撤销 {audit.withdrawn} 条。双向按账户接收秒统计，不能据此推断成交顺序。</p>
     <div className={styles.latencyTable}>
       <table>
         <thead><tr><th>环节</th><th>样本</th><th>未知</th><th>中位数</th><th>P95</th><th>最长</th></tr></thead>
@@ -123,7 +125,7 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
     const quote = quotes[stockKey];
     const latestQuote = describeQuote(quote, marketOf(stock));
     const annotation = [
-      revision > (page?.readThrough ?? 0) ? "未读" : "", reversal, sameDirection ? "同方向续发" : "",
+      revision > (page?.readThrough ?? 0) ? "未读" : "", record.recoveredAt ? "曾恢复" : "", reversal, sameDirection ? "同方向续发" : "",
       record.changes[0]?.backfill === "initial" ? "初始化补录" : record.changes[0]?.backfill === "gap" ? "缺口补采" : "",
       atClose ? (record.period === "1d" ? "日 K 收盘确认" : "分钟末根确认") : "",
     ].filter(Boolean).join(" · ");
@@ -174,7 +176,10 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
         timeline.scrollIntoView({ block: "start" });
       }
     }}>
-      <summary>持仓信号时间线 · 含自选观察记录{overview?.unread ? `（${overview.unread} 条未读，含历史补录）` : ""}</summary>
+      <summary>持仓信号时间线 · 含自选观察记录{overview?.unreadByKind && ` · 实时新增 ${overview.unreadByKind.fresh}`}</summary>
+      {overview?.unreadByKind && <p>全账户未读 · 实时新增 {overview.unreadByKind.fresh} · 恢复 {overview.unreadByKind.recovery}
+        {" · "}历史回填或晚到 {overview.unreadByKind.history} · 失效 {overview.unreadByKind.invalid}
+        {" · "}撤销 {overview.unreadByKind.withdrawn} · 其他或证据不足 {overview.unreadByKind.other}</p>}
       <div className={styles.controls} aria-label="时间线范围">
         <button type="button" aria-pressed={filters.scope === "today" && filters.view === "all"} onClick={() => setFilters((current) => ({ ...current, scope: "today", view: "all" }))}>今日全部</button>
         <button type="button" aria-pressed={filters.scope === "all"} onClick={() => filter("scope", filters.scope === "all" ? "today" : "all")}>含历史交易日</button>

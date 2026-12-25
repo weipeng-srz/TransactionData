@@ -112,7 +112,7 @@ test("IR11, IR12 first observation differs from latest change, and filtered CSV 
   assert.deepEqual(signalArrival(signal), { firstSeen: stamp, historical: true });
   assert.deepEqual(signalArrival(records[2]), { firstSeen: "", historical: null });
   const result = selectTimelineCategory(records, "reversal");
-  assert.deepEqual(result.counts, { new: 1, reversal: 1, close: 1, withdrawn: 1 });
+  assert.deepEqual(result.counts, { new: 1, recovery: 0, invalid: 0, reversal: 1, close: 1, withdrawn: 1 });
   assert.deepEqual(result.historical, [signal]);
   const page = { records, readThrough: 5, version: "6:5", tradeDates: { CN: "2026-12-14", US: "2026-12-11" },
     coverage: [{ stockKey: "600519", date: "2026-12-14", period: "1m", spans: [{ state: "missing" }] }] };

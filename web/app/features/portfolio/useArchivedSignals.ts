@@ -30,7 +30,9 @@ export function useArchivedSignals(userId: string | undefined, market: StockMark
   return (live: SignalRecord): SignalRecord => {
     const row = saved?.key === key ? saved.records.get(live.key) : undefined;
     if (!row || row.side !== live.side || row.state !== live.state || row.score !== live.score) return live;
-    return { ...live, firstSeenAt: row.firstSeenAt, firstConfirmedAt: row.firstConfirmedAt,
+    return { ...live, changes: row.changes, eventId: row.eventId, ruleVersion: row.ruleVersion,
+      confirmationSource: row.confirmationSource, quality: row.quality ?? live.quality,
+      recoveredAt: row.recoveredAt ?? live.recoveredAt, invalidatedTime: row.invalidatedTime, firstSeenAt: row.firstSeenAt, firstConfirmedAt: row.firstConfirmedAt,
       firstAvailableAt: row.firstAvailableAt, firstReceivedAt: row.firstReceivedAt,
       withdrawnAt: row.withdrawnAt, evidenceScope: "account" };
   };

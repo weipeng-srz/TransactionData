@@ -57,8 +57,9 @@ pnpm dev
 
 - 行情、财务、新闻经同域 API 获取；A 股与美股端点分开，响应约定见 [数据格式](../docs/data-formats.md)。
 - 分钟 K 以结束时间标记，沪深 14:57 分钟栏仍属连续竞价。分钟源异常时保留同证券同交易日的合格快照，仅供查看。修改此链路后运行 `node --experimental-strip-types --test tests/realtime-feed.test.mjs tests/cn-trading-session.test.mjs tests/realtime-chart-presentation.test.mjs tests/minute-evidence-clock.test.mjs tests/us-minute-market.test.mjs`。
-- 美股收盘核对[日 K 精度与官方记录格式](../docs/data-formats.md#美股日-k-和权益事件)。可选服务端变量 `US_OFFICIAL_CLOSES` 只接收已人工核实、可公开的交易所记录。末分钟异价单独提示，报价与日 K 的实际冲突仍隔离。运行 `node --experimental-strip-types --test tests/us-close-evidence.test.mjs tests/us-minute-market.test.mjs tests/stock-page-lifecycle.test.mjs` 检查价格、缺口与盘后轮询。
+- 美股收盘核对[日 K 精度与官方记录格式](../docs/data-formats.md#美股日-k-和权益事件)。可选 `US_OFFICIAL_CLOSES` 载入核实过的交易所记录。也可将服务端 `US_OFFICIAL_CLOSE_URL` 指向部署方授权的 HTTPS 供数端，接收 `GET ?code=SOXL` 并返回同格式公开 JSON 数组。预算 2.5 秒，不跟随重定向。未配置、超时或校验失败时不引入额外证据。两路同日重复有效记录弃用。仅交易所记录严格支持常规报价并通过其余核验时可单独恢复估值，异价日 K 继续隔离。运行 `node --experimental-strip-types --test tests/us-close-evidence.test.mjs tests/us-minute-market.test.mjs tests/stock-page-lifecycle.test.mjs` 检查价格、缺口与盘后轮询。
 - 账户资料、密码哈希、会话和个人工作区数据保存到 D1。`accountStorage` 是内存门面，通过 `/api/account-data` 按用户与数据键持久化；不把私人数据写入 Local Storage。
+- 持仓清仓归档沿用 `ticklens.holdings.v1`，信号时钟和版本沿用 D1 变更 JSON，均无需新增迁移。上线时刷新旧页面，避免旧版写入端丢掉归档字段。参见[持仓契约](../docs/data-formats.md#持仓导入和选股跟踪)。
 - `middleware.ts` 与 `accessPolicy.ts` 保护非公开页面和接口。账户数据写入校验用户、逐键版本与幂等请求 ID；冲突不会覆盖其他窗口的保存。
 - `/api/telemetry` 对访客开放，只接收白名单事件的每日次数/耗时，不收集证券查询或个人研究内容；其他账户接口仍需登录。
 - 个股查询共用 15 秒预算；超时显示错误和重试，切换/离开页面取消旧请求。历史行情/新闻成功 CSV 可异步进入浏览器 Cache API，仅在预算内网络异常时使用七天内只读缓存；HTTP 错误、取消与整体超时不回退，该机制不覆盖账户保存或财务请求。

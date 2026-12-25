@@ -136,7 +136,7 @@ export function reviewMinuteSignal(signal: Signal, series: MinuteSeries | undefi
 export type MinuteReview = ReturnType<typeof reviewMinuteSignal>;
 
 /** Display after the trigger assessment. Never use these later observations to label a past signal. */
-export function minuteFollowUp(signal: Signal, series: MinuteSeries | undefined, market: StockMarket, review: MinuteReview) {
+export function minuteOutcome(signal: Signal, series: MinuteSeries | undefined, market: StockMarket, review: MinuteReview) {
   if (!series || signal.date !== series.date || !review?.reference || review.invalidateAt == null) return null;
   const close = equitySessionClose(market, series.date);
   if (!close) return null;
@@ -151,11 +151,31 @@ export function minuteFollowUp(signal: Signal, series: MinuteSeries | undefined,
     if (market === "CN" && i === 125) continue;
     const pair = pairAt(bars, i, 5);
     if (pair && crossed(pair.prior.close) && crossed(pair.recent.close)) {
-      return `${pair.recent.time} 两根 5 分钟 K 确认失效`;
+      return { invalidatedTime: pair.recent.time, text: `${pair.recent.time} 两根 5 分钟 K 确认失效` };
     }
   }
   const last = bars.get(end);
   if (!buy || !last || end <= start || !(review.reference.broken || last.close < review.reference.support)) return null;
   const vwap = sessionVwap(bars, end);
-  return vwap != null && last.close < vwap ? `${last.time} 日线承压且低于 VWAP，风险仍高` : null;
+  return vwap != null && last.close < vwap ? { invalidatedTime: null, text: `${last.time} 日线承压且低于 VWAP，风险仍高` } : null;
+}
+
+export function minuteFollowUp(signal: Signal, series: MinuteSeries | undefined, market: StockMarket, review: MinuteReview) {
+  return minuteOutcome(signal, series, market, review)?.text ?? null;
+}
+
+// Never fall back to an older confirmation after a withdrawal or failure.
+export function minuteDecision(signal: SignalRecord | undefined, series: MinuteSeries | undefined,
+  market: StockMarket, review: MinuteReview, paused: boolean) {
+  const outcome = signal && !paused ? minuteOutcome(signal, series, market, review) : null;
+  const invalidatedTime = signal?.invalidatedTime || outcome?.invalidatedTime;
+  const reason = paused ? "数据待核验，暂停分钟判断"
+    : !signal ? "暂无确认信号"
+    : signal.state === "withdrawn" ? "已撤销"
+    : invalidatedTime ? invalidatedTime + " 两根 5 分钟 K 确认失效"
+    : signal.state !== "confirmed" || signal.side === "b" ? "仅观察"
+    : !review?.reference ? "关键位待核验"
+    : signal.side === "B" && !review.breakout && !review.aligned ? "反弹 B 仅观察"
+    : "";
+  return { active: reason ? undefined : signal, reason, followUp: outcome?.text ?? null, invalidatedTime };
 }

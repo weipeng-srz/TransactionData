@@ -1,9 +1,8 @@
 import { clockMinuteOfDay, cnTradingMinuteOffset } from "../../lib/cnTradingSession.ts";
 import { buildHoldingDailyLevels, isNearHoldingLevel, type HoldingLevelKey } from "../../lib/holdingDailyLevels.ts";
-import type { HoldingSignalHighlights } from "../../lib/holdingSignalTimeline.ts";
-import { minuteFollowUp, reviewMinuteSignal } from "../../lib/minuteSignalContext.ts";
+import type { HoldingSignalHighlights, SignalObservation } from "../../lib/holdingSignalTimeline.ts";
+import { minuteDecision, minuteOutcome, reviewMinuteSignal } from "../../lib/minuteSignalContext.ts";
 import { stockStorageKey, type StockMarket } from "../../lib/security.ts";
-import { confirmedSignals } from "../../lib/signalEvidence.ts";
 import type { WatchlistStock } from "../../lib/watchlist.ts";
 import { describePortfolioFeeds } from "./portfolioFeedStatus.ts";
 import { currentMinuteSignals } from "./quoteSnapshot.ts";
@@ -25,16 +24,45 @@ export function reviewHoldingMinute(signal: Parameters<typeof reviewMinuteSignal
   return reviewMinuteSignal(signal, quote?.minuteSignals, market, daily);
 }
 
+// Portfolio polling also updates unrelated rows. Keep the per-bar review
+// attached to its immutable quote snapshot and release it with the snapshot.
+const invalidations = new WeakMap<PortfolioQuote, Map<string, string>>();
+
+export function annotateMinuteObservation(observation: SignalObservation, quote: PortfolioQuote, market: StockMarket) {
+  const series = currentMinuteSignals(quote);
+  if (!series || market !== "CN" || !quote.dailyHistory || quote.dailyFetch !== "ready") return;
+  let failed = invalidations.get(quote);
+  if (!failed) {
+    failed = new Map();
+    for (const row of series.records) {
+      if (row.state !== "confirmed") continue;
+      const review = reviewHoldingMinute(row, quote, market);
+      const invalidated = minuteOutcome(row, series, market, review)?.invalidatedTime;
+      if (invalidated) failed.set(row.time, invalidated);
+    }
+    invalidations.set(quote, failed);
+  }
+  for (const bar of observation.bars) {
+    const time = failed.get(bar.time);
+    if (bar.signal && time) bar.signal.invalidatedTime = time;
+  }
+}
+
 export function buildHoldingRowEvidence(quote: PortfolioQuote, market: StockMarket, saved: HoldingSignalHighlights | undefined, now: Date) {
   const levels = buildHoldingDailyLevels(quote.dailyHistory, quote, market, now);
   const feeds = describePortfolioFeeds(quote, market, now);
-  const live = confirmedSignals(currentMinuteSignals(quote))
-    .find((record) => record.side === "B" || record.side === "S");
+  const series = currentMinuteSignals(quote);
+  const live = series?.records.find(row => row.state === "confirmed" || row.state === "withdrawn");
   const archived = saved?.latest?.record;
-  const latest = live && (!archived || `${live.date} ${live.time}` >= `${archived.date} ${archived.time}`) ? live : archived;
-  const minuteReview = latest && ["ready", "close"].includes(feeds.minute.state) ? reviewHoldingMinute(latest, quote, market) : null;
-  const followUp = latest && minuteFollowUp(latest, quote.minuteSignals, market, minuteReview);
-  return { levels, feeds, latest, minuteReview, followUp, reversal: saved?.reversal, market };
+  const history = live ?? archived;
+  const paused = !series || series.date !== quote.date || !["ready", "close"].includes(feeds.minute.state)
+    || (!["ready", "close"].includes(feeds.quote.state) && feeds.quote.label !== "延时报价");
+  const minuteReview = live && !paused ? reviewHoldingMinute(live, quote, market) : null;
+  const candidate = live && archived?.key === live.key && archived.side === live.side
+    ? { ...live, invalidatedTime: archived.invalidatedTime, recoveredAt: archived.recoveredAt ?? live.recoveredAt } : live;
+  const decision = minuteDecision(candidate, series, market, minuteReview, paused);
+  return { levels, feeds, latest: decision.active, history, reason: decision.reason,
+    minuteReview, followUp: decision.followUp, reversal: saved?.reversal, market };
 }
 
 export type HoldingRowEvidence = ReturnType<typeof buildHoldingRowEvidence>;

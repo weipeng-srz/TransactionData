@@ -88,6 +88,10 @@ node --experimental-strip-types --test tests/rendered-html.test.mjs
 
 在 `web/` 执行 `node --experimental-strip-types --test tests/round-and-trades.test.mjs tests/holding-signal-timeline.test.mjs tests/screener-checkpoint.test.mjs`。固定样本检查 54/56 页、两次补评、错会话、补缺页，以及同日买入、隔夜减仓和名称变更。独立核对本机可用、账户接收与首次确认。实盘复测另见[工作流](../market-workflows.md)。
 
+在 `web/` 补跑 `node --experimental-strip-types --test tests/{holding-reconciliation,portfolio-return-coverage,minute-signal-context,portfolio-investor,us-close-evidence,us-minute-market,screener-data,realtime-chart-presentation}.test.mjs`（Bash 或 Zsh）。同轮用例覆盖两路并行、缺页及过期不启动、切换时丢弃迟到结果。时间线用例使用临时 SQLite，检查恢复、失效、撤销与跨页未读分类。收盘用例注入模拟交易所记录，不能证明生产订阅可用。
+
+浏览器可用模拟账户装载 A 股和美股各 12 只、自选 21 只、清仓 1 条。在 1440 和 390 像素宽度展开批量监控，检查行数、表内横向滚动和覆盖确认。样例与验收边界见[对账与收盘核验](../market-workflows.md#2026-12-25-对账与收盘核验)。
+
 ## 数据库与构建验证
 
 - `pnpm db:generate` 读取 `db/*.ts`，会生成迁移文件与元数据；审查生成 SQL 后再应用，不能只改 schema 而漏掉迁移。

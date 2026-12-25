@@ -80,6 +80,7 @@ test("opening shares alone receive distribution, reductions use sale proceeds, r
 
 test("54/56 quote pages survive two supplements; retries fetch only missing pages and reject cross-account reuse", async t => {
   const pages = [];
+  let histories = 0;
   let missing = true;
   let countRequests = 0;
   const history = Array.from({ length: 35 }, (_, i) => ({
@@ -98,7 +99,7 @@ test("54/56 quote pages survive two supplements; retries fetch only missing page
           open: 11.9, high: 12.2, low: 11.7, amount: 1e8, volume: 1e7, turnoverratio: 1 };
       }));
     }
-    if (url.pathname.endsWith("getKLineData")) return Response.json(history);
+    if (url.pathname.endsWith("getKLineData")) { histories++; return Response.json(history); }
     return new Response("optional", { status: 404 });
   });
   const read = async (round, batch, cookie = "A", resume) => {
@@ -117,6 +118,11 @@ test("54/56 quote pages survive two supplements; retries fetch only missing page
   pages.length = 0;
   const queue = scoreQueue(first, true);
   const second = await read(point.token, queue.slice(0, 34));
+  const afterSecond = histories;
+  const cached = await read(point.token, queue.slice(0, 34));
+  assert.equal(histories, afterSecond);
+  assert.deepEqual(cached.opportunities, second.opportunities);
+  assert.ok(second.opportunities[0].quoteEvidence.capturedAt);
   const third = await read(point.token, queue.slice(34, 65));
   const combined = mergeRound(mergeRound(first, second), third);
   assert.equal(combined.opportunities.length, 101);
@@ -190,7 +196,7 @@ test("first confirmation is immutable across later snapshots, distinct from the 
     const close = 10 + index / 100;
     return { time, open: close - .01, close, high: close + .02, low: close - .02, volume: 1000, amount: close * 1000 };
   });
-  const snap = { date, time: "10:15:00", fetchedAt: date + "T02:15:10.000Z", minuteCandles: bars.slice(0, 44), source: "测试" };
+  const snap = { code: "600001", date, time: "10:15:00", fetchedAt: date + "T02:15:10.000Z", minuteCandles: bars.slice(0, 44), source: "测试" };
   const first = inspectMinuteSignals(snap, "CN");
   const again = inspectMinuteSignals({ ...snap, fetchedAt: date + "T02:16:01.000Z", minuteCandles: bars }, "CN", first);
   const initial = first.records.find(r => r.state === "confirmed");
@@ -199,6 +205,16 @@ test("first confirmation is immutable across later snapshots, distinct from the 
   assert.equal(same.firstConfirmedAt, snap.fetchedAt);
   assert.equal(same.lastReviewedAt, date + "T02:16:01.000Z");
   assert.equal(same.firstReceivedAt, undefined);
+  const paused = inspectMinuteSignals(snap, "CN", first, true);
+  assert.equal(paused.records.length, 0);
+  const resumed = inspectMinuteSignals({ ...snap, fetchedAt: date + "T02:15:40.000Z" }, "CN", paused);
+  const previous = resumed.records.find(row => row.key === initial.key);
+  assert.equal(previous.eventId, [date, 0, initial.time, "1m", snap.code].join("|"));
+  assert.equal(previous.eventId, initial.eventId);
+  assert.equal(previous.firstConfirmedAt, initial.firstConfirmedAt);
+  assert.equal(previous.firstSeenAt, initial.firstSeenAt);
+  assert.equal(previous.quality, "recovered");
+  assert.equal(previous.ruleVersion, "minute-bs/2026-12-25.1");
 });
 
 test("name-only CSV updates preserve the original dated position", async () => {
@@ -231,4 +247,71 @@ test("slow stock does not block the next five-second tick of a healthy sibling",
     assert.deepEqual(requested, ["600001", "600002", "600001"]);
     assert.deepEqual(received, ["600001", "600001"]);
   } finally { poller.abort(); await first; }
+});
+
+test("main board auto-scoring needs a complete live round, limits concurrency and drops late batches", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { runInNewContext } = await import("node:vm");
+  const ts = (await import("typescript")).default;
+  const code = ts.transpileModule(readFileSync(new URL("../app/features/screener/RoundScan.tsx", import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const clock = Date.now();
+  const symbols = ["600001", "600002", "600003", "600004", "600005", "300001"];
+  const complete = { token: "test", totalPages: 56, completedPages: 56, expiresAt: new Date(clock + 60000).toISOString() };
+  const base = {
+    market: "CN", fetchedAt: new Date(clock).toISOString(), opportunities: [],
+    diagnostics: { round: complete, modelVersion: "same", scannedCount: symbols.length, warnings: [],
+      sampling: { cap: 2, groups: [], excluded: [{ eligible: true, symbols }], shortHistory: [], basisExcluded: [], failedHistory: [] } },
+  };
+  const network = [], results = [], cleanup = [];
+  let start;
+  const modules = {
+    react: {
+      useEffect: callback => cleanup.push(callback()), useRef: current => ({ current }),
+      useEffectEvent: callback => callback, useState: value => [value, () => {}],
+    },
+    "react/jsx-runtime": await import("react/jsx-runtime"),
+    "../../lib/requestDeadline": await import("../app/lib/requestDeadline.ts"),
+    "../../lib/scanRanking": await import("../app/lib/scanRanking.ts"),
+    "../../lib/screenerScan": { readScanStream: async response => response.value },
+    "../../screener/screener.module.css": { default: {} },
+  };
+  const exports = {};
+  runInNewContext(code, {
+    exports, require: name => modules[name], AbortController, performance,
+    window: { setTimeout: callback => { start = callback; }, clearTimeout() {} },
+    fetch: async (_, { headers, signal }) => new Promise(resolve => {
+      const requested = headers["X-TrendSight-Sample"].split(",");
+      network.push({ requested, signal, complete: () => resolve({ ok: true, value: {
+        ...base, diagnostics: { ...base.diagnostics, sampling: { ...base.diagnostics.sampling, requested } },
+        opportunities: requested.map(symbol => ({ symbol, strategies: [], score: 5,
+          phaseAnalysis: { mainUptrend: {}, accumulation: {} } })),
+      } }) });
+    }),
+  });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  async function mount(round, mainOnly = true) {
+    const feed = { ...base, diagnostics: { ...base.diagnostics, round } };
+    exports.default({ first: feed, current: feed, mainOnly, page: 0, onResult: value => results.push(value) });
+    start();
+    await tick();
+  }
+  await mount({ ...complete, completedPages: 54 });
+  await mount({ ...complete, expiresAt: new Date(clock - 1).toISOString() });
+  await mount(complete, false);
+  assert.equal(network.length, 0);
+  await mount(complete);
+  assert.equal(network.length, 2);
+  network[1].complete();
+  await tick();
+  assert.deepEqual(network.flatMap(item => item.requested), symbols.slice(0, 5));
+  network[0].complete();
+  await tick();
+  assert.equal(results.at(-1).opportunities.length, 4);
+  for (const release of cleanup) release?.();
+  assert.equal(network[2].signal.aborted, true);
+  network[2].complete();
+  await tick();
+  assert.equal(results.length, 2);
 });

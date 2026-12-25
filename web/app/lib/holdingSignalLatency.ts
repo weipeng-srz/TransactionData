@@ -51,14 +51,35 @@ function distribution(values: (number | null)[]) {
 
 export function summarizeMinuteLatency(records: readonly TimelineRecord[]) {
   const minutes = records.filter(({ record }) => record.period === "1m");
-  const confirmed = minutes.filter(({ record }) => record.firstConfirmedAt).map(confirmationDelivery);
+  const first = minutes.filter(({ record }) => record.firstConfirmedAt);
+  const confirmed = first.map(confirmationDelivery);
+  // Group by actual receipt of the first confirmation, before any later side changes.
+  const batches = new Map<string, { buy: number; sell: number }>();
+  first.forEach(({ stockKey, record }, index) => {
+    const receipt = confirmed[index].receivedAt;
+    if (!receipt) return;
+    const label = record.changes.find(change => change.at === record.firstConfirmedAt && /^[BS]\d+ 已确认$/.test(change.to))?.to;
+    if (!label) return;
+    const key = stockKey + "|" + Math.floor(epoch(receipt) / 1000);
+    const batch = batches.get(key) ?? { buy: 0, sell: 0 };
+    if (label.startsWith("B")) batch.buy++;
+    else batch.sell++;
+    batches.set(key, batch);
+  });
+  const audit = {
+    mixed: [...batches.values()].reduce((count, { buy, sell }) => count + (buy && sell ? buy + sell : 0), 0),
+    missingConfirmation: minutes.filter(({ record }) => record.confirmationSource !== "recorded").length,
+    missingRule: minutes.filter(({ record }) => !record.ruleVersion).length,
+    withdrawn: first.filter(({ record }) => record.changes.some(change =>
+      epoch(change.at) > epoch(record.firstConfirmedAt) && change.to.endsWith(" 已撤销"))).length,
+  };
   const events = minutes.flatMap((entry) => entry.record.changes
     .filter((change) => change.backfill === "gap" || change.retried
       || (/ 已撤销$/.test(change.to) && !/ 已撤销$/.test(change.from)))
     .map((change) => ({ entry, change })));
   return {
     minutes: minutes.length,
-    confirmed: confirmed.length,
+    confirmed: confirmed.length, audit,
     initial: minutes.filter(({ record }) => record.changes[0]?.backfill === "initial").length,
     events,
     rows: [

@@ -2,6 +2,7 @@ import { rankPhaseOpportunities } from "./scanRanking.ts";
 import { usIndexEvidence } from "./usMarketIndexes.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { dailySignalBars } from "./dailyFinality.ts";
+import { dailyReviewSession } from "./holdingDailyLevels.ts";
 import { equitySessionLabel } from "./equitySessions.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import { fetchGlobalIndexFeed, type GlobalIndexFeed } from "./globalIndexes.ts";
@@ -39,10 +40,13 @@ const maxResponseBytes = 2 * 1024 * 1024;
 const cacheTtlMs: Record<ScreenerMarket, number> = { CN: 90_000, US: 120_000 };
 const maxStaleFeedMs = 15 * 60_000;
 const staleRetryTtlMs = 20_000;
-const screenerModelVersion = "rules-2026.12.1";
+const screenerModelVersion = "rules-2026.12.2";
 const historyWindowDays = 90;
 const defaultRiskPerTradePercent = .5;
 const cache = new Map<ScreenerMarket, { value: ScreenerFeed; expiresAt: number; owner?: string }>();
+// Cache only a fully reconciled, completed supplement. The scan token is
+// resolved against the current session before lookup and has a fixed expiry.
+const scoredBatches = new Map<string, { expires: number; value: ScreenerFeed }>();
 const lastCompleted = new Map<ScreenerMarket, ScreenerFeed>();
 export const screenerRequestTimeoutMs = 25_000;
 const researchFinancialCache = new Map<string, { rows: Array<Record<string, unknown>>; expiresAt: number }>();
@@ -65,6 +69,8 @@ type CNQuote = {
   floatMarketCap: number;
   turnover: number;
   tickTime: string;
+  capturedAt?: string;
+  tradeDate?: string;
 };
 
 type USQuote = {
@@ -113,6 +119,7 @@ type LimitPoolItem = {
 type LimitPool = { tradeDate: string; total: number; items: LimitPoolItem[] };
 
 type AnalysisSeed = {
+  evaluationDate?: string;
   market: ScreenerMarket;
   symbol: string;
   name: string;
@@ -146,6 +153,13 @@ export async function fetchScreenerFeed(market: ScreenerMarket, signal?: AbortSi
   const scan = (!batch || round) && request ? await openQuoteScan(market, request, signal ?? request.signal) : undefined;
   signal?.throwIfAborted();
   const now = Date.now();
+  const frozen = scan?.frozen && batch ? scan.describe() : undefined;
+  const batchKey = frozen && [screenerModelVersion, frozen.token, batch!.join(",")].join(":");
+  if (batchKey) {
+    for (const [key, entry] of scoredBatches) if (entry.expires <= now) scoredBatches.delete(key);
+    const completed = scoredBatches.get(batchKey);
+    if (completed) return structuredClone(completed.value);
+  }
   const activeCache = () => {
     const entry = cache.get(market);
     if (!entry || (entry.owner && entry.owner !== scan?.owner)) return;
@@ -175,12 +189,18 @@ export async function fetchScreenerFeed(market: ScreenerMarket, signal?: AbortSi
     const basisExcluded = value.diagnostics.sampling?.basisExcluded;
     if (basisExcluded?.length) {
       value.diagnostics.incomplete = true;
-      value.diagnostics.warnings.push(`价格口径待核验 · 原始日 K 跨权益事件或异常跳空，未评分 ${basisExcluded.join("、")}`);
+      value.diagnostics.warnings.push(`价格口径待核验 · 报价日期、权益事件或原始日 K 跳空异常，未评分 ${basisExcluded.join("、")}`);
     }
     // A resumed universe spans snapshots. Re-score from fresh histories but
     // never publish it as the market-wide fresh result for another request.
     if (batch) {
       if (scan?.frozen) value.diagnostics.round = scan.describe();
+      if (frozen && batchKey && Date.now() < Date.parse(frozen.expiresAt)
+        && !value.diagnostics.failedHistoryCount && !value.diagnostics.sampling?.researchTimedOut
+        && value.opportunities.length === batch.length && batch.every(code => value.opportunities.some(row => row.symbol === code))) {
+        if (scoredBatches.size >= 24) scoredBatches.delete(scoredBatches.keys().next().value!);
+        scoredBatches.set(batchKey, { expires: Date.parse(frozen.expiresAt), value: structuredClone(value) });
+      }
       return value;
     }
     if (scan?.resumedFrom) {
@@ -271,6 +291,7 @@ export function parseCNListResponse(body: string): CNQuote[] {
       floatMarketCap: nonNegativeNumber(item.nmc) * 10_000,
       turnover: nonNegativeNumber(item.turnoverratio),
       tickTime: String(item.ticktime ?? "").trim(),
+      tradeDate: normalizeTradeDate(item.tradeDate ?? item.day),
     }];
   });
 }
@@ -338,21 +359,30 @@ export function scoreScreenerOpportunity(seed: AnalysisSeed, rows: DailyRow[], b
   if (rows.length < 20) throw new Error(`${seed.symbol} 日线样本不足`);
   const closes = rows.map((row) => row.close);
   const latest = rows.at(-1)!;
-  const previousRows = rows.slice(-6, -1);
+  const evaluationDate = seed.evaluationDate || latest.date;
+  const history = rows.filter(row => row.date < evaluationDate);
+  if (history.length < 19 || rows.some((row, i) => row.date > evaluationDate || (i > 0 && row.date <= rows[i - 1].date)))
+    throw new Error(`${seed.symbol} 日线样本不足或日期顺序异常`);
+  const previousRows = history.slice(-5);
   const price = seed.price || latest.close;
   const ma5 = average(closes.slice(-5));
   const ma10 = average(closes.slice(-10));
   const ma20 = average(closes.slice(-20));
-  const previous20High = Math.max(...rows.slice(-21, -1).map((row) => row.high));
-  const previous60High = Math.max(...rows.slice(-61, -1).map((row) => row.high));
+  const highPoint = (days: number) => history.slice(-days).reduce((peak, row) => row.high >= peak.high ? row : peak);
+  const previous20High = highPoint(20).high;
+  const previous60High = highPoint(60).high;
+  const highs = [20, 60].filter(days => history.length >= days).map(days => {
+    const { date, high } = highPoint(days);
+    return { days, date, high, comparison: price > high ? "突破" : price === high ? "触及" : price >= high * .998 ? "接近" : "未突破" };
+  });
   const volumeBase = average(previousRows.map((row) => row.volume)) || latest.volume;
   const volumeRatio = volumeBase > 0 ? seed.volume / volumeBase : 1;
   const closePosition = seed.high > seed.low ? ((price - seed.low) / (seed.high - seed.low)) * 100 : 100;
-  const return5 = percentChange(price, rows.at(-6)?.close ?? rows[0].close);
-  const return20 = percentChange(price, rows.at(-21)?.close ?? rows[0].close);
+  const return5 = percentChange(price, history.at(-5)?.close ?? rows[0].close);
+  const return20 = percentChange(price, history.at(-20)?.close ?? rows[0].close);
   const gap = percentChange(seed.open, seed.previousClose);
-  const breakout20 = price >= previous20High * .998;
-  const breakout60 = price >= previous60High * .998;
+  const breakout20 = history.length >= 20 && price > previous20High;
+  const breakout60 = history.length >= 60 && price > previous60High;
   const atr = averageTrueRange(rows.slice(-16));
   const atrPct = price > 0 ? atr / price * 100 : 0;
   const ma5Distance = ma5 > 0 ? percentChange(price, ma5) : 0;
@@ -474,8 +504,8 @@ export function scoreScreenerOpportunity(seed: AnalysisSeed, rows: DailyRow[], b
       watchLow: round(watchLow, 4),
       watchHigh: round(normalizedWatchHigh, 4),
       breakoutPrice: round(breakout, 4),
-      reference: { high: previous20High, from: rows.slice(-21, -1)[0].date, through: rows.at(-2)!.date,
-        count: Math.min(20, rows.length - 1), quoteHigh: seed.high },
+      reference: { high: previous20High, from: history.slice(-20)[0].date, through: history.at(-1)!.date,
+        count: Math.min(20, history.length), quoteHigh: seed.high },
       stopPrice: round(stop, 4),
       targetPrices: targetPrices.map((value) => round(value, 4)),
       atr: round(atr, 4),
@@ -493,7 +523,8 @@ export function scoreScreenerOpportunity(seed: AnalysisSeed, rows: DailyRow[], b
       volumes: chartRows.map((row) => Math.round(row.volume)),
     },
     audit: {
-      lastBarDate: latest.date,
+      lastBarDate: latest.date, evaluationDate, highs,
+      priceBasis: seed.market === "CN" ? "新浪日 K · 原始价（未另复权）" : "新浪美股日 K · 不复权",
       barCount: rows.length,
       modelVersion: screenerModelVersion,
       completeness: Math.round(clamp(rows.length / historyWindowDays * 100, 0, 100)),
@@ -1073,10 +1104,17 @@ async function buildCNFeed(signal: AbortSignal, report: ScanReporter, batch?: st
     const isRelevantPool = Boolean(poolDate && (poolDate === zonedDate(now, "Asia/Shanghai") || poolDate === rows.at(-1)?.date));
     const seed = cnSeed(quote, isRelevantPool ? currentLimit : undefined, yesterdayLimit,
       isRelevantPool ? poolDate : "", limitPool.items.length >= limitPool.total);
+    const sessionDate = dailyReviewSession("CN", quote.capturedAt ? new Date(quote.capturedAt) : now)?.date;
+    if (sessionDate && quote.tradeDate && quote.tradeDate !== sessionDate) throw new ScanPriceBasisError("报价交易日与评分日不一致");
+    const quoteDate = quote.tradeDate && quote.tradeDate === sessionDate ? quote.tradeDate : "";
+    seed.evaluationDate = sessionDate || rows.at(-1)?.date;
     const opportunity = scoreScreenerOpportunity(seed, rows, benchmarkReturn20);
+    opportunity.audit.triggerDate = seed.wasYesterdayLimit && !seed.isCurrentLimit ? yesterdayPool.tradeDate
+      : seed.isCurrentLimit ? poolDate : quoteDate;
+    if (!quoteDate && opportunity.signal.includes("新高")) opportunity.signal += "（报价日待核验）";
     opportunity.audit.benchmarkWindow = alignedBenchmarkWindow(rows, benchmarkRows);
     opportunity.quoteEvidence = {
-      source: "新浪财经沪深京报价列表", tradeDate: "", time: quote.tickTime,
+      source: "新浪财经沪深京报价列表", tradeDate: quoteDate, time: quote.tickTime, capturedAt: quote.capturedAt,
       session: "待核验", finality: "收盘报价待核验",
     };
     opportunity.audit.source = "新浪 A 股日 K";
@@ -1164,6 +1202,7 @@ async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: st
   const observedDates: string[] = [];
   const analyzed = await scoreWithinBudget(selected, startedAt, signal, report, async (quote, stage) => {
     const rows = await fetchUSDailyRows(quote.symbol, 100, stage);
+    const capturedAt = new Date().toISOString();
     const latest = rows.at(-1);
     if (latest) observedDates.push(latest.date);
     // Batch history is raw. Keep a discontinuity out of scoring, ranking, and strategy evidence.
@@ -1184,9 +1223,10 @@ async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: st
     const opportunity = scoreScreenerOpportunity(usSeed(effective, standardSymbols.has(quote.symbol) ? "standard" : "expanded"), rows, benchmarkReturn20);
     opportunity.audit.benchmarkWindow = alignedBenchmarkWindow(rows, benchmarkRows);
     opportunity.quoteEvidence = {
-      source: "新浪美股日 K（评分参考价）", tradeDate: latest?.date || "", time: "",
+      capturedAt, source: "新浪美股日 K（评分参考价）", tradeDate: latest?.date || "", time: "",
       session: "常规会话（日 K）", finality: "日 K 定稿待核验",
     };
+    opportunity.audit.triggerDate = latest?.date;
     opportunity.audit.source = "新浪美股日 K";
     opportunity.audit.finality = "最新日 K 定稿待核验";
     return { opportunity, rows };
@@ -1295,7 +1335,8 @@ async function fetchCNUniverse(signal: AbortSignal, stage: AbortSignal, report: 
     url.searchParams.set("_s_r_a", "page");
     const quotes = parseCNListResponse(await fetchText(url.toString(), maxResponseBytes, readSignal));
     if (!quotes.length) throw new Error("该页未返回有效报价");
-    return { count, quotes };
+    const capturedAt = new Date().toISOString();
+    return { count, quotes: quotes.map(quote => ({ ...quote, capturedAt })) };
   });
   const quotes = [...new Map(result.quotes.map(quote => [quote.code, quote])).values()];
   const coverageWarning = quotes.length < targetCount * .8 ? `A 股有效报价仅 ${quotes.length}/${targetCount} 只，仅按已读样本评分` : undefined;
@@ -1633,7 +1674,7 @@ function buildReasons(seed: AnalysisSeed, state: { ma5: number; ma10: number; ma
   if (state.volumeRatio >= 1.2) values.push(`成交量为前 5 日均量的 ${state.volumeRatio.toFixed(2)} 倍`);
   if (seed.price > state.ma5 && state.ma5 > state.ma10 && state.ma10 > state.ma20) values.push("MA5、MA10、MA20 呈多头排列");
   else if (seed.price > state.ma20) values.push("价格运行于 MA20 上方");
-  if (state.breakout60) values.push("价格触及近 60 个交易日高位");
+  if (state.breakout60) values.push("价格突破前 60 个交易日最高价");
   else if (state.breakout20) values.push("价格突破近 20 个交易日高位");
   if (state.gap >= 3) values.push(`相对前收跳空 ${state.gap.toFixed(1)}%`);
   if (state.return5 > 3) values.push(`近 5 日累计涨幅 ${state.return5.toFixed(1)}%`);
@@ -1679,8 +1720,8 @@ export function buildStrategyEvidence(market: ScreenerMarket, histories: DailyRo
       const gap = percentChange(current.open, previous.close);
       const return20 = percentChange(current.close, rows[index - 20].close);
       const ma20 = average(previous20.map((row) => row.close));
-      const breakout20 = current.close >= Math.max(...previous20.map((row) => row.high)) * .998;
-      const breakout60 = previous60.length >= 40 && current.close >= Math.max(...previous60.map((row) => row.high)) * .998;
+      const breakout20 = current.close > Math.max(...previous20.map((row) => row.high));
+      const breakout60 = previous60.length === 60 && current.close > Math.max(...previous60.map((row) => row.high));
       const strategies = market === "CN"
         ? [breakout20 ? "趋势突破" : "", volumeRatio >= 1.3 && change > 0 ? "放量上涨" : ""]
         : [change >= 3 ? "强势股" : "", gap >= 3 ? "Gap Up" : "", breakout60 ? "突破新高" : "", volumeRatio >= 1.3 && change > 0 ? "放量上涨" : "", return20 > 4 && current.close > ma20 ? "Momentum" : ""];

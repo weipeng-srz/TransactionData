@@ -1,6 +1,6 @@
 import { minuteRefreshIssue } from "./minuteQuality.ts";
 import { describeQuote, exchangeClock, wasQuoteObserved } from "./quoteEvidence.ts";
-import { equitySessionClose } from "./equitySessions.ts";
+import { equitySessionClose, previousEquitySessions } from "./equitySessions.ts";
 import type { PortfolioRealtimeSnapshot } from "./realtimeMarket.ts";
 import type { ScreenerOpportunity } from "./screenerTypes.ts";
 
@@ -14,7 +14,9 @@ export function checkCandidate(stock: ScreenerOpportunity, snapshot: PortfolioRe
   const age = now.getTime() - minuteAt;
   const last = candles.at(-1)?.time ?? "";
   const issue = minuteRefreshIssue(snapshot, "CN");
-  const reason = snapshot.date !== day.date || !equitySessionClose("CN", day.date) || snapshot.date !== stock.audit.lastBarDate
+  const aligned = stock.audit.evaluationDate === day.date && stock.plan.reference?.through === previousEquitySessions("CN", day.date, 1)[0];
+  const reason = snapshot.date !== day.date || !equitySessionClose("CN", day.date)
+    || (stock.audit.evaluationDate ? !aligned : snapshot.date !== stock.audit.lastBarDate)
     ? "报价、评分日或当前交易日不一致"
     : status.kind !== "available" || snapshot.marketStatus !== "交易中" || day.time >= "14:57:00"
       || day.time < "09:31:00" || (day.time > "11:30:00" && day.time < "13:00:00")

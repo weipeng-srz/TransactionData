@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { defaultSelection, reconcileHoldings, type HoldingChanges } from "../../lib/holdingReconciliation";
-import type { HoldingsCsvImport, StockHoldings } from "../../lib/holdings";
+import { holdingProvenance, type HoldingsCsvImport, type StockHoldings } from "../../lib/holdings";
 import { currencyOf, marketOf } from "../../lib/security";
 import type { WatchlistStock } from "../../lib/watchlist";
 import styles from "./HoldingSignals.module.css";
@@ -28,13 +28,14 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
   const plan = useMemo(() => reconcileHoldings(csv, holdings, watchlist, selection), [csv, holdings, watchlist, selection]);
   const { changes } = plan;
   const replaced = Object.keys(changes.updates).filter(key => holdings[key]?.trades && !changes.updates[key].trades);
-  const closing = changes.transfers.length > 0 || replaced.length > 0;
+  const overwrites = plan.rows.filter(row => row.action === "更新").map(row => row.key);
+  const closing = plan.closed.length > 0 || overwrites.length > 0;
   const unchanged = !plan.changeCount && !changes.watch.length;
   const locked = pending || busy || stale;
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => { title.current?.focus(); }, []);
 
-  function toggle(group: "skipped" | "transfers", key: string) {
+  function toggle(group: "skipped" | "transfers" | "closeOnly", key: string) {
     const keys = selection[group];
     setSelection({ ...selection, [group]: keys.includes(key) ? keys.filter((item) => item !== key) : [...keys, key] });
     setAcknowledged(false);
@@ -45,7 +46,9 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
   }}>
     <h3 tabIndex={-1} ref={title}>持仓导入预览</h3>
     <p className={preview.source}>{filename} · 有效 {csv.stocks.length} 只 · 账户版本 {revision} · 持仓 {plan.before} → {plan.after} 只</p>
-    <p role="status">新增 {plan.additions} · 更新 {plan.changeCount - plan.additions - changes.transfers.length} · 一致 {plan.rows.filter(({ action }) => action === "一致").length}
+    <p>文件内 A 股 {csv.stocks.filter(stock => marketOf(stock) === "CN").length} 只 · 美股 {csv.stocks.filter(stock => marketOf(stock) === "US").length} 只。
+      确认前，盈亏和风险仍按账户记录估算。请先核对差异。</p>
+    <p role="status">新增 {plan.additions} · 更新 {plan.changeCount - plan.additions - plan.closed.length} · 一致 {plan.rows.filter(({ action }) => action === "一致").length}
       {" · "}跳过 {selection.skipped.length} · 未在有效行中 {plan.absent.length} · 错误 {plan.rejected.length}</p>
     <div className={styles.importRows}>
       {plan.rejected.map((message, index) => <p key={index}>{message}</p>)}
@@ -55,17 +58,23 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
           <strong>{action} · {key} {previous?.name && previous.name !== stock.name ? previous.name + " → " : ""}{stock.name}</strong>
         </label>
         <span>{marketOf(stock)} / {currencyOf(stock)} · {previous && action !== "一致" ? `${previous.shares} 股 × ${previous.cost} → ` : ""}
-          {holding.shares} 股 × {holding.cost}</span>
+          {holding.shares} 股 × {holding.cost}
+          {previous && <small> · 站内 {holdingProvenance(previous)} · 差额 {holding.shares - previous.shares} 股，成本 {Number((holding.cost - previous.cost).toFixed(6))}</small>}</span>
       </div>)}
       {plan.absent.length ? <>
         <h4>账户中另有 {plan.absent.length} 只，默认保留</h4>
-        <p>{plan.canTransfer ? "仅勾选已核实清仓的证券。先核对自选，再从持仓移除。" : "文件有无效记录，请先修正后再核对清仓项。"}</p>
+        <p>{plan.canTransfer ? "仅勾选已核实清仓的证券。清仓归档不会录入卖出成交。" : "文件有无效记录，请先修正后再核对清仓项。"}</p>
         {plan.absent.map(({ key, stock, holding, watched }) => <div key={key} className={preview.row}>
-          <label><input type="checkbox" disabled={locked || !plan.canTransfer}
+          <label><input type="checkbox" disabled={locked || !plan.canTransfer || selection.closeOnly.includes(key)}
             checked={changes.transfers.includes(key)} onChange={() => toggle("transfers", key)} />
             <strong>{watched ? "清仓并保留自选" : "清仓转自选"} · {key} {stock.name}</strong>
           </label>
-          <span>{holding.shares} 股 × {holding.cost} {currencyOf(holding)}</span>
+          {!watched && <label>
+            <input type="checkbox" disabled={locked || !plan.canTransfer || changes.transfers.includes(key)}
+              checked={selection.closeOnly.includes(key)} onChange={() => toggle("closeOnly", key)} />
+            仅清仓，不加入自选 · {key}
+          </label>}
+          <span>{holding.shares} 股 × {holding.cost} {currencyOf(holding)} · {holdingProvenance(holding)}</span>
         </div>)}
       </> : null}
     </div>
@@ -81,7 +90,8 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
     {plan.overCapacity ? <p role="alert">自选名额不足，请减少转入数量或先腾出名额。原持仓保留。</p>
       : closing ? <label className={styles.alsoWatch}>
         <input type="checkbox" disabled={locked} checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />
-        {changes.transfers.length > 0 && <span>我已核实清仓 {changes.transfers.length} 只，确认移除持仓及其流水并保留自选（{changes.transfers.join("、")}）</span>}
+        {overwrites.length > 0 && <span>已逐项核对，确认更新 {overwrites.join("、")} 的账户记录。</span>}
+        {plan.closed.length > 0 && <span>我已核实清仓 {plan.closed.length} 只，确认归档持仓及其流水（{plan.closed.join("、")}）</span>}
         {replaced.length > 0 && <span>确认用 CSV 余额替换 {replaced.join("、")} 的持仓，原成交流水将移除。要保留流水，请取消勾选并在编辑持仓中录入成交。</span>}
       </label> : null}
     {changes.watch.length ? <p>自选与持仓分别保存。自选新增 {changes.watch.length} 只，服务器确认后才提交持仓。持仓冲突时保留已保存的自选。</p> : null}

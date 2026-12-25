@@ -67,7 +67,7 @@ export default function HoldingProfitCard({
   };
 
   const clear = () => {
-    if (!holding || pending || !window.confirm(`清空 ${name} ${code} 的持仓？\n${holding.shares} 股 · 每股成本 ${currencyFormatter.format(holding.cost)}。清空会移除关联成交流水，不会移除自选。`)) return;
+    if (!holding || pending || !window.confirm(`清空 ${name} ${code} 的持仓？\n${holding.shares} 股 · 每股成本 ${currencyFormatter.format(holding.cost)}。清仓后归档持仓和关联流水，保留已有自选。`)) return;
     onClear();
     setSharesInput("");
     setCostInput("");
