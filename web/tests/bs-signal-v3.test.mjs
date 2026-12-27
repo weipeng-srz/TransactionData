@@ -31,7 +31,7 @@ test("an intraday snapshot cannot settle today's exit, create an entry or change
   for (const price of [96, 104]) {
     const date = "2026-08-25", now = new Date(date + "T02:30:00Z");
     const { candles } = mergeCnRealtimeDailyCandle(history, { codes: ["600000"], dataLevel: "日K聚合", dailyContexts: {} },
-      { code: "600000", date, time: "10:30:00", price, open: 100, high: 104, low: 96, volume: 1000, amount: 100000 }, now);
+      { code: "600000", date, time: "10:30:00", fetchedAt: now.toISOString(), price, open: 100, high: 104, low: 96, volume: 1000, amount: 100000 }, now);
     const after = backtestGuideSignals(candles, { ...indicators, guidePoints: [...indicators.guidePoints, buy] }, [10]);
     assert.equal(candles.at(-1).provisional, true);
     assert.equal(resolveGuideExit(candles, 0, 10, "buy"), null);

@@ -1,8 +1,14 @@
 import {
   buildFinancialAnalysis,
   emptyFinancialAnalysis,
+  isDisclosedReport,
+  toDate,
   type FinancialAnalysis,
 } from "./financialAnalysis.ts";
+import { createRequestDeadline } from "./requestDeadline.ts";
+import { cnStockVenue, marketNumber as toFiniteNumber, parseCnStockCode } from "./cnMarketValidation.ts";
+import { exchangeClock } from "./quoteEvidence.ts";
+import { equitySessionClose } from "./equitySessions.ts";
 
 const financialDataEndpoint = "https://datacenter-web.eastmoney.com/api/data/v1/get";
 const maxFinancialResponseBytes = 2 * 1024 * 1024;
@@ -142,15 +148,19 @@ export function emptyFundamentalSnapshot(): FundamentalSnapshot {
 
 export function normalizeFinancialRequest(value: unknown): { code: string } {
   if (!value || typeof value !== "object") throw new Error("请求内容无效");
-  const rawCode = String((value as { code?: unknown }).code ?? "").trim();
-  const code = rawCode.replace(/^(?:sh|sz)/i, "").replace(/\.(?:sh|sz)$/i, "");
-  if (!/^\d{6}$/.test(code)) throw new Error("请输入有效的 6 位沪深 A 股代码");
+  const code = parseCnStockCode((value as { code?: unknown }).code);
+  if (!code) throw new Error("请输入有效的 6 位沪深 A 股代码");
   return { code };
 }
 
 export function toSecuCode(code: string): string {
   const normalized = normalizeFinancialRequest({ code }).code;
-  return `${normalized}.${/^[569]/.test(normalized) ? "SH" : "SZ"}`;
+  return `${normalized}.${cnStockVenue(normalized).toUpperCase()}`;
+}
+
+function matchesSecurity(row: EastMoneyFinancialRow, code: string) {
+  return (row.SECURITY_CODE == null || String(row.SECURITY_CODE).trim() === code)
+    && (row.SECUCODE == null || String(row.SECUCODE).trim().toUpperCase() === toSecuCode(code));
 }
 
 export function parseFinancialResponse(
@@ -160,15 +170,19 @@ export function parseFinancialResponse(
   analysis: FinancialAnalysis = emptyFinancialAnalysis(),
   holderStructure: HolderStructure = emptyHolderStructure(),
 ): FinancialDataset {
+  const normalizedCode = normalizeFinancialRequest({ code }).code;
+  const today = exchangeClock("CN").date;
   const result = (value as { result?: { data?: unknown } } | null)?.result;
   const rows = (Array.isArray(result?.data) ? result.data : [])
-    .filter((item): item is EastMoneyFinancialRow => Boolean(item && typeof item === "object"))
-    .sort((left, right) => String(right.REPORT_DATE ?? "").localeCompare(String(left.REPORT_DATE ?? "")));
+    .filter((item): item is EastMoneyFinancialRow => item && typeof item === "object"
+      && matchesSecurity(item, normalizedCode) && isDisclosedReport(item, today))
+    .sort((left, right) => toDate(right.REPORT_DATE).localeCompare(toDate(left.REPORT_DATE))
+      || toDate(right.NOTICE_DATE).localeCompare(toDate(left.NOTICE_DATE)));
   const seenDates = new Set<string>();
   const reports = rows.flatMap((item) => {
     const row = item;
     const reportDate = toDate(row.REPORT_DATE);
-    if (!reportDate || seenDates.has(reportDate)) return [];
+    if (seenDates.has(reportDate)) return [];
     const revenue = toFiniteNumber(row.TOTALOPERATEREVE);
     const netProfit = toFiniteNumber(row.PARENTNETPROFIT);
     if (revenue == null && netProfit == null) return [];
@@ -194,9 +208,9 @@ export function parseFinancialResponse(
   }).slice(0, 3);
 
   if (reports.length === 0) throw new Error("财报服务未返回可用的定期报告数据");
-  const firstRow = rows[0];
+  const firstRow = rows.find((row) => toDate(row.REPORT_DATE) === reports[0].reportDate);
   return {
-    code: normalizeFinancialRequest({ code }).code,
+    code: normalizedCode,
     name: String(firstRow?.SECURITY_NAME_ABBR ?? "").trim(),
     reports,
     snapshot,
@@ -209,8 +223,10 @@ export function parseFinancialResponse(
 
 export function parseHolderStructureResponse(value: unknown): HolderStructure {
   const rows = (value as { result?: { data?: unknown } } | null)?.result?.data;
+  const today = exchangeClock("CN").date;
   const records = (Array.isArray(rows) ? rows : []).filter(
-    (item): item is EastMoneyFinancialRow => Boolean(item && typeof item === "object"),
+    (item): item is EastMoneyFinancialRow => Boolean(item && typeof item === "object"
+      && toDate(item.END_DATE) <= today && toDate(item.NOTICE_DATE) <= today),
   );
   const dates = [...new Set(records.map((row) => toDate(row.END_DATE)).filter(Boolean))].sort((left, right) => right.localeCompare(left));
   const latestDate = dates[0] ?? "";
@@ -220,22 +236,42 @@ export function parseHolderStructureResponse(value: unknown): HolderStructure {
     .filter((row) => toDate(row.END_DATE) === date)
     .sort((left, right) => (toFiniteNumber(left.HOLDER_RANK) ?? 99) - (toFiniteNumber(right.HOLDER_RANK) ?? 99))
     .slice(0, 10);
-  const institutionalRows = (date: string) => rowsForDate(date).filter((row) => String(row.IS_HOLDORG ?? "") === "1");
-  const ratioForRows = (items: EastMoneyFinancialRow[]) => items.reduce((sum, row) => sum + Math.max(0, toFiniteNumber(row.FREE_HOLDNUM_RATIO) ?? 0), 0);
+  const institutionalRows = (date: string) => {
+    const rows = rowsForDate(date);
+    if (rows.some((row) => !["0", "1"].includes(String(row.IS_HOLDORG)))) return null;
+    return rows.filter((row) => String(row.IS_HOLDORG) === "1");
+  };
+  const ratioForRows = (items: EastMoneyFinancialRow[]) => {
+    let sum = 0;
+    for (const row of items) {
+      const ratio = toFiniteNumber(row.FREE_HOLDNUM_RATIO);
+      if (ratio == null || ratio < 0 || ratio > 100) return null;
+      sum += ratio;
+    }
+    return sum <= 100 ? sum : null;
+  };
   const latestInstitutions = institutionalRows(latestDate);
-  const previousInstitutions = dates[1] ? institutionalRows(dates[1]) : [];
-  const institutionalRatio = Math.min(100, ratioForRows(latestInstitutions));
-  const previousInstitutionalRatio = dates[1] ? Math.min(100, ratioForRows(previousInstitutions)) : null;
+  const previousInstitutions = dates[1] ? institutionalRows(dates[1]) : null;
+  const institutionalRatio = latestInstitutions && ratioForRows(latestInstitutions);
+  const previousInstitutionalRatio = previousInstitutions && ratioForRows(previousInstitutions);
+  const reportLabel = String(rowsForDate(latestDate)[0]?.REPORT_DATE_NAME ?? "").trim();
+  if (latestInstitutions == null || institutionalRatio == null) {
+    return {
+      ...emptyHolderStructure(), asOfDate: latestDate, reportLabel, previousInstitutionalRatio,
+      institutionCount: latestInstitutions?.length ?? 0,
+      analysis: "本期机构标识或持股比例缺失或异常，无法计算合计与变化。",
+    };
+  }
   const institutionalChangePp = previousInstitutionalRatio == null ? null : institutionalRatio - previousInstitutionalRatio;
   const topInstitutions = latestInstitutions.slice(0, 5).map((row) => ({
     name: String(row.HOLD_NUM_ABBR ?? row.HOLDER_NAME ?? "机构股东").trim(),
     type: String(row.HOLDER_NEWTYPE ?? row.HOLDER_TYPE ?? "机构").trim() || "机构",
-    ratio: Math.max(0, toFiniteNumber(row.FREE_HOLDNUM_RATIO) ?? 0),
+    ratio: toFiniteNumber(row.FREE_HOLDNUM_RATIO)!,
     changeRatio: toFiniteNumber(row.HOLD_RATIO_CHANGE),
     state: String(row.HOLDER_STATE_NEW ?? row.HOLDNUM_CHANGE_NAME ?? "").trim() || "持有",
   }));
-  const direction = institutionalChangePp == null || Math.abs(institutionalChangePp) < 0.1
-    ? "与上一期基本持平"
+  const direction = institutionalChangePp == null ? "缺少可比较的上期比例"
+    : Math.abs(institutionalChangePp) < 0.1 ? "与上一期基本持平"
     : institutionalChangePp > 0
       ? `较上一期上升 ${institutionalChangePp.toFixed(2)} 个百分点，集中度提高`
       : `较上一期下降 ${Math.abs(institutionalChangePp).toFixed(2)} 个百分点，集中度回落`;
@@ -243,12 +279,12 @@ export function parseHolderStructureResponse(value: unknown): HolderStructure {
 
   return {
     asOfDate: latestDate,
-    reportLabel: String(rowsForDate(latestDate)[0]?.REPORT_DATE_NAME ?? "").trim(),
+    reportLabel,
     institutionalRatio,
     retailProxyRatio: Math.max(0, 100 - institutionalRatio),
     previousInstitutionalRatio,
     institutionalChangePp,
-    topThreeInstitutionalRatio: Math.min(100, ratioForRows(latestInstitutions.slice(0, 3))),
+    topThreeInstitutionalRatio: ratioForRows(latestInstitutions.slice(0, 3)),
     institutionCount: latestInstitutions.length,
     topInstitutions,
     analysis: `${concentration}，${direction}。`,
@@ -257,12 +293,18 @@ export function parseHolderStructureResponse(value: unknown): HolderStructure {
 
 export function parseValuationResponse(value: unknown): FundamentalSnapshot {
   const rows = (value as { result?: { data?: unknown } } | null)?.result?.data;
-  const records = (Array.isArray(rows) ? rows : []).filter(
-    (item): item is EastMoneyFinancialRow => Boolean(item && typeof item === "object"),
-  );
-  const row = records[0] as
-    | EastMoneyFinancialRow
-    | undefined;
+  const byDate = new Map<string, EastMoneyFinancialRow>();
+  const today = exchangeClock("CN").date;
+  for (const item of Array.isArray(rows) ? rows : []) {
+    const day = toDate(item?.TRADE_DATE);
+    if (!day || day > today || byDate.has(day) || equitySessionClose("CN", day) === null) continue;
+    const price = toFiniteNumber(item.CLOSE_PRICE);
+    if (price != null && price <= 0) continue;
+    byDate.set(day, item);
+  }
+  const dates = [...byDate.keys()].sort().reverse();
+  const records = dates.map((day) => byDate.get(day)!);
+  const row = records[0];
   if (!row) return emptyFundamentalSnapshot();
   const percentile = (field: string): number | null => {
     const current = toFiniteNumber(row[field]);
@@ -308,7 +350,8 @@ export function parseDividendResponse(
   const records = (Array.isArray(rows) ? rows : []).filter(
     (item): item is EastMoneyFinancialRow => Boolean(item && typeof item === "object"),
   );
-  const effectiveAsOfDate = asOfDate || new Date().toISOString().slice(0, 10);
+  const today = exchangeClock("CN").date;
+  const effectiveAsOfDate = asOfDate && asOfDate < today ? asOfDate : today;
   const asOfTime = dateToUtcTime(effectiveAsOfDate);
   const cutoff = new Date(asOfTime);
   cutoff.setUTCFullYear(cutoff.getUTCFullYear() - 1);
@@ -320,12 +363,16 @@ export function parseDividendResponse(
 
   for (const row of records) {
     const exDividendDate = toDate(row.EX_DIVIDEND_DATE);
-    const profile = String(row.IMPL_PLAN_PROFILE ?? "").trim();
-    if (!latestDividendProfile && profile) {
-      latestDividendProfile = profile;
-      latestDividendDate = exDividendDate || toDate(row.REPORT_DATE);
-    }
+    if (!exDividendDate || exDividendDate > effectiveAsOfDate || equitySessionClose("CN", exDividendDate) === null) continue;
     const pretaxCashPerTenShares = toFiniteNumber(row.PRETAX_BONUS_RMB);
+    const stockDistribution = [row.BONUS_IT_RATIO, row.BONUS_RATIO, row.IT_RATIO]
+      .some((ratio) => (toFiniteNumber(ratio) ?? 0) > 0);
+    // This date also creates chart and event-study observations. A proposal,
+    // the report period end and a no-distribution notice are not ex-dates.
+    if (exDividendDate > latestDividendDate && ((pretaxCashPerTenShares ?? 0) > 0 || stockDistribution)) {
+      latestDividendProfile = String(row.IMPL_PLAN_PROFILE ?? "").trim();
+      latestDividendDate = exDividendDate;
+    }
     const exDividendTime = dateToUtcTime(exDividendDate);
     const recordKey = `${toDate(row.REPORT_DATE)}:${exDividendDate}:${pretaxCashPerTenShares ?? ""}`;
     if (
@@ -353,151 +400,99 @@ export function parseDividendResponse(
   };
 }
 
-export async function fetchFinancials(code: string): Promise<FinancialDataset> {
+type ReportRequest = {
+  reportName: string;
+  label: string;
+  filter?: string;
+  pageSize?: number;
+  sortColumns?: string;
+  columns?: string;
+};
+
+export async function fetchFinancials(code: string, signal?: AbortSignal): Promise<FinancialDataset> {
   const normalizedCode = normalizeFinancialRequest({ code }).code;
-  const requests = [
-    fetchEastMoneyReport({
-      reportName: "RPT_F10_FINANCE_MAINFINADATA",
-      filter: `(SECUCODE=\"${toSecuCode(normalizedCode)}\")`,
-      pageSize: 50,
-      sortColumns: "REPORT_DATE",
-      label: "财报",
-    }),
-    fetchEastMoneyReport({
-      reportName: "RPT_VALUEANALYSIS_DET",
-      filter: `(SECURITY_CODE=\"${normalizedCode}\")`,
-      pageSize: 1250,
-      sortColumns: "TRADE_DATE",
-      label: "估值",
-      columns: "TRADE_DATE,BOARD_NAME,CLOSE_PRICE,TOTAL_MARKET_CAP,NOTLIMITED_MARKETCAP_A,TOTAL_SHARES,PE_TTM,PE_LAR,PB_MRQ,PS_TTM,PCF_OCF_TTM,PEG_CAR",
-    }),
-    fetchEastMoneyReport({
-      reportName: "RPT_SHAREBONUS_DET",
-      filter: `(SECURITY_CODE=\"${normalizedCode}\")`,
-      pageSize: 20,
-      sortColumns: "REPORT_DATE",
-      label: "分红",
-    }),
-    fetchEastMoneyReport({
-      reportName: "RPT_F10_FINANCE_GINCOME",
-      filter: `(SECUCODE=\"${toSecuCode(normalizedCode)}\")`,
-      pageSize: 50,
-      sortColumns: "REPORT_DATE",
-      label: "利润表",
-    }),
-    fetchEastMoneyReport({
-      reportName: "RPT_F10_FINANCE_GBALANCE",
-      filter: `(SECUCODE=\"${toSecuCode(normalizedCode)}\")`,
-      pageSize: 50,
-      sortColumns: "REPORT_DATE",
-      label: "资产负债表",
-    }),
-    fetchEastMoneyReport({
-      reportName: "RPT_F10_FINANCE_GCASHFLOW",
-      filter: `(SECUCODE=\"${toSecuCode(normalizedCode)}\")`,
-      pageSize: 50,
-      sortColumns: "REPORT_DATE",
-      label: "现金流量表",
-    }),
-    fetchEastMoneyReport({
-      reportName: "RPT_F10_EH_FREEHOLDERS",
-      filter: `(SECUCODE=\"${toSecuCode(normalizedCode)}\")`,
-      pageSize: 20,
-      sortColumns: "END_DATE",
-      label: "流通股东",
-    }),
-  ] as const;
-  const [financialResult, valuationResult, dividendResult, incomeResult, balanceResult, cashflowResult, holderResult] = await Promise.allSettled(requests);
-  if (financialResult.status === "rejected") throw financialResult.reason;
-
-  let incomeData = incomeResult.status === "fulfilled" ? incomeResult.value : null;
-  let balanceData = balanceResult.status === "fulfilled" ? balanceResult.value : null;
-  let cashflowData = cashflowResult.status === "fulfilled" ? cashflowResult.value : null;
-  const financialRows = (financialResult.value as { result?: { data?: unknown } } | null)?.result?.data;
-  const isBank = Array.isArray(financialRows) && financialRows.some((row) => (
-    Boolean(row && typeof row === "object" && String((row as EastMoneyFinancialRow).ORG_TYPE ?? "").includes("银行"))
-  ));
-  const isInsurer = Array.isArray(financialRows) && financialRows.some((row) => (
-    Boolean(row && typeof row === "object" && String((row as EastMoneyFinancialRow).ORG_TYPE ?? "").includes("保险"))
-  ));
-  const specializedFamily = isBank ? { code: "B", label: "银行" } : isInsurer ? { code: "I", label: "保险" } : null;
-  if (specializedFamily && (incomeData == null || balanceData == null || cashflowData == null)) {
-    const specializedStatements = await Promise.allSettled([
-      incomeData == null
-        ? fetchEastMoneyReport({
-          reportName: `RPT_F10_FINANCE_${specializedFamily.code}INCOME`,
-          filter: `(SECUCODE=\"${toSecuCode(normalizedCode)}\")`,
-          pageSize: 50,
-          sortColumns: "REPORT_DATE",
-          label: `${specializedFamily.label}利润表`,
-        })
-        : Promise.resolve(incomeData),
-      balanceData == null
-        ? fetchEastMoneyReport({
-          reportName: `RPT_F10_FINANCE_${specializedFamily.code}BALANCE`,
-          filter: `(SECUCODE=\"${toSecuCode(normalizedCode)}\")`,
-          pageSize: 50,
-          sortColumns: "REPORT_DATE",
-          label: `${specializedFamily.label}资产负债表`,
-        })
-        : Promise.resolve(balanceData),
-      cashflowData == null
-        ? fetchEastMoneyReport({
-          reportName: `RPT_F10_FINANCE_${specializedFamily.code}CASHFLOW`,
-          filter: `(SECUCODE=\"${toSecuCode(normalizedCode)}\")`,
-          pageSize: 50,
-          sortColumns: "REPORT_DATE",
-          label: `${specializedFamily.label}现金流量表`,
-        })
-        : Promise.resolve(cashflowData),
+  const deadline = createRequestDeadline(signal, 12_000);
+  const load = (request: ReportRequest) =>
+    deadline.run(() => fetchEastMoneyReport(request, normalizedCode, deadline.signal));
+  const optional = (request: ReportRequest) => load(request).catch(() => null);
+  const filter = `(SECURITY_CODE="${normalizedCode}")`;
+  try {
+    const [financial, valuation, dividend, income, balance, cashflow, holders] = await Promise.all([
+      load({ reportName: "RPT_F10_FINANCE_MAINFINADATA", label: "财报" }),
+      optional({
+        reportName: "RPT_VALUEANALYSIS_DET", label: "估值", filter,
+        pageSize: 1250, sortColumns: "TRADE_DATE",
+        columns: "SECURITY_CODE,TRADE_DATE,BOARD_NAME,CLOSE_PRICE,TOTAL_MARKET_CAP,NOTLIMITED_MARKETCAP_A,TOTAL_SHARES,PE_TTM,PE_LAR,PB_MRQ,PS_TTM,PCF_OCF_TTM,PEG_CAR",
+      }),
+      optional({ reportName: "RPT_SHAREBONUS_DET", label: "分红", filter, pageSize: 20 }),
+      optional({ reportName: "RPT_F10_FINANCE_GINCOME", label: "利润表" }),
+      optional({ reportName: "RPT_F10_FINANCE_GBALANCE", label: "资产负债表" }),
+      optional({ reportName: "RPT_F10_FINANCE_GCASHFLOW", label: "现金流量表" }),
+      optional({ reportName: "RPT_F10_EH_FREEHOLDERS", label: "流通股东", pageSize: 20, sortColumns: "END_DATE" }),
     ]);
-    if (specializedStatements[0].status === "fulfilled") incomeData = specializedStatements[0].value;
-    if (specializedStatements[1].status === "fulfilled") balanceData = specializedStatements[1].value;
-    if (specializedStatements[2].status === "fulfilled") cashflowData = specializedStatements[2].value;
-  }
+    signal?.throwIfAborted();
 
-  let snapshot = valuationResult.status === "fulfilled"
-    ? parseValuationResponse(valuationResult.value)
-    : emptyFundamentalSnapshot();
-  if (dividendResult.status === "fulfilled") {
-    snapshot = {
-      ...snapshot,
-      ...parseDividendResponse(dividendResult.value, snapshot.asOfDate, snapshot.closePrice),
-    };
+    // Retry only missing statements on the bank/insurance feeds. These requests
+    // share the original deadline, including work waiting for the response body.
+    const rows = financial.result.data;
+    const family = rows.some((row) => String(row.ORG_TYPE).includes("银行")) ? "B"
+      : rows.some((row) => String(row.ORG_TYPE).includes("保险")) ? "I" : "";
+    const specialized = (suffix: string, label: string) => family
+      ? optional({ reportName: `RPT_F10_FINANCE_${family}${suffix}`, label }) : null;
+    const [incomeData, balanceData, cashflowData] = await Promise.all([
+      income ?? specialized("INCOME", "利润表"),
+      balance ?? specialized("BALANCE", "资产负债表"),
+      cashflow ?? specialized("CASHFLOW", "现金流量表"),
+    ]);
+    signal?.throwIfAborted();
+
+    const snapshot = parseValuationResponse(valuation);
+    if (dividend) Object.assign(snapshot, parseDividendResponse(dividend, snapshot.asOfDate, snapshot.closePrice));
+    // The main report already discloses cumulative revenue and parent profit.
+    // Keep those and the available statements when a supplemental feed fails.
+    const notices = new Map<string, string>();
+    for (const row of rows) {
+      const date = toDate(row.REPORT_DATE);
+      const notice = toDate(row.NOTICE_DATE);
+      if (notice > (notices.get(date) ?? "")) notices.set(date, notice);
+    }
+    const incomeRows = (incomeData?.result.data ?? []).filter((row) => {
+      const notice = toDate(row.NOTICE_DATE);
+      return !notice || notice >= (notices.get(toDate(row.REPORT_DATE)) ?? "");
+    });
+    const incomeDates = new Set(incomeRows.map((row) => toDate(row.REPORT_DATE)));
+    const summaries = rows.filter((row) => !incomeDates.has(toDate(row.REPORT_DATE))).map((row) => ({
+      REPORT_DATE: row.REPORT_DATE, NOTICE_DATE: row.NOTICE_DATE,
+      TOTAL_OPERATE_INCOME: row.TOTALOPERATEREVE, PARENT_NETPROFIT: row.PARENTNETPROFIT,
+    }));
+    const analysis = buildFinancialAnalysis({
+      income: { result: { data: [...incomeRows, ...summaries] } },
+      balance: balanceData, cashflow: cashflowData, indicators: financial,
+    });
+    const latest = analysis.latestReportDate;
+    const missing = [
+      !incomeDates.has(latest) && "本期利润表",
+      !balanceData?.result.data.some((row) => toDate(row.REPORT_DATE) === latest) && "本期资产负债表",
+      !cashflowData?.result.data.some((row) => toDate(row.REPORT_DATE) === latest) && "本期现金流量表",
+      !snapshot.asOfDate && "估值", !dividend && "分红", !holders && "流通股东",
+    ].filter(Boolean);
+    if (missing.length) analysis.sourceScope += ` · 未取得${missing.join("、")}`;
+    return parseFinancialResponse(financial, normalizedCode, snapshot, analysis, parseHolderStructureResponse(holders));
+  } finally {
+    deadline.cancel();
+    deadline.dispose();
   }
-  const analysis = incomeData != null && balanceData != null && cashflowData != null
-    ? buildFinancialAnalysis({
-      income: incomeData,
-      balance: balanceData,
-      cashflow: cashflowData,
-      indicators: financialResult.value,
-    })
-    : emptyFinancialAnalysis();
-  const holderStructure = holderResult.status === "fulfilled"
-    ? parseHolderStructureResponse(holderResult.value)
-    : emptyHolderStructure();
-  return parseFinancialResponse(financialResult.value, normalizedCode, snapshot, analysis, holderStructure);
 }
 
-async function fetchEastMoneyReport({
-  reportName,
-  filter,
-  pageSize,
-  sortColumns,
-  label,
-  columns = "ALL",
-}: {
-  reportName: string;
-  filter: string;
-  pageSize: number;
-  sortColumns: string;
-  label: string;
-  columns?: string;
-}): Promise<unknown> {
+async function fetchEastMoneyReport(
+  { reportName, filter, pageSize = 50, sortColumns = "REPORT_DATE", label, columns = "ALL" }: ReportRequest,
+  code: string,
+  signal: AbortSignal,
+): Promise<{ result: { data: EastMoneyFinancialRow[] } }> {
   const endpoint = new URL(financialDataEndpoint);
   endpoint.searchParams.set("reportName", reportName);
   endpoint.searchParams.set("columns", columns);
-  endpoint.searchParams.set("filter", filter);
+  endpoint.searchParams.set("filter", filter ?? `(SECUCODE="${toSecuCode(code)}")`);
   endpoint.searchParams.set("pageNumber", "1");
   endpoint.searchParams.set("pageSize", String(pageSize));
   endpoint.searchParams.set("sortColumns", sortColumns);
@@ -513,36 +508,34 @@ async function fetchEastMoneyReport({
         Referer: "https://data.eastmoney.com/",
         "User-Agent": "Mozilla/5.0 (compatible; TickLens/1.0)",
       },
-      signal: AbortSignal.timeout(12_000),
+      signal,
     });
   } catch (reason) {
     throw new Error(`${label}查询失败：${reason instanceof Error ? reason.message : "网络连接异常"}`);
   }
   if (!response.ok) throw new Error(`${label}查询失败：HTTP ${response.status}`);
   const body = await response.text();
-  if (body.length > maxFinancialResponseBytes) throw new Error(`${label}查询响应过大`);
+  if (new TextEncoder().encode(body).byteLength > maxFinancialResponseBytes) throw new Error(`${label}查询响应过大`);
   let payload: unknown;
   try {
     payload = JSON.parse(body);
   } catch {
     throw new Error(`${label}服务返回了异常页面，请稍后重试`);
   }
-  const apiResponse = payload as { success?: unknown; message?: unknown } | null;
+  const apiResponse = payload as { success?: unknown; message?: unknown; result?: { data?: unknown } } | null;
   if (apiResponse?.success === false) {
     throw new Error(String(apiResponse.message || `${label}服务未返回有效数据`));
   }
-  return payload;
-}
-
-function toDate(value: unknown): string {
-  const match = String(value ?? "").match(/^(\d{4}-\d{2}-\d{2})/);
-  return match?.[1] ?? "";
-}
-
-function toFiniteNumber(value: unknown): number | null {
-  if (value == null || value === "") return null;
-  const number = Number(value);
-  return Number.isFinite(number) ? number : null;
+  const rows = apiResponse?.result?.data;
+  const today = exchangeClock("CN").date;
+  const data = (Array.isArray(rows) ? rows : []).filter((row): row is EastMoneyFinancialRow => {
+    if (!row || typeof row !== "object" || !matchesSecurity(row, code)) return false;
+    if (reportName === "RPT_SHAREBONUS_DET") return Boolean(toDate(row.EX_DIVIDEND_DATE) || toDate(row.REPORT_DATE));
+    const day = toDate(row[sortColumns]);
+    return sortColumns === "REPORT_DATE" ? isDisclosedReport(row, today) : Boolean(day && day <= today);
+  });
+  if (!data.length) throw new Error(`${label}服务未返回该证券的有效数据`);
+  return { result: { data } };
 }
 
 function dateToUtcTime(value: string): number {

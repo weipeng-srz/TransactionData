@@ -1,6 +1,5 @@
 import { withUSExchange } from "../../lib/usExchangeDirectory.ts";
 import { lookupUSStock, lookupUSCandidates, normalizeUSStockLookupRequest } from "../../lib/usStockLookup.ts";
-import { isUSStockSymbol, normalizeUSSymbol } from "../../lib/security.ts";
 
 export async function POST(request: Request) {
   let query: string;
@@ -16,13 +15,9 @@ export async function POST(request: Request) {
   try {
     if (multiple) {
       const matches = await lookupUSCandidates(query, request.signal);
-      return Response.json(await withUSExchange(matches), { headers: { "Cache-Control": "no-store" } });
+      return Response.json(await withUSExchange(matches, request.signal), { headers: { "Cache-Control": "no-store" } });
     }
-    const stock = await lookupUSStock(query);
-    const querySymbol = normalizeUSSymbol(query);
-    if (isUSStockSymbol(querySymbol) && stock.code === querySymbol && stock.name === stock.code) {
-      throw new Error("没有找到匹配的美股代码或名称");
-    }
+    const stock = await lookupUSStock(query, request.signal, true);
     return Response.json(stock, { headers: { "Cache-Control": "no-store" } });
   } catch (reason) {
     const message = reason instanceof Error ? reason.message : "美股检索服务不可用";

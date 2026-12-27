@@ -10,7 +10,7 @@ import { useWorkspaceView } from "../../hooks/useWorkspaceView";
 import { parseStockRoute } from "../../lib/security";
 import {
   nextReviewDate, followUpReview, JOURNAL_STORAGE_KEY, createReviewEntry, createTradingRule, emptyJournal, journalStats,
-  mergeJournal, parseJournal, parseEditingReviewEntry, readJournal, saveJournal, snapshotTradingRule, tradeMetrics,
+  mergeJournal, parseJournal, parseEditingReviewEntry, priceChange, readJournal, saveJournal, snapshotTradingRule, tradeGroup, tradeGroupLabels, tradeMetrics,
   validateReviewEntry, validateTradingRule, type JournalState, type ReviewEntry, type TradingRule, type TradingStrategy,
 } from "../../lib/tradingJournal";
 import { AccountConflicts, AccountDifference } from "../../components/AccountSync";
@@ -19,7 +19,7 @@ import ReviewFollowUp from "./ReviewFollowUp";
 import { MarketSamples, RuleScores, evaluationFilter, type SampleFilter } from "./ReviewInsights";
 import ReviewEditor from "./ReviewEditor";
 import ReviewDialog from "./ReviewDialog";
-import { useReviewQuotes } from "./useReviewQuotes";
+import { currentObservationQuote, useReviewQuotes } from "./useReviewQuotes";
 import StrategyLibrary from "./StrategyLibrary";
 import styles from "./ReviewWorkspace.module.css";
 
@@ -28,10 +28,31 @@ const draftKey = "trendsight.review-draft.v1";
 const operationLabels = { buy: "买入", sell: "卖出", add: "加仓", reduce: "减仓", observe: "观察" };
 const categoryLabels = { entry: "入场", exit: "离场", risk: "风险", discipline: "纪律" };
 const ruleStatusLabels = { testing: "待验证", active: "使用中", retired: "已停用" };
+const kindLabels = { all: "全部", trade: "交易", observation: "观察" } as const;
+type BackupPreview = {
+  name: string;
+  userId: string;
+  submitted?: boolean;
+  incoming: JournalState;
+  base: JournalState;
+  addedEntries: number;
+  addedRules: number;
+  addedStrategies: number;
+  conflicts: string[];
+  duplicates: number;
+};
+
+function previewBackup(name: string, incoming: JournalState, base: JournalState, userId: string): BackupPreview {
+  const { addedEntries, addedRules, addedStrategies, conflicts } = mergeJournal(base, incoming);
+  const total = incoming.entries.length + incoming.rules.length + incoming.strategies.length;
+  const duplicates = total - addedEntries - addedRules - addedStrategies - conflicts.length;
+  return { name, userId, incoming, base, addedEntries, addedRules, addedStrategies, conflicts, duplicates };
+}
+
 const today = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(new Date());
-const money = (value: number | null, market: string) => value == null ? "—" : `${market === "US" ? "$" : "¥"}${value.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const money = (value: number | null, market: string, precision = 4) => value == null ? "—" : `${market === "US" ? "$" : "¥"}${value.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: precision })}`;
 const percent = (value: number | null) => value == null ? "—" : `${value.toFixed(1)}%`;
-const signed = (value: number) => `${value > 0 ? "+" : ""}${value.toFixed(2)}`;
+const signed = (value: number, precision = 2) => value.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: precision, signDisplay: "exceptZero" });
 
 function download(content: string, name: string) {
   const url = URL.createObjectURL(new Blob([content], { type: "application/json;charset=utf-8" }));
@@ -82,6 +103,9 @@ export default function ReviewWorkspace() {
   const [search, setSearch] = useState("");
   const [stockFilter, setStockFilter] = useState<{ market: string; code: string } | null>(null);
   const [status, setStatus] = useState("all");
+  const [kind, setKind] = useState<keyof typeof kindLabels>("all");
+  const [ruleQuery, setRuleQuery] = useState("");
+  const [ruleFilter, setRuleFilter] = useState<TradingRule["status"] | "all">("all");
   const [market, setMarket] = useState<"all" | "CN" | "US">("all");
   const [month, setMonth] = useState("");
   const [calendarOpen, setCalendarOpen] = useState(false);
@@ -90,7 +114,9 @@ export default function ReviewWorkspace() {
   const [toDate, setToDate] = useState("");
   const [dueOnly, setDueOnly] = useState(false);
   const [visibleCount, setVisibleCount] = useState(20);
-  const [imported, setImported] = useState<JournalState | null>(null);
+  const [imported, setImported] = useState<BackupPreview | null>(null);
+  const [importError, setImportError] = useState("");
+  const importSelection = useRef(0);
   const fileRef = useRef<HTMLInputElement>(null);
   const journalResults = useRef<HTMLElement>(null);
 
@@ -197,23 +223,37 @@ export default function ReviewWorkspace() {
   const latestEntry = entry && baseEntry ? state.entries.find((item) => item.id === entry.id) : null;
   const changedElsewhere = entry && baseEntry && (latestEntry ? JSON.stringify(latestEntry) : "") !== baseEntry;
   const invalidDates = Boolean(fromDate && toDate && fromDate > toDate);
-  const hasFilters = Boolean(sample || stockFilter || search || date || fromDate || toDate || dueOnly || status !== "all" || market !== "all");
-  const filtered = state.entries.filter((item) =>
+  const query = search.trim().toLowerCase();
+  const hasFilters = Boolean(sample || stockFilter || search || date || fromDate || toDate || dueOnly || status !== "all" || market !== "all" || kind !== "all");
+  const matching = state.entries.filter((item) =>
     (!sample || sample.matches(item)) &&
     (!stockFilter || (item.market === stockFilter.market && item.code === stockFilter.code)) &&
     (status === "all" || item.status === status) && (market === "all" || item.market === market) &&
     (!date || item.date === date) && (!fromDate || item.date >= fromDate) && (!toDate || item.date <= toDate) &&
     (!dueOnly || dueNow(item)) &&
-    (!search || [item.title, item.code, item.name, item.setup, item.lesson, ...item.tags, ...item.mistakes].join(" ").toLowerCase().includes(search.toLowerCase()))
-  ).sort((a, b) => b.date.localeCompare(a.date) || b.updatedAt.localeCompare(a.updatedAt));
+    (!query || [item.title, item.code, item.name, item.setup, item.thesis, item.lesson, item.nextAction, ...item.tags, ...item.mistakes]
+      .some((value) => value.toLowerCase().includes(query)))
+  );
+  const trades = matching.filter((item) => item.kind === "trade").length;
+  const kindCounts = { all: matching.length, trade: trades, observation: matching.length - trades };
+  const filtered = matching.filter((item) => kind === "all" || item.kind === kind)
+    .sort((a, b) => b.date.localeCompare(a.date) || b.updatedAt.localeCompare(a.updatedAt));
+  const ruleSearch = ruleQuery.trim().toLowerCase();
+  const visibleRules = view === "rules" ? state.rules.filter((item) =>
+    (ruleFilter === "all" || item.status === ruleFilter) &&
+    (!ruleSearch || [item.title, categoryLabels[item.category], item.condition, item.action, item.invalidation]
+      .some((value) => value.toLowerCase().includes(ruleSearch)))
+  ) : [];
   const visibleEntries = filtered.slice(0, visibleCount);
   const hasStockCodes = filtered.some((item) => item.code);
   const { quotes, loading: quotesLoading, error: quotesError, refresh } = useReviewQuotes(!baseEntry && entry ? [...visibleEntries, entry] : visibleEntries);
+  const entryQuote = entry ? quotes[`${entry.market}:${entry.code.trim().toUpperCase()}`] : undefined;
+  const observationQuote = entry && entryQuote ? currentObservationQuote(entryQuote, entry.market) : undefined;
   const totals = journalStats(state.entries);
   const due = state.entries.filter(dueNow).length;
   const evaluated = totals.followedChecks + totals.brokenChecks;
   function resetFilters() {
-    setSample(null); setSearch(""); setStockFilter(null); setStatus("all"); setMarket("all");
+    setSample(null); setSearch(""); setStockFilter(null); setStatus("all"); setMarket("all"); setKind("all");
     setDate(""); setFromDate(""); setToDate(""); setDueOnly(false); setVisibleCount(20);
   }
   function revealJournal() {
@@ -227,6 +267,12 @@ export default function ReviewWorkspace() {
 
   function showSample(filter: SampleFilter) {
     resetFilters(); setSample(filter); revealJournal();
+  }
+  function showPattern(field: "tags" | "mistakes", tag: string) {
+    showSample({
+      label: `${field === "tags" ? "复盘标签" : "失误标签"} · ${tag}`,
+      matches: (item) => item[field].includes(tag),
+    });
   }
   const draftCount = state.entries.filter((item) => item.status === "draft").length;
 
@@ -350,6 +396,48 @@ export default function ReviewWorkspace() {
     setRule(null); if (returnToEntry) setView("journal"); setReturnToEntry(false);
   }
 
+  async function readBackup(file: File) {
+    const selection = ++importSelection.current;
+    const userId = getAccountStorageStatus().userId;
+    setImported(null);
+    setImportError("");
+    try {
+      if (file.size > 8 * 1024 * 1024) throw new Error("备份文件不能超过 8 MB。");
+      const content = await file.text();
+      if (selection !== importSelection.current) return;
+      if (!userId || getAccountStorageStatus().userId !== userId) throw new Error("登录账户已变化，请重新选择文件。");
+      setImported(previewBackup(file.name, parseJournal(JSON.parse(content)), readJournal(accountStorage), userId));
+    } catch (reason) {
+      if (selection === importSelection.current) setImportError(`导入失败：${reason instanceof Error ? reason.message : "无效的备份文件"}`);
+    }
+  }
+
+  async function confirmBackup() {
+    if (!imported || !hasAdditions) return;
+    if (getAccountStorageStatus().userId !== imported.userId) {
+      setImported(null);
+      setImportError("登录账户已变化，请重新选择文件。");
+      return;
+    }
+    const saved = await commit((latest) => {
+      const merged = mergeJournal(imported.base, imported.incoming).state;
+      const current = JSON.stringify(latest);
+      // An unacknowledged write may already be queued. Only retry its exact content.
+      if (imported.submitted && current === JSON.stringify(merged)) return latest;
+      if (current !== JSON.stringify(imported.base)) {
+        setImported(previewBackup(imported.name, imported.incoming, latest, imported.userId));
+        throw new Error("复盘数据已更新，已重新计算差异。请核对后再合并。");
+      }
+      setImported({ ...imported, submitted: true });
+      return merged;
+    });
+    if (!saved) return;
+    setNotice(`已导入 ${imported.addedEntries} 篇复盘、${imported.addedRules} 条规则、${imported.addedStrategies} 个策略。${imported.conflicts.length ? `${imported.conflicts.length} 项冲突保留当前账户版本，请保留原备份。` : ""}`);
+    setImported(null);
+  }
+  const hasAdditions = imported && imported.addedEntries + imported.addedRules + imported.addedStrategies > 0;
+  const readable = ready && !blocked;
+
   return <div className={styles.page}>
     <SiteBanner activePage="review" appearance={appearance} onToggleAppearance={toggleAppearance} statusText="复盘与规则 · 账户同步" />
     <main className={styles.main}>
@@ -360,30 +448,40 @@ export default function ReviewWorkspace() {
         </div>
         <button className={styles.primary} disabled={!ready || blocked || saving} onClick={() => openEntry()}>＋ 写一篇复盘</button>
       </header>
-      <div className={styles.stats}>
+      {readable && <div className={styles.stats}>
         <button onClick={() => { resetFilters(); setStatus("complete"); revealJournal(); }}><span>已完成复盘</span><strong>{totals.completed}<small> 篇</small></strong><p>查看已完成记录</p></button>
         <button onClick={() => { resetFilters(); setStatus("draft"); revealJournal(); }}><span>待完成草稿</span><strong>{draftCount}<small> 篇</small></strong><p>查看草稿</p></button>
         <button disabled={!evaluated} onClick={() => showSample(evaluationFilter())}><span>规则执行率</span><strong>{percent(totals.executionRate)}</strong><p>{evaluated ? `遵守 ${totals.followedChecks} / 已评价 ${evaluated} 次` : "暂无已评价规则"}</p></button>
         <button onClick={() => { resetFilters(); setDueOnly(true); revealJournal(); }}><span>到期复核</span><strong>{due}<small> 篇</small></strong><p>查看到期记录</p></button>
-      </div>
+      </div>}
       {notice && <p className={styles.notice} role="status">{notice}<button aria-label="关闭提示" onClick={() => setNotice("")}>×</button></p>}
       {error && <div className={styles.error} role="alert">{error}{entry && <button onClick={() => download(JSON.stringify({ version: 1, entries: [entry], rules: state.rules, strategies: state.strategies }, null, 2), "复盘编辑备份.json")}>导出当前编辑</button>}{blocked && <button onClick={() => { try { download(accountStorage.getItem(JOURNAL_STORAGE_KEY) ?? "null", "复盘原始数据.json"); } catch { setError("账户数据暂不可读，无法导出。请稍后重试。"); } }}>备份原始数据</button>}</div>}
       <div className={styles.toolbar}>
-        <WorkspaceTabs id="review" label="复盘工作区" sticky={false} tabs={[{ id: "journal", label: "复盘记录", count: state.entries.length }, { id: "strategies", label: "交易策略", count: state.strategies.length }, { id: "rules", label: "交易规则", count: state.rules.length }, { id: "insights", label: "复盘洞察" }]} value={view} onChange={setView} />
-        <div className={styles.actions}><button disabled={!ready} onClick={() => download(JSON.stringify(state, null, 2), `TrendSight-复盘-${today()}.json`)}>导出备份</button><button disabled={!ready || blocked || saving} onClick={() => fileRef.current?.click()}>导入备份</button>
-          <input ref={fileRef} className={styles.hidden} type="file" accept=".json,application/json" aria-label="导入复盘备份文件" onChange={async (event) => {
+        <WorkspaceTabs id="review" label="复盘工作区" sticky={false} tabs={[{ id: "journal", label: "复盘记录", count: readable ? state.entries.length : undefined }, { id: "strategies", label: "交易策略", count: readable ? state.strategies.length : undefined }, { id: "rules", label: "交易规则", count: readable ? state.rules.length : undefined }, { id: "insights", label: "复盘洞察" }]} value={view} onChange={setView} />
+        <div className={styles.actions}><button disabled={!readable || saving} onClick={() => download(JSON.stringify(state, null, 2), `TrendSight-复盘-${today()}.json`)}>导出备份</button><button disabled={!readable || saving} onClick={() => fileRef.current?.click()}>导入备份</button>
+          <input ref={fileRef} className={styles.hidden} type="file" disabled={!readable || saving} accept=".json,application/json" aria-label="导入复盘备份文件" onChange={(event) => {
             const file = event.target.files?.[0]; event.target.value = ""; if (!file) return;
-            try { if (file.size > 8 * 1024 * 1024) throw new Error("备份文件不能超过 8 MB。"); setImported(parseJournal(JSON.parse(await file.text()))); }
-            catch (reason) { setError(`导入失败：${reason instanceof Error ? reason.message : "无效的备份文件"}`); }
+            return readBackup(file);
           }} />
         </div>
       </div>
-      {imported && <div className={styles.importBox}><p>备份包含 {imported.entries.length} 篇复盘、{imported.rules.length} 条规则、{imported.strategies.length} 个策略。仅补入新记录；相同 ID 的不同内容保留当前账户版本。</p><button className={styles.primary} disabled={saving} onClick={async () => {
-        let message = "";
-        if (await commit((latest) => { const merged = mergeJournal(latest, imported); message = `已导入 ${merged.addedEntries} 篇复盘、${merged.addedRules} 条规则、${merged.addedStrategies} 个策略。${merged.conflicts.length ? `${merged.conflicts.length} 项冲突保留当前账户版本，请保留原备份。` : ""}`; return merged.state; })) { setNotice(message); setImported(null); }
-      }}>确认合并</button><button onClick={() => setImported(null)}>取消</button></div>}
+      {importError && <p role="alert" className={styles.error}>{importError}</p>}
+      {imported && readable && <section className={styles.importBox} aria-label="复盘备份预览">
+        <div>
+          <strong>合并预览 · {imported.name}</strong>
+          <p role="status">{hasAdditions ? `新增 ${imported.addedEntries} 篇复盘、${imported.addedRules} 条规则、${imported.addedStrategies} 个策略` : "没有可新增的内容"} · {imported.duplicates} 项重复 · {imported.conflicts.length} 项冲突</p>
+          {imported.conflicts.length > 0 && <details>
+            <summary>查看冲突，保留当前账户版本</summary>
+            <ul>{imported.conflicts.map((message, index) => <li key={index}>{message}</li>)}</ul>
+          </details>}
+        </div>
+        <div className={styles.actions}>
+          <button className={styles.primary} disabled={saving || !hasAdditions} onClick={confirmBackup}>确认合并</button>
+          <button disabled={saving} onClick={() => setImported(null)}>取消</button>
+        </div>
+      </section>}
       <WorkspacePanel id="review" view="journal" active={view}>
-        {!ready ? <p className={styles.empty} role="status">正在读取你的复盘记录…</p> : <>
+        {!readable ? <p className={styles.empty} role="status">{blocked ? "复盘记录暂不可用，请先备份原始数据并核对账户版本。" : "正在读取你的复盘记录…"}</p> : <>
 
           <div className={styles.journalGrid}>
             <aside className={styles.sidebar}>
@@ -406,13 +504,23 @@ export default function ReviewWorkspace() {
                 <button onClick={refresh} disabled={quotesLoading || !hasStockCodes}>{quotesLoading ? "更新行情…" : "刷新最新价"}</button>
               </div>
               <div className={styles.filters}>
-                <label className={styles.search}>搜索记录<input type="search" placeholder="股票、策略、标签或心得" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
+                <label className={styles.search}>搜索记录<input type="search" placeholder="股票、策略、标签或正文" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
                 <label>记录状态<select value={status} onChange={(e) => setStatus(e.target.value)}><option value="all">全部状态</option><option value="draft">草稿</option><option value="complete">已完成</option></select></label>
                 <label>市场<select value={market} onChange={(e) => setMarket(e.target.value as typeof market)}><option value="all">全部市场</option><option value="CN">A 股 / CNY</option><option value="US">美股 / USD</option></select></label>
                 <label>开始日期<input type="date" value={fromDate} aria-invalid={invalidDates} aria-describedby={invalidDates ? "review-date-error" : undefined} onChange={(e) => { setFromDate(e.target.value); setDate(""); }} /></label>
                 <label>结束日期<input type="date" value={toDate} aria-invalid={invalidDates} aria-describedby={invalidDates ? "review-date-error" : undefined} onChange={(e) => { setToDate(e.target.value); setDate(""); }} /></label>
               </div>
-              <div className={styles.filterMeta}><label><input type="checkbox" checked={dueOnly} onChange={(e) => setDueOnly(e.target.checked)} /> 只看待复核</label><button disabled={!hasFilters} onClick={resetFilters}>重置筛选</button></div>
+              <div className={styles.filterMeta}>
+                {state.entries.length > 0 && <div className={styles.kindSwitch} role="group" aria-label="记录类型筛选">
+                  {(Object.keys(kindLabels) as (keyof typeof kindLabels)[]).map((key) => (
+                    <button key={key} type="button" aria-pressed={kind === key} onClick={() => { setKind(key); setVisibleCount(20); }}>
+                      {kindLabels[key]} <span>{kindCounts[key]}</span>
+                    </button>
+                  ))}
+                </div>}
+                <label><input type="checkbox" checked={dueOnly} onChange={(e) => setDueOnly(e.target.checked)} /> 只看待复核</label>
+                <button disabled={!hasFilters} onClick={resetFilters}>重置筛选</button>
+              </div>
               {hasStockCodes && <p className={styles.scope}>操作后涨跌 = 最新价相对操作时价格的变化，按原币种、未复权价格比较，不含分红、费用，也不代表账户盈亏。拆股或除权可能影响可比性。</p>}
               {quotesError && <p className={styles.error} role="status">{quotesError}</p>}
               {invalidDates ? <p id="review-date-error" role="alert" className={styles.error}>结束日期不能早于开始日期。请调整日期范围，或在日历中选择一天。</p>
@@ -424,8 +532,9 @@ export default function ReviewWorkspace() {
                 </div> : <div className={styles.recordList}>{visibleEntries.map((item) => {
                 const quote = quotes[`${item.market}:${item.code.trim().toUpperCase()}`];
                 const comparable = item.date <= currentDate && quote && quote.asOfDate && quote.asOfDate >= item.date;
-                const delta = comparable && item.operationPrice && item.operationPrice > 0 ? (quote.price / item.operationPrice - 1) * 100 : null;
+                const change = comparable ? priceChange(item.operationPrice, quote.price) : null;
                 const metrics = tradeMetrics(item);
+                const group = tradeGroup(item);
                 return <article key={item.id} className={styles.record}>
                   <header><div className={styles.recordDate}><time>{item.date}</time><span data-complete={item.status === "complete"}>{item.status === "complete" ? "已完成" : "草稿"}</span>{dueNow(item) && <span>待复核</span>}</div><div className={styles.rowActions}><button aria-label={`编辑${item.title || "未命名复盘"}`} onClick={() => openEntry(item)}>编辑</button><button aria-label={`删除${item.title || "未命名复盘"}`} onClick={() => removeEntry(item)}>删除</button></div></header>
                   <h3><button onClick={() => openEntry(item)}>{item.title || "未命名复盘"}</button></h3>
@@ -436,11 +545,16 @@ export default function ReviewWorkspace() {
                   </p>
                   {(item.code || item.kind === "trade" || item.operationPrice != null) && <div className={styles.priceStrip}>
                     <div><span>操作时价格</span><strong>{money(item.operationPrice, item.market)}</strong></div>
-                    <div><span>最新行情价</span><strong>{money(quote?.price ?? null, item.market)}</strong></div>
-                    <div><span>操作后标的涨跌</span><strong data-direction={delta == null ? "" : delta > 0 ? "up" : delta < 0 ? "down" : ""}>{delta == null ? "—" : `${signed(delta)}%`}</strong>{delta != null && quote && item.operationPrice != null && <small>{signed(quote.price - item.operationPrice)} {item.market === "US" ? "USD" : "CNY"}</small>}</div>
-                    {item.kind === "trade" && <div><span>已实现净盈亏</span><strong>{money(metrics.netPnl, item.market)}</strong><small>{metrics.netPnl == null ? "待补齐平仓与费用" : "按手动录入成交计算"}</small></div>}
+                    <div><span>{quote?.stale ? "上次行情价" : "最新行情价"}</span><strong>{money(quote?.price ?? null, item.market)}</strong></div>
+                    <div><span>操作后标的涨跌</span><strong data-direction={change && change.percent > 0 ? "up" : change && change.percent < 0 ? "down" : ""}>{change ? `${signed(change.percent)}%` : "—"}</strong>{change && <small>{signed(change.amount, 4)} {item.market === "US" ? "USD" : "CNY"}</small>}</div>
+                    {group && <div>
+                      <span>{item.status === "draft" ? "净盈亏试算" : "已实现净盈亏"}</span>
+                      <strong data-direction={metrics.netPnl == null ? "" : metrics.netPnl > 0 ? "up" : metrics.netPnl < 0 ? "down" : ""}>{money(metrics.netPnl, item.market, 2)}</strong>
+                      <small>{group === "closed" ? "按手动录入成交计算" : group === "draft" ? "草稿 · 未计入统计" : tradeGroupLabels[group]}</small>
+                    </div>}
                   </div>}
-                  <p className={styles.quoteTime}>{quote ? `行情时点：${quote.updatedAt || "数据源未提供"}${!comparable ? " · 行情日期不足以验证操作后变化，暂不计算涨跌" : ""}` : item.code ? quotesLoading ? "正在获取最新行情…" : "暂无可用行情，可稍后刷新" : "填写标的与操作时价格后可跟踪涨跌"}</p>
+                  <p className={styles.quoteTime}>{item.quoteTime && <span>观察报价 · {item.quoteTime}</span>}{quote ? `${quote.stale ? "上次行情" : "行情时点"} · ${quote.updatedAt || "数据源未提供"}${!comparable ? " · 行情日期不足以验证操作后变化，暂不计算涨跌" : ""}` : item.code ? quotesLoading ? "正在获取最新行情…" : "暂无可用行情，可稍后刷新" : "填写标的与操作时价格后可跟踪涨跌"}</p>
+                  {item.thesis && item.thesis !== item.title && <details className={styles.thesis}><summary>{item.kind === "observation" ? "观察依据" : "决策依据"}</summary><p>{item.thesis}</p></details>}
                   {item.lesson && <p className={styles.lesson}>{item.lesson}</p>}
                   {item.nextAction && <p className={styles.next}><span>下一步</span>{item.nextAction}</p>}
                   <ReviewFollowUp entry={item} today={currentDate} disabled={saving || blocked}
@@ -454,7 +568,7 @@ export default function ReviewWorkspace() {
                       if (saved) setNotice(action === "done" ? "复核已完成，原计划和核对结果已保留。" : `已安排 ${nextDate} 再次复核。`);
                       return saved;
                     }} />
-                  <div className={styles.tags}>{item.tags.map((tag) => <button key={tag} onClick={() => setSearch(tag)}>#{tag}</button>)}{item.mistakes.map((tag) => <button key={tag} data-mistake onClick={() => setSearch(tag)}>{tag}</button>)}{item.ruleChecks.length > 0 && <span>规则检查 {item.ruleChecks.filter((c) => c.result !== "pending").length}/{item.ruleChecks.length}</span>}</div>
+                  <div className={styles.tags}>{[...new Set(item.tags)].map((tag) => <button key={tag} onClick={() => setSearch(tag)}>#{tag}</button>)}{[...new Set(item.mistakes)].map((tag) => <button key={tag} data-mistake onClick={() => setSearch(tag)}>{tag}</button>)}{item.ruleChecks.length > 0 && <span>规则检查 {item.ruleChecks.filter((c) => c.result !== "pending").length}/{item.ruleChecks.length}</span>}</div>
                 </article>;
               })}</div>}
               {filtered.length > visibleCount && <button className={styles.loadMore} onClick={() => setVisibleCount((count) => count + 20)}>加载更多记录 · 还有 {filtered.length - visibleCount} 篇</button>}
@@ -467,16 +581,26 @@ export default function ReviewWorkspace() {
         <div className={styles.sectionHeading}><div><h2>把经验变成可执行的规则</h2><p>写清适用条件、具体动作和失效条件。在复盘中逐条检查，积累样本后再调整。</p></div><button disabled={!ready || blocked || saving} className={styles.primary} onClick={() => { if (rule && !window.confirm("放弃当前规则编辑并新建？")) return; setRule(createTradingRule()); setBaseRule(""); setRuleErrors([]); setReturnToEntry(false); }}>＋ 新建规则</button></div>
 
         {!state.rules.length && !rule && <div className={styles.empty}><h3>还没有交易规则</h3><p>点击「新建规则」，或在复盘结论中点击「提炼交易规则」保留来源记录。</p></div>}
-        <div className={styles.rulesGrid}>{view === "rules" && state.rules.map((item) => {
+        {view === "rules" && state.rules.length > 0 && <div className={styles.ruleFilters}>
+          <label>搜索规则<input type="search" placeholder="名称、类别、条件或动作" value={ruleQuery} onChange={(event) => setRuleQuery(event.target.value)} /></label>
+          <label>规则状态<select value={ruleFilter} onChange={(event) => setRuleFilter(event.target.value as typeof ruleFilter)}>
+            <option value="all">全部状态</option>
+            {Object.entries(ruleStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select></label>
+          <span role="status">{visibleRules.length} / {state.rules.length} 条规则</span>
+          {(ruleQuery || ruleFilter !== "all") && <button onClick={() => { setRuleQuery(""); setRuleFilter("all"); }}>清除规则筛选</button>}
+        </div>}
+        {view === "rules" && state.rules.length > 0 && !visibleRules.length && <p className={styles.empty}>没有符合筛选条件的规则</p>}
+        <div className={styles.rulesGrid}>{visibleRules.map((item) => {
           const source = state.entries.find((e) => e.id === item.sourceEntryId);
           return <article className={styles.ruleCard} key={item.id}><div className={styles.ruleMeta}><span>{categoryLabels[item.category]} · {ruleStatusLabels[item.status]}</span><span>v{item.version}</span></div><h3>{item.title}</h3><dl><dt>如果</dt><dd>{item.condition}</dd><dt>那么</dt><dd>{item.action}</dd><dt>失效条件</dt><dd>{item.invalidation}</dd></dl><RuleScores rule={item} entries={state.entries} onShow={showSample} /><div className={styles.actions}><button onClick={() => { if (rule && !window.confirm("放弃当前规则编辑？")) return; setRule(structuredClone(item)); setBaseRule(JSON.stringify(item)); setRuleErrors([]); setReturnToEntry(false); }}>编辑规则</button>{source && <button onClick={() => openEntry(source)}>查看来源复盘 ↗</button>}</div></article>;
         })}</div>
       </WorkspacePanel>
       <WorkspacePanel id="review" view="insights" active={view}>
-        <div className={styles.sectionHeading}><div><h2>看见重复的模式</h2><p>统计范围：全部已保存复盘。仅完整平仓记录计入收益，未知费用不会按零估算。</p></div></div>
+        <div className={styles.sectionHeading}><div><h2>复盘洞察</h2><p>统计全部已保存复盘。净盈亏按币种分列，仅计入已完成且费用明确的完整平仓交易。</p></div></div>
         <div className={styles.rulesGrid}>{view === "insights" && (["CN", "US"] as const).map((market) =>
           <MarketSamples key={market} market={market} entries={state.entries} onShow={showSample} onEdit={openEntry} />)}</div>
-        <div className={styles.rulesGrid}><PatternList title="反复出现的执行偏差" entries={state.entries} field="mistakes" onSelect={(tag) => { resetFilters(); setSearch(tag); setView("journal"); }} /><PatternList title="我的策略与观察标签" entries={state.entries} field="tags" onSelect={(tag) => { resetFilters(); setSearch(tag); setView("journal"); }} /></div>
+        <div className={styles.rulesGrid}><PatternList title="反复出现的执行偏差" entries={state.entries} field="mistakes" onSelect={(tag) => showPattern("mistakes", tag)} /><PatternList title="我的策略与观察标签" entries={state.entries} field="tags" onSelect={(tag) => showPattern("tags", tag)} /></div>
         <section className={styles.tip}><h3>下一次复盘，验证一个具体改变</h3><p>选择出现频率最高的偏差，写下一条“如果……那么……”的规则。下一笔操作时检查它，复盘时记录是否遵守及原因。执行率只衡量纪律，不预测收益。</p><button onClick={() => setView("rules")}>查看我的交易规则 →</button></section>
       </WorkspacePanel>
       <ReviewDialog open={Boolean(rule)} title={baseRule ? "编辑交易规则" : "新建交易规则"} onClose={closeRule} busy={saving}>
@@ -506,7 +630,8 @@ export default function ReviewWorkspace() {
             {latestEntry && <button type="button" onClick={() => openEntry(latestEntry)}>重新打开账户版本</button>}
           </details>}
           <ReviewEditor key={entry.id} quickStart={quickStart} observationDate={currentDate}
-            quote={quotes[`${entry.market}:${entry.code.trim().toUpperCase()}`]} onQuickSave={(next) => void persistEntry(false, false, next)} entry={entry} strategies={state.strategies} rules={state.rules} saving={saving} onCreateRule={createCustomRule} onChange={(next) => { setQuickStart(false); setEntry(next); setDraftSaved(false); }}
+            quote={observationQuote} unavailableQuoteTime={!observationQuote ? entryQuote?.updatedAt : undefined}
+            onQuickSave={(next) => void persistEntry(false, false, next)} entry={entry} strategies={state.strategies} rules={state.rules} saving={saving} onCreateRule={createCustomRule} onChange={(next) => { setQuickStart(false); setEntry(next); setDraftSaved(false); }}
             onSave={persistEntry} onCancel={closeEntry} onDeriveRule={deriveRule} errors={entryErrors} />
         </div>}
       </ReviewDialog>
@@ -520,8 +645,37 @@ function ReviewCalendar({ month, onMonth, entries, date, onDate }: { month: stri
   const [year, m] = month.split("-").map(Number);
   const offset = (new Date(year, m - 1, 1).getDay() + 6) % 7;
   const days = new Date(year, m, 0).getDate();
+  const current = today();
+  const counts = new Map<string, number>();
+  let total = 0;
+  for (const entry of entries) {
+    if (entry.date.slice(0, 7) !== month) continue;
+    counts.set(entry.date, (counts.get(entry.date) ?? 0) + 1);
+    total++;
+  }
   const move = (n: number) => { const next = new Date(year, m - 1 + n, 1); onMonth(`${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}`); };
-  return <section className={styles.calendar} aria-label="复盘日历"><header><button aria-label="上个月" onClick={() => move(-1)}>‹</button><strong>{year} 年 {m} 月</strong><button aria-label="下个月" onClick={() => move(1)}>›</button></header><div className={styles.calendarGrid}>{["一", "二", "三", "四", "五", "六", "日"].map((d) => <span key={d}>{d}</span>)}{Array.from({ length: offset }, (_, i) => <span key={`blank-${i}`} />)}{Array.from({ length: days }, (_, i) => { const day = `${month}-${String(i + 1).padStart(2, "0")}`; const count = entries.filter((e) => e.date === day).length; return <button key={day} aria-label={`${day}，${count} 篇复盘`} aria-pressed={date === day} data-today={day === today()} onClick={() => onDate(day)}>{i + 1}{count > 0 && <i aria-hidden="true" />}</button>; })}</div><p>圆点表示已有记录 · 点击日期筛选</p><button className={styles.calendarReset} onClick={() => { onMonth(today().slice(0, 7)); onDate(""); }}>回到本月 · 清除日期筛选</button></section>;
+  return <section className={styles.calendar} aria-label="复盘日历">
+    <header>
+      <button aria-label="上个月" onClick={() => move(-1)}>‹</button>
+      <strong aria-live="polite">{year} 年 {m} 月</strong>
+      <button aria-label="下个月" onClick={() => move(1)}>›</button>
+    </header>
+    <div className={styles.calendarGrid}>
+      {["一", "二", "三", "四", "五", "六", "日"].map((d) => <span key={d}>{d}</span>)}
+      {Array.from({ length: offset }, (_, i) => <span key={`blank-${i}`} />)}
+      {Array.from({ length: days }, (_, i) => {
+        const day = `${month}-${String(i + 1).padStart(2, "0")}`;
+        const count = counts.get(day) ?? 0;
+        const label = `${day}，${count} 篇复盘`;
+        return <button key={day} aria-label={label} title={label} aria-pressed={date === day}
+          aria-current={day === current ? "date" : undefined} data-today={day === current} data-recorded={count > 0} onClick={() => onDate(day)}>
+          {i + 1}{count > 0 && <i aria-hidden="true" />}
+        </button>;
+      })}
+    </div>
+    <p>{m} 月共 {total} 篇 · {counts.size} 天有记录</p>
+    <button className={styles.calendarReset} onClick={() => { onMonth(today().slice(0, 7)); onDate(""); }}>回到本月 · 清除日期筛选</button>
+  </section>;
 }
 
 function PatternList({ title, entries, field, onSelect }: { title: string; entries: ReviewEntry[]; field: "mistakes" | "tags"; onSelect: (value: string) => void }) {

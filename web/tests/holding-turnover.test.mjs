@@ -47,7 +47,7 @@ test("compares share and yuan samples independently, preserving VWAP and same-da
 test("does not reuse yesterday's observed float for a new live or closing K-line", () => {
   const dataset = { dataLevel: "日K聚合", codes: ["600410"], rows: [],
     dailyContexts: { [priorDate]: { date: priorDate, adjustmentFactor: 2, listedAShares: 100_000 } } };
-  const snapshot = { date, time: "15:00:00", code: "600410", open: 10, price: 10, high: 11, low: 9, volume: 100, amount: 1000 };
+  const snapshot = { date, time: "15:00:00", fetchedAt: date + "T07:00:00Z", code: "600410", open: 10, price: 10, high: 11, low: 9, volume: 100, amount: 1000 };
   const now = new Date(`${date}T07:00:01.000Z`);
   assert.equal(mergeCnRealtimeDailyCandle([], dataset, snapshot, now).candles[0].turnoverPct, null);
   assert.equal(mergeClosedCnRealtimeDay(dataset, snapshot, now).dailyContexts[date].listedAShares, undefined);

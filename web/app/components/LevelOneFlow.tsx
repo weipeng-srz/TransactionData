@@ -54,15 +54,15 @@ function LevelOneFlow({ metadata, loading, stale, reload, message }: {
 }) {
   const flow = metadata?.flow;
   const total = flow?.totals[0];
-  return <section className={styles.panel} aria-label="L1 资金切片">
+  return <section className={styles.panel} aria-label="L1 资金切片" id="level1-flow" tabIndex={-1}>
     <header>
-      <strong>主动买卖差额 · 万元</strong>
+      <strong>L1 主动买卖差额 · 万元</strong>
       {flow && <span>常规窗口截至 {flow.windowEnd ?? "未覆盖"} · 累计含全部时段</span>}
       {message && <span className={stale ? styles.warning : ""} role="status">{message}</span>}
       <button type="button" onClick={reload} disabled={loading}>{loading ? "正在更新…" : "刷新 L1"}</button>
     </header>
     {metadata && flow && total && <>
-      <div className={styles.scroll}>
+      <div className={styles.scroll} tabIndex={0} role="region" aria-label="分档净差、买卖额与覆盖率">
         <table aria-label="分档主动买卖与相邻窗口趋势">
           <thead><tr>
             <th>切片金额</th><th>累计净差</th>
@@ -81,7 +81,7 @@ function LevelOneFlow({ metadata, loading, stale, reload, message }: {
         </table>
       </div>
       <p>{metadata.source} · {metadata.recordKind} · {metadata.granularity} · {metadata.count} 条 · {flow.firstTime} 至 {flow.lastTime} · 上游提供成交笔数 {metadata.tradeCount} · {flow.amountBasis}，合计 {amount(total.buy + total.sell + total.unknown)} 万元</p>
-      <p>仅连续竞价按原始性质 2/B 买、1/S 卖，净差为买减卖。集合竞价、盘后和其他性质归入未知。覆盖按金额计算，不代表行情完整率。聚合切片不能证明机构身份。</p>
+      <p>净差为主动买减主动卖。300 万档包含 500 万档，两档不能相加。仅连续竞价按原始性质 2/B 买、1/S 卖，集合竞价、盘后和其他性质归入未知。覆盖按金额计算，不代表行情完整率。聚合切片不能证明机构身份。</p>
       <details>
         <summary>查看窗口买卖与方向覆盖</summary>
         <p>按北京时间从最后一条常规记录向前取自然分钟，不含左端点。前窗为紧邻的等长时段。无已知方向金额时不计算净差。金额档位按单条记录划分，包含更高档。</p>

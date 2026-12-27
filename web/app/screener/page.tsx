@@ -14,12 +14,12 @@ import { useWorkspaceView } from "../hooks/useWorkspaceView";
 import ResearchPoolView, { type ResearchPoolEntry } from "../features/screener/ResearchPoolView";
 import CandidateValidation from "../features/screener/CandidateValidation";
 import { roundStatus } from "../lib/candidateValidation";
-import { candidateCondition, candidateStage, filterImpact, hasTradingBarrier, isSpecialTreatment, isStarBoard, type CandidateRule, type CandidateStage } from "../lib/screenerAssessment";
+import { candidateCondition, candidateStage, filterImpact, hasTradingBarrier, isBeijingListing, isSpecialTreatment, isStarBoard, type CandidateRule, type CandidateStage } from "../lib/screenerAssessment";
 import { readScanStream } from "../lib/screenerScan";
 import ScanDetails from "../features/screener/ScanDetails";
 import RoundScan from "../features/screener/RoundScan";
 import {
-  cachedEvidence, cachedScan, completedCache, evidenceCache, evidenceSnapshot, partialCache, partialMaxAge,
+  cachedEvidence, cachedScan, completedCache, evidenceCache, evidenceSnapshot, isValidScreenerFeed, partialCache, partialMaxAge,
   publicSnapshot, rememberLatest, usableCheckpoint, type EvidenceSnapshot,
 } from "../features/screener/scanRecovery";
 import RiskScenario from "../features/screener/RiskScenario";
@@ -32,6 +32,7 @@ import styles from "./screener.module.css";
 
 type SortKey = "score" | "change" | "confidence" | "volume" | "relativeStrength" | "rewardRisk" | "mainUptrend" | "accumulation";
 type MarketCapFilter = "all" | "small" | "mid" | "large";
+type ScreenerRule = CandidateRule & { relax?: () => void };
 type FilterSnapshot = {
   minimumScore: number;
   maximumRisk: number;
@@ -45,7 +46,10 @@ type FilterSnapshot = {
   excludeBlocked?: boolean;
   followUp?: "全部" | CandidateStage;
 };
-type SavedPreset = FilterSnapshot & { id: string; market: ScreenerMarket; name: string };
+type SavedPreset = FilterSnapshot & {
+  id: string; market: ScreenerMarket; name: string;
+  scope?: "all" | "main" | "close"; strategy?: string; theme?: string; sort?: SortKey;
+};
 type ScoredRound = { first: ScreenerFeed; result: ScreenerFeed; page: number };
 type CoverageStage = "universe" | "scan" | "quality" | "prefilter" | "history";
 
@@ -62,8 +66,64 @@ const strategyTabs: Record<ScreenerMarket, string[]> = {
   US: ["今日精选", "全部评分", "主升扫描", "建仓观察", "强势股", "Gap Up", "突破新高", "放量上涨", "Momentum"],
 };
 
+function readMarketPresets(market: ScreenerMarket): SavedPreset[] | null {
+  try {
+    const rows = JSON.parse(accountStorage.getItem(`${screenerPresetStorageKey}.named.${market}`) ?? "[]");
+    if (!Array.isArray(rows) || !rows.every(item => item?.market === market && typeof item.id === "string" && item.id
+      && typeof item.name === "string" && typeof item.qualityGate === "boolean"
+      && [item.minimumScore, item.maximumRisk, item.minimumAmount, item.minimumRewardRisk].every(Number.isFinite)
+      && ["all", "small", "mid", "large"].includes(item.marketCapFilter)
+      && ["全部", "股票", "ETF", "信托", "杠杆ETF"].includes(item.securityType)
+      && (item.theme == null || typeof item.theme === "string")
+      && (item.scope == null || ["all", "main", "close"].includes(item.scope))
+      && (item.strategy == null || strategyTabs[market].includes(item.strategy))
+      && (item.sort == null || ["score", "change", "confidence", "volume", "relativeStrength", "rewardRisk", "mainUptrend", "accumulation"].includes(item.sort)))
+      || new Set(rows.map(item => item.id)).size !== rows.length) return null;
+    return rows;
+  } catch { return null; }
+}
+
 function matchesStrategy(stock: ScreenerOpportunity, strategy: string) {
   return strategy === "全部评分" || stock.strategies.includes(strategy);
+}
+
+function stockReturnFor(stock: ScreenerOpportunity) {
+  const evaluationDate = stock.audit.evaluationDate || stock.audit.lastBarDate;
+  const dates = stock.chart?.dates;
+  const start = dates?.at(dates.at(-1) === evaluationDate ? -21 : -20);
+  return start && start < evaluationDate && stock.quoteEvidence?.tradeDate === evaluationDate
+    && Number.isFinite(stock.return20) ? stock.return20 : null;
+}
+
+// Older snapshots used zero when the benchmark was absent. Only a recorded,
+// matching window can establish that zero was an observed return.
+function benchmarkFor(stock: ScreenerOpportunity) {
+  const period = stock.audit.benchmarkWindow;
+  return period?.from && period.to && period.from === stock.chart?.dates?.at(-21)
+    && period.to === stock.audit.lastBarDate && period.to === stock.chart?.dates?.at(-1)
+    && Number.isFinite(stock.benchmarkReturn20) ? stock.benchmarkReturn20 : null;
+}
+
+function excessFor(stock: ScreenerOpportunity) {
+  return stockReturnFor(stock) != null && benchmarkFor(stock) != null && stock.quoteEvidence?.tradeDate === stock.audit.lastBarDate
+    && Number.isFinite(stock.relativeStrength20) ? stock.relativeStrength20 : null;
+}
+
+function excessLabel(value: number | null) {
+  return value == null ? "未对齐" : `${value > 0 ? "+" : ""}${value.toFixed(2)} 个百分点`;
+}
+
+function rankValue(stock: ScreenerOpportunity, sort: SortKey) {
+  switch (sort) {
+    case "score": return stock.score;
+    case "change": return stock.change;
+    case "confidence": return stock.confidence;
+    case "relativeStrength": return excessFor(stock);
+    case "rewardRisk": return stock.plan.rewardRisk;
+    case "mainUptrend": return stock.phaseAnalysis.mainUptrend.score;
+    case "accumulation": return stock.phaseAnalysis.accumulation.score;
+    case "volume": return stock.volumeRatio;
+  }
 }
 
 export default function ScreenerPage() {
@@ -91,10 +151,11 @@ export default function ScreenerPage() {
   const [evidenceMethod, setEvidenceMethod] = useState<ScreenerStrategyEvidence | null>(null);
   const [compareKeys, setCompareKeys] = useState<string[]>([]);
   const [savedPresets, setSavedPresets] = useState<SavedPreset[]>([]);
+  const [invalidPresets, setInvalidPresets] = useState<ScreenerMarket[]>([]);
   const [selectedPresetId, setSelectedPresetId] = useState("");
   const [presetName, setPresetName] = useState("");
   const [marketFilters, setMarketFilters] = useState<Partial<Record<ScreenerMarket, FilterSnapshot>>>({});
-  const [researchUndo, setResearchUndo] = useState<ResearchPoolEntry[] | null>(null);
+  const [researchUndo, setResearchUndo] = useState<{ entries: ResearchPoolEntry[]; message: string } | null>(null);
   const [poolEditor, setPoolEditor] = useState<ResearchPoolEntry | null>(null);
   const [compareVisible, setCompareVisible] = useState(false);
   const [replacement, setReplacement] = useState<ScreenerOpportunity | null>(null);
@@ -124,7 +185,8 @@ export default function ScreenerPage() {
     document.title = "智能选股 · TrendSight";
     let storedWatchlistKeys: string[] = [];
     let storedResearchPool: ResearchPoolEntry[] = [];
-    let storedPresets: SavedPreset[] = [];
+    const storedPresets: SavedPreset[] = [];
+    const invalid: ScreenerMarket[] = [];
     try {
       const parsed = parseWatchlist(JSON.parse(accountStorage.getItem(watchlistStorageKey) ?? "[]"));
       storedWatchlistKeys = parsed.map(stockStorageKey);
@@ -133,11 +195,11 @@ export default function ScreenerPage() {
       const value = JSON.parse(accountStorage.getItem(researchPoolStorageKey) ?? "[]");
       storedResearchPool = Array.isArray(value) ? value.filter((item): item is ResearchPoolEntry => Boolean(item && typeof item === "object" && "symbol" in item && "market" in item && withinResearchWindow(String(item.renewedAt || item.addedAt || "")))).slice(0, 30) : [];
     } catch { /* Personal research can still be recovered from the account backup. */ }
-    try {
-      const cn = JSON.parse(accountStorage.getItem(`${screenerPresetStorageKey}.named.CN`) ?? "[]");
-      const us = JSON.parse(accountStorage.getItem(`${screenerPresetStorageKey}.named.US`) ?? "[]");
-      storedPresets = [...(Array.isArray(cn) ? cn : []), ...(Array.isArray(us) ? us : [])].filter((item): item is SavedPreset => Boolean(item && typeof item === "object" && "id" in item && "name" in item));
-    } catch { /* Reading presets must not delete either market's preferences. */ }
+    for (const market of ["CN", "US"] as const) {
+      const rows = readMarketPresets(market);
+      if (rows) storedPresets.push(...rows);
+      else invalid.push(market);
+    }
     const storedProfessionalMode = accountStorage.getItem(screenerModeStorageKey) !== "simple";
     let mounted = true;
     Promise.resolve().then(() => {
@@ -145,6 +207,7 @@ export default function ScreenerPage() {
       setWatchlistKeys(storedWatchlistKeys);
       setResearchPool(storedResearchPool);
       setSavedPresets(storedPresets);
+      setInvalidPresets(invalid);
       setProfessionalMode(storedProfessionalMode);
       setShowFeatured(!storedProfessionalMode);
     });
@@ -184,9 +247,10 @@ export default function ScreenerPage() {
         })
         : await response.json() as ScreenerFeed | { error?: string; code?: string };
       deadline.signal.throwIfAborted();
-      if (!response.ok || !("opportunities" in payload) || payload.market !== market || !Array.isArray(payload.opportunities)) {
-        throw Object.assign(new Error("error" in payload && payload.error ? payload.error : "行情服务暂不可用"),
-          { code: "code" in payload ? payload.code : undefined });
+      if (!response.ok || !isValidScreenerFeed(payload, market) || payload.diagnostics.sampling?.requested) {
+        const failure = payload && typeof payload === "object" && "error" in payload ? payload : null;
+        throw Object.assign(new Error(failure?.error || (response.ok ? "选股数据不完整或市场不匹配，请重新获取" : "行情服务暂不可用")),
+          { code: failure?.code });
       }
       setLoadingMarket((current) => current === market ? null : current);
       // A user can open a cached row while the new scan is in flight.
@@ -297,32 +361,39 @@ export default function ScreenerPage() {
   const isRefreshing = loadingMarket === market;
   const historicalQuotes = showingPrevious || mixedTimes || isRefreshing || stale || Boolean(feed?.diagnostics.roundUnavailable);
   const quoteScope = mixedTimes ? "断点续扫 · 报价跨时点，仅供回看" : isRefreshing ? "刷新中 · 保留上次快照"
-    : stale ? "历史版本 · 报价已过期" : showingPrevious ? "历史快照" : undefined;
+    : stale ? "历史版本 · 报价已过期" : showingPrevious ? "历史快照"
+    : feed?.diagnostics.roundUnavailable ? "本轮报价保存不完整，仅供回看" : undefined;
   const featuredLabel = historicalQuotes ? "快照精选" : activeBatch ? "本轮精选" : feed?.tradeDate !== localDate ? "快照精选" : "今日精选";
   const checks = useCandidateQuotes(feed, selected, historicalQuotes);
   const marketStocks = useMemo(() => feed?.opportunities.map(stock => checks?.[stock.symbol]
     ? { ...stock, check: checks[stock.symbol] } : stock) ?? [], [feed, checks]);
-  const rules = useMemo<CandidateRule[]>(() => [
+  const rules = useMemo<ScreenerRule[]>(() => [
     { label: "沪深主板", accepts: stock => market !== "CN" || scope === "all" || mainBoard(stock.symbol) },
     { label: "尾盘条件", accepts: stock => market !== "CN" || scope !== "close" || closeCandidate(stock) },
     { label: "标准质量", accepts: (stock) => market !== "US" || !qualityGate || stock.qualityTier === "standard" },
     { label: "排除科创板", accepts: (stock) => !excludeStar || !isStarBoard(stock) },
     { label: "排除 ST", accepts: (stock) => !excludeSt || !isSpecialTreatment(stock) },
     { label: "排除涨停、停牌或无成交", accepts: (stock) => !excludeBlocked || !hasTradingBarrier(stock) },
-    { label: `跟踪状态 · ${followUp}`, accepts: (stock) => followUp === "全部" || candidateStage(stock) === followUp },
-    { label: theme, accepts: (stock) => theme === "全部题材" || stock.themes.includes(theme) || stock.sector === theme },
-    { label: `机会分 ≥${minimumScore}`, accepts: (stock) => stock.score >= minimumScore },
-    { label: `风险 ≤${maximumRisk}`, accepts: (stock) => stock.risk <= maximumRisk },
-    { label: "最低成交额", accepts: (stock) => stock.amountValue >= minimumAmount },
-    { label: "最低盈亏比", accepts: (stock) => stock.plan.rewardRisk >= minimumRewardRisk },
-    { label: securityType, accepts: (stock) => securityType === "全部" || stock.securityType === securityType },
-    { label: "市值范围", accepts: (stock) => matchesMarketCap(stock, marketCapFilter) },
+    { label: `跟踪状态 · ${followUp}`, accepts: (stock) => followUp === "全部" || candidateStage(stock) === followUp, relax: () => setFollowUp("全部") },
+    { label: `板块/题材 · ${theme}`, accepts: (stock) => theme === "全部题材" || stock.themes.includes(theme) || stock.sector === theme, relax: () => setTheme("全部题材") },
+    { label: `机会分 ≥${minimumScore}`, accepts: (stock) => stock.score >= minimumScore, relax: () => setMinimumScore(0) },
+    { label: `风险 ≤${maximumRisk}`, accepts: (stock) => stock.risk <= maximumRisk, relax: () => setMaximumRisk(100) },
+    { label: "最低成交额", accepts: (stock) => stock.amountValue >= minimumAmount, relax: () => setMinimumAmount(0) },
+    { label: "最低盈亏比", accepts: (stock) => stock.plan.rewardRisk >= minimumRewardRisk, relax: () => setMinimumRewardRisk(0) },
+    { label: `证券类型 · ${securityType}`, accepts: (stock) => securityType === "全部" || stock.securityType === securityType, relax: () => setSecurityType("全部") },
+    { label: "市值范围", accepts: (stock) => matchesMarketCap(stock, marketCapFilter), relax: () => setMarketCapFilter("all") },
   ], [market, scope, qualityGate, excludeStar, excludeSt, excludeBlocked, followUp, theme, minimumScore, maximumRisk, minimumAmount, minimumRewardRisk, securityType, marketCapFilter]);
   const filteredStocks = useMemo(() => marketStocks.filter((stock) => rules.every((rule) => rule.accepts(stock))), [marketStocks, rules]);
+  const beijingScored = market === "CN" ? marketStocks.filter(isBeijingListing).length : 0;
   const strategyStocks = marketStocks.filter((stock) => matchesStrategy(stock, strategy));
   const visibleStocks = useMemo(() => filteredStocks
     .filter((stock) => matchesStrategy(stock, strategy))
-    .sort((left, right) => sort === "score" ? right.score - left.score : sort === "change" ? right.change - left.change : sort === "confidence" ? right.confidence - left.confidence : sort === "relativeStrength" ? right.relativeStrength20 - left.relativeStrength20 : sort === "rewardRisk" ? right.plan.rewardRisk - left.plan.rewardRisk : sort === "mainUptrend" ? right.phaseAnalysis.mainUptrend.score - left.phaseAnalysis.mainUptrend.score : sort === "accumulation" ? right.phaseAnalysis.accumulation.score - left.phaseAnalysis.accumulation.score : right.volumeRatio - left.volumeRatio),
+    .sort((left, right) => {
+      const a = rankValue(left, sort);
+      const b = rankValue(right, sort);
+      if (a == null || b == null) return Number(a == null) - Number(b == null);
+      return b - a;
+    }),
   [filteredStocks, sort, strategy]);
   const mobileVisibleStocks = visibleStocks.slice(0, mobileVisibleStockCount);
   const featured = visibleStocks.slice(0, 3);
@@ -369,6 +440,7 @@ export default function ScreenerPage() {
   };
 
   const clearFilters = () => {
+    if (market === "CN") setScope("all");
     setStrategy("今日精选");
     setSort("score");
     setSelectedPresetId("");
@@ -430,6 +502,7 @@ export default function ScreenerPage() {
   };
 
   const addToWatchlist = (stock: ScreenerOpportunity) => {
+    if (isBeijingListing(stock)) return setToast("北交所暂不支持加入自选，可加入研究观察池");
     const nextStock: WatchlistStock = { code: stock.symbol, name: stock.name, market: stock.market, currency: stock.currency, addedAt: new Date().toISOString() };
     try {
       const { updated, existed } = prepareWatchlistAddition(accountStorage.getItem(watchlistStorageKey), nextStock);
@@ -445,7 +518,7 @@ export default function ScreenerPage() {
   const persistResearch = (next: ResearchPoolEntry[], message: string, undoable = true) => {
     try {
       accountStorage.setItem(researchPoolStorageKey, JSON.stringify(next));
-      setResearchUndo(undoable ? researchPool : null);
+      setResearchUndo(undoable ? { entries: researchPool, message } : null);
       setResearchPool(next);
       setPoolEditor(null);
       setToast(message);
@@ -474,7 +547,7 @@ export default function ScreenerPage() {
   };
 
   const undoResearchChange = () => {
-    if (researchUndo) persistResearch(researchUndo, "已撤销观察池变更", false);
+    if (researchUndo?.message === toast) persistResearch(researchUndo.entries, "已撤销观察池变更", false);
   };
 
   const isObserved = (stock: ScreenerOpportunity) => researchPool.some((item) => item.market === stock.market && item.symbol === stock.symbol);
@@ -511,12 +584,17 @@ export default function ScreenerPage() {
   };
 
   const marketPresets = savedPresets.filter((preset) => preset.market === market);
+  const presetsUnchanged = () => JSON.stringify(readMarketPresets(market)) === JSON.stringify(marketPresets);
 
   const saveNamedPreset = async () => {
+    if (!presetsUnchanged()) {
+      setToast("筛选方案已更改或格式异常，未写入。请刷新后核对");
+      return;
+    }
     const name = presetName.trim() || `我的方案 ${marketPresets.length + 1}`;
-    const id = selectedPresetId || `${market}-${Date.now()}`;
-    const nextPreset: SavedPreset = { id, market, name, ...currentFilters() };
-    const next = [...savedPresets.filter((preset) => preset.id !== id), nextPreset];
+    const id = selectedPresetId || `${market}-${crypto.randomUUID()}`;
+    const nextPreset: SavedPreset = { id, market, name, ...currentFilters(), theme, strategy, sort, scope: market === "CN" ? scope : undefined };
+    const next = [...savedPresets.filter((preset) => preset.market !== market || preset.id !== id), nextPreset];
     const key = `${screenerPresetStorageKey}.named.${market}`;
     try {
       accountStorage.setItem(key, JSON.stringify(next.filter((preset) => preset.market === market)));
@@ -530,17 +608,23 @@ export default function ScreenerPage() {
 
   const loadNamedPreset = (id: string) => {
     setSelectedPresetId(id);
-    const preset = savedPresets.find((item) => item.id === id);
+    const preset = marketPresets.find((item) => item.id === id);
     if (!preset) return setPresetName("");
     setPresetName(preset.name);
     applyFilterSnapshot(preset);
+    // Older presets only stored thresholds. Keep unsaved dimensions unchanged.
+    if (market === "CN" && preset.scope) setScope(preset.scope);
+    if (preset.theme) setTheme(preset.theme);
+    if (preset.strategy) setStrategy(preset.strategy);
+    if (preset.sort) setSort(preset.sort);
     setToast(`已应用筛选方案“${preset.name}”`);
   };
 
   const deleteNamedPreset = async () => {
     if (!selectedPresetId) return setToast("请先选择一个已保存方案");
-    const preset = savedPresets.find((item) => item.id === selectedPresetId);
-    const next = savedPresets.filter((item) => item.id !== selectedPresetId);
+    if (!presetsUnchanged()) return setToast("筛选方案已更改或格式异常，未删除。请刷新后核对");
+    const preset = marketPresets.find((item) => item.id === selectedPresetId);
+    const next = savedPresets.filter((item) => item.market !== market || item.id !== selectedPresetId);
     const key = `${screenerPresetStorageKey}.named.${market}`;
     try {
       accountStorage.setItem(key, JSON.stringify(next.filter((item) => item.market === market)));
@@ -553,13 +637,14 @@ export default function ScreenerPage() {
   };
 
   const activeFilterChips = [
+    market === "CN" && scope !== "all" ? { key: "scope", label: scope === "main" ? "仅沪深主板" : "尾盘主板", clear: () => setScope("all") } : null,
     excludeStar ? { key: "star", label: "排除科创板", clear: () => setExcludeStar(false) } : null,
     excludeSt ? { key: "st", label: "排除 ST", clear: () => setExcludeSt(false) } : null,
     excludeBlocked ? { key: "blocked", label: "排除涨停、停牌或无成交", clear: () => setExcludeBlocked(false) } : null,
     followUp !== "全部" ? { key: "followUp", label: followUp, clear: () => setFollowUp("全部") } : null,
     strategy !== "今日精选" ? { key: "strategy", label: `策略：${strategy}`, clear: () => setStrategy("今日精选") } : null,
     theme !== "全部题材" ? { key: "theme", label: `题材：${theme}`, clear: () => setTheme("全部题材") } : null,
-    minimumScore !== 60 ? { key: "score", label: `评分 ${minimumScore}+`, clear: () => setMinimumScore(60) } : null,
+    minimumScore !== 60 ? { key: "score", label: minimumScore ? `评分 ${minimumScore}+` : "评分不限", clear: () => setMinimumScore(60) } : null,
     maximumRisk !== 100 ? { key: "risk", label: `风险 ≤ ${maximumRisk}`, clear: () => setMaximumRisk(100) } : null,
     minimumAmount > 0 ? { key: "amount", label: `成交额 ≥ ${formatAmountFilter(minimumAmount, market)}`, clear: () => setMinimumAmount(0) } : null,
     marketCapFilter !== "all" ? { key: "cap", label: `市值：${marketCapFilter === "small" ? "中小盘" : marketCapFilter === "mid" ? "中盘" : "大盘"}`, clear: () => setMarketCapFilter("all") } : null,
@@ -680,6 +765,7 @@ export default function ScreenerPage() {
             <strong>读取报价 {coverageCount(feed.diagnostics.scannedCount)} → 实际日 K 评分 {coverageCount(feed.diagnostics.analyzedCount)} → 当前筛后候选 {visibleStocks.length}</strong>
             <span>{activeBatch ? "按本轮已评分证券统一排名，未评分证券不参与排名。策略历史样本、市场情绪和结构概览仍以首批为准。" : market === "CN" ? "A 股从涨停池、趋势和建仓观察预筛后择样。排名范围为评分样本。" : "美股从新浪涨幅榜按质量档和预评分择样。评分使用常规盘日 K，分钟信号未覆盖。"}</span>
             <span>{activeBatch ? "累计送评 " : "预筛入样 "}{coverageCount(feed.diagnostics.prefilterCount)} · 其余已读报价因预筛条件或样本限额未入样 · 入样后因日 K 不足、口径待核验或拉取失败 {coverageCount(feed.diagnostics.failedHistoryCount)}</span>
+            {market === "CN" && <span>北交所 · 已读取 {coverageCount(feed.diagnostics.beijingCount)} 只 · 已评分 {coverageCount(beijingScored)} 只。可加入研究观察池，暂未覆盖实时核验、自选和完整个股分析。</span>}
             <ScanDetails key={market} feed={feed} visible={visibleStocks} />
             <span>来源 {feed.source || "未知"} · 快照采集 {formatScreenerTime(feed.fetchedAt, market)} · 采集时段 {feed.session || "未知"} · 页面刷新 {formatScreenerTime(pageRefreshAt[market], market)}</span>
           </details>
@@ -712,6 +798,11 @@ export default function ScreenerPage() {
 
                 <div className={styles.executionFilters} role="group" aria-label="候选跟踪与交易限制">
                   <strong role="status">策略原始 {strategyStocks.length} 只 → 筛后 {visibleStocks.length} 只</strong>
+                  <label>排序 <select value={sort} onChange={(event) => setSort(event.target.value as SortKey)}>
+                    <option value="score">机会评分</option><option value="mainUptrend">主升迹象</option><option value="accumulation">建仓迹象</option>
+                    <option value="confidence">信号一致性</option><option value="relativeStrength">相对强弱</option><option value="rewardRisk">计划盈亏比</option>
+                    <option value="change">涨幅</option><option value="volume">量比</option>
+                  </select></label>
                   <label>跟踪状态 <select value={followUp} onChange={(event) => setFollowUp(event.target.value as typeof followUp)}>
                     <option value="全部">全部状态</option>
                     <option>待分时核验</option><option>关注</option><option>等待回踩</option><option>待突破确认</option>
@@ -722,16 +813,18 @@ export default function ScreenerPage() {
                     <label><input type="checkbox" checked={excludeSt} onChange={(event) => setExcludeSt(event.target.checked)} />排除 ST</label>
                   </> : null}
                   <label><input type="checkbox" checked={excludeBlocked} onChange={(event) => setExcludeBlocked(event.target.checked)} />排除{market === "CN" ? "涨停、" : ""}停牌或无成交</label>
-                  <small>评分用于样本排序。仅排除已识别的交易限制，剩余候选仍需核实报价、盘口和交易权限。</small>
+                  <small>评分仅用于样本排序，报价、盘口和交易权限仍需核实。{sort === "relativeStrength" && " 报价日期或基准窗口未对齐的候选排在末尾。"}</small>
                 </div>
                 <details className={styles.filterDisclosure}>
-                  <summary>筛选与排序 · 机会分 ≥{minimumScore} · 风险 ≤{maximumRisk} · 结果 {visibleStocks.length} 只</summary>
+                  <summary>筛选与方案 · {minimumScore ? `机会分 ≥${minimumScore}` : "评分不限"} · {maximumRisk < 100 ? `风险 ≤${maximumRisk}` : "风险不限"}</summary>
                 <div className={styles.filters}>
-                  <label><span>板块/题材</span><select value={theme} onChange={(event) => setTheme(event.target.value)}><option>全部题材</option>{availableThemes.map((item) => <option key={item}>{item}</option>)}</select></label>
+                  <label><span>板块/题材</span><select value={theme} onChange={(event) => setTheme(event.target.value)}><option>全部题材</option>{theme !== "全部题材" && !availableThemes.includes(theme) && <option value={theme}>{theme}（本批未列出）</option>}{availableThemes.map((item) => <option key={item}>{item}</option>)}</select></label>
                   <label><span>最低评分</span><select value={minimumScore} onChange={(event) => setMinimumScore(Number(event.target.value))}><option value={0}>不限</option><option value={60}>60+</option><option value={70}>70+</option><option value={80}>80+</option><option value={90}>90+</option></select></label>
                   <label><span>最高风险</span><select value={maximumRisk} onChange={(event) => setMaximumRisk(Number(event.target.value))}><option value={100}>不限</option><option value={70}>≤ 70</option><option value={55}>≤ 55</option><option value={40}>≤ 40</option></select></label>
-                  <label><span>排序</span><select value={sort} onChange={(event) => setSort(event.target.value as SortKey)}><option value="score">机会评分</option><option value="mainUptrend">主升迹象</option><option value="accumulation">建仓迹象</option><option value="confidence">信号一致性</option><option value="relativeStrength">相对强弱</option><option value="rewardRisk">计划盈亏比</option><option value="change">涨幅</option><option value="volume">量能</option></select></label>
-                  <div className={styles.filterActions}><button type="button" onClick={applyProfessionalPreset}>专业预设</button><button type="button" onClick={clearFilters}>恢复默认</button></div>
+                  <div className={styles.filterActions}>
+                    <button type="button" onClick={applyProfessionalPreset}>专业预设</button>
+                    {!activeFilterChips.length && <button type="button" onClick={clearFilters}>恢复默认</button>}
+                  </div>
                   <span className={styles.resultCount} role="status" aria-live="polite">{visibleStocks.length} 只符合条件</span>
                 </div>
 
@@ -740,7 +833,12 @@ export default function ScreenerPage() {
                   <div className={styles.advancedFilterBody}>
                     <div className={styles.advancedFilterGrid}>
                       <label><span>最低成交额</span><select value={minimumAmount} onChange={(event) => setMinimumAmount(Number(event.target.value))}><option value={0}>不限</option><option value={market === "CN" ? 50_000_000 : 10_000_000}>{market === "CN" ? "0.5亿+" : "$10M+"}</option>{market === "US" ? <option value={20_000_000}>$20M+</option> : null}<option value={market === "CN" ? 100_000_000 : 50_000_000}>{market === "CN" ? "1亿+" : "$50M+"}</option><option value={market === "CN" ? 500_000_000 : 200_000_000}>{market === "CN" ? "5亿+" : "$200M+"}</option></select></label>
-                      <label><span>市值范围</span><select value={marketCapFilter} onChange={(event) => setMarketCapFilter(event.target.value as MarketCapFilter)}><option value="all">全部市值</option><option value="small">中小盘</option><option value="mid">中盘</option><option value="large">大盘</option></select></label>
+                      <label><span>市值范围</span><select value={marketCapFilter} onChange={(event) => setMarketCapFilter(event.target.value as MarketCapFilter)}>
+                        <option value="all">全部市值</option>
+                        <option value="small">中小盘 · {market === "CN" ? "低于 100 亿元" : "低于 20 亿美元"}</option>
+                        <option value="mid">中盘 · {market === "CN" ? "100 至不足 500 亿元" : "20 至不足 100 亿美元"}</option>
+                        <option value="large">大盘 · {market === "CN" ? "500 亿元起" : "100 亿美元起"}</option>
+                      </select></label>
                       <label><span>最低盈亏比</span><select value={minimumRewardRisk} onChange={(event) => setMinimumRewardRisk(Number(event.target.value))}><option value={0}>不限</option><option value={1.2}>1.2R+</option><option value={1.5}>1.5R+</option><option value={2}>2.0R+</option></select></label>
                       {market === "US" ? <label><span>证券类型</span><select value={securityType} onChange={(event) => setSecurityType(event.target.value as "全部" | ScreenerSecurityType)}><option>全部</option><option>股票</option><option>ETF</option><option>信托</option><option>杠杆ETF</option></select></label> : null}
                       {market === "US" ? <button className={`${styles.qualityToggle} ${qualityGate ? styles.qualityToggleActive : styles.qualityToggleRisk}`} type="button" onClick={() => setQualityGate((value) => !value)} aria-pressed={qualityGate}><i />{qualityGate ? "标准质量门槛" : "扩展池 · 含高风险证券"}</button> : null}
@@ -748,17 +846,21 @@ export default function ScreenerPage() {
                     <div className={styles.presetManager}>
                       <select aria-label="已保存筛选方案" value={selectedPresetId} onChange={(event) => loadNamedPreset(event.target.value)}><option value="">选择保存方案</option>{marketPresets.map((preset) => <option key={preset.id} value={preset.id}>{preset.name}</option>)}</select>
                       <input aria-label="筛选方案名称" value={presetName} onChange={(event) => setPresetName(event.target.value)} placeholder="方案名称" />
-                      <button type="button" onClick={saveNamedPreset}>{selectedPresetId ? "更新/重命名" : "保存方案"}</button>
+                      <button type="button" onClick={saveNamedPreset} disabled={invalidPresets.includes(market)}>{selectedPresetId ? "更新/重命名" : "保存方案"}</button>
                       <button type="button" onClick={deleteNamedPreset} disabled={!selectedPresetId}>删除</button>
                     </div>
+                    {invalidPresets.includes(market) && <small role="alert">本市场筛选方案格式异常，已保护原数据。请核对账户备份。</small>}
                   </div>
                 </details>
 
-                <div className={styles.filterStateBar} aria-label="当前筛选条件">
-                  <div className={styles.activeFilters}><strong>当前条件 {activeFilterChips.length ? `(${activeFilterChips.length})` : ""}</strong>{activeFilterChips.length ? activeFilterChips.map((item) => <button key={item.key} type="button" aria-label={`移除条件：${item.label}`} onClick={item.clear}>{item.label}<span aria-hidden="true">×</span></button>) : <span>默认 {featuredLabel} · 评分 60+{market === "US" ? " · 标准质量" : ""}</span>}</div>
-                </div>
-
                 </details>
+                {activeFilterChips.length > 0 && <div className={styles.filterStateBar} role="group" aria-label="当前筛选条件">
+                  <div className={styles.activeFilters}>
+                    <strong>当前条件 ({activeFilterChips.length})</strong>
+                    {activeFilterChips.map((item) => <button key={item.key} type="button" aria-label={`移除条件：${item.label}`} onClick={item.clear}>{item.label}<span aria-hidden="true">×</span></button>)}
+                  </div>
+                  <button type="button" className={styles.resetFilters} onClick={clearFilters}>恢复默认</button>
+                </div>}
                 {market === "US" && !qualityGate ? <div className={styles.expandedPoolWarning} role="status"><strong>扩展池已开启</strong><span>结果可能包含低流动性、小市值、信托或杠杆ETF；每只扩展证券都会标记风险层级。</span><button type="button" onClick={() => setQualityGate(true)}>恢复标准门槛</button></div> : null}
 
 
@@ -769,10 +871,10 @@ export default function ScreenerPage() {
                 <div className={styles.results} id="candidate-results" tabIndex={-1} role="group" aria-label="当前筛选结果">
                   <div className={`${styles.tableWrap} ${!detailedResults ? styles.compactResults : ""}`} tabIndex={0} role="region" aria-label="策略股票池，可横向滚动查看更多指标">
                     <table aria-label="策略股票池桌面表格">
-                      <thead><tr><th className={styles.stockSticky}>股票</th><th>核心信号</th><th>价格 / 涨幅</th>{detailedResults ? <><th>量能 / 市值</th><th>20日相对强弱</th></> : null}<th>机会 · 研究 · 阶段</th><th className={styles.decisionSticky}>风险 · 计划 · 操作</th></tr></thead>
-                      <tbody>{visibleStocks.map((stock) => (
+                      <thead><tr><th className={styles.stockSticky}>股票</th><th>核心信号</th><th>评分价 / 涨跌</th>{detailedResults ? <><th>量能 / 市值</th><th>20 日相对强弱</th></> : null}<th>机会 · 研究 · 阶段</th><th className={styles.decisionSticky}>风险 · 计划 · 操作</th></tr></thead>
+                      <tbody>{visibleStocks.map((stock, index) => (
                         <tr key={`${stock.market}-${stock.symbol}`} className={stock.qualityTier === "expanded" ? styles.expandedRow : ""}>
-                          <td className={styles.stockSticky}><div className={styles.stockCell}><span>{stock.name.slice(0, 1)}</span><div><strong title={stock.name}>{shortStockName(stock)}</strong><small>{stock.symbol} · {stock.exchange} · {stock.securityType}</small>{stock.qualityTier === "expanded" ? <em>扩展池</em> : null}</div></div>
+                          <td className={styles.stockSticky}><div className={styles.stockCell}><span>#{index + 1}</span><div><strong title={stock.name}>{shortStockName(stock)}</strong><small>{stock.symbol} · {stock.exchange} · {stock.securityType}</small>{stock.qualityTier === "expanded" ? <em>扩展池</em> : null}</div></div>
                             <strong className={styles.gate}><Gate stock={stock} previous={historicalQuotes} /></strong>
                           </td>
                           <td className={styles.signalCell}>
@@ -780,24 +882,26 @@ export default function ScreenerPage() {
                             {detailedResults && stock.limitDetail ? <small className={styles.limitMeta}>封 {stock.limitDetail.first} · 炸 {stock.limitDetail.burstCount} · {stock.limitDetail.shape}</small> : null}
                             <CandidateEvidence stock={stock} previous={historicalQuotes} compact />
                           </td>
-                          <td><strong>{currencySymbol(stock)}{stock.price.toFixed(2)}</strong><small className={changeClass(stock.change, styles)}>{signedPercent(stock.change)}</small></td>
+                          <td><strong>{formatChartPrice(stock.price, stock)}</strong><small className={changeClass(stock.change, styles)}>{signedPercent(stock.change)}</small></td>
                           {detailedResults ? <><td className={styles.metricPair}>
                             <strong>{stock.volumeRatio.toFixed(2)}x<span> · </span><span>换手 {stock.turnover.toFixed(1)}%</span></strong>
                             <small>{stock.amount}<span> · </span><span>{formatMarketCap(stock.marketCap, stock.market)}</span></small>
                           </td>
                           <td className={styles.metricPair}>
-                            <strong className={changeClass(stock.relativeStrength20, styles)}>{signedPercent(stock.relativeStrength20)}</strong>
-                            <small>个股 {signedPercent(stock.return20)}<span> / </span><span>基准 {signedPercent(stock.benchmarkReturn20)}</span></small>
+                            <strong className={changeClass(excessFor(stock), styles)}>{excessLabel(excessFor(stock))}</strong>
+                            <small>个股 {signedPercent(stockReturnFor(stock))}<span> / </span><span>基准 {signedPercent(benchmarkFor(stock))}</span></small>
                           </td></> : null}
                           <td><div className={styles.scoreStack}>
-                            <button className={styles.scoreButton} type="button" onClick={() => openScore(stock)}>机会 {stock.score}/100</button>
+                            <button className={styles.scoreButton} type="button" onClick={() => openScore(stock)}>机会 {stock.score}/100
+                              <span className={styles.scoreTrack} aria-hidden="true"><i style={{ width: `${stock.score}%` }} /></span>
+                            </button>
                             <button className={styles.scoreButton} type="button" onClick={() => openScore(stock)}>研究 {stock.researchScore?.score ?? "—"}/100</button>
                             {detailedResults ? <button className={styles.scoreButton} type="button" onClick={() => openScore(stock)}>
                               主升 {stock.phaseAnalysis.mainUptrend.score}/100<br />
                               建仓 {stock.phaseAnalysis.accumulation.score}/100
                             </button> : null}
                           </div></td>
-                          <td className={styles.decisionSticky}><div className={styles.decisionCell}><div><strong className={riskClass(stock.risk, styles)}>风险 {stock.risk}</strong><span>假设计划</span></div><strong>{recommendationIcon(stock.recommendation)} {stock.recommendation}<small>{stock.confidence}% 一致性</small></strong><div className={styles.rowTools}><button type="button" onClick={() => setSelected(stock)} aria-label={`查看${stock.name}机会详情`}>详情</button><button type="button" aria-pressed={compareKeys.includes(`${stock.market}:${stock.symbol}`)} onClick={() => toggleCompare(stock)}>{compareKeys.includes(`${stock.market}:${stock.symbol}`) ? "已对比" : "对比"}</button><button type="button" onClick={() => addToWatchlist(stock)} aria-label={`${isWatched(stock) ? "置顶" : "加入"}${stock.name}自选`}>{isWatched(stock) ? "★" : "☆"}</button></div></div></td>
+                          <td className={styles.decisionSticky}><div className={styles.decisionCell}><div><strong className={riskClass(stock.risk, styles)}>风险 {stock.risk}</strong><span>假设计划</span></div><strong>{recommendationIcon(stock.recommendation)} {stock.recommendation}<small>{stock.confidence}% 一致性</small></strong><div className={styles.rowTools}><button type="button" onClick={() => setSelected(stock)} aria-label={`查看${stock.name}机会详情`}>详情</button><button type="button" aria-pressed={compareKeys.includes(`${stock.market}:${stock.symbol}`)} onClick={() => toggleCompare(stock)}>{compareKeys.includes(`${stock.market}:${stock.symbol}`) ? "已对比" : "对比"}</button>{!isBeijingListing(stock) && <button type="button" onClick={() => addToWatchlist(stock)} aria-label={`${isWatched(stock) ? "置顶" : "加入"}${stock.name}自选`}>{isWatched(stock) ? "★" : "☆"}</button>}</div></div></td>
                         </tr>
                       ))}</tbody>
                     </table>
@@ -815,7 +919,10 @@ export default function ScreenerPage() {
                   {!visibleStocks.length ? <div className={styles.emptyState}>
                     <strong>{!feed.diagnostics.analyzedCount ? "缺少评分样本，无法判断候选" : feed.diagnostics.incomplete || feed.diagnostics.sampling?.excluded.some(group => group.count > 0) ? "已评分样本中暂无匹配候选，不能推断全市场" : "当前快照筛选无候选"}</strong>
                     <FilterExplanation strategy={strategy === "今日精选" ? featuredLabel : strategy} stocks={strategyStocks} total={marketStocks.length} rules={rules} />
-                    <span>保留当前门槛。可手动调整单项或切换策略。</span><button type="button" onClick={clearFilters}>恢复默认筛选</button>
+                    {filteredStocks.length > 0 && <button type="button" onClick={() => { setStrategy("全部评分"); setMobileVisibleStockCount(4); }}>
+                      保留筛选，查看全部评分中的 {filteredStocks.length} 只
+                    </button>}
+                    <button type="button" onClick={clearFilters}>恢复默认筛选</button>
                   </div> : null}
                 </div>
               </section>
@@ -846,7 +953,7 @@ export default function ScreenerPage() {
                         <div className={styles.researchScoreIdentity}><strong>{stock.name}</strong><span>{stock.symbol} · {stock.sector}</span></div>
                         <dl><div><dt>证据覆盖</dt><dd>{score.coverage}%</dd></div><div><dt>证据状态</dt><dd>{score.signal}</dd></div></dl>
                         <p>{leaders.map((dimension) => `${dimension.label} ${dimension.score}`).join(" · ") || "等待更多研究数据"}</p>
-                        <div><button type="button" onClick={() => setSelected(stock)}>查看机会计划</button><Link href={`/?stock=${encodeURIComponent(stockRouteKey({ code: stock.symbol, market: stock.market }))}`}>完整八维分析 <span>→</span></Link></div>
+                        <div><button type="button" onClick={() => setSelected(stock)}>查看机会计划</button>{!isBeijingListing(stock) && <Link href={`/?stock=${encodeURIComponent(stockRouteKey({ code: stock.symbol, market: stock.market }))}`}>完整八维分析 <span>→</span></Link>}</div>
                       </article>;
                     })}
                     {!highResearchStocks.length ? <div className={styles.researchScoreEmpty}><strong>高分榜正在补齐研究数据</strong><span>财务或行情源暂不可用时不会用低覆盖分数凑榜。</span></div> : null}
@@ -949,7 +1056,7 @@ export default function ScreenerPage() {
             </div>
             <div className={styles.auditStamp}>
               <span>规则版本 {feed.diagnostics.modelVersion}</span>
-              <strong>{formatFetchedAt(feed.fetchedAt)}</strong>
+              <strong>{formatScreenerTime(feed.fetchedAt, market)}</strong>
               <small>{market === "US" ? `其中 ${feed.diagnostics.qualityCount} 只通过标准质量门槛` : feed.diagnostics.failedHistoryCount ? `${feed.diagnostics.failedHistoryCount} 只历史数据不完整，已排除` : "候选历史数据均已通过完整性检查"}</small>
             </div>
             {coverageStage ? <div className={styles.coverageExplanation} role="status"><strong>{coverageStageLabel(coverageStage)}</strong><span>{coverageStageDescription(coverageStage, market, feed)}</span></div> : null}
@@ -967,7 +1074,7 @@ export default function ScreenerPage() {
         </WorkspacePanel>
         {feed && <footer className={styles.disclaimer}>
             <strong>数据说明</strong>
-            <span>行情来自{feed.source}，采集时间 {formatFetchedAt(feed.fetchedAt)}；公开免费行情可能延时、缺失或在休市时停留于最近交易日。评分、信号一致性、主升/建仓迹象、历史滚动样本与机会区间由规则模型基于真实行情计算，不是上涨概率、资金账户识别或交易指令；仓位按示例预算 {defaultRiskPerTradeLabel()} 估算，不构成投资建议。 {feed.sourceLinks.map((link, index) => <span key={link.url}>{index ? " · " : ""}<a href={link.url} target="_blank" rel="noreferrer">{link.label}</a></span>)}</span>
+            <span>行情来自{feed.source}，采集时间 {formatScreenerTime(feed.fetchedAt, market)}；公开免费行情可能延时、缺失或在休市时停留于最近交易日。评分、信号一致性、主升/建仓迹象、历史滚动样本与机会区间由规则模型基于真实行情计算，不是上涨概率、资金账户识别或交易指令；仓位按示例预算 {defaultRiskPerTradeLabel()} 估算，不构成投资建议。 {feed.sourceLinks.map((link, index) => <span key={link.url}>{index ? " · " : ""}<a href={link.url} target="_blank" rel="noreferrer">{link.label}</a></span>)}</span>
         </footer>}
       </main>
 
@@ -988,7 +1095,7 @@ export default function ScreenerPage() {
       {poolEditor ? <PoolEditor entry={poolEditor} onCancel={() => setPoolEditor(null)} onSave={saveObservation} /> : null}
       {drawerStock ? <OpportunityDrawer stock={drawerStock} snapshot={feed} previous={historicalQuotes} quoteScope={quoteScope} inspectScore={inspectScore} watched={isWatched(drawerStock)} observed={isObserved(drawerStock)} onClose={() => { setSelected(null); setInspectScore(false); }} onAdd={() => addToWatchlist(drawerStock)} onObserve={() => toggleResearchPool(drawerStock)} /> : null}
       {evidenceMethod && evidence?.strategyEvidence.includes(evidenceMethod) ? <EvidenceMethodDialog item={evidenceMethod} market={market} source={evidenceSource} onClose={() => setEvidenceMethod(null)} /> : null}
-      {toast ? <div className={styles.toast} data-docked={comparing} data-failed={/未同步|失败|无法保存/.test(toast)} role="status"><i />{toast}{researchUndo ? <button type="button" onClick={undoResearchChange}>撤销</button> : null}</div> : null}
+      {toast ? <div className={styles.toast} data-docked={comparing} data-failed={/未同步|失败|无法保存/.test(toast)} role="status"><i />{toast}{researchUndo?.message === toast ? <button type="button" onClick={undoResearchChange}>撤销</button> : null}</div> : null}
     </div>
   );
 }
@@ -997,14 +1104,22 @@ function Gate({ stock, previous }: { stock: ScreenerOpportunity; previous: boole
   return candidateCondition(stock, previous);
 }
 
-function FilterExplanation({ strategy, stocks, total, rules }: { strategy: string; stocks: ScreenerOpportunity[]; total: number; rules: CandidateRule[] }) {
+function FilterExplanation({ strategy, stocks, total, rules }: { strategy: string; stocks: ScreenerOpportunity[]; total: number; rules: ScreenerRule[] }) {
   if (!total) return <p>没有完成日 K 评分的证券，请查看采集说明。</p>;
   if (!stocks.length) return <p>本次 {total} 只评分样本中，{strategy} 信号原本为 0。
     {strategy === "主升扫描" ? "需同时满足市场门槛、趋势未过热、风险低于 68 及有效池前 20%。" :
       strategy === "建仓观察" ? "需满足市场与换手门槛、平台阶段确认及有效池前 50%。" : "尚未触发策略规则。"}放宽筛选也不会增加信号。</p>;
   return <div className={styles.filterExplanation}>
     评分 {total} 只 → 策略入围 {stocks.length} 只
-    {filterImpact(stocks, rules).map((step) => <p key={step.label}>{step.label} · 依次排除 {step.eliminated} 只 · 仅撤此项找回 {step.restored} 只</p>)}
+    {filterImpact(stocks, rules).map((step) => {
+      const relax = rules.find(rule => rule.label === step.label)?.relax;
+      return <p key={step.label}>
+        <span>{step.label} · 依次排除 {step.eliminated} 只</span>
+        {relax && step.restored > 0
+          ? <button type="button" onClick={relax} aria-label={`仅撤销${step.label}，找回 ${step.restored} 只`}>仅撤此项找回 {step.restored} 只</button>
+          : <span>仅撤此项找回 {step.restored} 只</span>}
+      </p>;
+    })}
   </div>;
 }
 
@@ -1014,26 +1129,24 @@ function CandidateEvidence({ stock, previous, compact }: { stock: ScreenerOpport
   const states = { sealed: "已封涨停", "below-limit": "涨停池有记录 · 现价有差异", "not-listed": "未在涨停池", unknown: "涨停状态待核验" };
   return <div className={styles.candidateEvidence}>
     {!compact ? <strong className={styles.gate}>{candidateCondition(stock, previous)}</strong> : null}
-    <span>触发日 {stock.audit.triggerDate || "待核验"} · 评估日 {stock.audit.evaluationDate || "未知"} · 末根日 K {stock.audit.lastBarDate || "未知"}</span>
     <span>报价日 {stock.quoteEvidence?.tradeDate || "待核实"} {stock.quoteEvidence?.time} · {stock.audit.priceBasis || "复权口径待核验"}</span>
-    {!previous && stock.check?.date && <span>另行核验 {stock.check.date} {stock.check.time} · {stock.check.price}</span>}
+    {!isBeijingListing(stock) && !previous && stock.check?.date && <span>另行核验 {stock.check.date} {stock.check.time} · {stock.check.price}</span>}
     {stock.market === "CN" ? <span className={styles.limitEvidence} data-sealed={stock.limitStatus?.state === "sealed"}>{states[stock.limitStatus?.state ?? "unknown"]}{stock.limitStatus?.date ? ` · 事件池 ${stock.limitStatus.date}` : ""}</span> : null}
-    {stock.reasons[0] ? <span>入选 · {stock.reasons[0]}</span> : null}
+    {!compact && stock.reasons[0] ? <span>入选 · {stock.reasons[0]}</span> : null}
     <span>{leadingRisk ? `主要风险 · ${leadingRisk.label} ${leadingRisk.value}（+${leadingRisk.points}）` : stock.risks[0] ? `风险 · ${stock.risks[0]}` : "风险明细待刷新"}</span>
     <details className={styles.priceEvidence}>
-      <summary>评分报价、前高与突破位</summary>
-      <span>评分报价 {stock.price} · 采集 {stock.quoteEvidence?.capturedAt ? new Date(stock.quoteEvidence.capturedAt).toLocaleString("zh-CN", {
-        timeZone: stock.market === "CN" ? "Asia/Shanghai" : "America/New_York", hour12: false,
-      }) + (stock.market === "CN" ? " 北京" : " 美东") : "未知"}</span>
+      <summary>触发日 {stock.audit.triggerDate || "待核验"} · 前高与评分依据</summary>
+      <span>评估日 {stock.audit.evaluationDate || "未知"} · 末根日 K {stock.audit.lastBarDate || "未知"}</span>
+      <span>评分报价 {formatChartPrice(stock.price, stock)} · 采集 {formatScreenerTime(stock.quoteEvidence?.capturedAt, stock.market)}</span>
       <span>{stock.audit.highs?.map(point =>
         `前${point.days}日高 ${point.high}（${point.date}）${point.comparison}`).join(" · ") || "前高样本不足"}</span>
       {stock.plan.reference && <span>模型突破位 {stock.plan.breakout} · 前 {stock.plan.reference.count} 根高点 {stock.plan.reference.high} 与报价高点 {stock.plan.reference.quoteHigh} 取大 × 1.003</span>}
-    </details>
-    {risk ? <details><summary>入选与扣分明细 · {risk.penalty ? `机会分 −${risk.penalty.toFixed(1)}` : "未扣分"}</summary>
       {stock.reasons.length ? <ul aria-label="入选依据">{stock.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul> : null}
-      <span>风险原始分 {risk.raw.toFixed(1)}（基准 20）</span>
-      <ul aria-label="风险贡献">{risk.factors.map((factor) => <li key={factor.label}>{factor.label} {factor.value} · +{factor.points}</li>)}</ul>
-    </details> : null}
+      {risk && <>
+        <span>风险原始分 {risk.raw.toFixed(1)}（基准 20）· {risk.penalty ? `机会分 −${risk.penalty.toFixed(1)}` : "未扣分"}</span>
+        <ul aria-label="风险贡献">{risk.factors.map((factor) => <li key={factor.label}>{factor.label} {factor.value} · +{factor.points}</li>)}</ul>
+      </>}
+    </details>
   </div>;
 }
 
@@ -1044,19 +1157,19 @@ function CompactCandidateCard({ stock, rank, watched, observed, compared, showin
     <div className={styles.compactDecisionMetrics}>
       <span><small>机会评分</small><button className={styles.scoreButton} type="button" onClick={onScore}>{stock.score}/100</button></span>
       <span><small>风险</small><strong className={riskClass(stock.risk, styles)}>{stock.risk}</strong></span>
-      <span><small>20日超额</small><strong className={changeClass(stock.relativeStrength20, styles)}>{signedPercent(stock.relativeStrength20)}</strong></span>
+      <span><small>20 日超额</small><strong className={changeClass(excessFor(stock), styles)}>{excessLabel(excessFor(stock))}</strong></span>
       <span><small>研究分</small><button className={styles.scoreButton} type="button" onClick={onScore}>{stock.researchScore?.score ?? "—"}/100</button></span>
     </div>
     <p>{recommendationIcon(stock.recommendation)} {stock.recommendation} · {stock.confidence}% 一致性；{recommendationReason(stock)}</p>
-    <div className={styles.compactCandidateActions}><button type="button" onClick={onOpen}>查看计划</button><button type="button" aria-pressed={compared} onClick={onCompare}>{compared ? "已对比" : "+ 对比"}</button><button type="button" aria-pressed={observed} onClick={onObserve}>{observed ? "✓ 已观察" : "+ 观察"}</button><button type="button" onClick={onWatch} aria-label={`${watched ? "置顶" : "加入"}${stock.name}自选`}>{watched ? "★" : "☆"}</button></div>
+    <div className={styles.compactCandidateActions}><button type="button" onClick={onOpen}>查看计划</button><button type="button" aria-pressed={compared} onClick={onCompare}>{compared ? "已对比" : "+ 对比"}</button><button type="button" aria-pressed={observed} onClick={onObserve}>{observed ? "✓ 已观察" : "+ 观察"}</button>{!isBeijingListing(stock) && <button type="button" onClick={onWatch} aria-label={`${watched ? "置顶" : "加入"}${stock.name}自选`}>{watched ? "★" : "☆"}</button>}</div>
   </article>;
 }
 
 function MobileOpportunityCard({ stock, detailed, watched, observed, compared, showingPrevious, onScore, onOpen, onWatch, onObserve, onCompare }: { stock: ScreenerOpportunity; detailed: boolean; watched: boolean; observed: boolean; compared: boolean; showingPrevious: boolean; onScore: () => void; onOpen: () => void; onWatch: () => void; onObserve: () => void; onCompare: () => void }) {
   return <article className={`${styles.mobileOpportunityCard} ${stock.qualityTier === "expanded" ? styles.expandedRow : ""}`}>
-    <header><div><strong title={stock.name}>{stock.symbol}</strong><span title={stock.name}>{shortStockName(stock)}</span></div><div><strong>{currencySymbol(stock)}{stock.price.toFixed(2)}</strong><em className={changeClass(stock.change, styles)}>{signedPercent(stock.change)}</em></div></header>
+    <header><div><strong title={stock.name}>{stock.symbol}</strong><span title={stock.name}>{shortStockName(stock)}</span></div><div><strong>{formatChartPrice(stock.price, stock)}</strong><em className={changeClass(stock.change, styles)}>{signedPercent(stock.change)}</em></div></header>
     <strong className={styles.gate}>{candidateCondition(stock, showingPrevious)}</strong>
-    <footer><button type="button" onClick={onOpen}>查看详情</button><button type="button" aria-pressed={compared} onClick={onCompare}>{compared ? "移出对比" : "+ 对比"}</button><button type="button" aria-pressed={observed} onClick={onObserve}>{observed ? "✓ 已观察" : "+ 观察"}</button><button type="button" onClick={onWatch}>{watched ? "★ 已自选" : "☆ 自选"}</button></footer>
+    <footer><button type="button" onClick={onOpen}>查看详情</button><button type="button" aria-pressed={compared} onClick={onCompare}>{compared ? "移出对比" : "+ 对比"}</button><button type="button" aria-pressed={observed} onClick={onObserve}>{observed ? "✓ 已观察" : "+ 观察"}</button>{!isBeijingListing(stock) && <button type="button" onClick={onWatch}>{watched ? "★ 已自选" : "☆ 自选"}</button>}</footer>
     <div className={styles.mobileBadges}><span>{stock.signal}</span><span>{stock.securityType}</span>{stock.qualityTier === "expanded" ? <span className={styles.expandedBadge}>扩展池</span> : null}<span>{stock.sector}</span></div>
     <dl>
       <div><dt>机会评分</dt><dd><button type="button" className={styles.scoreButton} onClick={onScore}>{stock.score}/100</button></dd></div>
@@ -1065,7 +1178,7 @@ function MobileOpportunityCard({ stock, detailed, watched, observed, compared, s
       {detailed ? <>
         <div><dt>主升阶段</dt><dd><button type="button" className={styles.scoreButton} onClick={onScore}>{stock.phaseAnalysis.mainUptrend.score}/100</button></dd></div>
         <div><dt>建仓阶段</dt><dd><button type="button" className={styles.scoreButton} onClick={onScore}>{stock.phaseAnalysis.accumulation.score}/100</button></dd></div>
-        <div><dt>相对强弱</dt><dd className={changeClass(stock.relativeStrength20, styles)}>{signedPercent(stock.relativeStrength20)}</dd></div>
+        <div><dt>20 日相对强弱</dt><dd className={changeClass(excessFor(stock), styles)}>{excessLabel(excessFor(stock))}</dd></div>
         <div className={styles.tradeMetrics}><dt>成交额</dt><dd>{stock.amount}</dd><dt>量比</dt><dd>{stock.volumeRatio.toFixed(2)}x</dd></div>
       </> : null}
     </dl>
@@ -1084,13 +1197,15 @@ function ComparePanel({ stocks, visible, quoteScope, onRemove, onOpen, onClose }
   const period = first.audit.benchmarkWindow;
   const sameDate = period && stocks.every((item) =>
     item.audit.benchmarkWindow?.from === period.from && item.audit.benchmarkWindow?.to === period.to &&
-    item.quoteEvidence?.tradeDate === period.to && item.benchmarkReturn20 === first.benchmarkReturn20);
+    excessFor(item) != null && item.benchmarkReturn20 === first.benchmarkReturn20);
   const rows: [string, (stock: ScreenerOpportunity) => string][] = [
+    ["评分价", (item) => formatChartPrice(item.price, item)],
+    ["涨跌幅", (item) => signedPercent(item.change)],
     ["评分日 K", (item) => item.audit.lastBarDate || "未知"],
     ["报价日", (item) => item.quoteEvidence?.tradeDate || "待核实"],
     ["机会 / 风险", (item) => `${item.score} / ${item.risk}`],
     ["研究分", (item) => String(item.researchScore?.score ?? "—")],
-    ["20日超额", (item) => sameDate ? signedPercent(item.relativeStrength20) : "未对齐"],
+    ["20 日超额", (item) => sameDate ? excessLabel(excessFor(item)) : "未对齐"],
     ["假设盈亏比", (item) => `${item.plan.rewardRisk.toFixed(2)}R`],
     ["成交额", (item) => item.amount],
     ["量比", (item) => `${item.volumeRatio.toFixed(2)}x`],
@@ -1099,10 +1214,11 @@ function ComparePanel({ stocks, visible, quoteScope, onRemove, onOpen, onClose }
     <section ref={dialogRef} role="dialog" aria-modal="true" tabIndex={-1} className={`${styles.methodDialog} ${styles.compareSheet}`} aria-labelledby="compare-title">
       <header><h2 id="compare-title">候选横向比较 · {stocks.length}/3</h2><button type="button" onClick={onClose}>返回候选</button></header>
       {quoteScope && <p><strong>{quoteScope}</strong></p>}
-      <p>基准 {first.market === "CN" ? "沪深 300" : "SPY"} · {sameDate ? `${period.from} 至 ${period.to}` : "报价或基准日期无法对齐，不比较超额"} · 报价待核实，计划仅作假设。</p>
-      <div className={styles.compareTable}>
+      <p>基准 {first.market === "CN" ? "沪深 300" : "SPY"} · {sameDate ? `${period.from} 至 ${period.to}` : "报价或基准未对齐，不比较超额"} · 报价待核实，计划仅作假设。</p>
+      <div className={styles.compareTable} role="region" aria-label="候选指标对比" tabIndex={0}>
         <table><thead><tr><th>指标</th>{stocks.map((item) => <th scope="col" key={item.symbol}>
           <button type="button" onClick={() => onOpen(item)}>{item.symbol}</button>
+          <small title={item.name}>{shortStockName(item)}</small>
           {!visible.includes(item) ? <small>已选，当前筛选外</small> : null}
           <button type="button" onClick={() => onRemove(item)} aria-label={`移出${item.name}对比`}>移出</button>
         </th>)}</tr></thead><tbody>{rows.map(([label, render]) => <tr key={label}>
@@ -1238,18 +1354,19 @@ function OpportunityDrawer({ stock, snapshot, previous, quoteScope, inspectScore
           {stock.limitStatus?.date ? <span>事件池 {stock.limitStatus.date} · 与报价日期独立核验</span> : null}
         </div>
         <div className={styles.drawerQuote}>
-          <div><span>{stock.market === "US" ? "评分参考日 K 价" : "评分使用的公开报价"}</span><strong>{currencySymbol(stock)}{stock.price.toFixed(2)}</strong><em className={changeClass(stock.change, styles)}>{signedPercent(stock.change)}</em></div>
+          <div><span>{stock.market === "US" ? "评分参考日 K 价" : "评分使用的公开报价"}</span><strong>{formatChartPrice(stock.price, stock)}</strong><em className={changeClass(stock.change, styles)}>{signedPercent(stock.change)}</em></div>
           <div className={styles.drawerScore}><span>模型机会评分</span><button type="button" className={styles.scoreButton} onClick={() => setActiveSection("evidence")}>机会 {stock.score}/100</button><small>{recommendationIcon(stock.recommendation)} {stock.recommendation}</small></div>
         </div>
         <dl className={styles.drawerFeedEvidence} aria-label="选股行情证据">
-          <div><dt>原评分报价</dt><dd>{stock.quoteEvidence?.source || "来源未知"} · 数据时间 {stock.quoteEvidence?.time ? `${stock.quoteEvidence.time} 北京时间` : "未知"} · 交易日 {stock.quoteEvidence?.tradeDate || "未知"} · {stock.quoteEvidence?.session || "时段未知"} · {stock.quoteEvidence?.finality || "定稿待核验"}</dd></div>
-          {stock.market === "CN" ? <>
+          <div><dt>原评分报价</dt><dd>{stock.quoteEvidence?.source || "来源未知"} · 数据时间 {stock.quoteEvidence?.time ? `${stock.quoteEvidence.time} ${stock.market === "CN" ? "北京时间" : "美东时间"}` : "未知"} · 交易日 {stock.quoteEvidence?.tradeDate || "未知"} · {stock.quoteEvidence?.session || "时段未知"} · {stock.quoteEvidence?.finality || "定稿待核验"}</dd></div>
+          {isBeijingListing(stock) ? <div><dt>北交所</dt><dd>仅供选股研究。实时核验、分钟 K、自选和完整个股分析暂未覆盖。</dd></div>
+            : stock.market === "CN" ? <>
             <div><dt>独立核验报价</dt><dd>{stock.check?.date ? `${stock.check.source} · 交易日 ${stock.check.date} ${stock.check.time} · ¥${stock.check.price} · ${stock.check.session}` : previous ? "历史快照" : stock.check?.reason || "核验中"}</dd></div>
             <div><dt>分钟 K</dt><dd>{stock.check?.count ? `${stock.check.minuteSource || "分时"} · ${stock.check.count} 根 · 截至 ${stock.check.last} · ` : ""}{stock.check?.ready ? "已核验" : stock.check?.reason || "待核验"}</dd></div>
           </> : <div><dt>分钟 K</dt><dd>本次选股未覆盖 · 来源、数据时间、交易日、时段及定稿状态未知</dd></div>}
           {stock.plan.reference && <><div><dt>历史结构位</dt><dd>{stock.plan.reference.from} 至 {stock.plan.reference.through} · 前 {stock.plan.reference.count} 根日 K 最高 {formatChartPrice(stock.plan.reference.high, stock)}</dd></div>
             <div><dt>本轮参考高点</dt><dd>{formatChartPrice(stock.plan.reference.quoteHigh, stock)} · 取评分报价的日内高点</dd></div>
-            <div><dt>模型假设突破位</dt><dd>{formatChartPrice(stock.plan.breakoutPrice, stock)} · 上述两者较高值 × 1.003</dd></div></>}
+            <div><dt>模型假设突破位</dt><dd>{stock.plan.breakout} · 上述两者较高值 × 1.003</dd></div></>}
           <div><dt>日 K</dt><dd>{stock.audit.source || "来源未知"} · 数据日 {stock.audit.lastBarDate || "未知"} · 常规会话 · {stock.audit.finality || "定稿待核验"}</dd></div>
           {snapshot ? <div><dt>快照</dt><dd>{screenerSnapshotStamp(snapshot)}</dd></div> : null}
         </dl>
@@ -1260,7 +1377,17 @@ function OpportunityDrawer({ stock, snapshot, previous, quoteScope, inspectScore
           <MiniOpportunityChart stock={stock} />
           {stock.risk >= 60 || stock.phaseAnalysis.mainUptrend.overheat ? <div className={styles.chaseWarning}><strong>⚠ 强势，但不建议当前位置追高</strong><span>{stock.phaseAnalysis.mainUptrend.overheat ? stock.phaseAnalysis.mainUptrend.gateReason : `风险评分 ${stock.risk}`}，等待价格回落或突破确认后再评估风险收益比。</span></div> : null}
           <section className={styles.drawerSection}><header><h3>因子拆解</h3><span>信号一致性 <strong>{stock.confidence}%</strong> · 风险 <strong className={riskClass(stock.risk, styles)}>{stock.risk}</strong></span></header><div className={styles.factorGrid}>{stock.factorScores.map((factor) => <div key={factor.label}><span>{factor.label}<strong>{factor.value}</strong></span><i><b style={{ width: `${factor.value}%` }} /></i></div>)}</div><p className={styles.recommendationExplanation}>{recommendationReason(stock)}</p></section>
-          <section className={styles.drawerSection}><header><h3>相对强弱与交易参数</h3><span>基准：{stock.market === "CN" ? "沪深300" : "SPY"}</span></header><dl className={styles.professionalMetrics}><div><dt>20日个股</dt><dd className={changeClass(stock.return20, styles)}>{signedPercent(stock.return20)}</dd></div><div><dt>20日基准</dt><dd className={changeClass(stock.benchmarkReturn20, styles)}>{signedPercent(stock.benchmarkReturn20)}</dd></div><div><dt>相对强弱</dt><dd className={changeClass(stock.relativeStrength20, styles)}>{signedPercent(stock.relativeStrength20)}</dd></div><div><dt>价格位置</dt><dd>{stock.closePosition.toFixed(1)}%</dd></div><div><dt>ATR / 波幅</dt><dd>{currencySymbol(stock)}{stock.plan.atr.toFixed(2)} / {stock.plan.atrPercent.toFixed(2)}%</dd></div></dl></section>
+          <section className={styles.drawerSection}>
+            <header><h3>相对强弱与交易参数</h3><span>基准 {stock.market === "CN" ? "沪深 300" : "SPY"}</span></header>
+            <dl className={styles.professionalMetrics}>
+              <div><dt>20 日个股</dt><dd className={changeClass(stockReturnFor(stock), styles)}>{signedPercent(stockReturnFor(stock))}</dd></div>
+              <div><dt>20 日基准</dt><dd className={changeClass(benchmarkFor(stock), styles)}>{signedPercent(benchmarkFor(stock))}</dd></div>
+              <div><dt>相对强弱</dt><dd className={changeClass(excessFor(stock), styles)}>{excessLabel(excessFor(stock))}</dd></div>
+              <div><dt>价格位置</dt><dd>{stock.closePosition.toFixed(1)}%</dd></div>
+              <div><dt>ATR / 波幅</dt><dd>{currencySymbol(stock)}{stock.plan.atr.toFixed(2)} / {stock.plan.atrPercent.toFixed(2)}%</dd></div>
+            </dl>
+            {excessFor(stock) == null && <p>报价日期、个股和基准窗口尚未核实，暂不比较相对强弱。</p>}
+          </section>
         </> : null}
 
         {activeSection === "evidence" ? <>
@@ -1281,9 +1408,9 @@ function OpportunityDrawer({ stock, snapshot, previous, quoteScope, inspectScore
         </> : null}
 
         <div className={styles.drawerActions}>
-          <button type="button" onClick={onAdd}>{watched ? "★ 已在自选 · 置顶" : "☆ 加入自选"}</button>
+          {!isBeijingListing(stock) && <button type="button" onClick={onAdd}>{watched ? "★ 已在自选 · 置顶" : "☆ 加入自选"}</button>}
           <button type="button" aria-pressed={observed} onClick={onObserve}>{observed ? "✓ 移出研究观察池" : "+ 加入研究观察池"}</button>
-          <Link href={`/?stock=${encodeURIComponent(stockRouteKey({ code: stock.symbol, market: stock.market }))}`}>查看完整个股分析 <span>→</span></Link>
+          {!isBeijingListing(stock) && <Link href={`/?stock=${encodeURIComponent(stockRouteKey({ code: stock.symbol, market: stock.market }))}`}>查看完整个股分析 <span>→</span></Link>}
         </div>
       </aside>
     </div>
@@ -1314,7 +1441,7 @@ function MiniOpportunityChart({ stock }: { stock: ScreenerOpportunity }) {
       <polyline points={points} className={styles.priceLine} />
       {prices.length ? <circle cx={x(prices.length - 1)} cy={y(prices.at(-1)!)} r="3.5" className={styles.priceDot} /> : null}
     </svg>
-    <div className={styles.chartLevels}><span>失效 {formatChartPrice(stock.plan.stopPrice, stock)}</span><span>当前 {formatChartPrice(stock.price, stock)}</span><span>突破 {formatChartPrice(stock.plan.breakoutPrice, stock)}</span></div>
+    <div className={styles.chartLevels}><span>失效 {stock.plan.stop}</span><span>评分价 {formatChartPrice(stock.price, stock)}</span><span>突破 {stock.plan.breakout}</span></div>
   </section>;
 }
 
@@ -1331,11 +1458,14 @@ function riskClass(risk: number, classNames: Record<string, string>) {
   return classNames.riskLow;
 }
 
-function changeClass(change: number, classNames: Record<string, string>) {
+function changeClass(change: number | null, classNames: Record<string, string>) {
+  if (change == null || !Number.isFinite(change) || change === 0) return "";
   return change < 0 ? classNames.downText : classNames.upText;
 }
 
-function signedPercent(value: number) { return `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`; }
+function signedPercent(value: number | null) {
+  return value == null || !Number.isFinite(value) ? "—" : `${value > 0 ? "+" : ""}${value.toFixed(2)}%`;
+}
 function currencySymbol(stock: ScreenerOpportunity) { return stock.currency === "CNY" ? "¥" : "$"; }
 function coverageCount(value: number | undefined) {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value.toLocaleString("zh-CN") : "未知";
@@ -1349,7 +1479,11 @@ function formatScreenerTime(value: string | undefined, market: ScreenerMarket) {
 function screenerSnapshotStamp(feed: ScreenerFeed) {
   return `交易日 ${feed.tradeDate || "未知"} · 采集时段 ${feed.session || "未知"} · 快照采集 ${formatScreenerTime(feed.fetchedAt, feed.market)}`;
 }
-function formatChartPrice(value: number, stock: ScreenerOpportunity) { return `${currencySymbol(stock)}${value.toFixed(2)}`; }
+function formatChartPrice(value: number, stock: ScreenerOpportunity) {
+  if (!Number.isFinite(value)) return "—";
+  const price = value.toFixed(stock.market === "US" ? 4 : 3).replace(/(\.\d\d\d*?)0+$/, "$1");
+  return currencySymbol(stock) + price;
+}
 function defaultRiskPerTradeLabel() { return "0.5%"; }
 function averageNumber(values: number[]) { return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0; }
 function dominantSector(items: ResearchPoolEntry[]) {
@@ -1358,7 +1492,8 @@ function dominantSector(items: ResearchPoolEntry[]) {
   return [...counts.entries()].sort((left, right) => right[1] - left[1])[0]?.[0] ?? "—";
 }
 function matchesMarketCap(stock: ScreenerOpportunity, filter: MarketCapFilter) {
-  if (filter === "all" || stock.marketCap <= 0) return true;
+  if (filter === "all") return true;
+  if (!Number.isFinite(stock.marketCap) || stock.marketCap <= 0) return false;
   const middle = stock.market === "CN" ? 10_000_000_000 : 2_000_000_000;
   const large = stock.market === "CN" ? 50_000_000_000 : 10_000_000_000;
   if (filter === "small") return stock.marketCap < middle;
@@ -1370,14 +1505,9 @@ function formatMarketCap(value: number, market: ScreenerMarket) {
   if (market === "CN") return `市值 ${(value / 100_000_000).toFixed(value >= 10_000_000_000 ? 0 : 1)}亿`;
   return value >= 1_000_000_000 ? `市值 $${(value / 1_000_000_000).toFixed(1)}B` : `市值 $${(value / 1_000_000).toFixed(0)}M`;
 }
-function formatFetchedAt(value: string) {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "—" : new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium", hour12: false }).format(date);
-}
-
 function relativeFreshness(value: string) {
   const elapsed = Date.now() - new Date(value).getTime();
-  if (!Number.isFinite(elapsed) || elapsed < 0) return "刚刚更新";
+  if (!Number.isFinite(elapsed) || elapsed < 0) return "采集时间待核验";
   const minutes = Math.floor(elapsed / 60_000);
   if (minutes < 1) return "刚刚更新";
   if (minutes < 60) return `${minutes} 分钟前更新`;

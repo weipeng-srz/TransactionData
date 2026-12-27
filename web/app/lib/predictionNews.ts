@@ -8,7 +8,7 @@ const clock = /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/;
 
 // CSV clocks are local to the security's exchange. Only explicitly zoned timestamps
 // should pass through Date, otherwise the browser's own zone can change the day.
-function publicationTime(value: string, market: StockMarket): string | null {
+export function publicationTime(value: string, market: StockMarket): string | null {
   const parts = /^(\d{4}-\d\d-\d\d)(?:[ T](\d\d:\d\d(?::\d\d)?)(\.\d+)?(Z|[+-]\d\d:?\d\d)?)?$/.exec(value?.trim());
   if (!parts) return null;
   const [, date, time, fraction = "", zone] = parts;

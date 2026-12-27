@@ -11,7 +11,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const csv = await fetchDailyTradesCsv(payload);
+    const csv = await fetchDailyTradesCsv(payload, request.signal);
     return new Response(csv, {
       headers: {
         "Content-Type": "text/csv; charset=utf-8",

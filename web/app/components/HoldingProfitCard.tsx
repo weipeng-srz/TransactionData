@@ -5,6 +5,7 @@ import { initialTrade, recordTrade } from "../lib/holdingTrades";
 import { useMemo, useState } from "react";
 import { calculateHoldingMetrics, type StockHolding } from "../lib/holdings";
 import type { StockCurrency } from "../lib/security";
+import { formatUnitPrice } from "../features/portfolio/formatting";
 
 type HoldingProfitCardProps = {
   code: string;
@@ -41,14 +42,13 @@ export default function HoldingProfitCard({
   const shares = Number(sharesInput);
   const cost = Number(costInput);
   const validInput = Number.isInteger(shares) && shares > 0 && Number.isFinite(cost) && cost > 0;
-  const metrics = useMemo(
-    () => {
-      try {
-        const next = recordTrade(holding, trade, shares, cost, market);
-        return calculateHoldingMetrics(next.shares, next.cost, currentPrice);
-      } catch { return null; }
-    }, [holding, trade, market, cost, currentPrice, shares],
-  );
+  const preview = useMemo(() => {
+    try { return recordTrade(holding, trade, shares, cost, market); }
+    catch { return null; }
+  }, [holding, trade, market, cost, shares]);
+  const price = currentPrice != null && Number.isFinite(currentPrice) && currentPrice > 0 ? currentPrice : null;
+  const metrics = preview && calculateHoldingMetrics(preview.shares, preview.cost, price);
+  const edited = trade.mode !== "balance" || holding?.shares !== shares || holding?.cost !== cost;
   const toneClass = metrics ? metrics.profit > 0 ? "is-up" : metrics.profit < 0 ? "is-down" : "" : "";
   const save = () => {
     if (!validInput) {
@@ -67,7 +67,7 @@ export default function HoldingProfitCard({
   };
 
   const clear = () => {
-    if (!holding || pending || !window.confirm(`清空 ${name} ${code} 的持仓？\n${holding.shares} 股 · 每股成本 ${currencyFormatter.format(holding.cost)}。清仓后归档持仓和关联流水，保留已有自选。`)) return;
+    if (!holding || pending || !window.confirm(`清空 ${name} ${code} 的持仓？\n${holding.shares} 股 · 每股成本 ${holding.cost} ${currency}。清仓后归档持仓和关联流水，保留已有自选。`)) return;
     onClear();
     setSharesInput("");
     setCostInput("");
@@ -81,13 +81,13 @@ export default function HoldingProfitCard({
           <p className="eyebrow">MY POSITION</p>
           <h3 id="holding-profit-title">持仓收益</h3>
         </div>
-        <span className="holding-sync is-local">{holding ? "账户记录" : "未记录"}</span>
+        <span className="holding-sync is-local">{preview && edited ? "未保存试算" : holding ? "账户记录" : "未记录"}</span>
       </div>
 
       <div className="holding-symbol">
         <span>{name || "当前股票"}</span>
         <b>{code}</b>
-        <small>估值报价 {currentPrice == null ? "未取得" : formatPrice(currentPrice)}{quoteStamp ? ` · ${quoteStamp}` : ""}</small>
+        <small>估值报价 {price == null ? "未取得" : formatUnitPrice(price, currency)}{quoteStamp ? ` · ${quoteStamp}` : ""}</small>
       </div>
 
       <TradeFields value={trade} holding={holding} onChange={next => {
@@ -105,7 +105,7 @@ export default function HoldingProfitCard({
         </label>
         <label>
           <span>{trade.mode === "balance" ? "平均成本" : "成交单价"}</span>
-          <div><input aria-label={trade.mode === "balance" ? "平均成本" : "成交单价"} min="0.001" step="0.001" inputMode="decimal" type="number" value={costInput} onChange={(event) => setCostInput(event.target.value)} placeholder="例如 12.500" /><i>{currency === "USD" ? "美元" : "元"}</i></div>
+          <div><input aria-label={trade.mode === "balance" ? "平均成本" : "成交单价"} min="0" step="any" inputMode="decimal" type="number" value={costInput} onChange={(event) => setCostInput(event.target.value)} placeholder="例如 12.500" /><i>{currency === "USD" ? "美元" : "元"}</i></div>
         </label>
       </div>
 
@@ -117,21 +117,17 @@ export default function HoldingProfitCard({
         </div>
         <div className="holding-values">
           <span>持仓市值 <b>{metrics ? currencyFormatter.format(metrics.marketValue) : "—"}</b></span>
-          <span>投入成本 <b>{metrics ? currencyFormatter.format(metrics.costValue) : "—"}</b></span>
+          <span>投入成本 <b>{preview ? currencyFormatter.format(preview.shares * preview.cost) : "—"}</b></span>
         </div>
       </div>
 
       <div className="holding-actions">
-        <button type="button" onClick={save} disabled={pending}>保存持仓</button>
+        <button type="button" onClick={save} disabled={pending || !edited}>保存持仓</button>
         {holding ? <button className="secondary" type="button" onClick={clear} disabled={pending}>清除</button> : null}
         <span role="status">{notice || (holding ? "查看下方服务器回执" : isDemo ? "演示行情不可保存" : "按股票代码保存到个人账户")}</span>
       </div>
     </section>
   );
-}
-
-function formatPrice(value: number): string {
-  return new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 3 }).format(value);
 }
 
 function formatSignedCurrency(value: number, currencyFormatter: Intl.NumberFormat): string {

@@ -2,19 +2,20 @@
 .section *, .section *::before, .section *::after { box-sizing: border-box; }
 .section a { color: var(--apple-accent); text-decoration: none; }
 .header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
-.header h2 { margin: 0 0 8px; font-size: 20px; font-weight: 650; }
+.header h2 { margin: 0 0 6px; font-size: 20px; font-weight: 650; overflow-wrap: anywhere; }
 .header p, .listHeading p, .empty p { margin: 0; color: var(--apple-secondary); line-height: 1.8; }
 .actions, .researchTools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .section button, .actions a, .section a.primary { display: inline-flex; justify-content: center; align-items: center; min-height: 36px; padding: 8px 12px; border: 1px solid var(--apple-border); border-radius: 6px; background: var(--apple-surface); color: var(--apple-text); font: inherit; cursor: pointer; }
 .section a.primary { background: var(--apple-accent); color: #fff; border-color: transparent; font-weight: 600; }
 .section button:disabled { opacity: .55; cursor: wait; }
 .section :is(a,button,summary):focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 3px; }
-.summary { display: flex; flex-wrap: wrap; gap: 10px 22px; margin: 18px 0 16px; padding: 14px 0; border-top: 1px solid var(--apple-border); border-bottom: 1px solid var(--apple-border); color: var(--apple-secondary); font-size: 12px; }
+.summary { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 22px; margin: 16px 0 12px; padding: 12px 0; border-top: 1px solid var(--apple-border); border-bottom: 1px solid var(--apple-border); color: var(--apple-secondary); font-size: 12px; }
 .summary strong { margin-left: 4px; color: var(--apple-text); font-variant-numeric: tabular-nums; }
 .summary [role="status"] { margin-left: auto; }
 .listHeading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; font-size: 12px; }
 .records { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .record { min-width: 0; padding: 20px; border: 1px solid var(--apple-border); border-radius: 12px; background: var(--apple-surface); }
+.record:only-child { grid-column: 1 / -1; }
 .recordHeading, .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
 .recordHeading { justify-content: space-between; }
 .meta { color: var(--apple-secondary); }
@@ -25,10 +26,10 @@
 .prices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0; padding: 14px 0; border-top: 1px solid var(--apple-border); border-bottom: 1px solid var(--apple-border); font-variant-numeric: tabular-nums; }
 .prices dt { color: var(--apple-secondary); font-size: 11px; }
 .prices dd { margin: 7px 0 0; font-size: 18px; font-weight: 600; overflow-wrap: anywhere; }
-.prices small { display: block; margin-top: 4px; color: var(--apple-secondary); font-size: 10px; }
+.prices small { display: block; margin-top: 4px; color: var(--apple-secondary); font-size: 11px; overflow-wrap: anywhere; }
 .prices [data-direction="up"] { color: var(--apple-rise); }
 .prices [data-direction="down"] { color: var(--apple-fall); }
-.quoteTime, .scope, .ruleChecks { color: var(--apple-secondary); font-size: 11px; line-height: 1.8; }
+.quoteTime, .scope, .ruleChecks { color: var(--apple-secondary); font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }
 .lesson, .next { margin: 10px 0 0; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
 .lesson > span, .next > span { margin-right: 10px; color: var(--apple-secondary); font-size: 12px; }
 .more { display: block; padding: 12px 0; text-align: center; }
@@ -56,6 +57,11 @@
   .record { padding: 16px; }
   .prices { gap: 8px; }
   .prices dd { font-size: 16px; }
+}
+@media (max-width: 420px) {
+  .prices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .prices > div:last-child { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; grid-column: 1 / -1; }
+  .prices > div:last-child :is(dd, small) { margin-top: 0; }
 }
 
 /* Mobile review M27: research actions in the mounted stock review entry. */

@@ -216,6 +216,86 @@ test("keeps shared news associated with each stock and removes stale items", () 
   assert.ok(digest.attentionNews.every((item) => item.title !== "过期新闻"));
 });
 
+function story(stock, title, publishedAt) {
+  return {
+    code: stock.code, stockName: stock.name, title, publishedAt, summary: "",
+    url: `https://example.com/${stock.code}/${title}`, media: "公告", portal: "公告",
+    sentiment: "负面", eventType: "监管与诉讼", sourceQuality: "高",
+  };
+}
+
+test("uses exchange calendar days for portfolio news and compares equal-rank reports by instant", (context) => {
+  context.mock.method(Date, "now", () => Date.parse("2026-08-25T21:00:00Z"));
+  const quotes = {
+    "600519": quote({ newsItems: [
+      story(cnStock, "CN evening", "2026-08-25 18:00:00"),
+      story(cnStock, "Day 14", "2026-08-11 06:00:00"),
+      story(cnStock, "Day 15", "2026-08-10 23:45:00"),
+    ] }),
+    "US:AAPL": quote({ newsItems: [story(usStock, "US morning", "2026-08-25 10:00:00")] }),
+  };
+  const { attentionNews, newsCoverage } = buildPortfolioWorkbenchDigest([cnStock, usStock], {}, quotes);
+  assert.deepEqual(attentionNews.map((item) => item.title), ["US morning", "CN evening", "Day 14"]);
+  assert.equal(newsCoverage.latestUpdate, "2026-08-25 10:00:00");
+  assert.equal(newsCoverage.totalItems, 4);
+});
+
+test("anchors news to each market's own latest quote and keeps weekend publications", (context) => {
+  context.mock.method(Date, "now", () => Date.parse("2026-08-24T07:30:00Z"));
+  const { attentionNews } = buildPortfolioWorkbenchDigest([cnStock, usStock], {}, {
+    "600519": quote({ date: "2026-08-24" }),
+    "US:AAPL": quote({ date: "2026-08-21", newsItems: [
+      story(usStock, "Weekend", "2026-08-23 14:00:00"),
+      story(usStock, "Day 14", "2026-08-07"),
+      story(usStock, "Day 15", "2026-08-06 23:59:59"),
+    ] }),
+  });
+  assert.deepEqual(attentionNews.map((item) => item.publishedAt), ["2026-08-23 14:00:00", "2026-08-07"]);
+});
+
+test("uses the local market day when quotes are missing and ignores unverified publication times", (context) => {
+  context.mock.method(Date, "now", () => Date.parse("2026-08-25T01:00:00Z"));
+  const pending = { status: "loading", date: "", time: "" };
+  const { attentionNews, newsCoverage } = buildPortfolioWorkbenchDigest([cnStock, usStock], {}, {
+    "600519": quote({ ...pending, newsItems: [story(cnStock, "CN day 15", "2026-08-10 23:59:59")] }),
+    "US:AAPL": quote({ ...pending, newsItems: [
+      story(usStock, "US day 14", "2026-08-10 00:00:00"),
+      story(usStock, "Missing", ""),
+      story(usStock, "Bad clock", "2026-08-24 99:99:99"),
+      story(usStock, "Future", "2026-08-24 21:00:00.001"),
+    ] }),
+  });
+  assert.deepEqual(attentionNews.map((item) => item.title), ["US day 14"]);
+  // Coverage spans the full feed. The late CN release is newer in UTC, even outside its local window.
+  assert.equal(newsCoverage.latestUpdate, "2026-08-10 23:59:59");
+});
+
+test("compares New York summer and winter clocks with Beijing and keeps the displayed market time", (context) => {
+  context.mock.method(Date, "now", () => Date.parse("2026-12-31T00:00:00Z"));
+  for (const [date, latest] of [["2026-08-25", "CN"], ["2026-12-23", "US"]]) {
+    const { attentionNews, newsCoverage } = buildPortfolioWorkbenchDigest([cnStock, usStock], {}, {
+      "600519": quote({ date, newsItems: [story(cnStock, "CN", date + "T14:30:00.123Z")] }),
+      "US:AAPL": quote({ date, newsItems: [story(usStock, "US", date + " 10:00:00")] }),
+    });
+    assert.equal(attentionNews[0].market, latest);
+    assert.equal(attentionNews.find((item) => item.market === "CN").publishedAt, date + " 22:30:00.123");
+    assert.equal(newsCoverage.latestUpdate, attentionNews[0].publishedAt);
+  }
+});
+
+test("keeps risk priority separate from latest publication and skips nonexistent New York clocks", (context) => {
+  context.mock.method(Date, "now", () => Date.parse("2026-03-08T10:00:00Z"));
+  const { attentionNews, newsCoverage } = buildPortfolioWorkbenchDigest([usStock], {}, {
+    "US:AAPL": quote({ date: "2026-03-06", newsItems: [
+      story(usStock, "Risk", "2026-03-08 01:55:00"),
+      story(usStock, "Clock gap", "2026-03-08 02:15:00"),
+      { ...story(usStock, "Progress", "2026-03-08 03:01:00"), sentiment: "正面" },
+    ] }),
+  });
+  assert.deepEqual(attentionNews.map((item) => item.title), ["Risk", "Progress"]);
+  assert.equal(newsCoverage.latestUpdate, "2026-03-08 03:01:00");
+});
+
 test("filters an all-stale news set against the latest quote date", () => {
   const stale = {
     title: "历史公告",

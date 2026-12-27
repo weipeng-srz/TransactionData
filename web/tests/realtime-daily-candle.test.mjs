@@ -71,7 +71,7 @@ test("marks the 15:00 candle final and replaces an existing current-day candle",
   const result = mergeCnRealtimeDailyCandle(
     historical,
     dataset,
-    snapshot({ time: "15:00", marketStatus: "已收盘" }),
+    snapshot({ time: "15:00", marketStatus: "已收盘", fetchedAt: "2026-08-25T07:00:00.000Z" }),
     new Date("2026-08-25T07:00:01.000Z"),
   );
 
@@ -79,6 +79,9 @@ test("marks the 15:00 candle final and replaces an existing current-day candle",
   assert.equal(result.provisional, false);
   assert.equal(result.candles.filter((candle) => candle.date === "2026-08-25").length, 1);
   assert.equal(result.candles.at(-1).close, 11.5);
+  const premature = mergeCnRealtimeDailyCandle(historical, dataset,
+    snapshot({ time: "15:00", marketStatus: "已收盘" }), new Date("2026-08-25T07:00:01.000Z"));
+  assert.equal(premature.candles, historical, "the 14:49 acquisition cannot already contain the 15:00 price");
 });
 
 test("rejects stale, pre-open, and future-dated intraday snapshots", () => {

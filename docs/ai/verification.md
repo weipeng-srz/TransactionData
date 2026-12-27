@@ -1,11 +1,10 @@
 # 按改动选择验证
 
-本页帮助 AI 选择最小有效验证集。先读 [AGENTS.md](../../AGENTS.md)，修改符号前做影响分析；提交前检查变更范围。命令均在 `web/` 执行，除非另有说明。
+先读 [AGENTS.md](../../AGENTS.md)，修改符号前做影响分析，提交前检查变更范围。首次使用按 [Web 开发指南](../../web/README.md#环境与首次启动)安装依赖。下列命令均在 `web/` 执行。
 
 ## 运行入口与证据边界
 
 ```bash
-cd web
 pnpm lint
 pnpm test
 ```
@@ -22,13 +21,38 @@ pnpm test
 | 组件逻辑模拟 | `review-workspace`、`stock-model-lifecycle` | TypeScript 转译 + VM / hooks 模拟，验证状态和竞态；不运行完整浏览器 |
 | 构建产物 | `rendered-html` | 导入 `dist/server/index.js`，调用 Worker `fetch` 验证 HTML/重定向/访客拒绝；**必须先构建**，也不是完整浏览器 E2E |
 
-部分文件混合静态断言与运行时测试。网络客户端测试通过 fixtures / mock 验证协议，不证明当前第三方服务在线；真实访问只能作为单独记录的联通性验证。
+部分文件混合静态断言与运行时测试。模拟网络验证解析、重试与降级。另做[公开数据源](../data-sources.md)抽样时，逐项记录市场、证券、交易日、时区、报价与采集时间、主备来源、请求耗时、有效行数和错误。区分未请求、请求失败、有效空结果与部分成功。单次成功不能证明持续可用。
 
 ## 按功能选组
 
-下表省略文件名前缀 `tests/` 与后缀 `.test.mjs`。先跑触及领域，再按影响图增加调用方；不要因为名称相似而机械运行所有组。
+### 按风险定向验证
 
-| 改动 | 首选测试 | 补充验证 |
+在 Bash 或 Zsh 中按改动选一行运行。每行独立，不需要先构建。涉及共享数据时，按[代码地图](../code-map.md)补测使用这些数据的页面。
+
+| 风险 | 定向命令 |
+| --- | --- |
+| 搜索误选、切页后迟到跳转 | `node --experimental-strip-types --test tests/{mobile-banner-behavior,stock-lookup-route,workspace-navigation,stock-page-lifecycle}.test.mjs` |
+| A 股串股、错误复权、成交分页丢失 | `node --experimental-strip-types --test tests/{cn-provider-integrity,market-csv-integrity,remote-market,daily-trades-fetch}.test.mjs` |
+| 美股证券身份、量额单位、拆股与时段 | `node --experimental-strip-types --test tests/{us-provider-integrity,us-stocks,us-minute-market,corporate-actions}.test.mjs` |
+| 请求超时、旧缓存覆盖、分钟倒退 | `node --experimental-strip-types --test tests/{network-integrity,cached-daily-history,request-deadline,realtime-feed,portfolio-realtime-poller}.test.mjs` |
+| 收盘价冲突、跨日误用、日 K 定稿 | `node --experimental-strip-types --test tests/{close-evidence-integrity,close-continuity,daily-close-review,us-close-evidence}.test.mjs` |
+| 分时、盘口和图表取价不一致 | `node --experimental-strip-types --test tests/{stock-chart-evidence,realtime-chart-presentation,level-one-flow,kline-interactions}.test.mjs` |
+| 财报错期、缺失补零、同业错配 | `node --experimental-strip-types --test tests/{financial-integrity,financial-dashboard,financial-analysis,us-fund-profiles}.test.mjs` |
+| 新闻误匹配、备用源失败、公告漏行 | `node --experimental-strip-types --test tests/{news-source-integrity,news-events,us-stock-news,holding-announcements,portfolio-workbench}.test.mjs` |
+| 隔日预测、回测样本和报告导出 | `node --experimental-strip-types --test tests/{research-data-integrity,research-report-export,backtest-card,next-day-prediction,bs-signal-v3}.test.mjs` |
+| 持仓误覆盖、成交归因、暂估误计 | `node --experimental-strip-types --test tests/{holding-data-integrity,holding-reconciliation,portfolio-earnings,portfolio-return-coverage}.test.mjs` |
+| 组合筛选、监控、日历与信号明细 | `node --experimental-strip-types --test tests/{portfolio-home-ui,portfolio-detail-experience,portfolio-stock-list}.test.mjs` |
+| 信号时点、尾盘覆盖、写入与分页 | `node --experimental-strip-types --test tests/{holding-signal-reliability,holding-signal-timeline,minute-signal-context,minute-evidence-clock}.test.mjs` |
+| 选股缺页、基准错位、排名与跟踪 | `node --experimental-strip-types --test tests/{screener-source-integrity,screener-request-lifecycle,screener-views,candidate-validation}.test.mjs` |
+| 全球市场过期现货、代理与历史缺口 | `node --experimental-strip-types --test tests/{global-data-integrity,global-market-view,global-indexes,investor-markets}.test.mjs` |
+| 复盘报价倒退、费用精度、备份合并 | `node --experimental-strip-types --test tests/{trading-journal,review-quotes,review-workspace,review-editor,stock-review-entry,review-strategies}.test.mjs` |
+| 登录回跳、切换账户与丢失回执 | `node --experimental-strip-types --test tests/{account-interface,auth-session-reliability,account-sync-reliability,account-data,auth-client,review-account-database}.test.mjs` |
+
+### 补充验证
+
+下表省略文件名前缀 `tests/` 与后缀 `.test.mjs`。按实际影响选择用例，再做[浏览器验收](#桌面布局与交互)。
+
+| 改动 | 相关测试 | 核对要点 |
 | --- | --- | --- |
 | A 股行情 / CSV / 交易时段 | `market-parser`、`remote-market`、`realtime-market`、`realtime-daily-candle`、`cn-trading-session`、`closed-market-day` | 触及路由加 `api-route-contracts`；真实行情与合成日 K 口径分开检查 |
 | 证券查找 / 美股 | `stock-lookup-route`、`us-stocks`、`us-stock-news`、`api-route-contracts` | CN / US 键隔离、空数据与上游失败 |
@@ -38,7 +62,7 @@ pnpm test
 | 持仓信号时间线 | `holding-signal-timeline`、`quote-signal-evidence`、`research-state-route` | 临时数据库验证覆盖起点、跨日保留、重复拉取、反转、确认后撤销及多窗口已读进度 |
 | 持仓日线关键位与行情状态 | `holding-daily-levels`、`portfolio-feed-status`、`realtime-market` | 用可控交易日、时钟和独立报价／日 K 夹具核对前序样本、跨日和定稿 |
 | 持仓同刻量能、同行与公告 | `holding-turnover`、`holding-announcements` | 核对同一截点、样本完整性、原文链接去重、日期精度和事件阶段 |
-| 认证 / 账户保存 | `auth`、`auth-client`、`account-access-policy`、`account-data`、`review-account-database` | 加构建后的 `rendered-html`；浏览器验证登录/退出、多窗口冲突和保存失败 |
+| 认证 / 账户保存 | `auth`、`account-access-policy`、`account-data`、`review-account-database` | 加构建后的 `rendered-html`。分开核对 UTF-8 值上限 2 MiB、JSON 转义、4096 字节额外开销、跨块字符与无效编码 |
 | 旧研究状态 / schema / 迁移 | `research-state-route`、`research-state-concurrency`、`account-data`、`review-account-database` | 临时新库应用全部迁移，保留旧数据升级场景 |
 | 交易复盘 | `trading-journal`、`review-workspace`、`review-editor`、`review-dialog`、`review-strategies`、`review-quotes`、`review-account-database` | 导入/导出、草稿恢复、持仓与复盘独立性、跨账户隔离 |
 | 选股中断与续扫 | `screener-checkpoint`、`screener-request-lifecycle`、`investor-markets` | 模拟 37/56 页中断、再次断流、换会话、换市场、过期、错误体 HTTP 200。仅补 19 页并重新评分，检查部分结果、独立证据、旧详情与留存限制 |
@@ -58,34 +82,14 @@ pnpm test
 | 评分覆盖与跟踪 | `screener-scan`、`candidate-validation` | 对账已读、实际评分和排除数，检查中断、旧快照、逐批范围及次日收盘证据 |
 | 仅文档 | 相对链接、路径、命令、术语和 `git diff --check` | 核对实际源码，不为文字变动运行全量网络回测或创建实现镜像测试 |
 
-披露客户端要在 Worker 和浏览器中分别检查 `/api/holding-announcements`、`/api/stock-disclosures` 与 `/api/holding-turnover`。在本地 Worker 下打开已登录的个股分时，滚动到量能模块并展开榜单。分别核对响应状态、请求失败和返回空列表的文案。
-
-[24 项验收说明](../market-workflows.md)列出桌面核对路径与实测限制。使用临时账户和隔离 D1，真实持仓文件只做本地解析检查。
-
-持仓可信度回归先运行 `quote-signal-evidence`、`holding-signal-timeline`、`account-data`、`us-stocks`、`holdings` 和 `screener-data`。浏览器准备两个窗口和独立的临时 D1 账户，导入包含新增、更新、无效行的 CSV，检查第二窗口的数量、版本和冲突恢复。用可控行情检查不同市场交易日、缺价、尾盘改分与撤销、15:00 确认以及同方向信号折叠。刷新后检查未读数量，再手动标记已读。用真实上游采样单独核对报价字段、选股覆盖与回退。桌面和手机检查个股切换、展开明细与返回滚动位置。
-
-例如只调整账户保存逻辑：
-
-```bash
-node --experimental-strip-types --test tests/account-data.test.mjs tests/auth-client.test.mjs tests/review-account-database.test.mjs
-```
-
-仅验证构建产物时：
+单独验证构建产物时先更新 `dist/`。
 
 ```bash
 pnpm build
 node --experimental-strip-types --test tests/rendered-html.test.mjs
 ```
 
-手机 UI 的逐项操作和桌面隔离哨兵见 [手机测试方案](../mobile-ux-test-plan.md)。`mobile-banner-behavior` 用真实组件转译/事件与 hooks 模拟验证滚动阈值、搜索展开关闭、焦点归还、CN/US 路由和生命周期；它不模拟 iOS 虚拟键盘与真机安全区，不能代替浏览器/设备验收。
-
-移动表单样式需要在实际挂载页面检查 `getComputedStyle`，不能只确认子组件媒体规则存在。父组件的后加载样式可用同等优先级覆盖子组件：`PortfolioHome` 的 `.page input { font: inherit; }` 会重设收益月份输入字号，`ReviewWorkspace` 的 `.main textarea` 会重设复盘文本区最小高度。对应手机规则通过月份输入的 `type` 和复盘字段的 `data-field` 提高选择器优先级，并只在 ≤820px 生效；复验时同时检查月份字号 16px、复盘文本区最小高度 132px，以及 >820px 桌面原有样式。
-
-请求恢复回归使用 `request-deadline`、`stock-page-lifecycle`、`screener-request-lifecycle` 的受控异步/时钟测试，覆盖不响应 abort 的 Promise、响应体卡住、取消后重试与部分成功。浏览器另核对 CN/US 个股、普通/分享链接、选股刷新时切换或离开后重新进入；本地 dev 成功不等于已复验生产 Workerd。
-
-持仓和选股验收可使用临时 D1 账户配合固定行情。先令个股详情缓存有足够历史，再让持仓日 K 刷新失败，检查关键位的形成日期、保留时间和独立的当日定稿状态。检查两市场报价日期、关键位边界、无同刻成交额及 A 股午休。时间线用 226 条夹具验证游标、展开、刷新与 CSV，测试记录数来自夹具。重复提交相同 B/S，分别核对首次确认、最近复核和未读水位。导出界面先核对来源、截止、粒度和成交笔数，再保存 CSV。
-
-用隔离 D1 和临时账户做桌面复验。把分页请求延迟到进度流中断，再对照续扫请求页码。关闭行情后从策略证据进入历史样本，核对市场、原时点和样本数。持仓可对指定日 K 返回 502，保留正常报价，检查暂估不会补足正式覆盖。回放使用超过一页的分钟变更，先不导入盘口再用带接收时间的 CSV，分别核对记录数和完成样本数。公开上游联通性与受控故障复现应分开报告。
+请求恢复用 `request-deadline`、`stock-page-lifecycle`、`screener-request-lifecycle` 覆盖不响应 abort 的 Promise、响应体卡住、取消后重试与部分成功。账户保存另测 400/413 明确拒绝后更正、超时按原 `mutationId` 重试、409 保留手工编辑、单键读取版本倒退及旧账户响应迟到。持仓时间线重传保留原 `availableAt`，沪深 14:57 直接到 15:00 的合法跳分不补造中间两栏，美股不套用此例外。
 
 ### 同轮评分和成交日回归
 
@@ -138,14 +142,34 @@ TRENDSIGHT_D1_PERSIST_PATH="$trendsight_migration_dir" pnpm db:migrate:local
 node --experimental-strip-types --test tests/desktop-workspace.test.mjs tests/site-banner-layout.test.mjs tests/stock-page-lifecycle.test.mjs tests/portfolio-stock-list.test.mjs tests/card-control-layout.test.mjs tests/screener-views.test.mjs tests/screener-request-lifecycle.test.mjs tests/global-layout.test.mjs tests/review-workspace.test.mjs
 ```
 
-浏览器使用临时 D1 和测试账号，在 1280×800 检查首屏，再核对 821、980、981、1023、1024px 断点及宽屏。记录视口、主题、数据来源和样本状态。
+### 浏览器准备
 
-1. 访客点击“搜索股票”，键盘选中证券。分别从 A 股模型和美股复盘进入登录、注册，确认返回证券及主页签。检查个人中心四个区块定位。
-2. 核对个股正文与外框的实际宽度，展开图表设置检查指标分组与 K 线。下滚后分别用鼠标和方向键切换吸顶页签，面板开头应在导航下方，键盘焦点停在新页签。检查长数值、长新闻标题及嵌套财务页签。
-3. 工作台分别看空列表、有持仓和多只缺价。检查下载模板、导入预览、列表末尾按钮、按市场查看缺价、返回原行和收益月份切换。
-4. 检查选股表评分与操作列、研究池返回候选、全球地图标记点击与无报价占位、复盘单日与范围切换、错误日期和短窗口内表单校验。区分表内滚动与整页越界。
-5. 在 320、390、820、821、1024、1180 和 1181px 下检查浅色和深色主题。逐项检查个股八维评分是否被父容器裁切。仅比较整页滚动宽度会漏掉内部裁切。用 740×390 横屏打开持仓编辑器，实际点击关闭，确认固定导航没有拦截操作。
-6. 用有候选、无匹配和缺价样本测试跳转。核对工作台明细、选股结果、研究池返回候选、涨跌榜对应的区域行、复盘统计卡对应的记录是否进入可视区。确认可聚焦目标位于吸顶页签下方，收起日历保留日期，缺少现货美股报价时代理涨幅不入榜。
+1. 使用独立项目副本和全新的浏览器环境。在副本的 `web/` [安装依赖、启动服务](../../web/README.md#环境与首次启动)，不要复制 `.wrangler/`、环境文件和已有会话。仅修改 [迁移目录](#数据库与构建验证) 无法隔离开发服务。用本地测试账户和合成持仓，真实持仓文件仅做本地解析检查。
+2. 固定交易日和时钟，在浏览器拦截同域行情请求，按[响应契约](../data-formats.md)准备正常、缺失、错误和恢复四种响应。选股用固定分页或进度流，避免反复触发大批量请求。保留本地登录和账户存储链路。上游主备切换另用定向测试或独立采样验证。
+3. 先在 1280×800 和 390px 宽度验证浅色、深色主题，再按布局变化补查 320、820/821、980/981、1023/1024、1180/1181px 及宽屏。记录路由、视口、主题、样本和实际结果，保留脱敏截图。手机模拟无法验证真机键盘与安全区，详见[手机测试方案](../mobile-ux-test-plan.md)。
+
+### 页面与故障复验
+
+| 入口 | 操作 | 预期结果 |
+| --- | --- | --- |
+| 首页与搜索 | 用方向键和回车选择沪深、美股证券。模拟单个模糊结果、跨市场一侧失败。登录后在检索期间按 Esc 或切页 | 核对市场、代码和币种。模糊结果需主动选择，部分失败标出缺口。关闭后焦点归还，迟到结果不触发跳转或自选写入 |
+| 登录、注册与 `/account` | 从 A 股模型、美股复盘进入登录并切换注册，输入不一致的密码。登录后定位四个分区，修改邮箱再撤销 | 校验定位到错误字段，登录返回原证券及主页签。撤销恢复账户资料并清空验证密码，退出链接只定位 |
+| 账户同步 | 两窗口修改同一项，另模拟服务器已写入但 PUT 回执丢失。分别打开版本对照、导出本机修改、备份已确认数据 | 409 保留手工编辑，其他键仍可保存。丢回执重试沿用原值和请求 ID，版本只递增一次。已确认备份保留删除版本，排除待写值 |
+| 个股刷新 | 先成功加载，再对同一证券的行情、新闻分别模拟断网、HTTP 502、超时和恢复。请求未返回时换股 | 仅预算内的网络异常可以回退到有效只读缓存，保留原时间。单路失败不清空其他成功区域，旧证券响应不改写新页面 |
+| 个股行情与分时 | 普通链接、分享链接各打开一次。缩放 K 线，键盘及触控查看明细。保持报价有效，依次返回正常、重复分钟和恢复后的序列 | 价格对比跟随可见区间，区分报价与采集时刻、成交额估算与实值。异常分钟只沿用同日合格曲线和原时点，期间暂停分钟判断。美股日 K 备用价不冒充常规报价 |
+| 量能与披露 | 在沪深个股分时展开榜单、导出成交明细，在持仓信号展开公告。与本地 Worker 的 `/api/holding-turnover`、`/api/stock-disclosures`、`/api/holding-announcements` 响应对照 | 缺同刻成交额、空榜单、请求失败和公告不完整分别提示。下载前后比对来源、截止、粒度与笔数 |
+| 财务与新闻 | 切换季度、年报和占比，展开明细趋势并导出 CSV。同业查询未返回时更换代码。新闻分别返回表头、错误证券和 502 | 报告期、披露日、估值日分列。表格、趋势和所见 CSV 单位一致，原始 CSV 不随显示模式变化。迟到同业不串股，新闻空结果与获取失败可区分 |
+| 模型与回测 | 切换基准、相似日数量和 B/S 版本，分别使用旧基准、零完成样本及冲突收盘价，导出研究报告 | 核对基准日、概率差的百分点、延期退出和未退出笔数。零样本不显示实测胜率，冲突价格不生成有效回测结论 |
+| 持仓与自选 | 从空列表下载模板，先建两条测试持仓，再导入含新增、更新、一致及无效行的 CSV。隐藏一致项，勾选差异后在另一窗口修改持仓 | 文件缺少的持仓默认保留。重新核对后旧预览失效，提交后比对回执、两窗口数量与版本。列表末尾按钮可用，进入个股后返回原行 |
+| 收益与监控 | 先缓存足量历史，再让单只日 K 刷新返回 502，保留报价。按市场、缺价和暂估筛选后搜索，再跨年切换月份 | 覆盖分母仍为完整列表，暂估不补足正式收益。历史关键位保留形成日，单独核对当日定稿、两市场报价日及逐只重试 |
+| 信号与回放 | 用超过一页的变更记录模拟尾盘改分、撤销、15:00 确认和重复提交。展开、刷新、标记已读并导出。分别不导入盘口、导入带接收时刻的 CSV | 核对分页游标、首次确认、最近复核、未读数和导出交易日。分开记录信号数与完成成交样本数 |
+| `/screener` | 以三只以上候选、缺基准及无匹配样本验证排序、折叠后单项撤销和对比。中断分页后续扫，切市场再返回，从研究池返回候选 | 未对齐的相对强弱排在负值之后，空结果不自动放宽交易限制。对照补页页码与实评数，旧请求不覆盖当前市场。断网查看历史策略证据时保留原市场、时点和样本数 |
+| `/global-markets` | 从概览、地图和涨跌榜定位区域行与 VIX。分别模拟现货缺失、过期、历史断档、刷新失败和重试成功 | 代理不替代现货入榜，过期现货不计入开市广度。均线不跨缺口，刷新失败保留原采集时刻，恢复后按新快照更新 |
+| `/review` | 录入交易与观察，切换单日、范围、类型并从洞察点选同名标签。模拟旧报价，预览含新增、重复、冲突的备份后换成坏文件 | 收起日历保留日期，标签落到对应记录。旧报价不自动填观察价，扣费持平不计盈利，未知费用不算净盈亏。冲突保留账户版本，坏文件清除旧预览 |
+
+检查正文宽度、八维评分、长数值、新闻标题和表格内部裁切。横向滚动限表格容器。展开图表设置检查指标分组。下滚后用鼠标和方向键切换吸顶页签，焦点应停在新页签，正文与跳转目标露在导航下方。
+
+移动端用 `getComputedStyle` 核实挂载后的收益月份输入字号 16px、复盘文本区最小高度 132px，并对照 >820px 桌面样式。父容器的 `font: inherit` 和文本区规则可能覆盖组件样式，检查 `type` 与 `data-field` 选择器。再用 740×390 横屏实际关闭持仓编辑器，检查复盘错误日期与下一个校验问题能否定位。
 
 ## 完成记录
 

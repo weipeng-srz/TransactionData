@@ -23,7 +23,7 @@ test("portfolio defaults to watchlist and keeps independent holdings and earning
   assert.match(portfolioSource, /useWorkspaceView\(portfolioViews, "watchlist"/);
   assert.match(portfolioSource, /label="工作台视图"/);
   for (const view of ["watchlist", "holdings", "earnings", "review"]) assert.match(portfolioSource, new RegExp(`id: "${view}"`));
-  assert.match(portfolioSource, /usePortfolioEarningsRecorder\(holdings, quotes, hydrated\)/);
+  assert.match(portfolioSource, /usePortfolioEarningsRecorder\(holdings, quotes, hydrated && !holdingsSync\.invalidBook, holdingsSync\.closed\)/);
   assert.match(portfolioSource, /portfolioStocks.filter\(\(stock\) => holdings\[stockStorageKey\(stock\)\]\)/);
   assert.match(workbenchSource, /aria-label="决策工作台信息分组"/);
 });

@@ -456,3 +456,27 @@ test("quick observation carries quote time and text into the very same draft, bu
   assert.equal(trade.props.entry.operationPrice, null);
   assert.equal(button(trade.render(), "确认并继续填写").props.disabled, true);
 });
+
+test("sticky validation jump follows corrections without attempting a second submission", () => {
+  const harness = editor(validEntry({ operationPrice: null, lesson: "" }));
+  harness.render().props.onSubmit({ preventDefault() {} });
+  assert.equal(harness.focused.at(-1).field, "operationPrice");
+  field(harness.render(), "操作时价格（元）").props.onChange({ target: { value: "102" } });
+  button(harness.render(), "定位待检查项 · 剩余 1 项").props.onClick();
+  assert.equal(harness.focused.at(-1).field, "lesson");
+  assert.deepEqual(harness.saved, []);
+  field(harness.render(), "核心经验").props.onChange({ target: { value: "等待回踩" } });
+  assert.doesNotMatch(text(harness.render()), /定位待检查项/);
+});
+
+test("observations hide empty trade metrics and explain when automatic pricing is unavailable", () => {
+  const harness = editor(validEntry({ kind: "observation", operation: "observe", operationPrice: null }));
+  assert.equal(nodes(harness.render(), node => node.props?.["aria-label"] === "交易计算结果").length, 0);
+  const quick = editor(validEntry({ operationPrice: null }));
+  Object.assign(quick.props, { quickStart: true, observationDate: quick.props.entry.date, unavailableQuoteTime: "2026-10-12 15:00 北京时间" });
+  button(quick.render(), "快速观察").props.onClick();
+  assert.match(text(quick.render()), /暂不填价.*2026-10-12/);
+  quick.render().props.onSubmit({ preventDefault() {} });
+  assert.equal(quick.props.entry.operationPrice, null);
+  assert.equal(quick.props.entry.quoteTime, undefined);
+});

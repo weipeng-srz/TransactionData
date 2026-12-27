@@ -1,0 +1,186 @@
+.dashboard {
+  font-variant-numeric: tabular-nums;
+}
+
+.dashboard :global(.finance-header-meta),
+.dashboard :global(.finance-detail-card) > header > div:last-child {
+  flex-wrap: wrap;
+}
+
+.reportingDates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  margin: 0;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--apple-border);
+  color: var(--apple-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.reportingDates div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 6px;
+}
+
+.reportingDates dd {
+  margin: 0;
+  color: var(--apple-text);
+  font-weight: 650;
+}
+
+/* Keep the sparkline clear of the two change rates and long quality notes. */
+.dashboard :global(.finance-kpi) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start;
+  align-items: center;
+  gap: 8px;
+}
+
+.dashboard :global(.finance-kpi) > strong,
+.dashboard :global(.finance-kpi) > p,
+.dashboard :global(.finance-kpi) > div:not(:global(.finance-mini-trend)) {
+  grid-column: 1 / -1;
+  position: static;
+  margin: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.dashboard :global(.finance-kpi) > div:not(:global(.finance-mini-trend)) {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+}
+
+.dashboard :global(.finance-kpi) small,
+.dashboard :global(.finance-kpi) > p {
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--apple-secondary);
+}
+
+.dashboard :global(.finance-mini-trend) {
+  grid-area: 1 / 2;
+  position: static;
+  height: 22px;
+  align-items: stretch;
+  opacity: .8;
+}
+
+.dashboard :global(.finance-mini-trend) i {
+  position: relative;
+  border-radius: 1px;
+}
+
+.dashboard :global(.finance-peer-card) {
+  background: var(--apple-surface);
+  border-radius: var(--platform-inset-radius);
+}
+
+.dashboard :global(.finance-peer-search) input,
+.dashboard :global(.finance-peer-search) button,
+.dashboard :global(.finance-detail-card) > header button {
+  height: auto;
+  min-height: 36px;
+  border-color: var(--apple-border-strong);
+  border-radius: 9px;
+  background: var(--apple-surface-soft);
+  font-size: 12px;
+}
+
+.dashboard :global(.finance-peer-search) button {
+  flex: none;
+  color: white;
+  background: var(--apple-accent);
+}
+
+.dashboard :global(.finance-peer-status.is-error) {
+  color: var(--apple-rise);
+}
+
+.dashboard :global(.finance-filing-timeline) > div {
+  flex-wrap: wrap;
+}
+
+.dashboard :global(.finance-peer-table) th:first-child {
+  position: sticky;
+  left: 0;
+  background: var(--apple-surface);
+}
+
+/* Long signed percentages and 12-column histories scroll inside the matrix. */
+.dashboard :global(.finance-table) {
+  width: max-content;
+  min-width: 100%;
+  table-layout: auto;
+}
+
+.dashboard :global(.finance-table) th:first-child {
+  width: auto;
+  min-width: 190px;
+}
+
+.dashboard :global(.finance-table-wrap):focus-visible,
+.dashboard :global(.finance-peer-table-wrap):focus-visible {
+  outline: 2px solid var(--apple-accent);
+  outline-offset: -2px;
+}
+
+.dashboard :global(.finance-table) :global(.finance-table-group) th {
+  background: var(--apple-surface-soft);
+  color: var(--apple-secondary);
+  text-align: left;
+}
+
+.dashboard :global(.finance-table) button[aria-expanded="true"] {
+  color: var(--apple-accent);
+}
+
+.dashboard :global(.finance-table) button:disabled {
+  opacity: .75;
+  cursor: default;
+}
+
+.dashboard :global(.expanded-metric-chart) {
+  scroll-margin-block: calc(var(--mobile-banner-offset, 96px) + 48px);
+}
+
+.dashboard :global(.expanded-metric-chart) > div:first-child {
+  flex-wrap: wrap;
+  gap: 5px 10px;
+}
+
+.dashboard :global(.expanded-metric-chart) > div:first-child strong {
+  font-size: 13px;
+}
+
+.dashboard :global(.expanded-metric-chart) > div:first-child small {
+  flex: 1 1 12rem;
+  color: var(--apple-secondary);
+}
+
+@media (max-width: 820px) {
+  .reportingDates { gap: 4px 14px; padding: 8px 12px; }
+  .dashboard :global(.finance-filter-bar) { flex-direction: row; }
+  .dashboard :global(.finance-filter-group) { width: auto; max-width: 100%; }
+  .dashboard :global(.finance-filter-group) button,
+  .dashboard :global(.finance-detail-card) > header button,
+  .dashboard :global(.finance-peer-search) input,
+  .dashboard :global(.finance-peer-search) button {
+    min-height: 44px;
+  }
+  .dashboard :global(.finance-peer-search) input { font-size: 16px; min-width: 0; }
+  .dashboard :global(.finance-filing-timeline) { grid-template-columns: minmax(0, 1fr); }
+  .dashboard :global(.finance-filing-timeline) > div { border-right: 0; }
+  .dashboard :global(.finance-table) th:first-child { min-width: 128px; }
+  .dashboard :global(.finance-table) th:first-child button {
+    min-height: 44px;
+    max-width: 120px;
+    white-space: normal;
+  }
+}

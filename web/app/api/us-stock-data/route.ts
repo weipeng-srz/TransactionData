@@ -10,7 +10,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const csv = await fetchUSMarketCsv(input);
+    const csv = await fetchUSMarketCsv(input, request.signal);
     return new Response(csv, { headers: { "Content-Type": "text/csv; charset=utf-8", "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=900", "X-TrendSight-Source": "sina-us-daily" } });
   } catch (reason) {
     return Response.json({ error: reason instanceof Error ? reason.message : "获取美股行情失败" }, { status: 502, headers: { "Cache-Control": "no-store" } });

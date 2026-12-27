@@ -11,7 +11,8 @@ export default function HoldingSyncReceipt({ sync }: { sync: HoldingsSync }) {
     ? new Date(sync.syncedAt).toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" }) : "";
   return <div className={styles.receipt}>
     <div role="status">
-      <strong>服务端已确认 {sync.confirmedCount} 只持仓</strong>
+      <strong>{sync.invalidBook ? `账户持仓异常，当前仅可读取 ${Object.keys(sync.holdings).length} 只，已阻止覆盖`
+        : `服务端已确认 ${sync.confirmedCount} 只持仓`}</strong>
       <small>{time ? `最后同步 ${time} 北京时间 · 版本 ${sync.revision}` : "尚无持仓同步时间"}</small>
       {sync.pending ? <span>{sync.error ? `未保存 · ${sync.error}` : "正在等待服务器确认"}</span> : null}
       {sync.verifyMessage ? <span>{sync.verifyMessage}</span> : null}
@@ -22,7 +23,7 @@ export default function HoldingSyncReceipt({ sync }: { sync: HoldingsSync }) {
     </div>
     {sync.removed ? <div className={styles.undo}>
       <span>最近清空 · {sync.removed.name} {stockStorageKey(sync.removed)} · {sync.removed.shares} 股 × {sync.removed.cost} {currencyOf(sync.removed)}</span>
-      <button type="button" className={styles.more} disabled={sync.pending || sync.undoPending} onClick={() => void sync.undoRemoval()}>
+      <button type="button" className={styles.more} disabled={sync.invalidBook || sync.pending || sync.undoPending} onClick={() => void sync.undoRemoval()}>
         {sync.undoPending ? "核对中…" : "撤销清空持仓"}
       </button>
       {sync.undoMessage ? <span role="status">{sync.undoMessage}</span> : null}

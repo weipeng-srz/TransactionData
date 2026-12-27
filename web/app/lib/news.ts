@@ -79,10 +79,11 @@ export function looksLikeNewsCsv(content: string): boolean {
   return firstRecord.includes("新闻标题") && firstRecord.includes("情绪倾向");
 }
 
-export function parseNewsCsv(content: string): ParsedNewsDataset {
+export function parseNewsCsv(content: string, expectedCode?: string): ParsedNewsDataset {
   const records = parseCsvRecords(content.replace(/^\uFEFF/, ""));
   if (records.length === 0) throw new Error("新闻 CSV 是空文件");
   const headers = records[0].map((value) => value.trim());
+  if (expectedCode !== undefined && new Set(headers).size !== headers.length) throw new Error("新闻 CSV 含重复列");
   const missing = requiredHeaders.filter((header) => !headers.includes(header));
   if (missing.length > 0) throw new Error(`新闻 CSV 缺少字段：${missing.join("、")}`);
 
@@ -100,13 +101,22 @@ export function parseNewsCsv(content: string): ParsedNewsDataset {
     const title = value(record, "新闻标题");
     const articleUrl = safeArticleUrl(value(record, "原文链接"));
     const sentiment = normalizeSentiment(value(record, "情绪倾向"));
-    if (!(cnStockCodePattern.test(code) || usStockSymbolPattern.test(code)) || !title || !articleUrl || !sentiment) {
+    const scoreCell = value(record, "情绪得分");
+    const relevanceCell = value(record, "相关性得分");
+    const score = Number(scoreCell);
+    const relevance = Number(relevanceCell);
+    const badScore = expectedCode !== undefined && (
+      (index.has("情绪得分") && (!scoreCell || !Number.isFinite(score) || Math.abs(score) > 1
+        || (sentiment === "正面" && score <= 0) || (sentiment === "负面" && score >= 0)))
+      || (index.has("相关性得分") && (!relevanceCell || !Number.isFinite(relevance) || relevance < 0 || relevance > 1))
+    );
+    if (!(cnStockCodePattern.test(code) || usStockSymbolPattern.test(code)) || !title || !articleUrl || !sentiment || badScore) {
       skipped += 1;
       continue;
     }
+    if (expectedCode !== undefined && code !== expectedCode) throw new Error("新闻证券代码与查询不匹配");
     const stockName = value(record, "股票名称");
     const portal = value(record, "检索入口");
-    const score = clampNumber(value(record, "情绪得分"), -1, 1, 0);
     const item: NewsItem = {
       code,
       stockName,
@@ -114,9 +124,9 @@ export function parseNewsCsv(content: string): ParsedNewsDataset {
       channel: value(record, "频道"),
       media: value(record, "媒体来源"),
       publishedAt: value(record, "发布时间"),
-      relevance: clampNumber(value(record, "相关性得分"), 0, 1, 0),
+      relevance: clampNumber(relevanceCell, 0, 1, 0),
       sentiment,
-      sentimentScore: score,
+      sentimentScore: clampNumber(scoreCell, -1, 1, 0),
       positiveTerms: splitTerms(value(record, "正向词")),
       negativeTerms: splitTerms(value(record, "负向词")),
       title,
@@ -136,6 +146,9 @@ export function parseNewsCsv(content: string): ParsedNewsDataset {
     if (portal) portal.split("；").forEach((name) => portals.add(name));
   }
 
+  // Header-only responses are genuine empty searches. A response consisting
+  // entirely of discarded articles cannot establish that there was no news.
+  if (expectedCode !== undefined && skipped && !items.length) throw new Error("新闻响应没有可核验的记录");
   items.sort((left, right) => right.publishedAt.localeCompare(left.publishedAt));
   const groupedItems = groupRelatedNews(items);
   const positive = groupedItems.filter((item) => item.sentiment === "正面").length;
@@ -180,7 +193,7 @@ function classifySourceQuality(media: string, portal: string, value: string): { 
   let host = "";
   try { host = new URL(value).hostname.toLowerCase(); } catch { /* Invalid URLs are rejected before this point. */ }
   if (
-    /公告|交易所|证券时报|上海证券报|中国证券报|sec|公司官网/.test(source)
+    /公告|交易所|证券时报|上海证券报|中国证券报|\bsec\b|公司官网/.test(source)
     || /(?:^|\.)(?:sec\.gov|cninfo\.com\.cn|sse\.com\.cn|szse\.cn)$/.test(host)
   ) return { label: "高", score: 1, reason: "监管披露、公司原始信息或主流证券媒体" };
   if (/新浪|东方财富|财联社|路透|彭博|华尔街日报|央视|中新|证券/.test(source)) return { label: "中", score: 0.75, reason: "具名财经或综合媒体" };

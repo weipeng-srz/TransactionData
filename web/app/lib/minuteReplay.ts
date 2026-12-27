@@ -97,7 +97,8 @@ export function isReplaySession(quote: ReplayQuote): boolean {
   const receipt = exchangeClock(market, new Date(receivedAt));
   if (receipt.date !== date || time < "09:30:00") return false;
   if (market === "US") return receipt.time < close;
-  return receipt.time <= "11:30:00" || (time >= "13:00:00" && receipt.time < "14:57:00");
+  const morning = receipt.time < "11:30:00" || (receipt.time === "11:30:00" && receivedAt % 1000 === 0);
+  return morning || (time >= "13:00:00" && receipt.time < "14:57:00");
 }
 
 // The latest row can have a new score, price, side, or even a withdrawal.

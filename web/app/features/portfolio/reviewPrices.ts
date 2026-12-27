@@ -2,7 +2,7 @@ import { reviewPrice } from "../../lib/corporateActions.ts";
 import { reviewDailyClose } from "../../lib/dailyCloseReview.ts";
 import { equitySessionClose, equitySessionLabel, previousEquitySessions } from "../../lib/equitySessions.ts";
 import type { StockHoldings } from "../../lib/holdings.ts";
-import { exchangeClock, provisionalProfitReason, wasQuoteObserved } from "../../lib/quoteEvidence.ts";
+import { exchangeClock, provisionalProfitReason, staleTradingQuote, wasQuoteObserved } from "../../lib/quoteEvidence.ts";
 import { parseStockRoute, type StockMarket } from "../../lib/security.ts";
 import type { PortfolioQuote } from "./types.ts";
 import { portfolioCloseView } from "./portfolioClose.ts";
@@ -22,6 +22,14 @@ function pendingReturn(quote: PortfolioQuote, market: StockMarket, close: Return
   if (market === "US" && equitySessionLabel(market, quote.date, quote.time) !== "常规盘") return "报价时点不在美股常规时段";
   if (quote.date === close.date) {
     if (close.postClose) return close.verified ? undefined : "收盘报价与日 K 待核验";
+    if (staleTradingQuote(quote, market, now)) return "盘中报价延迟，等待更新";
+    if (market === "CN") {
+      const session = equitySessionLabel(market, quote.date, quote.time);
+      if (session !== "连续竞价" && session !== "收盘集合竞价" && !/^09:25(?::00)?$/.test(quote.time)) {
+        return "报价时点不在沪深成交时段";
+      }
+    }
+    if (!Number.isFinite(quote.volume) || (quote.volume ?? 0) <= 0) return "报价缺有效成交量";
     const prior = previousEquitySessions(market, quote.date, 1)[0];
     const priorClose = prior && equitySessionClose(market, prior);
     if (!priorClose || history.dataAt < prior || history.observedAt < `${prior} ${priorClose}`) return "日 K 未更新至前一交易日收盘";
@@ -52,7 +60,7 @@ export function reviewPortfolioPrices(raw: Record<string, PortfolioQuote>, holdi
     } : corporate;
     const profitPending = !priceReview?.issue && !quote.quoteRefreshFailed ? pendingReturn(quote, stock.market, close, now) : undefined;
     const paused = close.pendingUSClose || close.conflict;
-    const blocked = paused || priceReview?.issue || quote.dailyHistory?.unverifiedDates?.length
+    const blocked = paused || priceReview?.issue || quote.dailyHistory?.adjustmentGap || quote.dailyHistory?.unverifiedDates?.length
       || (priceReview?.action && !quote.dailyHistory?.bars.has(quote.date));
     const context = quote.dailyHistory?.liveContext;
     const turnover = context && context.date === quote.date && quote.volume && quote.volume > 0

@@ -233,13 +233,14 @@ test("US route combines independent feeds and keeps the quote on a minute outage
   const fields = Array(31).fill("0");
   Object.assign(fields, { 0: "Apple", 1: "10", 25: "Dec 21 04:00PM EST", 26: "9" });
   t.mock.method(globalThis, "fetch", async (url) => {
-    if (String(url).includes("hq.sinajs.cn")) return new Response('var hq_str_gb_aapl="' + fields.join(",") + '";');
+    if (String(url).includes("hq.sinajs.cn")) return new Response('var hq_str_' + String(url).split("list=")[1] + '="' + fields.join(",") + '";');
     if (String(url).includes("getMinK?symbol=AAPL&type=1")) return new Response(JSON.stringify([sina(date + " 09:31:00")]));
     return new Response("", { status: 503 });
   });
   for (const code of ["AAPL", "MSFT"]) {
     const response = await POST(new Request("http://localhost", { method: "POST", body: JSON.stringify({ code }) }));
     const result = await response.json();
+    assert.equal(result.code, code);
     assert.equal(result.price, 10);
     assert.equal(result.minuteStatus, code === "AAPL" ? "ready" : "error");
   }
@@ -317,7 +318,7 @@ function halfDayProviders(t, code, primary, backup) {
   const sources = { primary, backup, calls: 0 };
   t.mock.method(globalThis, "fetch", async url => {
     const { hostname } = new URL(url);
-    if (hostname === "hq.sinajs.cn") return new Response('var hq_str_gb_test="' + fields.join(",") + '";');
+    if (hostname === "hq.sinajs.cn") return new Response('var hq_str_gb_' + code.toLowerCase() + '="' + fields.join(",") + '";');
     if (hostname === "stock.finance.sina.com.cn") return Response.json(sources.primary);
     if (hostname === "searchapi.eastmoney.com") return Response.json({ QuotationCodeTable: { Data: [
       { Classify: "UsStock", Code: code, MktNum: "107", QuoteID: "107." + code },

@@ -125,11 +125,13 @@ export function isCnMinuteCloseConfirmed(snapshot: MinuteSignalInput) {
 
 // A minute-end label may be one minute ahead while its bar is forming. It must
 // never confirm another future bar, nor arrive as an already confirmed event.
-export function visibleCnMinute(date: string, time: string, clock: { date: string; time: string }, forming: boolean) {
+export function visibleCnMinute(date: string, time: string, clock: { date: string; time: string }, forming: boolean, legacy = false) {
   if (cnTradingMinuteOffset(time) == null || !date || date > clock.date) return false;
+  const minute = clockMinuteOfDay(time);
+  // Old account batches can include opening labels. They are not minute ends.
+  if (!legacy && (minute === 570 || minute === 780)) return false;
   if (date < clock.date) return true;
   const current = clockMinuteOfDay(clock.time);
-  const minute = clockMinuteOfDay(time);
   return current != null && minute != null && minute <= current + (forming ? 1 : 0);
 }
 

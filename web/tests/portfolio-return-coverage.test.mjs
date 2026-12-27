@@ -171,11 +171,12 @@ test("a retained intraday bar from the previous day or future observations canno
 
 test("a premarket timestamp in the US regular quote field never qualifies after the opening bell", async () => {
   const { parseUSQuoteResponse } = await import("../app/lib/usStockRealtime.ts");
-  const received = new Date("2026-12-22T16:01:00Z");
   const dailyHistory = { ...history, dataAt: prior.date, observedAt: prior.date + " 16:02:00", bars: new Map([[prior.date, prior]]) };
   const fields = Array(31).fill("0");
   Object.assign(fields, { 0: "AXTC", 1: "2.335", 10: "5000", 26: "2.5" });
-  for (const [stamp, expected] of [["Dec 22 8:58 AM EST", 0], ["Dec 22 9:30 AM EST", 1], ["Dec 22 11:00 AM EST", 1]]) {
+  for (const [stamp, utc, expected] of [["Dec 22 8:58 AM EST", "16:01", 0], ["Dec 22 9:30 AM EST", "14:31", 1],
+    ["Dec 22 9:30 AM EST", "16:01", 0], ["Dec 22 11:00 AM EST", "16:01", 1]]) {
+    const received = new Date(date + "T" + utc + ":00Z");
     fields[25] = stamp;
     const parsed = parseUSQuoteResponse('var hq_str_gb_axtc="' + fields.join(",") + '";', "AXTC", received);
     assert.equal(parsed.marketStatus, "交易中");
@@ -185,11 +186,16 @@ test("a premarket timestamp in the US regular quote field never qualifies after 
     const totals = calculatePortfolioTotals([], owner, rows).byCurrency.USD;
     assert.equal(totals.marketValue, 233.5);
     assert.equal(totals.dayProfit?.toFixed(2) ?? null, expected ? "-16.50" : null);
-    assert.equal(recordPortfolioEarnings(empty, owner, rows, received).days.length, expected);
-    if (!expected) {
+    const earnings = recordPortfolioEarnings(empty, owner, rows, received).days;
+    if (stamp.includes("8:58")) {
+      assert.equal(earnings.length, 0);
       assert.equal(parsed.time, "08:58:00");
       assert.match(rows[key].profitPending, /常规/);
-    }
+    } else if (!expected) {
+      assert.match(rows[key].profitPending, /延迟/);
+      assert.equal(earnings[0].provisional, 1);
+      assert.equal(earnings[0].profit, null);
+    } else assert.equal(earnings.length, 1);
   }
 });
 

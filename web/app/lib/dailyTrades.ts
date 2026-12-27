@@ -1,4 +1,7 @@
 import { parseCsvRecords } from "./csv.ts";
+import { createRequestDeadline } from "./requestDeadline.ts";
+import { equitySessionClose } from "./equitySessions.ts";
+import { cnStockVenue, eastmoneyStockMarket, marketNumber as finiteNumber, parseCnStockCode, validMarketDay, validMarketTime } from "./cnMarketValidation.ts";
 
 const eastmoneyDailyTradesEndpoint = "https://push2.eastmoney.com/api/qt/stock/details/get";
 const tencentDailyTradesEndpoint = "https://stock.gtimg.cn/data/index.php";
@@ -35,66 +38,71 @@ export type ParsedDailyTrades = {
 export function normalizeDailyTradesRequest(value: unknown): DailyTradesRequest {
   if (!value || typeof value !== "object") throw new Error("请求内容无效");
   const input = value as { code?: unknown; date?: unknown; name?: unknown; previousClose?: unknown };
-  const code = String(input.code ?? "").trim().replace(/^(?:sh|sz)/i, "").replace(/\.(?:sh|sz)$/i, "");
-  if (!/^\d{6}$/.test(code)) throw new Error("请输入有效的 6 位沪深 A 股代码");
+  const code = parseCnStockCode(input.code);
+  if (!code) throw new Error("请输入有效的 6 位沪深 A 股代码");
   const date = String(input.date ?? "").trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00+08:00`))) {
-    throw new Error("交易日期格式无效");
-  }
+  if (!validMarketDay(date) || equitySessionClose("CN", date) === null) throw new Error("交易日期无效或休市");
   const name = String(input.name ?? "").trim().slice(0, 80) || code;
   const previousClose = positiveNumber(input.previousClose);
   return { code, date, name, previousClose };
 }
 
-export async function fetchDailyTradesCsv(request: DailyTradesRequest): Promise<string> {
-  // The primary feed contains times only. Confirm the requested trading day
-  // against the dated public timeline before fetching either latest-day feed.
-  const timeline = await fetchTencentTradeTimeline(request.code);
-  if (timeline.date !== request.date) throw new Error(`成交明细日期为 ${timeline.date}，请先刷新单日行情后再下载`);
-  let parsed: ParsedDailyTrades;
-  let primaryError: unknown;
+export async function fetchDailyTradesCsv(request: DailyTradesRequest, signal?: AbortSignal): Promise<string> {
+  if (!request.code || request.code !== parseCnStockCode(request.code)) throw new Error("沪深成交明细代码无效");
+  // Leave room in the browser's 30-second request budget for delivery. A
+  // stalled primary must also leave time to try the dated paginated feed.
+  const deadline = createRequestDeadline(signal, 28_000);
   try {
-    parsed = await fetchEastmoneyDailyTrades(request.code);
-  } catch (reason) {
-    primaryError = reason;
+    const timeline = await fetchTencentTradeTimeline(request.code, deadline.signal);
+    if (timeline.date !== request.date) throw new Error(`成交明细日期为 ${timeline.date}，请先刷新单日行情后再下载`);
+    let parsed: ParsedDailyTrades;
     try {
-      parsed = await fetchTencentDailyTrades(request, timeline);
-    } catch (fallbackError) {
-      throw new Error(`L1 成交明细主备服务均不可用：主源 ${errorMessage(primaryError)}；备用源 ${errorMessage(fallbackError)}`);
+      parsed = await fetchEastmoneyDailyTrades(request.code, deadline.signal);
+      if (parsed.code !== request.code) throw new Error("成交明细服务返回了不匹配的股票代码");
+      if (!parsed.trades.length) throw new Error("该交易日暂未返回可下载的 L1 成交明细");
+    } catch (primaryError) {
+      deadline.signal.throwIfAborted();
+      try {
+        parsed = await fetchTencentDailyTrades(request, timeline, deadline.signal);
+      } catch (fallbackError) {
+        throw new Error(`L1 成交明细主备服务均不可用：主源 ${errorMessage(primaryError)}；备用源 ${errorMessage(fallbackError)}`);
+      }
     }
+    return buildDailyTradesCsv(request, parsed);
+  } finally {
+    deadline.cancel();
+    deadline.dispose();
   }
-  if (parsed.code !== request.code) throw new Error("成交明细服务返回了不匹配的股票代码");
-  if (!parsed.trades.length) throw new Error("该交易日暂未返回可下载的 L1 成交明细");
-  return buildDailyTradesCsv(request, parsed);
 }
 
-async function fetchEastmoneyDailyTrades(code: string): Promise<ParsedDailyTrades> {
-  const isShanghai = /^[569]/.test(code);
+async function fetchEastmoneyDailyTrades(code: string, signal: AbortSignal): Promise<ParsedDailyTrades> {
   const endpoint = new URL(eastmoneyDailyTradesEndpoint);
-  endpoint.searchParams.set("secid", `${isShanghai ? "1" : "0"}.${code}`);
+  endpoint.searchParams.set("secid", `${eastmoneyStockMarket(code)}.${code}`);
   endpoint.searchParams.set("fields1", "f1,f2,f3,f4,f5");
   endpoint.searchParams.set("fields2", "f51,f52,f53,f54,f55");
   endpoint.searchParams.set("pos", "-200000");
   endpoint.searchParams.set("iscca", "1");
   endpoint.searchParams.set("ndays", "1");
   endpoint.searchParams.set("_", Date.now().toString());
-  return parseDailyTradesResponse(await fetchProviderText(endpoint, "https://quote.eastmoney.com/", "东方财富 L1 成交明细"));
+  return parseDailyTradesResponse(await fetchProviderText(endpoint, "https://quote.eastmoney.com/", "东方财富 L1 成交明细", signal));
 }
 
-async function fetchTencentTradeTimeline(code: string): Promise<ReturnType<typeof parseTencentTradeTimeline>> {
-  const symbol = `${/^[569]/.test(code) ? "sh" : "sz"}${code}`;
+async function fetchTencentTradeTimeline(code: string, signal: AbortSignal): Promise<ReturnType<typeof parseTencentTradeTimeline>> {
+  const symbol = cnStockVenue(code) + code;
   const timelineEndpoint = new URL(tencentDailyTradesEndpoint);
   timelineEndpoint.searchParams.set("appn", "detail");
   timelineEndpoint.searchParams.set("action", "timeline");
   timelineEndpoint.searchParams.set("c", symbol);
-  return parseTencentTradeTimeline(await fetchProviderText(timelineEndpoint, "https://gu.qq.com/", "腾讯成交时间线"));
+  return parseTencentTradeTimeline(await fetchProviderText(timelineEndpoint, "https://gu.qq.com/", "腾讯成交时间线", signal), symbol);
 }
 
-async function fetchTencentDailyTrades(request: DailyTradesRequest, timeline: ReturnType<typeof parseTencentTradeTimeline>): Promise<ParsedDailyTrades> {
-  const symbol = `${/^[569]/.test(request.code) ? "sh" : "sz"}${request.code}`;
+async function fetchTencentDailyTrades(request: DailyTradesRequest, timeline: ReturnType<typeof parseTencentTradeTimeline>, signal: AbortSignal): Promise<ParsedDailyTrades> {
+  const symbol = cnStockVenue(request.code) + request.code;
   const trades: DailyTrade[] = [];
+  const seen = new Set<number>();
   const concurrency = 8;
   for (let start = 0; start < timeline.pageCount; start += concurrency) {
+    signal.throwIfAborted();
     const pageNumbers = Array.from({ length: Math.min(concurrency, timeline.pageCount - start) }, (_, index) => start + index);
     const batches = await Promise.all(pageNumbers.map(async (page) => {
       const endpoint = new URL(tencentDailyTradesEndpoint);
@@ -102,9 +110,13 @@ async function fetchTencentDailyTrades(request: DailyTradesRequest, timeline: Re
       endpoint.searchParams.set("action", "data");
       endpoint.searchParams.set("c", symbol);
       endpoint.searchParams.set("p", String(page));
-      return parseTencentDailyTradePage(await fetchProviderText(endpoint, "https://gu.qq.com/", `腾讯成交明细第 ${page + 1} 页`));
+      const body = await fetchProviderText(endpoint, "https://gu.qq.com/", `腾讯成交明细第 ${page + 1} 页`, signal);
+      return parseTencentDailyTradePage(body, symbol, page, seen);
     }));
     batches.forEach((batch) => trades.push(...batch));
+  }
+  if (trades.some((trade, index) => index > 0 && trade.time < trades[index - 1].time)) {
+    throw new Error("腾讯成交明细时点倒退");
   }
   return {
     code: request.code,
@@ -118,25 +130,29 @@ async function fetchTencentDailyTrades(request: DailyTradesRequest, timeline: Re
   };
 }
 
-async function fetchProviderText(endpoint: URL, referer: string, label: string): Promise<string> {
-  let response: Response;
+async function fetchProviderText(endpoint: URL, referer: string, label: string, signal: AbortSignal): Promise<string> {
+  const deadline = createRequestDeadline(signal, 8_000);
   try {
-    response = await fetch(endpoint, {
-      cache: "no-store",
-      headers: {
-        Accept: "application/json,text/plain,*/*",
-        Referer: referer,
-        "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)",
-      },
-      signal: AbortSignal.timeout(14_000),
+    return await deadline.run(async () => {
+      const response = await fetch(endpoint, {
+        cache: "no-store",
+        headers: {
+          Accept: "application/json,text/plain,*/*",
+          Referer: referer,
+          "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)",
+        },
+        signal: deadline.signal,
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const body = await response.text();
+      if (new TextEncoder().encode(body).byteLength > maxResponseBytes) throw new Error("响应超过安全上限");
+      return body;
     });
   } catch (reason) {
-    throw new Error(`${label}网络请求失败：${reason instanceof Error ? reason.message : "连接异常"}`);
+    throw new Error(`${label}请求失败：${reason instanceof Error ? reason.message : "连接异常"}`);
+  } finally {
+    deadline.dispose();
   }
-  if (!response.ok) throw new Error(`${label}请求失败：HTTP ${response.status}`);
-  const body = await response.text();
-  if (new TextEncoder().encode(body).byteLength > maxResponseBytes) throw new Error(`${label}响应超过安全上限`);
-  return body;
 }
 
 export function parseDailyTradesResponse(body: string): ParsedDailyTrades {
@@ -146,13 +162,18 @@ export function parseDailyTradesResponse(body: string): ParsedDailyTrades {
   } catch {
     throw new Error("成交明细数据无法解析");
   }
-  const root = payload as { rc?: unknown; data?: { code?: unknown; prePrice?: unknown; details?: unknown } } | null;
-  if (Number(root?.rc) !== 0 || !root?.data || !Array.isArray(root.data.details)) {
+  const root = payload as { rc?: unknown; data?: { code?: unknown; market?: unknown; prePrice?: unknown; details?: unknown } } | null;
+  if (finiteNumber(root?.rc) !== 0 || !root?.data || !Array.isArray(root.data.details)) {
     throw new Error("成交明细服务返回了异常内容");
   }
   const code = String(root.data.code ?? "").trim();
   const previousClose = positiveNumber(root.data.prePrice);
   if (!/^\d{6}$/.test(code) || !previousClose) throw new Error("成交明细基础字段不完整");
+  if (root.data.market !== undefined && String(root.data.market) !== eastmoneyStockMarket(code)) {
+    throw new Error("成交明细市场与股票代码不符");
+  }
+  let previousTime = "";
+  const seen = new Set<string>();
   const trades = root.data.details.flatMap((raw) => {
     const fields = String(raw).split(",");
     const time = String(fields[0] ?? "").trim();
@@ -161,7 +182,14 @@ export function parseDailyTradesResponse(body: string): ParsedDailyTrades {
     const tradeCount = nonNegativeInteger(fields[3]);
     const sideCode = String(fields[4] ?? "").trim();
     // 集合竞价期间的 0 笔快照没有成交。
-    if (!/^\d{2}:\d{2}:\d{2}$/.test(time) || !price || volumeLots == null || !tradeCount) return [];
+    if (tradeCount === 0) return [];
+    if (!validMarketTime(time) || time < previousTime || !price || volumeLots == null || tradeCount == null) {
+      throw new Error("成交明细时点或量价异常");
+    }
+    const key = [time, price, volumeLots, tradeCount, sideCode].join(",");
+    if (seen.has(key)) throw new Error("成交明细存在重复切片");
+    seen.add(key);
+    previousTime = time;
     return [{ time, price, priceChange: null, volumeLots, tradeCount, amount: null, sideCode }];
   });
   return {
@@ -176,27 +204,37 @@ export function parseDailyTradesResponse(body: string): ParsedDailyTrades {
   };
 }
 
-export function parseTencentTradeTimeline(body: string): { date: string; pageCount: number } {
-  const value = parseJavascriptArray(body, "腾讯成交时间线");
+export function parseTencentTradeTimeline(body: string, symbol?: string): { date: string; pageCount: number } {
+  const value = parseJavascriptArray(body, "腾讯成交时间线", symbol && "v_detail_time_" + symbol);
   const compactDate = String(value[0] ?? "");
-  const ranges = String(value[1] ?? "").split("|").filter(Boolean);
-  if (!/^\d{8}$/.test(compactDate) || !ranges.length || ranges.length > 120) throw new Error("腾讯成交时间线字段不完整");
-  return { date: `${compactDate.slice(0, 4)}-${compactDate.slice(4, 6)}-${compactDate.slice(6, 8)}`, pageCount: ranges.length };
+  const date = `${compactDate.slice(0, 4)}-${compactDate.slice(4, 6)}-${compactDate.slice(6)}`;
+  const ranges = String(value[1] ?? "").split("|");
+  if (!validMarketDay(date) || equitySessionClose("CN", date) === null || ranges.length > 120 || ranges.some(range => {
+    const [start, end, extra] = range.split("~");
+    return extra !== undefined || !validMarketTime(start) || !validMarketTime(end) || start > end;
+  })) throw new Error("腾讯成交时间线字段不完整");
+  return { date, pageCount: ranges.length };
 }
 
-export function parseTencentDailyTradePage(body: string): DailyTrade[] {
-  const value = parseJavascriptArray(body, "腾讯成交明细");
-  const rows = String(value[1] ?? "").split("|").filter(Boolean);
-  return rows.flatMap((raw) => {
+export function parseTencentDailyTradePage(body: string, symbol?: string, page?: number, seen?: Set<number>): DailyTrade[] {
+  const value = parseJavascriptArray(body, "腾讯成交明细", symbol && "v_detail_data_" + symbol);
+  if (page !== undefined && nonNegativeInteger(value[0]) !== page) throw new Error("腾讯成交明细页码不匹配");
+  const rows = String(value[1] ?? "").split("|");
+  return rows.map((raw) => {
     const fields = raw.split("/");
+    const sequence = nonNegativeInteger(fields[0]);
+    if (sequence == null || seen?.has(sequence)) throw new Error("腾讯成交明细序号无效或跨页重复");
+    seen?.add(sequence);
     const time = String(fields[1] ?? "").trim();
     const price = positiveNumber(fields[2]);
     const priceChange = finiteNumber(fields[3]);
     const volumeLots = nonNegativeInteger(fields[4]);
     const amount = finiteNumber(fields[5]);
     const sideCode = String(fields[6] ?? "").trim();
-    if (!/^\d{2}:\d{2}:\d{2}$/.test(time) || !price || volumeLots == null || amount == null || amount < 0) return [];
-    return [{ time, price, priceChange, volumeLots, tradeCount: null, amount, sideCode }];
+    if (!validMarketTime(time) || !price || volumeLots == null || amount == null || amount < 0) {
+      throw new Error("腾讯成交明细分页为空或量价异常");
+    }
+    return { time, price, priceChange, volumeLots, tradeCount: null, amount, sideCode };
   });
 }
 
@@ -225,10 +263,10 @@ export function buildDailyTradesCsv(request: DailyTradesRequest, parsed: ParsedD
     "成交量(手)", "成交量(股)", "成交笔数", "成交金额(元)", "性质", "原始性质代码", "交易时段", "数据级别",
   ]];
   const previousClose = parsed.previousClose ?? request.previousClose;
-  let previousPrice = previousClose ?? parsed.trades[0]?.price ?? 0;
+  let previousPrice = previousClose;
   parsed.trades.forEach((trade, index) => {
     const volumeShares = trade.volumeLots * 100;
-    const change = trade.priceChange ?? trade.price - previousPrice;
+    const change = trade.priceChange ?? (previousPrice == null ? null : trade.price - previousPrice);
     lines.push([
       request.date,
       trade.time,
@@ -236,7 +274,7 @@ export function buildDailyTradesCsv(request: DailyTradesRequest, parsed: ParsedD
       request.code,
       request.name,
       trade.price.toFixed(3),
-      change.toFixed(3),
+      change == null ? "" : change.toFixed(3),
       previousClose ? (((trade.price / previousClose) - 1) * 100).toFixed(3) : "",
       String(trade.volumeLots),
       String(volumeShares),
@@ -253,7 +291,9 @@ export function buildDailyTradesCsv(request: DailyTradesRequest, parsed: ParsedD
 }
 
 export function readDailyTradesMetadata(csv: string) {
-  const [cells] = parseCsvRecords(csv.replace(/^\uFEFF/, "").split(/\r?\n/, 1)[0] ?? "");
+  // The header is a logical CSV record. A quoted name can contain a newline.
+  const end = csv.indexOf("\r\n交易日期,成交时间,");
+  const [cells] = parseCsvRecords((end < 0 ? csv : csv.slice(0, end)).replace(/^\uFEFF/, ""));
   const get = (key: string) => cells?.find((cell) => cell.startsWith(`${key}=`))?.slice(key.length + 1) || "未知";
   return {
     label: get("记录类型") === "逐笔" ? "下载逐笔成交" : "下载 L1 成交明细",
@@ -285,20 +325,18 @@ function positiveNumber(value: unknown): number | null {
   return Number.isFinite(number) && number > 0 ? number : null;
 }
 
-function finiteNumber(value: unknown): number | null {
-  const number = Number(value);
-  return Number.isFinite(number) ? number : null;
-}
-
 function nonNegativeInteger(value: unknown): number | null {
-  const number = Number(value);
-  return Number.isFinite(number) && number >= 0 ? Math.round(number) : null;
+  const number = finiteNumber(value);
+  return number != null && Number.isSafeInteger(number) && number >= 0 ? number : null;
 }
 
-function parseJavascriptArray(body: string, label: string): unknown[] {
+function parseJavascriptArray(body: string, label: string, expectedName?: string): unknown[] {
   const start = body.indexOf("[");
   const end = body.lastIndexOf("]");
   if (start < 0 || end <= start) throw new Error(`${label}返回了异常内容`);
+  if (expectedName && body.slice(0, start).trim().replace(/\s*=\s*$/, "") !== expectedName) {
+    throw new Error(`${label}证券代码不匹配`);
+  }
   let value: unknown;
   try { value = JSON.parse(body.slice(start, end + 1)); } catch { throw new Error(`${label}数据无法解析`); }
   if (!Array.isArray(value)) throw new Error(`${label}返回了异常内容`);

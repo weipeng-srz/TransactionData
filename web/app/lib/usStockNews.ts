@@ -1,6 +1,6 @@
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { isUSStockSymbol, normalizeUSSymbol } from "./security.ts";
-import { fetchEastmoneyStockNews, type StockNewsFallbackItem } from "./stockNewsFallback.ts";
+import { fetchEastmoneyStockNews, formatPublication, parseSinaNewsList, type StockNewsFallbackItem } from "./stockNewsFallback.ts";
 import { lookupUSStock } from "./usStockLookup.ts";
 
 const newsEndpoint = "https://search.sina.com.cn/api/news";
@@ -92,7 +92,7 @@ export async function fetchUSNewsCsv(code: string, limit: number, signal?: Abort
     return [{ ...item, title, summary, url, relevance }];
   }).sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0)).slice(0, request.limit).map((item) => {
     const sentiment = analyzeSentiment(item.title, item.summary, request.code, name);
-    const publishedAt = item.publishedAt != null ? formatNewYorkTime(item.publishedAt) : "";
+    const publishedAt = formatPublication(item.publishedAt, "America/New_York");
     return [
       request.code, name, item.portal, "美股/财经", cleanText(item.media), publishedAt,
       item.relevance.toFixed(2),
@@ -134,18 +134,7 @@ async function fetchSinaNews(code: string, name: string, signal: AbortSignal): P
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const body = await response.text();
   if (new TextEncoder().encode(body).byteLength > maxResponseBytes) throw new Error("响应超过安全上限");
-  const rows = JSON.parse(body)?.data?.list;
-  if (!Array.isArray(rows)) throw new Error("新浪搜索未返回有效列表");
-  return rows.slice(0, 100).map((item) => {
-    const ctime = Number(item.ctime);
-    return {
-      title: String(item.title ?? ""),
-      summary: String(item.searchSummary ?? item.intro ?? ""),
-      url: String(item.url ?? ""),
-      media: String(item.media_show ?? "新浪"),
-      publishedAt: ctime > 0 ? ctime * 1000 : null,
-    };
-  });
+  return parseSinaNewsList(JSON.parse(body));
 }
 
 async function fetchYahooNews(code: string, signal: AbortSignal): Promise<StockNewsFallbackItem[]> {
@@ -157,23 +146,32 @@ async function fetchYahooNews(code: string, signal: AbortSignal): Promise<StockN
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const body = await response.text();
-  if (new TextEncoder().encode(body).byteLength > maxResponseBytes || !/<rss\b/i.test(body)) throw new Error("Yahoo Finance 资讯格式异常");
+  if (new TextEncoder().encode(body).byteLength > maxResponseBytes || !/<rss\b/i.test(body)
+    || !/<channel\b[^>]*>/i.test(body) || !/<\/channel>\s*<\/rss>/i.test(body)) throw new Error("Yahoo Finance 资讯格式异常");
   // Only read Yahoo's four text fields. Do not resolve XML entities or follow links.
-  return body.split(/<item>/i).slice(1, 101).flatMap((chunk) => {
-    const end = chunk.indexOf("</item>");
+  const entries = body.split(/<item\b[^>]*>/i).slice(1, 101);
+  const items = entries.flatMap((chunk) => {
+    const end = chunk.search(/<\/item>/i);
     if (end < 0) return [];
     const item = chunk.slice(0, end);
     const field = (tag: string) => (item.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "i"))?.[1] ?? "")
       .trim().replace(/^<!\[CDATA\[([\s\S]*)\]\]>$/, "$1").replaceAll("&amp;", "&").replaceAll("&quot;", '"').replace(/&(?:apos|#39);/g, "'");
     const date = field("pubDate");
-    const timestamp = /(?:GMT|UTC|[+-]\d{4})$/i.test(date) ? Date.parse(date) : NaN;
+    // Check the civil day before applying the offset. Date.parse alone silently
+    // rolls 29 February on a non-leap year into the next month.
+    const calendar = /^(?:[a-z]{3},\s+)?(\d{1,2})\s+([a-z]{3})\s+(\d{4})\s+(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?\s+(?:GMT|UTC|[+-]\d{4})$/i.exec(date);
+    if (!calendar || new Date(calendar.slice(1).join(" ") + " 00:00:00 GMT").getUTCDate() !== Number(calendar[1])) return [];
+    const timestamp = Date.parse(date);
     const url = safeUrl(field("link"));
-    if (!url || !Number.isFinite(timestamp)) return [];
+    const title = field("title");
+    if (!url || !title || !Number.isFinite(timestamp)) return [];
     return [{
-      title: field("title"), summary: field("description"), url,
+      title, summary: field("description"), url,
       media: new URL(url).hostname, publishedAt: timestamp,
     }];
   });
+  if (entries.length && !items.length) throw new Error("Yahoo Finance 新闻记录格式异常");
+  return items;
 }
 
 function buildNewsSearchQuery(code: string, name: string): string {
@@ -185,10 +183,10 @@ function buildNewsSearchQuery(code: string, name: string): string {
 }
 
 function matchEntityRelevance(code: string, name: string, title: string, summary: string): number | null {
+  if (containsTicker(title, code)) return 1;
+  if (containsTicker(summary, code)) return 0.94;
   const titleText = normalizeMatchText(title);
   const summaryText = normalizeMatchText(summary);
-  if (containsTicker(titleText, code)) return 1;
-  if (containsTicker(summaryText, code)) return 0.94;
 
   const profile = entityProfiles[code];
   if (profile) {
@@ -218,8 +216,17 @@ function normalizeMatchText(value: string): string {
 }
 
 function containsTicker(value: string, code: string): boolean {
-  const escaped = normalizeMatchText(code).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`, "i").test(value);
+  // Lowercasing first would count ordinary words like "now" as ticker NOW.
+  // A single letter or the generic acronym AI needs an explicit ticker marker.
+  const text = value.normalize("NFKC");
+  // Yahoo uses BRK-B for BRK.B. Keep the share class in the match.
+  const symbol = code.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll("\\.", "[.-]");
+  const end = "(?![A-Za-z0-9]|\\.[A-Za-z])";
+  const marked = new RegExp("(?:\\$|\\b(?:NASDAQ|NYSE|AMEX)\\s*:\\s*)" + symbol + end
+    + "|(?:^|[^A-Z0-9.-])" + symbol + "\\.US\\b", "i");
+  if (marked.test(text)) return true;
+  if (code.length === 1 || code === "AI") return new RegExp("\\(\\s*" + symbol + "\\s*\\)").test(text);
+  return new RegExp("(^|[^A-Za-z0-9])" + symbol + end).test(text);
 }
 
 function containsEntityTerm(value: string, term: string): boolean {
@@ -252,7 +259,7 @@ function normalizeArticleUrl(value: string): string {
 
 function analyzeSentiment(title: string, summary: string, code: string, name: string) {
   // A market roundup can mention several issuers moving in opposite directions.
-  const mentions = (text: string) => text.split(/[，,。；;！？!?|]/)
+  const mentions = (text: string) => text.split(/[，,。；;！？!?|]|\.(?=\s)/)
     .filter((part) => matchEntityRelevance(code, name, part, "") !== null).join(" ").toLowerCase();
   const textTitle = mentions(title);
   const textSummary = mentions(summary);

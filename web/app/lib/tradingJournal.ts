@@ -454,6 +454,30 @@ export function priceChange(operationPrice: number | null, latestPrice: number |
   return Number.isFinite(percent) ? { amount, percent } : null;
 }
 
+// Align decimal inputs before subtraction or summation. Floating-point noise
+// can turn a fee-adjusted break-even trade into a win. Some fills are sub-cent.
+function decimal(value: number) {
+  const [coefficient, exponent = "0"] = String(value).split("e");
+  const [whole, fraction = ""] = coefficient.split(".");
+  return { units: BigInt(whole + fraction), scale: fraction.length - Number(exponent) };
+}
+
+function decimalSum(terms: ReturnType<typeof decimal>[]) {
+  const scale = terms.reduce((max, term) => Math.max(max, term.scale), 0);
+  const total = terms.reduce((sum, term) =>
+    sum + term.units * BigInt("1" + "0".repeat(scale - term.scale)), BigInt(0));
+  return finite(Number(`${total}e-${scale}`));
+}
+
+function realizedPnl(entry: number, exit: number, quantity: number, fees: number, sign: number) {
+  const shares = decimal(quantity);
+  function amount(price: number) {
+    const fill = decimal(price);
+    return { units: fill.units * shares.units, scale: fill.scale + shares.scale };
+  }
+  return decimalSum([amount(exit * sign), amount(-entry * sign), decimal(-fees)]);
+}
+
 export function tradeMetrics(entry: ReviewEntry): TradeMetrics {
   const result: TradeMetrics = { netPnl: null, returnPct: null, rMultiple: null, plannedRR: null };
   if (entry.kind !== "trade") return result;
@@ -468,7 +492,7 @@ export function tradeMetrics(entry: ReviewEntry): TradeMetrics {
     || entry.fees === null || !Number.isFinite(entry.fees) || entry.fees < 0
     || !validDate(entry.entryDate) || !validDate(entry.exitDate) || entry.exitDate < entry.entryDate
     || entry.exitDate > todayInChina()) return result;
-  result.netPnl = finite((entry.exitPrice - entry.entryPrice) * sign * entry.quantity - entry.fees);
+  result.netPnl = realizedPnl(entry.entryPrice, entry.exitPrice, entry.quantity, entry.fees, sign);
   if (result.netPnl === null) return result;
   result.returnPct = finite(result.netPnl / (entry.entryPrice * entry.quantity) * 100);
   if (positive(entry.stopLoss)) {
@@ -490,7 +514,7 @@ export function journalStats(entries: ReviewEntry[], market?: JournalMarket): Jo
   return {
     total: selected.length, drafts: selected.length - completed.length, completed: completed.length,
     closedTrades: closed.length, wins, winRate: closed.length ? wins / closed.length * 100 : null,
-    netPnl: closed.length && sameCurrency ? finite(closed.reduce((sum, { metrics }) => sum + metrics.netPnl!, 0)) : null,
+    netPnl: closed.length && sameCurrency ? decimalSum(closed.map(({ metrics }) => decimal(metrics.netPnl!))) : null,
     executionRate: followedChecks + brokenChecks ? followedChecks / (followedChecks + brokenChecks) * 100 : null,
     followedChecks, brokenChecks,
   };

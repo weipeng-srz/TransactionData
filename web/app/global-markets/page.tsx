@@ -5,6 +5,7 @@ import { useAppearance } from "../components/AppearanceProvider";
 import KlineViewportControls from "../components/KlineViewportControls";
 import SiteBanner from "../components/SiteBanner";
 import { plotIndexFromPointer } from "../lib/chartInteraction";
+import { previousEquitySessions } from "../lib/equitySessions";
 import { analyzeShanghaiIndexHistory, summarizeIndexBreadth, GLOBAL_INDEXES, type FearGaugeCandle, type FearGaugeQuote, type GlobalIndexFeed, type GlobalIndexQuote, type GlobalRegion, type ShanghaiIndexCandle } from "../lib/globalIndexes";
 import {
   getKlineWheelIntent,
@@ -17,7 +18,9 @@ import {
   type KlineDragIntent,
   type KlineRange,
 } from "../lib/klineViewport";
-import { usIndexEvidence, US_INDEXES, type USIndexSessionQuote, type USMarketPhase } from "../lib/usMarketIndexes";
+import { createRequestDeadline } from "../lib/requestDeadline";
+import { parseStockRoute } from "../lib/security";
+import { US_INDEXES, type USIndexSessionQuote, type USMarketPhase } from "../lib/usMarketIndexes";
 import { WorkspacePanel, WorkspaceTabs } from "../components/WorkspaceTabs";
 import { useWorkspaceView } from "../hooks/useWorkspaceView";
 import MarketMap from "../features/global-markets/MarketMap";
@@ -29,7 +32,7 @@ import "./global-markets.css";
 const globalViews = ["overview", "regions", "trend", "map"] as const;
 const globalAnchors = {
   "global-overview": "overview", "global-regions": "regions", "a-share-indexes": "regions",
-  "us-indexes": "regions", "americas-indexes": "regions", "europe-indexes": "regions", "asia-indexes": "regions",
+  "us-indexes": "regions", "us-volatility": "regions", "americas-indexes": "regions", "europe-indexes": "regions", "asia-indexes": "regions",
   ...Object.fromEntries([...GLOBAL_INDEXES, ...US_INDEXES].map(({ id }) => [`quote-${id}`, "regions" as const])),
   "shanghai-index": "trend", "global-map": "map",
 } as const;
@@ -45,10 +48,11 @@ export default function GlobalMarketsPage() {
   const [usQuotes, setUSQuotes] = useState<USIndexSessionQuote[]>([]);
   const [fearGauges, setFearGauges] = useState<FearGaugeQuote[]>([]);
   const [shanghaiHistory, setShanghaiHistory] = useState<ShanghaiIndexCandle[]>([]);
+  const [historyIssues, setHistoryIssues] = useState<string[]>([]);
   const [feedState, setFeedState] = useState<FeedState>("loading");
   const [fetchedAt, setFetchedAt] = useState("");
   const [error, setError] = useState("");
-  const [preservedStock, setPreservedStock] = useState("");
+  const [preservedStock, setPreservedStock] = useState<ReturnType<typeof parseStockRoute>>(null);
   const [globalView, setGlobalView] = useWorkspaceView(globalViews, "overview", "view", globalAnchors);
   const requestRef = useRef<AbortController | null>(null);
 
@@ -58,32 +62,47 @@ export default function GlobalMarketsPage() {
   }, []);
 
   const refresh = useCallback(async (silent = false) => {
+    // Optional histories can take longer than the 10 s polling interval.
+    if (silent && requestRef.current && !requestRef.current.signal.aborted) return;
     requestRef.current?.abort();
     const controller = new AbortController();
     requestRef.current = controller;
+    const deadline = createRequestDeadline(controller.signal, 18_000);
     if (!silent) setFeedState((current) => current === "loading" ? "loading" : "refreshing");
     try {
-      const response = await fetch("/api/global-indexes", { cache: "no-store", signal: controller.signal });
-      const body = await response.json() as GlobalIndexFeed & { error?: string };
-      if (!response.ok) throw new Error(body.error || "全球指数行情暂不可用");
-      setQuotes(body.quotes ?? []);
-      setUSQuotes(body.usQuotes ?? []);
+      const body = await deadline.run(async () => {
+        const response = await fetch("/api/global-indexes", { cache: "no-store", signal: deadline.signal });
+        const data = await response.json() as GlobalIndexFeed & { error?: string };
+        if (!response.ok) throw new Error(data?.error || "全球指数行情暂不可用");
+        if (!Array.isArray(data?.quotes) || !Array.isArray(data.usQuotes) || !(data.quotes.length + data.usQuotes.length)
+          || [...data.quotes, ...data.usQuotes].some((quote) => !quote || typeof quote.id !== "string")
+          || !Number.isFinite(Date.parse(data.fetchedAt))) {
+          throw new Error("未取得有效的指数快照或采集时间");
+        }
+        return data;
+      });
+      if (controller.signal.aborted || requestRef.current !== controller) return;
+      setQuotes(body.quotes);
+      setUSQuotes(body.usQuotes);
       setFearGauges(body.fearGauges ?? []);
       setShanghaiHistory(body.shanghaiHistory ?? []);
-      setFetchedAt(body.fetchedAt ?? new Date().toISOString());
+      setHistoryIssues(body.historyIssues ?? []);
+      setFetchedAt(body.fetchedAt);
       setError("");
       setFeedState("live");
     } catch (reason) {
-      if ((reason as { name?: string })?.name === "AbortError") return;
+      if (controller.signal.aborted || requestRef.current !== controller) return;
       setError(reason instanceof Error ? reason.message : "全球指数刷新失败");
       setFeedState("error");
+    } finally {
+      deadline.dispose();
+      if (requestRef.current === controller) requestRef.current = null;
     }
   }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      const stock = new URLSearchParams(window.location.search).get("stock") ?? "";
-      if (/^\d{6}$/.test(stock)) setPreservedStock(stock);
+      setPreservedStock(parseStockRoute(new URLSearchParams(window.location.search).get("stock")));
     }, 0);
     return () => window.clearTimeout(timer);
   }, []);
@@ -106,39 +125,57 @@ export default function GlobalMarketsPage() {
   const quoteById = useMemo(() => new Map(quotes.map((quote) => [quote.id, quote])), [quotes]);
   const usQuoteById = useMemo(() => new Map(usQuotes.map((quote) => [quote.id, quote])), [usQuotes]);
   const fearGaugeByMarket = useMemo(() => new Map(fearGauges.map((quote) => [quote.market, quote])), [fearGauges]);
-  // Match the breadth denominator and link only to rows rendered in the region panels.
-  const rankedMoves = [
+  const { open: openMarketMoves, snapshot, venues, statuses, staleOpenIds } = useMemo(
+    () => summarizeIndexBreadth(quotes, usQuotes, fetchedAt ? new Date(fetchedAt) : null), [quotes, usQuotes, fetchedAt],
+  );
+  // The rankings and the gap list partition the same set of cash indices.
+  const cashMoves = [
     ...GLOBAL_INDEXES.map(({ id, name }) => ({ id, name, changePct: quoteById.get(id)?.changePct })),
     ...US_INDEXES.map(({ id, name }) => ({ id, name, changePct: usQuoteById.get(id)?.cashChangePct })),
-  ].flatMap(({ id, name, changePct }) => changePct != null && Number.isFinite(changePct) ? [{ id, name, changePct }] : [])
-    .sort((left, right) => Math.abs(right.changePct) - Math.abs(left.changePct));
-  const { open: openMarketMoves, snapshot, venues, statuses } = summarizeIndexBreadth(
-    quotes, usQuotes, fetchedAt && Number.isFinite(Date.parse(fetchedAt)) ? new Date(fetchedAt) : null,
-  );
+  ];
+  const rankedMoves = cashMoves.flatMap(({ id, name, changePct }) => {
+    if (changePct == null || !Number.isFinite(changePct)) return [];
+    const status = staleOpenIds.has(id) ? "报价待核验" : statuses.get(id);
+    return [{ id, name, changePct, status }];
+  }).sort((left, right) => Math.abs(right.changePct) - Math.abs(left.changePct));
+  const missingMoves = cashMoves.filter(({ changePct }) => !Number.isFinite(changePct));
+  const staleMoves = cashMoves.filter(({ id }) => staleOpenIds.has(id));
   const shanghaiQuote = quoteById.get("shanghai");
   const usFearGauge = fearGaugeByMarket.get("美股");
+  const hasMarketData = quotes.length + usQuotes.length > 0;
+  const loading = feedState === "loading" || feedState === "refreshing";
+  const pendingStatus = loading ? "等待行情" : "暂无行情";
   const mappedMarkets = [
     ...GLOBAL_INDEXES.filter((item) => item.map && ["bovespa", "ftse", "shanghai", "asx"].includes(item.id)).map((definition) => {
       const quote = quoteById.get(definition.id);
       return {
         id: definition.id, city: definition.city, name: definition.name, ...definition.map!,
-        changePct: quote?.changePct, status: statuses.get(definition.id) ?? "缺失", time: localCollectionTime(fetchedAt, definition.timezone),
+        issue: staleOpenIds.has(definition.id) ? "报价时刻待核验" : undefined,
+        changePct: quote?.changePct, status: statuses.get(definition.id) ?? pendingStatus,
+        time: fetchedAt && localCollectionTime(fetchedAt, definition.timezone),
       };
     }),
     ...US_INDEXES.filter((item) => item.map).map((definition) => ({
       id: definition.id, city: "纽约", name: definition.name, ...definition.map!,
       changePct: usQuoteById.get(definition.id)?.cashChangePct ?? undefined,
-      status: statuses.get(definition.id) ?? "缺失", time: localCollectionTime(fetchedAt, "America/New_York"),
+      issue: staleOpenIds.has(definition.id) ? usQuoteById.get(definition.id)?.phaseIssue ?? "报价待核验" : undefined,
+      status: statuses.get(definition.id) ?? pendingStatus, time: fetchedAt && localCollectionTime(fetchedAt, "America/New_York"),
     })),
   ];
-  const hasMarketData = quotes.length + usQuotes.length > 0;
-  const loading = feedState === "loading" || feedState === "refreshing";
+  const coverageIssue = [
+    snapshot.missing > 0 && `现货涨跌幅缺 ${snapshot.missing} 项`,
+    staleMoves.length > 0 && `${staleMoves.length} 项开市报价待核验`,
+  ].filter(Boolean).join(" · ");
+  const feedStatus = loading ? "正在更新行情"
+    : error ? hasMarketData ? "暂用上次行情" : "行情连接异常"
+      : coverageIssue || "行情已更新";
 
   return (
     <div className="global-page">
       <SiteBanner
         activePage="global"
-        currentStockCode={preservedStock}
+        currentStockCode={preservedStock?.code}
+        currentStockMarket={preservedStock?.market}
         appearance={appearance}
         onToggleAppearance={toggleAppearance}
         statusText={fetchedAt ? `${feedLabel(feedState)} · ${formatFetchedAt(fetchedAt)}` : feedLabel(feedState)}
@@ -148,9 +185,9 @@ export default function GlobalMarketsPage() {
         <header className="global-workspace-heading">
           <h1>全球市场</h1>
           <div className="global-heading-actions">
-            <div className={`global-heading-status ${error ? "has-error" : ""}`} role="status">
-              <strong><i aria-hidden="true" />{loading ? "正在更新行情" : error ? hasMarketData ? "暂用上次行情" : "行情连接异常" : hasMarketData ? "行情已更新" : "暂无可用行情"}</strong>
-              <small>{fetchedAt ? `更新 ${formatFetchedAt(fetchedAt)} · 每 10 秒刷新` : "可见页面每 10 秒自动刷新"}</small>
+            <div className={`global-heading-status ${error || (hasMarketData && coverageIssue) ? "has-error" : ""}`}>
+              <strong role="status"><i aria-hidden="true" />{feedStatus}</strong>
+              <small>{fetchedAt ? `采集 ${formatFetchedAt(fetchedAt)}（本地时间）· 每 10 秒刷新` : "可见页面每 10 秒自动刷新"}</small>
             </div>
             <button
               className="global-mobile-refresh"
@@ -164,22 +201,24 @@ export default function GlobalMarketsPage() {
         </header>
         <WorkspaceTabs id="global" label="全球市场视图" tabs={globalTabs} value={globalView} onChange={setGlobalView} />
         {error ? <div className="global-error" role="status"><strong>{hasMarketData ? "本次刷新未成功" : "暂时无法获取行情"}</strong><span>{error}。{hasMarketData ? "已保留上一份有效行情，" : ""}页面将在下一个刷新周期自动重试，也可点击“刷新行情”。</span></div> : null}
+        {historyIssues.length > 0 && <div className="global-error" role="status"><strong>历史数据提示</strong><span>{historyIssues.join("。")}</span></div>}
 
         <WorkspacePanel id="global" view="overview" active={globalView}>
           <MarketOverview loading={loading} hasMarketData={hasMarketData} open={openMarketMoves} snapshot={snapshot}
             pendingCalendars={[...statuses.values()].filter((status) => status === "日历待核验").length}
-            venues={venues} rankedMoves={rankedMoves} shanghaiQuote={shanghaiQuote} usFearGauge={usFearGauge} />
+            venues={venues} rankedMoves={rankedMoves} missingMoves={missingMoves} staleMoves={staleMoves}
+            retained={Boolean(error && hasMarketData)} shanghaiQuote={shanghaiQuote} usFearGauge={usFearGauge} />
         </WorkspacePanel>
 
         <WorkspacePanel id="global" view="regions" active={globalView}>
         <section id="global-regions" className={`global-region-board ${styles.regions}`} aria-label="全球指数行情列表" tabIndex={-1}>
           <nav className="global-region-jumps" aria-label="选择市场区域"><span>按区域查看</span><a href="#a-share-indexes">A 股</a><a href="#us-indexes">美股核心</a><a href="#americas-indexes">美洲</a><a href="#europe-indexes">欧洲</a><a href="#asia-indexes">亚太</a></nav>
           <section id="a-share-indexes" className="global-a-share-board" aria-label="A股核心指数行情" tabIndex={-1}>
-            <RegionPanel fetchedAt={fetchedAt} statuses={statuses} region="A股" definitions={GLOBAL_INDEXES.filter((item) => item.region === "A股")} quoteById={quoteById} fearGauge={fearGaugeByMarket.get("A股")} feedState={feedState} onRetry={() => void refresh()} />
+            <RegionPanel fetchedAt={fetchedAt} statuses={statuses} staleOpenIds={staleOpenIds} region="A股" definitions={GLOBAL_INDEXES.filter((item) => item.region === "A股")} quoteById={quoteById} fearGauge={fearGaugeByMarket.get("A股")} feedState={feedState} onRetry={() => void refresh()} />
           </section>
-          <USMarketPanel fetchedAt={fetchedAt} quotes={usQuotes} fearGauge={fearGaugeByMarket.get("美股")} feedState={feedState} onRetry={() => void refresh()} />
+          <USMarketPanel fetchedAt={fetchedAt} quotes={usQuotes} staleOpenIds={staleOpenIds} fearGauge={fearGaugeByMarket.get("美股")} feedState={feedState} onRetry={() => void refresh()} />
           {(["美洲", "欧洲", "亚太"] as GlobalRegion[]).map((region) => (
-            <RegionPanel fetchedAt={fetchedAt} statuses={statuses} key={region} region={region} definitions={GLOBAL_INDEXES.filter((item) => item.region === region)} quoteById={quoteById} feedState={feedState} onRetry={() => void refresh()} />
+            <RegionPanel fetchedAt={fetchedAt} statuses={statuses} staleOpenIds={staleOpenIds} key={region} region={region} definitions={GLOBAL_INDEXES.filter((item) => item.region === region)} quoteById={quoteById} feedState={feedState} onRetry={() => void refresh()} />
           ))}
         </section>
         </WorkspacePanel>
@@ -189,7 +228,7 @@ export default function GlobalMarketsPage() {
         </WorkspacePanel>
 
         <WorkspacePanel id="global" view="map" active={globalView}>
-          <MarketMap mappedMarkets={mappedMarkets} />
+          <MarketMap mappedMarkets={mappedMarkets} loading={loading && !hasMarketData} />
         </WorkspacePanel>
 
 
@@ -197,6 +236,35 @@ export default function GlobalMarketsPage() {
       </main>
     </div>
   );
+}
+
+// A gap breaks both the day-over-day comparison and the trailing average.
+function turnoverWindows(candles: ShanghaiIndexCandle[]) {
+  let consecutive = 0;
+  return candles.map(({ date, amountCny }, index) => {
+    const previous = candles[index - 1];
+    const adjacent = previous && previousEquitySessions("CN", date, 1)[0] === previous.date;
+    consecutive = adjacent ? consecutive + 1 : 1;
+    const changePct = adjacent ? (amountCny / previous.amountCny - 1) * 100 : null;
+    const ma20 = consecutive >= 20
+      ? candles.slice(index - 19, index + 1).reduce((sum, candle) => sum + candle.amountCny, 0) / 20 / 100_000_000
+      : null;
+    return { changePct, ma20 };
+  });
+}
+
+function MarketPeriods({ label, total, range, onChange }: {
+  label: string; total: number; range: KlineRange; onChange: (next: KlineRange) => void;
+}) {
+  const periods = [20, 60, 120].filter((value) => !total || value <= total);
+  if (total && total < 120 && !periods.includes(total)) periods.push(total);
+  return <div className="global-fear-periods" role="group" aria-label={label}>
+    {periods.map((value) => {
+      const active = range.to === total - 1 && range.to - range.from + 1 === value;
+      return <button key={value} type="button" disabled={!total} className={active ? "is-active" : ""}
+        aria-pressed={active} onClick={() => onChange(rangeForLatest(total, value))}>{value}日</button>;
+    })}
+  </div>;
 }
 
 function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: GlobalIndexQuote; candles: ShanghaiIndexCandle[]; feedState: FeedState; onRetry: () => void }) {
@@ -212,6 +280,7 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
   } | null>(null);
   const visible = useMemo(() => candles.slice(range.from, range.to + 1), [candles, range]);
   const analysis = useMemo(() => analyzeShanghaiIndexHistory(candles), [candles]);
+  const turnover = useMemo(() => turnoverWindows(candles), [candles]);
   const latest = candles.at(-1);
 
   const width = 960;
@@ -231,22 +300,23 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
   const barWidth = Math.max(2.4, Math.min(10, step * .68));
   const priceY = (value: number) => padding.top + ((maximum - value) / Math.max(.001, maximum - minimum)) * priceHeight;
   const amountValues = visible.map((candle) => candle.amountCny / 100_000_000);
-  const maximumAmount = Math.max(1, ...amountValues) * 1.08;
-  const amountY = (value: number) => amountTop + amountHeight - (value / maximumAmount) * amountHeight;
   const visibleOffset = range.from;
-  const amountMa20 = visible.map((_, index) => {
-    const globalIndex = visibleOffset + index;
-    const window = candles.slice(Math.max(0, globalIndex - 19), globalIndex + 1);
-    return window.reduce((sum, candle) => sum + candle.amountCny, 0) / Math.max(1, window.length) / 100_000_000;
+  const amountMa20 = visible.flatMap((_, index) => {
+    const value = turnover[visibleOffset + index].ma20;
+    return value == null ? [] : [{ index, value }];
   });
-  const ma20Path = amountMa20.map((value, index) => `${index ? "L" : "M"}${padding.left + (index + .5) * step},${amountY(value)}`).join(" ");
+  const maximumAmount = Math.max(1, ...amountValues, ...amountMa20.map(({ value }) => value)) * 1.08;
+  const amountY = (value: number) => amountTop + amountHeight - (value / maximumAmount) * amountHeight;
+  const ma20Path = amountMa20.map(({ value, index }, point) => {
+    const connected = point > 0 && amountMa20[point - 1].index === index - 1;
+    return `${connected ? "L" : "M"}${padding.left + (index + .5) * step},${amountY(value)}`;
+  }).join(" ");
   const activeIndex = hoverIndex == null || !visible.length ? null : Math.min(visible.length - 1, hoverIndex);
   const active = activeIndex == null ? undefined : visible[activeIndex];
   const activeX = activeIndex == null ? 0 : padding.left + (activeIndex + .5) * step;
   const visibleLatest = visible.at(-1);
-  const activePrevious = activeIndex == null ? undefined : candles[visibleOffset + activeIndex - 1];
-  const activeAmountChangePct = active && activePrevious ? ((active.amountCny / activePrevious.amountCny) - 1) * 100 : 0;
-  const activeVolumeState = volumeState(activeAmountChangePct);
+  const activeAmountChangePct = activeIndex == null ? null : turnover[visibleOffset + activeIndex].changePct;
+  const activeVolumeState = activeAmountChangePct == null ? undefined : volumeState(activeAmountChangePct);
 
   return (
     <section id="shanghai-index" className="global-shanghai-panel" aria-label="上证指数日K与沪深两市成交额" tabIndex={-1}>
@@ -257,12 +327,7 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
           <em className={tone(analysis?.priceChangePct)}>{analysis ? signedPercent(analysis.priceChangePct) : "—"}</em>
         </div>
         <div className="global-kline-actions">
-          <div className="global-fear-periods" aria-label="上证指数K线周期">
-            {([20, 60, 120] as const).map((value) => {
-              const active = visible.length === Math.min(value, candles.length) && range.to === candles.length - 1;
-              return <button key={value} type="button" disabled={!candles.length} className={active && candles.length ? "is-active" : ""} aria-pressed={Boolean(active && candles.length)} onClick={() => { setRange(rangeForLatest(candles.length, value)); setHoverIndex(null); }}>{value}日</button>;
-            })}
-          </div>
+          <MarketPeriods label="上证指数K线周期" total={candles.length} range={range} onChange={(next) => { setRange(next); setHoverIndex(null); }} />
           <KlineViewportControls className="is-inline is-apple" range={range} total={candles.length} minVisible={12} resetVisible={60} onRangeChange={(next) => { setRange(next); setHoverIndex(null); }} />
         </div>
       </header>
@@ -275,22 +340,22 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
         <article>
           <span>最新量能</span>
           <strong>{latest ? `${formatAmountHundredMillion(latest.amountCny)} 亿` : "—"}</strong>
-          <small className={volumeStateTone(analysis?.volumeState)}>{analysis ? `${analysis.volumeState} ${signedPercent(analysis.amountChangePct)}` : "等待历史成交额"}</small>
+          <small className={volumeStateTone(analysis?.volumeState)}>{analysis ? `${analysis.volumeState} ${signedPercent(analysis.amountChangePct)}` : latest ? "缺少前日成交额" : "等待历史成交额"}</small>
         </article>
         <article>
           <span>量价配合</span>
           <strong>{analysis?.signal ?? "—"}</strong>
-          <small>{analysis?.headline ?? "历史日线载入后自动判断"}</small>
+          <small>{analysis?.headline ?? (latest ? "需连续两个交易日" : "历史日线载入后自动判断")}</small>
         </article>
         <article>
           <span>20日量能位置</span>
-          <strong className={tone(analysis?.amountVs20DayPct)}>{analysis ? signedPercent(analysis.amountVs20DayPct) : "—"}</strong>
-          <small>{analysis ? `${analysis.amountVs20DayPct >= 0 ? "高于" : "低于"}前20日均额` : "以前20个完整交易日为基准"}</small>
+          <strong className={tone(analysis?.amountVs20DayPct ?? undefined)}>{analysis?.amountVs20DayPct == null ? "—" : signedPercent(analysis.amountVs20DayPct)}</strong>
+          <small>{analysis?.amountVs20DayPct == null ? latest ? "前 20 日样本不足" : "以前 20 个完整交易日为基准" : "相比前 20 日均额"}</small>
         </article>
         <article>
           <span>近5日指数</span>
-          <strong className={tone(analysis?.fiveDayPriceChangePct)}>{analysis ? signedPercent(analysis.fiveDayPriceChangePct) : "—"}</strong>
-          <small>观察短期价格方向</small>
+          <strong className={tone(analysis?.fiveDayPriceChangePct ?? undefined)}>{analysis?.fiveDayPriceChangePct == null ? "—" : signedPercent(analysis.fiveDayPriceChangePct)}</strong>
+          <small>{latest && analysis?.fiveDayPriceChangePct == null ? "5 日样本不足" : "相比 5 个交易日前收盘"}</small>
         </article>
       </div>
 
@@ -434,11 +499,11 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
               {visibleLatest ? (
                 <g className="kline-last-price">
                   <line x1={padding.left} x2={width - padding.right} y1={priceY(visibleLatest.close)} y2={priceY(visibleLatest.close)} />
-                  <text x={width - padding.right + 7} y={priceY(visibleLatest.close) + 3}>{visibleLatest.close.toFixed(0)}</text>
+                  <text x={width - padding.right + 7} y={priceY(visibleLatest.close) + 3}>{visibleLatest.close.toFixed(2)}</text>
                 </g>
               ) : null}
               <line className="shanghai-chart-divider" x1={padding.left} x2={width - padding.right} y1={amountTop - 16} y2={amountTop - 16} />
-              <text className="shanghai-chart-section-label" x={padding.left} y={amountTop - 22}>成交额 · 实心放量 / 斜纹缩量 / 虚线20日均额</text>
+              <text className="shanghai-chart-section-label" x={padding.left} y={amountTop - 22}>成交额 · 实心放量 / 斜纹缩量 / 虚线20日均额（含当日）</text>
               <text className="fear-axis-label" x={width - 5} y={amountTop + 3} textAnchor="end">{maximumAmount.toFixed(0)}亿</text>
               <text className="fear-axis-label" x={width - 5} y={amountTop + amountHeight} textAnchor="end">0</text>
               {visible.map((candle, index) => {
@@ -446,9 +511,8 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
                 const openY = priceY(candle.open);
                 const closeY = priceY(candle.close);
                 const rising = candle.close >= candle.open;
-                const previous = candles[visibleOffset + index - 1];
-                const amountChangePct = previous ? ((candle.amountCny / previous.amountCny) - 1) * 100 : 0;
-                const state = volumeState(amountChangePct);
+                const { changePct } = turnover[visibleOffset + index];
+                const state = changePct == null ? null : volumeState(changePct);
                 const amount = candle.amountCny / 100_000_000;
                 return (
                   <g key={candle.date}>
@@ -456,11 +520,11 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
                       <line className="fear-candle-wick" x1={x} x2={x} y1={priceY(candle.high)} y2={priceY(candle.low)} />
                       <rect className="fear-candle-body" x={x - bodyWidth / 2} y={Math.min(openY, closeY)} width={bodyWidth} height={Math.max(1.5, Math.abs(closeY - openY))} rx={1} />
                     </g>
-                    <rect className={`shanghai-amount-bar ${state === "放量" ? "is-expand" : state === "缩量" ? "is-contract" : "is-steady"}`} x={x - barWidth / 2} y={amountY(amount)} width={barWidth} height={Math.max(1, amountTop + amountHeight - amountY(amount))} rx={1} />
+                    <rect className={`shanghai-amount-bar ${state === "放量" ? "is-expand" : state === "缩量" ? "is-contract" : state ? "is-steady" : "is-unknown"}`} x={x - barWidth / 2} y={amountY(amount)} width={barWidth} height={Math.max(1, amountTop + amountHeight - amountY(amount))} rx={1} />
                   </g>
                 );
               })}
-              <path className="shanghai-amount-ma20" d={ma20Path} />
+              {ma20Path && <path className="shanghai-amount-ma20" d={ma20Path} />}
               {active ? (
                 <g>
                   <line className="fear-crosshair" x1={activeX} x2={activeX} y1={padding.top} y2={amountTop + amountHeight} />
@@ -476,7 +540,7 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
                 <strong>{active.date}</strong>
                 <span>开 {active.open.toFixed(2)}</span><span>高 {active.high.toFixed(2)}</span>
                 <span>低 {active.low.toFixed(2)}</span><span>收 {active.close.toFixed(2)}</span>
-                <b className={volumeStateTone(activeVolumeState)}>{activeVolumeState} {activePrevious ? signedPercent(activeAmountChangePct) : "—"}</b>
+                <b className={volumeStateTone(activeVolumeState)}>{activeAmountChangePct == null ? "缺少前日成交额" : `${activeVolumeState} ${signedPercent(activeAmountChangePct)}`}</b>
                 <em>两市成交额 {formatAmountHundredMillion(active.amountCny)} 亿元</em>
               </div>
             ) : null}
@@ -493,27 +557,28 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
   );
 }
 
-function USMarketPanel({ quotes, fearGauge, feedState, onRetry, fetchedAt }: { fetchedAt: string; quotes: USIndexSessionQuote[]; fearGauge?: FearGaugeQuote; feedState: FeedState; onRetry: () => void }) {
+function USMarketPanel({ quotes, staleOpenIds, fearGauge, feedState, onRetry, fetchedAt }: { fetchedAt: string; quotes: USIndexSessionQuote[]; staleOpenIds: Set<string>; fearGauge?: FearGaugeQuote; feedState: FeedState; onRetry: () => void }) {
   const quoteById = new Map(quotes.map((quote) => [quote.id, quote]));
   const phase = quotes[0]?.phase;
   return (
     <section id="us-indexes" className="global-region-card is-us-market" tabIndex={-1}>
       <header>
         <div><span>US</span><h3>美股核心指数</h3></div>
-        <small>{phase ? `当前阶段 · ${phase}` : feedState === "loading" || feedState === "refreshing" ? "正在连接美股行情" : "美股行情暂不可用"}</small>
+        <small>{phase ? `新浪财经 · 纽约采集 ${localCollectionTime(fetchedAt, "America/New_York")} · ${phase}` : feedState === "loading" || feedState === "refreshing" ? "正在连接美股行情" : "美股行情暂不可用"}</small>
       </header>
       <div className="global-us-disclosure">
-        <span>盘中显示现货，盘前、盘后参考对应 ETF，夜盘参考指数期货。休市或日历待核验时仅列最近现货。</span>
-        <b>代理值与现货指数点位口径不同</b>
+        <span>现货指数为主口径。盘前盘后参考 ETF，夜盘参考指数期货。休市或日历待核验时仅列最近现货。</span>
+        <b>代理仅看方向，不比较点位</b>
       </div>
-      <FearGaugeCard gauge={fearGauge} market="美股" feedState={feedState} onRetry={onRetry} />
       <div className="global-us-index-list">
         {US_INDEXES.map((definition) => {
           const quote = quoteById.get(definition.id);
           const usesProxy = quote?.phaseIsProxy ?? false;
-          const spotValue = usesProxy ? quote?.closePrice : quote?.phaseValue;
-          const spotChangePct = usesProxy ? quote?.cashChangePct : quote?.phaseChangePct;
-          const spotLabel = usesProxy ? quote?.closeLabel : quote?.phase === "盘中" ? "现货指数" : quote?.closeLabel;
+          const spotValue = quote?.cashPrice;
+          const spotChangePct = quote?.cashChangePct;
+          const spotLabel = quote?.phase === "盘中" ? "现货指数" : quote?.closeLabel;
+          const stale = staleOpenIds.has(definition.id);
+          const issue = stale ? quote?.phaseIssue ?? "报价待核验" : quote?.phaseIssue === "休市" ? null : quote?.phaseIssue;
           return (
             <article id={`quote-${definition.id}`} tabIndex={-1} key={definition.id}>
               <div className="global-us-index-head">
@@ -524,29 +589,32 @@ function USMarketPanel({ quotes, fearGauge, feedState, onRetry, fetchedAt }: { f
                 <div><small>{spotLabel ?? "最近现货指数"}</small><strong>{spotValue == null ? "—" : formatPrice(spotValue)}</strong></div>
                 <span className={tone(spotChangePct ?? undefined)}>{spotChangePct == null ? "—" : signedPercent(spotChangePct)}</span>
               </div>
-              <p>{usesProxy ? "现货指数为主口径；延长时段代理只表示方向，不比较绝对价格。" : quote?.phaseInstrument ?? (feedState === "loading" || feedState === "refreshing" ? "正在获取现货与扩展时段数据" : "本次未获取到此指数行情")}</p>
+              <small className="global-us-quote-time">{quote ? `现货时间 ${quote.cashUpdatedAt || "未知"}` : feedState === "loading" || feedState === "refreshing" ? "正在获取行情" : "本次未获取到此指数行情"}</small>
               {usesProxy ? <div className="global-us-close-row is-proxy">
                 <span>方向代理 · {quote?.phaseInstrument}</span>
-                <strong className={tone(quote?.phaseChangePct ?? undefined)}>{quote?.phaseChangePct == null ? "—" : signedPercent(quote.phaseChangePct)}</strong>
+                <strong className={issue ? "is-flat" : tone(quote?.phaseChangePct ?? undefined)}>{quote?.phaseChangePct == null ? "—" : signedPercent(quote.phaseChangePct)}</strong>
               </div> : quote?.phase === "盘中" ? <div className="global-us-close-row">
                 <span>{quote.closeLabel}</span>
                 <strong>{quote.closePrice == null ? "—" : formatPrice(quote.closePrice)}</strong>
               </div> : null}
-              <small className="global-us-quote-time">{usIndexEvidence(quote, definition.name).detail} · 纽约采集 {localCollectionTime(fetchedAt, "America/New_York")}</small>
+              {usesProxy && <small className="global-us-quote-time">代理时间 {quote?.phaseUpdatedAt || "未知"}{quote?.phase === "夜盘" && quote.phaseUpdatedAt ? " 北京时间" : ""}</small>}
+              {issue && <small className="global-quote-warning">{issue}{stale ? "，未计入开市广度" : ""}</small>}
             </article>
           );
         })}
       </div>
+      <FearGaugeCard gauge={fearGauge} market="美股" feedState={feedState} onRetry={onRetry} />
     </section>
   );
 }
 
-function RegionPanel({ region, definitions, statuses, quoteById, fearGauge, feedState, onRetry, fetchedAt }: { fetchedAt: string; region: GlobalRegion; definitions: typeof GLOBAL_INDEXES; statuses: Map<string, string>; quoteById: Map<string, GlobalIndexQuote>; fearGauge?: FearGaugeQuote; feedState: FeedState; onRetry: () => void }) {
+function RegionPanel({ region, definitions, statuses, staleOpenIds, quoteById, fearGauge, feedState, onRetry, fetchedAt }: { fetchedAt: string; region: GlobalRegion; definitions: typeof GLOBAL_INDEXES; statuses: Map<string, string>; staleOpenIds: Set<string>; quoteById: Map<string, GlobalIndexQuote>; fearGauge?: FearGaugeQuote; feedState: FeedState; onRetry: () => void }) {
   const phases = definitions.map((definition) => statuses.get(definition.id));
   const open = phases.filter((phase) => phase === "交易中").length;
   const waiting = feedState === "loading" || feedState === "refreshing";
+  const coverage = definitions.filter(({ id }) => Number.isFinite(quoteById.get(id)?.changePct)).length;
   const summary = !phases.some(Boolean) ? (waiting ? "正在连接行情" : "暂无可用行情")
-    : open ? `${open} 交易中` : phases.includes("日历待核验") ? "日历待核验" : "暂无开市";
+    : `${open ? `${open} 交易中` : phases.includes("日历待核验") ? "日历待核验" : "暂无开市"} · 现货 ${coverage}/${definitions.length}`;
   const anchorId = region === "美洲" ? "americas-indexes" : region === "欧洲" ? "europe-indexes" : region === "亚太" ? "asia-indexes" : undefined;
   return (
     <section id={anchorId} className={`global-region-card ${region === "A股" ? "is-a-share" : ""}`} tabIndex={-1}>
@@ -557,7 +625,13 @@ function RegionPanel({ region, definitions, statuses, quoteById, fearGauge, feed
           const quote = quoteById.get(definition.id);
           return (
             <article id={`quote-${definition.id}`} tabIndex={-1} key={definition.id}>
-              <div><span className="global-country-code">{definition.code}</span><strong>{definition.name}</strong><small>{definition.city} · {statuses.get(definition.id) ?? (waiting ? "等待行情" : "暂无行情")} · 现货</small>{quote ? <small>新浪财经 · {quoteClock(quote)}{quote.timestampKind === "quote" ? ` · 当地采集 ${localCollectionTime(fetchedAt, quote.timezone)}` : ""}</small> : null}</div>
+              <div>
+                <span className="global-country-code">{definition.code}</span><strong>{definition.name}</strong>
+                <small>{definition.city} · {statuses.get(definition.id) ?? (waiting ? "等待行情" : "暂无行情")} · 现货</small>
+                {quote ? <small>新浪财经 · {quoteClock(quote)}{quote.timestampKind === "quote" ? ` · 当地采集 ${localCollectionTime(fetchedAt, quote.timezone)}` : " · 源时间未知"}</small>
+                  : !waiting && <small className="global-quote-warning">本次未取得现货报价</small>}
+                {staleOpenIds.has(definition.id) && <small className="global-quote-warning">报价时刻待核验，未计入开市广度</small>}
+              </div>
               <div className="global-index-value"><strong>{quote ? formatPrice(quote.price) : "—"}</strong><span className={tone(quote?.changePct)}>{quote ? signedPercent(quote.changePct) : "—"}</span></div>
             </article>
           );
@@ -571,7 +645,8 @@ function FearGaugeCard({ gauge, market, feedState, onRetry }: { gauge?: FearGaug
   const metricName = market === "A股" ? "市场压力温度" : "恐慌指标";
   const waiting = feedState === "loading" || feedState === "refreshing";
   return (
-    <article className={`global-fear-card ${market === "美股" ? "has-chart" : ""} ${fearTone(gauge?.value)}`} aria-label={`${market}${metricName}`}>
+    <article id={market === "美股" ? "us-volatility" : undefined} tabIndex={market === "美股" ? -1 : undefined}
+      className={`global-fear-card ${market === "美股" ? "has-chart" : ""} ${fearTone(gauge?.value)}`} aria-label={`${market}${metricName}`}>
       <div className="global-fear-heading">
         <span>{gauge?.code ?? (market === "美股" ? "VIX" : "CN-PRESSURE")}</span>
         <div><strong>{gauge?.name ?? `${market}${metricName}`}</strong><small>{gauge ? gauge.official ? "官方指数 · 延时行情" : "市场压力代理 · 非交易所官方指数" : "等待指标来源与时点"}</small></div>
@@ -640,12 +715,7 @@ function FearKlineChart({ candles, feedState, onRetry }: { candles: FearGaugeCan
       <header>
         <div><span>VIX DAILY</span><strong>恐慌指数日 K</strong></div>
         <div className="global-kline-actions">
-          <div className="global-fear-periods" aria-label="VIX K线周期">
-            {([20, 60, 120] as const).map((value) => {
-              const active = visible.length === Math.min(value, candles.length) && range.to === candles.length - 1;
-              return <button key={value} type="button" disabled={!candles.length} className={active && candles.length ? "is-active" : ""} aria-pressed={Boolean(active && candles.length)} onClick={() => { setRange(rangeForLatest(candles.length, value)); setHoverIndex(null); }}>{value}日</button>;
-            })}
-          </div>
+          <MarketPeriods label="VIX K线周期" total={candles.length} range={range} onChange={(next) => { setRange(next); setHoverIndex(null); }} />
           <KlineViewportControls className="is-inline is-apple is-compact" range={range} total={candles.length} minVisible={10} resetVisible={60} onRangeChange={(next) => { setRange(next); setHoverIndex(null); }} />
         </div>
       </header>
@@ -796,7 +866,7 @@ function FearKlineChart({ candles, feedState, onRetry }: { candles: FearGaugeCan
               {visibleLatest ? (
                 <g className="kline-last-price">
                   <line x1={padding.left} x2={width - padding.right} y1={y(visibleLatest.close)} y2={y(visibleLatest.close)} />
-                  <text x={width - padding.right + 6} y={y(visibleLatest.close) + 3}>{visibleLatest.close.toFixed(1)}</text>
+                  <text x={width - padding.right + 6} y={y(visibleLatest.close) + 3}>{visibleLatest.close.toFixed(2)}</text>
                 </g>
               ) : null}
               {visible.map((candle, index) => {
@@ -841,10 +911,12 @@ function FearKlineChart({ candles, feedState, onRetry }: { candles: FearGaugeCan
   );
 }
 
-function feedLabel(state: FeedState) { return state === "loading" ? "连接中" : state === "refreshing" ? "刷新中" : state === "error" ? "自动重试" : "实时行情"; }
+function feedLabel(state: FeedState) { return state === "loading" ? "连接中" : state === "refreshing" ? "刷新中" : state === "error" ? "自动重试" : "行情快照"; }
 function regionCode(region: GlobalRegion) { return region === "美洲" ? "AMER" : region === "欧洲" ? "EMEA" : region === "亚太" ? "APAC" : "CN-A"; }
 function phaseTone(phase: USMarketPhase | undefined) { return phase === "盘中" ? "is-regular" : phase === "盘前" ? "is-pre" : phase === "盘后" ? "is-post" : phase === "夜盘" ? "is-night" : "is-closed"; }
 function volumeState(value: number) { return value > 5 ? "放量" : value < -5 ? "缩量" : "量能平稳"; }
 function volumeStateTone(value: string | undefined) { return value === "放量" ? "is-volume-up" : value === "缩量" ? "is-volume-down" : "is-flat"; }
 function formatAmountHundredMillion(value: number) { return new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 0 }).format(value / 100_000_000); }
-function formatFetchedAt(value: string) { const date = new Date(value); return Number.isNaN(date.getTime()) ? "刚刚" : date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }); }
+function formatFetchedAt(value: string) {
+  return new Date(value).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+}

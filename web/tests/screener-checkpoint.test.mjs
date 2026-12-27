@@ -62,7 +62,7 @@ test("CN 37/56 interrupted scan returns scored samples, then refetches just 19 m
       return Response.json(Array.from({ length: 100 }, (_, i) => {
         const code = String(600000 + (page - 1) * 100 + i);
         return { symbol: "sh" + code, code, name: "测试", trade: 12, settlement: 11.9,
-          changepercent: 1, open: 11.9, high: 12.2, low: 11.7, amount: 1e8, volume: 1e7, turnoverratio: 1 };
+          changepercent: 1, open: 11.9, high: 12.2, low: 11.7, amount: 1.2e8, volume: 1e7, turnoverratio: 1 };
       }));
     }
     if (url.pathname.endsWith("getKLineData")) { histories++; return Response.json(history); }

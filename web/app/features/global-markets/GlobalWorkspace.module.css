@@ -5,6 +5,26 @@
 
 .breadth { display: flex; height: 6px; border-radius: 4px; overflow: hidden; color: var(--apple-tertiary); }
 .breadth i, .movers i { display: block; background: currentColor; }
+.gaps {
+  margin: -8px 0 12px;
+  padding: 0 4px;
+  font-size: 13px;
+  color: var(--apple-text);
+}
+.gaps summary { width: fit-content; min-height: 44px; padding-block: 12px; cursor: pointer; font-weight: 580; }
+.gaps summary span { margin-inline-start: 12px; color: var(--apple-accent); font-weight: 500; }
+.gaps nav { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(156px, 100%), 1fr)); gap: 0 20px; }
+.gaps a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  border-top: 1px solid var(--apple-divider);
+  color: var(--apple-text);
+  text-decoration: none;
+}
+.gaps a span { color: var(--apple-secondary); font-size: 18px; }
+.gaps a:hover { color: var(--apple-accent); }
 .movers {
   margin-bottom: 16px;
   border: 1px solid var(--apple-border);
@@ -27,6 +47,7 @@
   border-radius: 6px;
 }
 .movers a:hover { background: var(--apple-fill); }
+.indexName { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
 .movers a > span { overflow-wrap: anywhere; }
 .movers a > span:last-child { color: var(--apple-secondary); font-size: 18px; }
 .movers a > div { background: var(--apple-fill); border-radius: 4px; }
@@ -61,6 +82,7 @@
 .regions > :global(.global-a-share-board) { grid-column: 1 / -1; margin: 0; }
 
 @media (max-width: 600px) {
+  .gaps nav { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
   .movers, .highlights { grid-template-columns: minmax(0, 1fr); }
   .movers { gap: 0; margin-bottom: 12px; }
   .movers > div + div { border-inline-start: none; border-top: 1px solid var(--apple-border); }

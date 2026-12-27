@@ -6,6 +6,8 @@ import { drizzle } from "drizzle-orm/sqlite-proxy";
 import { createAccountDataHandlers } from "../app/api/account-data/route.ts";
 import { createAccountStorageClient } from "../app/lib/accountStorage.ts";
 import { mergeRecentStocks, recentStocksStorageKey } from "../app/lib/recentStocks.ts";
+import { accountDataMaxBytes } from "../app/lib/accountData.ts";
+import { JOURNAL_STORAGE_KEY, createReviewEntry, emptyJournal } from "../app/lib/tradingJournal.ts";
 
 const watchlist = "ticklens.watchlist.v1";
 const holdings = "ticklens.holdings.v1";
@@ -297,4 +299,100 @@ test("an unrelated tab conflict does not prevent a pending holding save from bei
   assert.equal(second.isPending(holdings), false);
   assert.equal(second.getKeyError(holdings), null);
   assert.match(second.getConfirmedEntry(holdings).value, /20/);
+});
+
+test("a rejected journal or oversized request envelope can be corrected against the same stored revision", async (t) => {
+  const api = service();
+  t.after(() => api.sqlite.close());
+  const client = createAccountStorageClient((path, init) => {
+    if (init?.method !== "PUT") return api.fetcher(path, init);
+    const input = JSON.parse(init.body);
+    if (input.value === "bad envelope") input.extra = "x".repeat(4096);
+    return api.fetcher(path, { ...init, body: JSON.stringify(input) });
+  });
+  await client.hydrate("alice");
+  const original = JSON.stringify({ version: 1, entries: [], rules: [], strategies: [] });
+  const draft = "trendsight.review-draft.v1";
+  const journal = "trendsight.trading-journal.v1";
+  for (const [key, initial, rejected, corrected] of [
+    [draft, "before", "bad envelope", "after"],
+    [journal, original, JSON.stringify({ version: 2 }), JSON.stringify(JSON.parse(original), null, 2)],
+  ]) {
+    client.storage.setItem(key, initial);
+    await client.flushKey(key);
+    client.storage.setItem(key, rejected);
+    await assert.rejects(client.flushKey(key), /上限|复盘数据格式无效/);
+    assert.equal(client.getConfirmedEntry(key).value, initial);
+    assert.ok(client.isPending(key));
+    client.storage.setItem(key, corrected);
+    await client.flushKey(key);
+    const stored = await (await api.fetcher(`/api/account-data?key=${key}`)).json();
+    assert.equal(stored.entries[0].revision, 2);
+    assert.equal(stored.entries[0].value, corrected);
+  }
+});
+
+test("escaped journal strings fit the 2 MiB value budget independently of the 4096-byte request envelope", async (t) => {
+  const api = service();
+  t.after(() => api.sqlite.close());
+  const entries = Array.from({ length: 60 }, () => ({
+    ...createReviewEntry("2026-01-02"), kind: "observation", lesson: '"'.repeat(9_000),
+  }));
+  const value = JSON.stringify({ ...emptyJournal(), entries });
+  const input = write({ key: JOURNAL_STORAGE_KEY, value });
+  assert.ok(Buffer.byteLength(value) < accountDataMaxBytes);
+  assert.ok(Buffer.byteLength(JSON.stringify(input)) > accountDataMaxBytes + 4096);
+  const saved = await put(api.fetcher, input);
+  assert.equal(saved.status, 200);
+  assert.equal((await saved.json()).entry.value, value);
+  const metadata = write({ value: "a", extra: "" });
+  const start = Buffer.byteLength(JSON.stringify(metadata)) - Buffer.byteLength(metadata.value);
+  metadata.extra = "x".repeat(4096 - start);
+  assert.equal((await put(api.fetcher, { ...metadata, extra: metadata.extra + "x" })).status, 413);
+  assert.equal((await put(api.fetcher, metadata)).status, 200);
+});
+
+test("the UTF-8 value cap and hard request cap are enforced before saving", async (t) => {
+  const api = service();
+  t.after(() => api.sqlite.close());
+  const value = "中".repeat(Math.floor(accountDataMaxBytes / 3)) + "xy";
+  assert.equal(Buffer.byteLength(value), accountDataMaxBytes);
+  assert.equal((await put(api.fetcher, write({ value: value + "x" }))).status, 413);
+  assert.equal((await put(api.fetcher, write({ value }))).status, 200);
+  const request = new Request("https://example.test/api/account-data", {
+    method: "PUT", headers: { Origin: "https://example.test", "Content-Length": String(accountDataMaxBytes * 6 + 4097) },
+    body: JSON.stringify(write({ key: holdings })),
+  });
+  assert.equal((await api.handlers.PUT(request)).status, 413);
+  assert.equal(api.sqlite.prepare("select count(*) as count from account_data").get().count, 1);
+});
+
+test("split UTF-8 remains intact while corrupt bytes cannot overwrite a confirmed draft", async (t) => {
+  const api = service();
+  t.after(() => api.sqlite.close());
+  const key = "trendsight.review-draft.v1";
+  const send = (input, corrupt = false) => {
+    const bytes = Buffer.from(JSON.stringify(input));
+    const split = bytes.indexOf(Buffer.from("中")) + 1;
+    if (corrupt) bytes[split] = 0xff;
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes.subarray(0, split));
+        controller.enqueue(bytes.subarray(split));
+        controller.close();
+      },
+    });
+    return api.fetcher("/api/account-data", { method: "PUT", body, duplex: "half" });
+  };
+  const first = write({ key, value: "保存中文原稿" });
+  assert.equal((await send(first)).status, 200);
+  const rejected = await send(write({ key, value: "中文修订", revision: 1 }), true);
+  assert.equal(rejected.status, 400);
+  assert.equal((await rejected.json()).code, "INVALID_ACCOUNT_DATA");
+  const brokenStream = new ReadableStream({ pull(controller) { controller.error(new Error("interrupted")); } });
+  const interrupted = await api.fetcher("/api/account-data", { method: "PUT", body: brokenStream, duplex: "half" });
+  assert.equal(interrupted.status, 503);
+  const stored = (await (await api.fetcher("/api/account-data")).json()).entries[0];
+  assert.equal(stored.value, first.value);
+  assert.equal(stored.revision, 1);
 });

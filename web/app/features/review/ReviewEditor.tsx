@@ -15,6 +15,7 @@ type ReviewEditorProps = {
   quickStart?: boolean;
   observationDate?: string;
   quote?: { price: number; updatedAt: string };
+  unavailableQuoteTime?: string;
   onQuickSave?: (entry: ReviewEntry) => void;
   onCancel: () => void;
   onDeriveRule: () => void;
@@ -44,7 +45,7 @@ function metricText(value: number | null | undefined, suffix = "", signed = fals
   return `${signed && value > 0 ? "+" : ""}${value.toLocaleString("zh-CN", { maximumFractionDigits: 2 })}${suffix}`;
 }
 
-export default function ReviewEditor({ entry, quickStart, observationDate, quote, onQuickSave, rules, strategies = [], onChange, onSave, onCancel, onDeriveRule, onCreateRule, errors, saving = false }: ReviewEditorProps) {
+export default function ReviewEditor({ entry, quickStart, observationDate, quote, unavailableQuoteTime, onQuickSave, rules, strategies = [], onChange, onSave, onCancel, onDeriveRule, onCreateRule, errors, saving = false }: ReviewEditorProps) {
   const id = useId();
   const [flow, setFlow] = useState<"choose" | "observation" | "trade" | "full">(quickStart ? "choose" : "full");
   const formRef = useRef<HTMLFormElement>(null);
@@ -60,6 +61,7 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
   const linkedStrategy = strategies.find((strategy) => strategy.id === entry.strategyId);
   const validation = reviewValidation(entry, validationMode ?? false);
   const fieldErrors = validationMode === null ? {} : { ...validation.fields, ...nativeErrors };
+  const errorCount = Object.keys(fieldErrors).length;
   const sections = [
     { anchor: "record", number: "01", title: "交易档案" },
     { anchor: "plan", number: "02", title: "计划与执行" },
@@ -146,7 +148,7 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
   if (flow !== "full") {
     const observation = flow === "observation";
     const linked = entry.code && entry.name;
-    const canProceed = entry.date && (observation ? entry.thesis.trim() : entry.code && entry.operationPrice && entry.quantity);
+    const canProceed = entry.date && (observation ? entry.thesis.trim() : entry.code && (entry.operationPrice ?? 0) > 0 && (entry.quantity ?? 0) > 0);
     function prepare() {
       const next = { ...entry, title: entry.title || (observation ? entry.thesis.trim().slice(0, 80) : `${entry.name || entry.code} · 成交`) };
       if (observation && quote && entry.date === observationDate) {
@@ -183,7 +185,9 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
             </>}
             <label className={styles.field}>{observation ? "观察日期" : "操作日期"}<input required type="date" value={entry.date} onChange={(event) => update("date", event.target.value)} /></label>
             {observation ? <>
-              {entry.code && <p className={styles.hint}>{entry.date !== observationDate ? "历史记录请在完整表单手动填写当时价格。" : quote ? `参考价 ${quote.price} ${currency} · ${quote.updatedAt}` : "暂无报价，可先保存观察，稍后补价。"}</p>}
+              {entry.code && <p className={styles.hint} role="status">{entry.date !== observationDate ? "非今日的记录请在完整表单手动填写当时价格。" :
+                quote ? `将带入参考价 ${quote.price} ${currency} · ${quote.updatedAt}` :
+                unavailableQuoteTime ? `未取得可用的当日报价，暂不填价。上次行情 · ${unavailableQuoteTime}` : "暂无报价，可先保存观察，稍后补价。"}</p>}
               <label className={`${styles.field} ${styles.wide}`}>一句话观察<textarea required rows={3} maxLength={20000} value={entry.thesis} onChange={(event) => update("thesis", event.target.value)} placeholder="我看到了什么，接下来验证什么？" /></label>
             </> : <>
               <label className={styles.field}>成交类型<select value={entry.operation} disabled={entry.kind === "observation"} onChange={(event) => update("operation", event.target.value as ReviewEntry["operation"])}>
@@ -222,7 +226,7 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
       </a>)}
     </nav>
 
-    {Object.keys(fieldErrors).length > 0 && <p className={styles.validationStatus} role="status">还有 {Object.keys(fieldErrors).length} 项需要检查，已在对应输入框标出；内容会保留。</p>}
+    {errorCount > 0 && <p className={styles.validationStatus} role="status">还有 {errorCount} 项需要检查，已在对应输入框标出。</p>}
 
     {errors.length > 0 && <div className={styles.errors} role="alert" tabIndex={-1}>
       <strong>暂时无法保存，填写内容已保留</strong>
@@ -276,13 +280,15 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
           <EditorField {...field("fees")} label={`交易总费用（${currency}）`} hint="填写此次交易全部佣金与税费。无费用请填 0；留空时不计算净盈亏。"><input type="number" min="0" step="any" inputMode="decimal" value={entry.fees ?? ""} onChange={(event) => update("fees", numberValue(event.target.value))} placeholder="未确认费用" /></EditorField>
         </div>
       </fieldset> : <div className={styles.observationNote}>观察记录无需填写成交信息。保留触发条件，之后可以将记录类型改为交易复盘，继续跟踪实际执行。</div>}
-      <dl className={styles.metrics} aria-label="交易计算结果">
-        <div><dt>净盈亏 {entry.kind === "trade" ? `· ${currency}` : ""}</dt><dd data-tone={metrics.netPnl == null ? "neutral" : metrics.netPnl > 0 ? "positive" : metrics.netPnl < 0 ? "negative" : "neutral"}>{entry.kind === "trade" ? metricText(metrics.netPnl, "", true) : "—"}</dd></div>
-        <div><dt>净收益率</dt><dd>{entry.kind === "trade" ? metricText(metrics.returnPct, "%", true) : "—"}</dd></div>
-        <div><dt>实际 R 倍数</dt><dd>{entry.kind === "trade" ? metricText(metrics.rMultiple, "R", true) : "—"}</dd></div>
-        <div><dt>计划盈亏比</dt><dd>{metricText(metrics.plannedRR, " : 1")}</dd></div>
-      </dl>
-      <p className={styles.metricNote}>净盈亏扣除费用；R 倍数衡量收益相对初始风险的大小。缺少成交、已确认费用或有效止损时，相关指标显示「—」。未平仓交易不计已实现盈亏；操作后价格涨跌单独在列表展示。</p>
+      {entry.kind === "trade" && <>
+        <dl className={styles.metrics} aria-label="交易计算结果">
+          <div><dt>净盈亏 · {currency}</dt><dd data-tone={metrics.netPnl == null ? "neutral" : metrics.netPnl > 0 ? "positive" : metrics.netPnl < 0 ? "negative" : "neutral"}>{metricText(metrics.netPnl, "", true)}</dd></div>
+          <div><dt>净收益率</dt><dd>{metricText(metrics.returnPct, "%", true)}</dd></div>
+          <div><dt>实际 R 倍数</dt><dd>{metricText(metrics.rMultiple, "R", true)}</dd></div>
+          <div><dt>计划盈亏比</dt><dd>{metricText(metrics.plannedRR, " : 1")}</dd></div>
+        </dl>
+        <p className={styles.metricNote}>净盈亏扣除费用，R 倍数衡量收益相对初始风险的大小。缺少成交、已确认费用或有效止损时，相关指标显示「—」。草稿与未平仓交易不计入已实现盈亏统计。</p>
+      </>}
     </section>
 
     <section className={styles.section} id={`${id}-behavior`} aria-labelledby={`${id}-behavior-title`}>
@@ -316,7 +322,18 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
       </div>
     </section>
 
-    <footer className={styles.footer}><div><strong>{entry.status === "complete" ? "更新这次复盘" : "不必一次写完"}</strong><span>保存草稿可稍后继续；完成复盘需要补齐必填内容。</span></div><div className={styles.footerActions}><button type="button" onClick={() => save(false)} disabled={saving}>{saving ? "保存中…" : "保存草稿"}</button><button type="submit" className={styles.primary} disabled={saving}>{saving ? "保存中…" : entry.status === "complete" ? "保存已完成复盘" : "完成复盘"}</button></div></footer>
+    <footer className={styles.footer}>
+      {errorCount ? <button type="button" className={styles.findError} onClick={() => focusReviewError(formRef.current, fieldErrors)}>
+        定位待检查项 · 剩余 {errorCount} 项
+      </button> : <div>
+        <strong>{entry.status === "complete" ? "更新这次复盘" : "保存进度"}</strong>
+        <span>{entry.status === "complete" ? "改存草稿后，该记录将暂时退出完成样本统计。" : "草稿可继续编辑，补齐必填项后即可完成。"}</span>
+      </div>}
+      <div className={styles.footerActions}>
+        <button type="button" onClick={() => save(false)} disabled={saving}>{saving ? "保存中…" : "保存草稿"}</button>
+        <button type="submit" className={styles.primary} disabled={saving}>{saving ? "保存中…" : entry.status === "complete" ? "保存已完成复盘" : "完成复盘"}</button>
+      </div>
+    </footer>
     </fieldset>
   </form>;
 }

@@ -215,10 +215,17 @@ export function createAuthHandlers(overrides: Partial<AuthDependencies> = {}) {
     return authenticatedMe(request);
   }
 
-  const logout = protect(async (request, db) => {
+  const logout = protect(async (request, db, now) => {
+    const input = request.body ? await inputBody(request) : {};
+    if (input.userId !== undefined) {
+      const user = await requireUser(request, db, now);
+      if (input.userId !== user.id) throw new AuthError("登录账号已变化，请重新加载", 401, "ACCOUNT_CHANGED");
+    }
     const token = sessionToken(request);
     if (token) await db.delete(authSessions).where(eq(authSessions.tokenHash, await digest(token)));
-    return json({ ok: true }, 200, cookie(request, "", 0));
+    // A late Set-Cookie could erase a replacement login in a different tab.
+    // Bound requests only revoke the captured session. Keep legacy {} behavior.
+    return json({ ok: true }, 200, input.userId === undefined ? cookie(request, "", 0) : undefined);
   });
 
   const profile = protect(async (request, db, now) => {

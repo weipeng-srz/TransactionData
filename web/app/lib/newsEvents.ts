@@ -38,7 +38,7 @@ function officialFiling(value: string): boolean {
 }
 
 function publicationStamp(value: string): string {
-  if (!/^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?$/.test(value)) return "";
+  if (!/^\d{4}-\d{2}-\d{2}(?:[ T](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?)?$/.test(value)) return "";
   const stamp = value.replace(" ", "T");
   const date = new Date(stamp.slice(0, 10));
   return Number.isFinite(Date.parse(stamp)) && date.toISOString().startsWith(stamp.slice(0, 10)) ? stamp : "";

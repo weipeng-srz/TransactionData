@@ -13,8 +13,8 @@ const quotes = Array.from({ length: 100 }, (_, index) => {
   const code = String(600000 + index);
   return {
     symbol: "sh" + code, code, name: index === 1 ? "*ST测试" : "测试", trade: 12,
-    settlement: 11.9, changepercent: index === 2 ? -8 : 1, open: 11.9, high: 12.2,
-    low: 11.7, amount: index === 0 ? 1e6 : 1e8, volume: 1e7, turnoverratio: 1,
+    settlement: index === 2 ? 13.04 : 11.9, changepercent: index === 2 ? -8 : 1, open: 11.9, high: 12.2,
+    low: 11.7, amount: index === 0 ? 1.2e6 : 1.2e8, volume: index === 0 ? 1e5 : 1e7, turnoverratio: 1,
   };
 });
 

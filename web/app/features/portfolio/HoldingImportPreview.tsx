@@ -20,6 +20,7 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
   onCommit: (changes: HoldingChanges) => Promise<void>;
 }) {
   const [selection, setSelection] = useState(() => previewSelection(csv, holdings));
+  const [differencesOnly, setDifferencesOnly] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
   const [error, setError] = useState("");
   const snapshot = useMemo(() => JSON.stringify([revision, holdings, watchlist]), [revision, holdings, watchlist]);
@@ -27,6 +28,9 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
   const stale = base !== snapshot;
   const plan = useMemo(() => reconcileHoldings(csv, holdings, watchlist, selection), [csv, holdings, watchlist, selection]);
   const { changes, coverage } = plan;
+  const differences = plan.rows.filter(row => row.difference !== "一致");
+  const matching = plan.rows.length - differences.length;
+  const visibleRows = differencesOnly && !selection.alsoWatch ? differences : plan.rows;
   const replaced = Object.keys(changes.updates).filter(key => holdings[key]?.trades && !changes.updates[key].trades);
   const overwrites = plan.rows.filter(row => row.action === "更新").map(row => row.key);
   const unchanged = !plan.changeCount && !changes.watch.length;
@@ -47,7 +51,7 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
     <h3 tabIndex={-1} ref={title}>持仓导入预览</h3>
     <p className={preview.source}>{filename} · 有效 {csv.stocks.length} 只 · 账户版本 {revision} · 持仓 {plan.before} → {plan.after} 只</p>
     <p>文件对比 · 新增 {plan.rows.filter(row => row.difference === "新增").length} · 更新 {plan.rows.filter(row => row.difference === "更新").length}
-      {" · "}一致 {plan.rows.filter(row => row.difference === "一致").length} · 仅账户持有 {plan.absent.length}</p>
+      {" · "}一致 {matching} · 仅账户持有 {plan.absent.length}</p>
     <p>请逐条勾选要新增或更新的持仓。未勾选的差异不写入，文件缺少的持仓默认保留。确认前，盈亏和风险仍按账户记录估算。</p>
     <table className={preview.coverage}>
       <caption>按当前选择预估 · 逐只核对证券、名称、股数和成本</caption>
@@ -67,17 +71,27 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
       {!!coverage.unmatched.length && <p>文件中尚未匹配 · {coverage.unmatched.join("、")}</p>}
       {!!coverage.retained.length && <p>账户额外保留 · {coverage.retained.join("、")}</p>}
     </details>}
-    <div className={styles.importRows}>
+    {matching > 0 && (differences.length > 0 || plan.absent.length > 0 || plan.rejected.length > 0) && <div className={preview.filter}>
+      <label>
+        <input type="checkbox" checked={differencesOnly} disabled={locked || selection.alsoWatch}
+          onChange={event => setDifferencesOnly(event.target.checked)} />
+        隐藏 {matching} 条一致记录
+      </label>
+      <span role="status">显示文件有效行 {visibleRows.length} / {plan.rows.length}
+        {selection.alsoWatch ? " · 同时加入自选时展示全部记录" : " · 不改变勾选结果"}</span>
+    </div>}
+    <div className={styles.importRows} role="region" aria-label="逐项核对持仓差异" tabIndex={0}>
       {plan.rejected.map((message, index) => <p key={index}>{message}</p>)}
-      {plan.rows.map(({ key, stock, previous, holding, action, difference }) => <div key={key} className={preview.row} data-action={difference}>
+      {visibleRows.map(({ key, stock, previous, holding, action, difference }) => <div key={key} className={preview.row} data-action={difference}>
         <label>
           <input type="checkbox" checked={action !== "跳过"} disabled={locked} onChange={() => toggle("skipped", key)} />
           <strong>{difference} · {key} {previous?.name && previous.name !== stock.name ? previous.name + " → " : ""}{stock.name}
             {action === "跳过" ? "（跳过）" : action === "超限" ? "（超限）" : ""}</strong>
         </label>
-        <span>{marketOf(stock)} / {currencyOf(stock)} · {previous && action !== "一致" ? `${previous.shares} 股 × ${previous.cost} → ` : ""}
-          {holding.shares} 股 × {holding.cost}
-          {previous && <small> · 站内 {holdingProvenance(previous)} · 差额 {holding.shares - previous.shares} 股，成本 {Number((holding.cost - previous.cost).toPrecision(10))}</small>}</span>
+        <span>{marketOf(stock)} / {currencyOf(stock)} · {previous && difference === "更新" ? `账户 ${previous.shares} 股 × ${previous.cost} → ` : ""}
+          文件 {holding.shares} 股 × {holding.cost}
+          {previous && <small>账户来源 {holdingProvenance(previous)}
+            {difference === "更新" && ` · 股数差 ${holding.shares - previous.shares} 股 · 每股成本差 ${Number((holding.cost - previous.cost).toPrecision(10))}`}</small>}</span>
       </div>)}
       {plan.absent.length ? <>
         <h4>账户中另有 {plan.absent.length} 只，默认保留</h4>
@@ -98,6 +112,7 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
     </div>
     <label className={styles.alsoWatch}>
       <input type="checkbox" disabled={locked} checked={selection.alsoWatch} onChange={(event) => {
+        if (event.target.checked) setDifferencesOnly(false);
         setSelection({ ...selection, alsoWatch: event.target.checked });
         setAcknowledged(false);
       }} />
@@ -121,6 +136,7 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
     <div className={`${styles.controls} ${preview.actions}`}>
       {stale && !busy ? <button type="button" disabled={pending} onClick={() => {
         setSelection(previewSelection(csv, holdings));
+        setDifferencesOnly(false);
         setAcknowledged(false);
         setError("");
         setBase(snapshot);

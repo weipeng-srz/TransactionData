@@ -1,6 +1,7 @@
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { indexSession } from "./globalMarketCalendars.ts";
-import { parseUSMarketResponse, resolveUSMarketPhase, US_INDEXES, US_QUOTE_SYMBOLS, type USIndexSessionQuote } from "./usMarketIndexes.ts";
+import { equitySessionClose, previousEquitySessions } from "./equitySessions.ts";
+import { hasCurrentUSCashQuote, parseUSMarketResponse, resolveUSMarketPhase, US_INDEXES, US_QUOTE_SYMBOLS, type USIndexSessionQuote } from "./usMarketIndexes.ts";
 
 const quoteEndpoint = "https://hq.sinajs.cn/list=";
 const vixHistoryEndpoint = "https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv";
@@ -46,6 +47,7 @@ export type GlobalIndexFeed = {
   usQuotes: USIndexSessionQuote[];
   fearGauges: FearGaugeQuote[];
   shanghaiHistory: ShanghaiIndexCandle[];
+  historyIssues?: string[];
   source: string;
   fetchedAt: string;
 };
@@ -88,10 +90,10 @@ export type ShanghaiIndexAnalysis = {
   date: string;
   volumeState: ShanghaiVolumeState;
   amountChangePct: number;
-  amountVs5DayPct: number;
-  amountVs20DayPct: number;
+  amountVs5DayPct: number | null;
+  amountVs20DayPct: number | null;
   priceChangePct: number;
-  fiveDayPriceChangePct: number;
+  fiveDayPriceChangePct: number | null;
   signal: "价涨量增" | "价涨量缩" | "价跌量增" | "价跌量缩" | "量价变化温和";
   headline: string;
   detail: string;
@@ -117,7 +119,7 @@ export const GLOBAL_INDEXES: GlobalIndexDefinition[] = [
   { id: "nikkei", symbol: "b_NKY", code: "N225", name: "日经 225", city: "东京", country: "日本", region: "亚太", timezone: "Asia/Tokyo", session: { open: "09:00", close: "15:30", breakStart: "11:30", breakEnd: "12:30" }, map: { longitude: 139.7777, latitude: 35.6827, anchor: "right" } },
   { id: "kospi", symbol: "b_KOSPI", code: "KS11", name: "韩国 KOSPI", city: "首尔", country: "韩国", region: "亚太", timezone: "Asia/Seoul", session: { open: "09:00", close: "15:30" }, map: { longitude: 126.924, latitude: 37.5234, anchor: "top" } },
   { id: "sti", symbol: "b_STI", code: "STI", name: "新加坡海峡时报", city: "新加坡", country: "新加坡", region: "亚太", timezone: "Asia/Singapore", session: { open: "09:00", close: "17:00", breakStart: "12:00", breakEnd: "13:00" }, map: { longitude: 103.8507, latitude: 1.2791, anchor: "left" } },
-  { id: "asx", symbol: "b_AS30", code: "AS30", name: "澳大利亚 ASX 200", city: "悉尼", country: "澳大利亚", region: "亚太", timezone: "Australia/Sydney", session: { open: "10:00", close: "16:00" }, map: { longitude: 151.2094, latitude: -33.8648, anchor: "right" } },
+  { id: "asx", symbol: "b_AS51", code: "AS51", name: "澳大利亚 ASX 200", city: "悉尼", country: "澳大利亚", region: "亚太", timezone: "Australia/Sydney", session: { open: "10:00", close: "16:00" }, map: { longitude: 151.2094, latitude: -33.8648, anchor: "right" } },
 ];
 
 export type IndexBreadth = { rising: number; flat: number; falling: number; available: number; missing: number; risingPct: number | null };
@@ -136,45 +138,56 @@ export function summarizeIndexBreadth(quotes: GlobalIndexQuote[], usQuotes: USIn
   const us = new Map(usQuotes.map((quote) => [quote.id, quote]));
   const venues = new Set<string>();
   const statuses = new Map<string, string>();
+  const staleOpenIds = new Set<string>();
   const snapshot: Array<number | null> = [];
   const open: Array<number | null> = [];
-  const record = (pct: number | null | undefined, trading: boolean, exchanges: string[]) => {
+  const record = (id: string, pct: number | null | undefined, trading: boolean, exchanges: string[], current: boolean) => {
     const change = pct != null && Number.isFinite(pct) ? pct : null;
     snapshot.push(change);
     if (!trading) return;
-    open.push(change);
+    if (change != null && !current) staleOpenIds.add(id);
+    open.push(current ? change : null);
     for (const exchange of exchanges) venues.add(exchange);
   };
   for (const definition of GLOBAL_INDEXES) {
     const quote = global.get(definition.id);
     const status = collected ? resolveMarketStatus(definition, collected) : quote?.marketStatus;
     if (status) statuses.set(definition.id, status);
-    record(quote?.changePct, status === "交易中", definition.city === "沪深" ? ["上海", "深圳"] : [definition.city]);
+    const current = status === "交易中" && quote?.timestampKind === "quote" && inOpenSession(definition, quote, collected);
+    record(definition.id, quote?.changePct, status === "交易中", definition.city === "沪深" ? ["上海", "深圳"] : [definition.city], current);
   }
   const phase = collected ? resolveUSMarketPhase(collected) : usQuotes[0]?.phase;
   for (const definition of US_INDEXES) {
     const quote = us.get(definition.id);
     if (phase) statuses.set(definition.id, phase);
-    record(quote?.cashChangePct, phase === "盘中", ["纽交所", "纳斯达克"]);
+    record(definition.id, quote?.cashChangePct, phase === "盘中", ["纽交所", "纳斯达克"], hasCurrentUSCashQuote(quote, collected));
   }
-  return { venues: [...venues], open: countBreadth(open), snapshot: countBreadth(snapshot), statuses };
+  return { venues: [...venues], open: countBreadth(open), snapshot: countBreadth(snapshot), statuses, staleOpenIds };
 }
 
-export async function fetchGlobalIndexFeed(now = new Date(), signal?: AbortSignal): Promise<GlobalIndexFeed> {
+export async function fetchGlobalIndexFeed(now = new Date(), signal?: AbortSignal, { includeHistory = true }: { includeHistory?: boolean } = {}): Promise<GlobalIndexFeed> {
   signal?.throwIfAborted();
-  const symbols = [...new Set([...GLOBAL_INDEXES.map((item) => item.symbol), ...US_QUOTE_SYMBOLS, "b_VIX"])].join(",");
+  const cashSymbols = GLOBAL_INDEXES.flatMap((item) => [item.symbol, detailedSymbol(item)].filter(Boolean));
+  const symbols = [...new Set([...cashSymbols, ...US_QUOTE_SYMBOLS, "b_VIX"])].join(",");
   const [body, vixHistory, shanghaiHistory] = await Promise.all([
     fetchQuoteText(`${quoteEndpoint}${symbols}`, signal),
-    fetchVixHistory(signal),
-    fetchShanghaiIndexHistory(now, signal),
+    includeHistory ? fetchVixHistory(signal) : null,
+    includeHistory ? fetchShanghaiIndexHistory(now, signal) : null,
   ]);
   signal?.throwIfAborted();
   const quotes = parseGlobalIndexResponse(body, now);
   const usQuotes = parseUSMarketResponse(body, now);
-  const fearGauges = parseFearGaugeQuotes(body, quotes, now, vixHistory);
-  if (quotes.length < Math.ceil(GLOBAL_INDEXES.length / 2)) throw new Error("全球行情服务暂未返回足够的有效指数");
-  if (usQuotes.length < Math.ceil(US_INDEXES.length / 2)) throw new Error("美股现货与延长时段行情暂不可用");
-  return { quotes, usQuotes, fearGauges, shanghaiHistory, source: "新浪财经全球指数、搜狐财经上证与深证综指历史日线、CBOE VIX、ETF 延长时段与指数期货 HTTPS 行情", fetchedAt: now.toISOString() };
+  if (quotes.length < Math.ceil(GLOBAL_INDEXES.length / 2) && usQuotes.length < Math.ceil(US_INDEXES.length / 2)) {
+    throw new Error("全球行情服务暂未返回足够的有效指数");
+  }
+  const fearGauges = parseFearGaugeQuotes(body, quotes, now, vixHistory?.candles);
+  const historyIssues = [vixHistory?.issue, shanghaiHistory?.issue].filter((issue): issue is string => Boolean(issue));
+  return {
+    quotes, usQuotes, fearGauges, shanghaiHistory: shanghaiHistory?.candles ?? [],
+    ...(historyIssues.length ? { historyIssues } : {}),
+    source: includeHistory ? "新浪财经全球指数、搜狐财经上证与深证综指历史日线、CBOE VIX、ETF 延长时段与指数期货 HTTPS 行情" : "新浪财经全球指数、ETF 延长时段与指数期货 HTTPS 行情",
+    fetchedAt: now.toISOString(),
+  };
 }
 
 export function parseFearGaugeQuotes(body: string, quotes: GlobalIndexQuote[], now = new Date(), vixHistory: FearGaugeCandle[] = []): FearGaugeQuote[] {
@@ -186,8 +199,9 @@ export function parseFearGaugeQuotes(body: string, quotes: GlobalIndexQuote[], n
     const change = finiteNumber(fields[2]);
     const changePct = finiteNumber(fields[3]);
     if (value != null && value > 0) {
-      const date = fields.find((item) => /^\d{4}-\d{2}-\d{2}$/.test(item)) ?? zonedDate(now, "America/New_York");
-      const time = fields.find((item) => /^\d{2}:\d{2}(?::\d{2})?$/.test(item)) ?? zonedTime(now, "America/New_York");
+      const clock = sourceClock(fields);
+      const today = zonedDate(now, "America/New_York");
+      const history = vixHistory.filter((candle) => candle.date <= today).slice(-160);
       gauges.push({
         id: "us-vix",
         market: "美股",
@@ -198,25 +212,29 @@ export function parseFearGaugeQuotes(body: string, quotes: GlobalIndexQuote[], n
         changePct,
         level: fearLevel(value),
         description: "基于标普 500 期权隐含波动率，数值越高表示市场预期波动越大。",
-        updatedAt: `${date} ${time}`,
-        source: "CBOE VIX · 延时行情",
+        updatedAt: clock ? `${clock.date} ${clock.time}` : `${today} ${zonedTime(now, "America/New_York")}`,
+        source: `CBOE VIX · 新浪延时行情 · ${clock ? "源时间" : "纽约采集（源时间未知）"}`,
         official: true,
-        history: vixHistory.slice(-160),
+        history,
         formula: "CBOE 基于标普 500 期权报价计算的 30 天预期波动率指数",
         components: [{ label: "当日涨跌", value: changePct == null ? "—" : `${changePct >= 0 ? "+" : ""}${changePct.toFixed(2)}%` }],
-        historyPercentile: historyPercentile(vixHistory.map((candle) => candle.close), value),
+        historyPercentile: historyPercentile(history.map((candle) => candle.close), value),
       });
     }
   }
 
-  const aShareQuotes = quotes.filter((quote) => quote.region === "A股");
+  const aShareQuotes = quotes.filter((quote) => {
+    if (quote.region !== "A股") return false;
+    if (quote.marketStatus !== "交易中" || quote.timestampKind !== "quote") return true;
+    const market = GLOBAL_INDEXES.find((item) => item.id === quote.id);
+    return market && inOpenSession(market, quote, now);
+  });
   if (aShareQuotes.length) {
     const decliningCount = aShareQuotes.filter((quote) => quote.changePct < 0).length;
     const advancingCount = aShareQuotes.filter((quote) => quote.changePct > 0).length;
     const decliningRatio = decliningCount / aShareQuotes.length;
     const averageChangePct = aShareQuotes.reduce((sum, quote) => sum + quote.changePct, 0) / aShareQuotes.length;
     const value = Math.round(clamp(15 + decliningRatio * 55 + Math.max(0, -averageChangePct) * 10, 0, 100) * 10) / 10;
-    const latest = aShareQuotes[0];
     gauges.unshift({
       id: "a-share-fear",
       market: "A股",
@@ -227,8 +245,8 @@ export function parseFearGaugeQuotes(body: string, quotes: GlobalIndexQuote[], n
       changePct: null,
       level: aShareFearLevel(value),
       description: `综合 ${aShareQuotes.length} 个核心指数：上涨 ${advancingCount}、下跌 ${decliningCount}，平均涨跌 ${averageChangePct >= 0 ? "+" : ""}${averageChangePct.toFixed(2)}%。仅描述当前横截面压力，不与 VIX 比较。`,
-      updatedAt: `${latest.date} ${latest.time}`,
-      source: "TrendSight 市场压力代理模型",
+      updatedAt: `${zonedDate(now, "Asia/Shanghai")} ${zonedTime(now, "Asia/Shanghai")}`,
+      source: `TrendSight 市场压力代理模型 · ${aShareQuotes.some((quote) => quote.timestampKind !== "quote") ? "含源时间未知的最近快照 · " : ""}上海采集`,
       official: false,
       history: [],
       formula: "15 + 核心指数下跌占比 × 55 + max(0, -核心指数平均涨跌幅%) × 10，结果截断至 0–100",
@@ -249,6 +267,19 @@ function historyPercentile(values: number[], current: number): number | null {
   return valid.filter((value) => value <= current).length / valid.length;
 }
 
+// Conflicting observations for a date stay excluded even if the first
+// observation is repeated later in the same response.
+function addHistoryRow<T extends FearGaugeCandle & { amountCny?: number }>(rows: Map<string, T | null>, row: T) {
+  const prior = rows.get(row.date);
+  if (prior === null) return;
+  if (prior && (prior.open !== row.open || prior.high !== row.high || prior.low !== row.low
+    || prior.close !== row.close || prior.amountCny !== row.amountCny)) {
+    rows.set(row.date, null);
+  } else {
+    rows.set(row.date, row);
+  }
+}
+
 export function parseVixHistoryCsv(value: string): FearGaugeCandle[] {
   const lines = value.trim().split(/\r?\n/);
   if (lines.length < 2) return [];
@@ -260,7 +291,7 @@ export function parseVixHistoryCsv(value: string): FearGaugeCandle[] {
   const closeIndex = headers.indexOf("CLOSE");
   if ([dateIndex, openIndex, highIndex, lowIndex, closeIndex].some((index) => index < 0)) return [];
 
-  const candles = new Map<string, FearGaugeCandle>();
+  const candles = new Map<string, FearGaugeCandle | null>();
   for (const line of lines.slice(1)) {
     const fields = line.split(",").map((item) => item.trim());
     const date = normalizeCboeDate(fields[dateIndex]);
@@ -279,32 +310,37 @@ export function parseVixHistoryCsv(value: string): FearGaugeCandle[] {
       || low > Math.min(open, close)
       || low <= 0
     ) continue;
-    candles.set(date, { date, open, high, low, close });
+    addHistoryRow(candles, { date, open, high, low, close });
   }
-  return [...candles.values()].sort((left, right) => left.date.localeCompare(right.date)).slice(-160);
+  return [...candles.values()].filter((row) => row != null).sort((left, right) => left.date.localeCompare(right.date)).slice(-160);
 }
 
-export function parseShanghaiIndexHistory(value: string): ShanghaiIndexCandle[] {
-  let payload: unknown;
+export function parseShanghaiIndexHistory(value: string, expectedCode?: "zs_000001" | "zs_399106"): ShanghaiIndexCandle[] {
   try {
-    payload = JSON.parse(value);
+    return parseSohuSeries(JSON.parse(value), expectedCode);
   } catch {
     return [];
   }
-  const first = Array.isArray(payload) ? payload[0] as { hq?: unknown } | undefined : undefined;
-  if (!first || !Array.isArray(first.hq)) return [];
+}
 
-  const candles = new Map<string, ShanghaiIndexCandle>();
-  for (const item of first.hq) {
+function parseSohuSeries(payload: unknown, expectedCode?: "zs_000001" | "zs_399106"): ShanghaiIndexCandle[] {
+  if (!Array.isArray(payload)) return [];
+  const matches = expectedCode ? payload.filter((item) => item?.code === expectedCode) : payload;
+  if (matches.length !== 1) return [];
+  const [series] = matches;
+  if (!Array.isArray(series?.hq) || (series.status !== undefined && series.status !== 0 && series.status !== "0")) return [];
+
+  const candles = new Map<string, ShanghaiIndexCandle | null>();
+  for (const item of series.hq) {
     if (!Array.isArray(item)) continue;
-    const date = String(item[0] ?? "").slice(0, 10);
+    const date = String(item[0] ?? "").trim();
     const open = finiteNumber(item[1]);
     const close = finiteNumber(item[2]);
     const low = finiteNumber(item[5]);
     const high = finiteNumber(item[6]);
     const amountTenThousandCny = finiteNumber(item[8]);
     if (
-      !/^\d{4}-\d{2}-\d{2}$/.test(date)
+      !isCalendarDate(date)
       || open == null
       || close == null
       || low == null
@@ -315,11 +351,11 @@ export function parseShanghaiIndexHistory(value: string): ShanghaiIndexCandle[] 
       || low <= 0
       || high < Math.max(open, close)
       || low > Math.min(open, close)
-      || amountTenThousandCny <= 0
+      || amountTenThousandCny <= 0 || !Number.isFinite(amountTenThousandCny * 10_000)
     ) continue;
-    candles.set(date, { date, open, high, low, close, closeDigits: String(item[2]).split(".")[1]?.length ?? 0, amountCny: amountTenThousandCny * 10_000 });
+    addHistoryRow(candles, { date, open, high, low, close, closeDigits: String(item[2]).split(".")[1]?.length ?? 0, amountCny: amountTenThousandCny * 10_000 });
   }
-  return [...candles.values()].sort((left, right) => left.date.localeCompare(right.date)).slice(-260);
+  return [...candles.values()].filter((row) => row != null).sort((left, right) => left.date.localeCompare(right.date)).slice(-260);
 }
 
 export function mergeShanghaiIndexWithShenzhenTurnover(
@@ -337,14 +373,17 @@ export function analyzeShanghaiIndexHistory(candles: ShanghaiIndexCandle[]): Sha
   if (candles.length < 2) return null;
   const latest = candles.at(-1)!;
   const previous = candles.at(-2)!;
+  const expected = previousEquitySessions("CN", latest.date, 20);
+  if (expected[0] !== previous.date) return null;
+  const complete = (count: number) => expected.length >= count
+    && expected.slice(0, count).every((date, index) => candles.at(-index - 2)?.date === date);
   const previousFive = candles.slice(-6, -1);
   const previousTwenty = candles.slice(-21, -1);
   const amountChangePct = percentChange(latest.amountCny, previous.amountCny);
-  const amountVs5DayPct = percentChange(latest.amountCny, average(previousFive.map((item) => item.amountCny)));
-  const amountVs20DayPct = percentChange(latest.amountCny, average(previousTwenty.map((item) => item.amountCny)));
+  const amountVs5DayPct = complete(5) ? percentChange(latest.amountCny, average(previousFive.map((item) => item.amountCny))) : null;
+  const amountVs20DayPct = complete(20) ? percentChange(latest.amountCny, average(previousTwenty.map((item) => item.amountCny))) : null;
   const priceChangePct = percentChange(latest.close, previous.close);
-  const fiveDayAnchor = candles.at(-6) ?? candles[0];
-  const fiveDayPriceChangePct = percentChange(latest.close, fiveDayAnchor.close);
+  const fiveDayPriceChangePct = complete(5) ? percentChange(latest.close, previousFive[0].close) : null;
   const volumeState: ShanghaiVolumeState = amountChangePct > 5 ? "放量" : amountChangePct < -5 ? "缩量" : "量能平稳";
   const priceDirection = priceChangePct > .15 ? "up" : priceChangePct < -.15 ? "down" : "flat";
   const amountDirection = amountChangePct > 5 ? "up" : amountChangePct < -5 ? "down" : "flat";
@@ -359,7 +398,10 @@ export function analyzeShanghaiIndexHistory(candles: ShanghaiIndexCandle[]): Sha
         : signal === "价跌量缩" ? "缩量回落，抛压边际减弱"
           : "量价变化仍在常态区间";
   const amountHundredMillion = latest.amountCny / 100_000_000;
-  const comparison = amountVs20DayPct >= 0 ? `高于20日均额 ${amountVs20DayPct.toFixed(1)}%` : `低于20日均额 ${Math.abs(amountVs20DayPct).toFixed(1)}%`;
+  const comparison = amountVs20DayPct == null ? "前20个交易日成交额不完整"
+    : amountVs20DayPct === 0 ? "与前20日均额持平"
+      : `${amountVs20DayPct > 0 ? "高于" : "低于"}前20日均额 ${Math.abs(amountVs20DayPct).toFixed(1)}%`;
+  const dayMovement = amountChangePct === 0 ? "持平" : `${amountChangePct > 0 ? "增加" : "减少"} ${Math.abs(amountChangePct).toFixed(1)}%`;
   return {
     date: latest.date,
     volumeState,
@@ -370,14 +412,26 @@ export function analyzeShanghaiIndexHistory(candles: ShanghaiIndexCandle[]): Sha
     fiveDayPriceChangePct,
     signal,
     headline,
-    detail: `${latest.date} 沪深两市成交额 ${amountHundredMillion.toFixed(0)} 亿元，较前一交易日${amountChangePct >= 0 ? "增加" : "减少"} ${Math.abs(amountChangePct).toFixed(1)}%，${comparison}。`,
+    detail: `${latest.date} 沪深两市成交额 ${amountHundredMillion.toFixed(0)} 亿元，较前一交易日${dayMovement}，${comparison}。`,
   };
 }
 
-async function fetchVixHistory(signal?: AbortSignal): Promise<FearGaugeCandle[]> {
+type HistoryResult<T> = { candles: T[]; issue?: string };
+
+function checkHistoryCoverage(candles: FearGaugeCandle[], cached?: FearGaugeCandle[]) {
+  if (candles.length < 20) throw new Error("历史数据不足");
+  if (candles.at(-1)!.date < (cached?.at(-1)?.date ?? "")) throw new Error("历史数据末日倒退");
+}
+
+function historyFallback<T extends FearGaugeCandle>(name: string, candles: T[]): HistoryResult<T> {
+  const latest = candles.at(-1);
+  return { candles, issue: latest ? `${name}刷新失败，沿用截至 ${latest.date} 的缓存。` : `${name}暂不可用。` };
+}
+
+async function fetchVixHistory(signal?: AbortSignal): Promise<HistoryResult<FearGaugeCandle>> {
   signal?.throwIfAborted();
   const now = Date.now();
-  if (vixHistoryCache && vixHistoryCache.expiresAt > now) return vixHistoryCache.candles;
+  if (vixHistoryCache && vixHistoryCache.expiresAt > now) return { candles: vixHistoryCache.candles };
   const deadline = createRequestDeadline(signal, 10_000);
   try {
     return await deadline.run(async () => {
@@ -389,47 +443,55 @@ async function fetchVixHistory(signal?: AbortSignal): Promise<FearGaugeCandle[]>
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const body = await response.text();
       if (new TextEncoder().encode(body).byteLength > maxVixHistoryBytes) throw new Error("历史响应超过安全上限");
-      const candles = parseVixHistoryCsv(body);
-      if (candles.length < 20) throw new Error("历史数据不足");
+      const today = zonedDate(new Date(now), "America/New_York");
+      const candles = parseVixHistoryCsv(body).filter((candle) => candle.date <= today);
+      checkHistoryCoverage(candles, vixHistoryCache?.candles);
       deadline.signal.throwIfAborted();
       vixHistoryCache = { candles, expiresAt: now + vixHistoryCacheTtlMs };
-      return candles;
+      return { candles };
     });
   } catch {
     signal?.throwIfAborted();
-    return vixHistoryCache?.candles ?? [];
+    return historyFallback("VIX 历史", vixHistoryCache?.candles ?? []);
   } finally {
     deadline.dispose();
   }
 }
 
-async function fetchShanghaiIndexHistory(now: Date, signal?: AbortSignal): Promise<ShanghaiIndexCandle[]> {
+async function fetchShanghaiIndexHistory(now: Date, signal?: AbortSignal): Promise<HistoryResult<ShanghaiIndexCandle>> {
   signal?.throwIfAborted();
   const cacheNow = Date.now();
-  if (shanghaiHistoryCache && shanghaiHistoryCache.expiresAt > cacheNow) return shanghaiHistoryCache.candles;
+  const today = zonedDate(now, "Asia/Shanghai");
+  const time = zonedTime(now, "Asia/Shanghai");
+  const isCompleted = ({ date }: ShanghaiIndexCandle) => {
+    const close = equitySessionClose("CN", date);
+    return Boolean(close && (date < today || (date === today && time >= close)));
+  };
+  if (shanghaiHistoryCache && shanghaiHistoryCache.expiresAt > cacheNow) {
+    return { candles: shanghaiHistoryCache.candles.filter(isCompleted) };
+  }
   try {
     const start = new Date(now.getTime() - 550 * 24 * 60 * 60 * 1000);
     const startDate = zonedDate(start, "Asia/Shanghai").replaceAll("-", "");
-    const endDate = zonedDate(now, "Asia/Shanghai").replaceAll("-", "");
-    const shanghaiCandles = await fetchSohuIndexHistory("zs_000001", startDate, endDate, signal);
-    const shenzhenCandles = await fetchSohuIndexHistory("zs_399106", startDate, endDate, signal);
-    const candles = mergeShanghaiIndexWithShenzhenTurnover(shanghaiCandles, shenzhenCandles);
-    if (candles.length < 20) throw new Error("上证历史日线不足");
+    const endDate = today.replaceAll("-", "");
+    const candles = (await fetchSohuIndexHistory(startDate, endDate, signal)).filter(isCompleted);
+    checkHistoryCoverage(candles, shanghaiHistoryCache?.candles);
     signal?.throwIfAborted();
     shanghaiHistoryCache = { candles, expiresAt: cacheNow + shanghaiHistoryCacheTtlMs };
-    return candles;
+    return { candles };
   } catch {
     signal?.throwIfAborted();
-    return shanghaiHistoryCache?.candles ?? [];
+    return historyFallback("沪深历史", shanghaiHistoryCache?.candles.filter(isCompleted) ?? []);
   }
 }
 
-async function fetchSohuIndexHistory(code: "zs_000001" | "zs_399106", startDate: string, endDate: string, signal?: AbortSignal): Promise<ShanghaiIndexCandle[]> {
+async function fetchSohuIndexHistory(startDate: string, endDate: string, signal?: AbortSignal): Promise<ShanghaiIndexCandle[]> {
   const deadline = createRequestDeadline(signal, 12_000);
   try {
     return await deadline.run(async () => {
       const endpoint = new URL(shanghaiHistoryEndpoint);
-      endpoint.searchParams.set("code", code);
+      // A single batch avoids separate requests racing Sohu's rate limit.
+      endpoint.searchParams.set("code", "zs_000001,zs_399106");
       endpoint.searchParams.set("start", startDate);
       endpoint.searchParams.set("end", endDate);
       endpoint.searchParams.set("stat", "1");
@@ -441,10 +503,11 @@ async function fetchSohuIndexHistory(code: "zs_000001" | "zs_399106", startDate:
         headers: { Accept: "application/json", Referer: "https://q.stock.sohu.com/", "User-Agent": "Mozilla/5.0 (compatible; TickLens/2.0)" },
         signal: deadline.signal,
       });
-      if (!response.ok) throw new Error(`${code} HTTP ${response.status}`);
+      if (!response.ok) throw new Error(`沪深历史 HTTP ${response.status}`);
       const body = await response.text();
-      if (new TextEncoder().encode(body).byteLength > maxShanghaiHistoryBytes) throw new Error(`${code} 历史响应超过安全上限`);
-      return parseShanghaiIndexHistory(body);
+      if (new TextEncoder().encode(body).byteLength > maxShanghaiHistoryBytes) throw new Error("沪深历史响应超过安全上限");
+      const payload: unknown = JSON.parse(body);
+      return mergeShanghaiIndexWithShenzhenTurnover(parseSohuSeries(payload, "zs_000001"), parseSohuSeries(payload, "zs_399106"));
     });
   } finally {
     deadline.dispose();
@@ -487,27 +550,97 @@ function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(maximum, Math.max(minimum, value));
 }
 
+function isCalendarDate(date: string) {
+  const day = new Date(`${date}T00:00:00Z`);
+  return Number.isFinite(day.getTime()) && day.toISOString().slice(0, 10) === date;
+}
+
+function sourceClock(fields: string[], start = 6) {
+  const date = fields[start]?.replaceAll("/", "-");
+  const time = fields[start + 1];
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(time)) return null;
+  return date && time && isCalendarDate(date) ? { date, time } : null;
+}
+
+// Sina's compact index rows omit time. Prefer a complete, timestamped row
+// in the same request, never attach one row's clock to the other row's price.
+function detailedSymbol(definition: GlobalIndexDefinition) {
+  if (definition.region === "A股") return definition.symbol.slice(2);
+  return definition.id === "hsi" ? "rt_hkHSI" : "";
+}
+
+function detailedIndexQuote(definition: GlobalIndexDefinition, payloads: Map<string, string>) {
+  const symbol = detailedSymbol(definition);
+  const fields = payloads.get(symbol)?.split(",").map((field) => field.trim());
+  if (!fields) return null;
+  const hongKong = symbol === "rt_hkHSI";
+  if (hongKong && fields[0] !== "HSI") return null;
+  const clock = sourceClock(fields, hongKong ? 17 : 30);
+  const raw = fields[hongKong ? 6 : 3];
+  const price = finiteNumber(raw);
+  if (!clock || !price || price <= 0) return null;
+  const priceDigits = raw.split(".")[1]?.length ?? 0;
+  if (hongKong) {
+    const change = finiteNumber(fields[7]);
+    const changePct = finiteNumber(fields[8]);
+    return change == null || changePct == null ? null : { symbol, price, priceDigits, change, changePct, clock };
+  }
+  const previous = finiteNumber(fields[2]);
+  if (!previous || previous <= 0) return null;
+  const digits = Math.max(priceDigits, fields[2].split(".")[1]?.length ?? 0);
+  const change = Number((price - previous).toFixed(digits));
+  const changePct = Number((change / previous * 100).toFixed(2));
+  return Number.isFinite(changePct) ? { symbol, price, priceDigits, change, changePct, clock } : null;
+}
+
+function compactIndexQuote(definition: GlobalIndexDefinition, payloads: Map<string, string>) {
+  const fields = payloads.get(definition.symbol)?.split(",").map((field) => field.trim());
+  if (!fields) return null;
+  const price = finiteNumber(fields[1]);
+  const change = finiteNumber(fields[2]);
+  const changePct = finiteNumber(fields[3]);
+  if (price == null || price <= 0 || change == null || changePct == null) return null;
+  const priceDigits = fields[1].split(".")[1]?.length ?? 0;
+  return { symbol: definition.symbol, price, priceDigits, change, changePct, clock: sourceClock(fields) };
+}
+
+function inOpenSession(definition: GlobalIndexDefinition, quote: Pick<GlobalIndexQuote, "date" | "time">, collected: Date | null) {
+  if (!collected) return true;
+  const date = zonedDate(collected, definition.timezone);
+  const time = zonedTime(collected, definition.timezone);
+  const session = indexSession(definition, date);
+  if (typeof session === "string") return false;
+  const start = session.breakEnd && time >= session.breakEnd ? session.breakEnd : session.open;
+  // Unzoned global quotes can carry the venue's clock or Beijing's. Either
+  // reading must land in the current continuous session, before collection.
+  if (quote.date === date && quote.time >= start && quote.time <= time) return true;
+  const instant = new Date(`${quote.date}T${quote.time}+08:00`);
+  return Number.isFinite(instant.getTime()) && instant <= collected
+    && zonedDate(instant, definition.timezone) === date && zonedTime(instant, definition.timezone) >= start;
+}
+
 export function parseGlobalIndexResponse(body: string, now = new Date()): GlobalIndexQuote[] {
   const payloads = new Map<string, string>();
   const pattern = /var hq_str_([\w]+)="([\s\S]*?)";/g;
   for (const match of body.matchAll(pattern)) payloads.set(match[1], match[2]);
 
   return GLOBAL_INDEXES.flatMap((definition) => {
-    const payload = payloads.get(definition.symbol);
-    if (!payload) return [];
-    const fields = payload.split(",").map((item) => item.trim());
-    const price = finiteNumber(fields[1]);
-    const change = finiteNumber(fields[2]);
-    const changePct = finiteNumber(fields[3]);
-    if (!fields[2] || !fields[3] || price == null || price <= 0 || change == null || changePct == null) return [];
-    const quoteDate = fields.filter((item) => /^\d{4}-\d{2}-\d{2}$/.test(item)).at(-1);
-    const quoteTime = fields.filter((item) => /^\d{2}:\d{2}(?::\d{2})?$/.test(item)).at(-1);
-    const hasTimestamp = Boolean(quoteDate && quoteTime);
+    const detailed = detailedIndexQuote(definition, payloads);
+    const summary = compactIndexQuote(definition, payloads);
+    const marketStatus = resolveMarketStatus(definition, now);
+    // Both detailed feeds (mainland and Hong Kong) use UTC+8. A newer
+    // complete summary can supersede a retained detailed row, even after close.
+    const stamp = (clock: { date: string; time: string }) => Date.parse(`${clock.date}T${clock.time}+08:00`);
+    const useSummary = detailed && summary?.clock && stamp(summary.clock) <= now.getTime()
+      && (stamp(detailed.clock) > now.getTime() || stamp(summary.clock) > stamp(detailed.clock));
+    const reading = useSummary ? summary : detailed ?? summary;
+    if (!reading) return [];
+    const { symbol, price, priceDigits, change, changePct, clock } = reading;
     return [{
-      priceDigits: fields[1].split(".")[1]?.length ?? 0,
-      timestampKind: hasTimestamp ? "quote" as const : "collection" as const,
+      priceDigits,
+      timestampKind: clock ? "quote" as const : "collection" as const,
       id: definition.id,
-      symbol: definition.symbol,
+      symbol,
       code: definition.code,
       name: definition.name,
       city: definition.city,
@@ -517,9 +650,9 @@ export function parseGlobalIndexResponse(body: string, now = new Date()): Global
       price,
       change,
       changePct,
-      date: hasTimestamp ? quoteDate! : zonedDate(now, definition.timezone),
-      time: hasTimestamp ? quoteTime! : zonedTime(now, definition.timezone),
-      marketStatus: resolveMarketStatus(definition, now),
+      date: clock?.date ?? zonedDate(now, definition.timezone),
+      time: clock?.time ?? zonedTime(now, definition.timezone),
+      marketStatus,
       map: definition.map,
     }];
   });
@@ -568,6 +701,7 @@ function zonedTime(value: Date, timezone: string): string {
 }
 
 function finiteNumber(value: unknown): number | null {
+  if (typeof value !== "number" && (typeof value !== "string" || value.length > 100 || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()))) return null;
   const number = Number(value);
   return Number.isFinite(number) ? number : null;
 }

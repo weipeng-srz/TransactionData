@@ -10,6 +10,7 @@ import {
   freezeCandidates, outcomeSummary, rankCandidates, readBatches, roundStatus, trackingKey, trackingLimit, trackingRowLimit, type CandidateBatch,
 } from "../../lib/candidateValidation";
 import { exchangeClock } from "../../lib/quoteEvidence";
+import { isBeijingListing } from "../../lib/screenerAssessment";
 import type { ScreenerFeed, ScreenerMarket, ScreenerOpportunity } from "../../lib/screenerTypes";
 import styles from "./CandidateValidation.module.css";
 
@@ -45,7 +46,10 @@ export default function CandidateValidation(props: Props) {
   const batch = batches?.find((item) => item.date === selected) ?? batches?.[0];
   const recorded = batches?.some((item) => item.date === tradeDate);
   const overLimit = stocks.length > trackingRowLimit;
-  const ready = !previous && stocks.length > 0 && !overLimit && tradeDate === exchangeClock(market).date;
+  const scored = ranked.filter(row => Number.isFinite(row.score)).length;
+  const canTrack = ranked.some(row => Number.isFinite(row.score) && !isBeijingListing(row.stock));
+  const sameDay = tradeDate === exchangeClock(market).date;
+  const ready = !previous && canTrack && !overLimit && sameDay;
   const eligible = stocks.map((stock) => stock.symbol).filter((symbol) => /^[036]\d{5}$/.test(symbol));
 
   const run = async (action: "validate" | "freeze" | "verify") => {
@@ -110,6 +114,14 @@ export default function CandidateValidation(props: Props) {
         onClick={() => void run("validate")}>核验同行、同刻成交额和公告（{eligible.length}）</button> : null}
       {feed ? <button type="button" disabled={!ready || !batches || pending || recorded || !!progress}
         onClick={() => void run("freeze")}>{pending ? "等待同步确认" : recorded ? "已留存当日首份排名" : feed.diagnostics.incomplete ? "留存部分扫描排名（今日仅一次）" : "留存本次排名"}</button> : null}
+      {feed && !recorded && stocks.length > 0 && <span>
+        {!scored ? "暂无有效交叉验证分，不能留存。请核对交易日期和基础项。" :
+          !canTrack ? "仅北交所有效评分，次日核验未覆盖，不能留存。可加入研究观察池。" :
+          previous || !sameDay ? "仅可留存本市场当日有效报价的排名。" :
+          scored < stocks.length ? `交叉验证已评分 ${scored} 只，${stocks.length - scored} 只待核验。留存将保留全部名单，每日仅一次。` :
+          "按交叉验证分留存，每日仅一次。"}
+      </span>}
+      {canTrack && stocks.some(isBeijingListing) && <span>北交所保留在名单内，暂不支持次日核验。</span>}
       {overLimit && !recorded && <span>完整排名共 {stocks.length} 只。留存前请筛至 {trackingRowLimit} 只以内。</span>}
       {progress && progress !== "正在保存" ? <button type="button" onClick={() => active.current?.abort()}>停止核验</button> : null}
       <span role="status">{progress || message}</span>
@@ -134,7 +146,7 @@ export default function CandidateValidation(props: Props) {
             <td>{row.relative == null ? "窗口待核验" : signed(row.relative, 2) + " 个百分点"}<small>{points(row.factors.relative)}</small></td>
             <td>{row.ratio == null ? market === "US" || !/^[036]/.test(row.stock.symbol) ? "未覆盖" : row.checked ? "截点或样本不全" : "尚未核验" : row.time + " · " + row.ratio.toFixed(2) + " 倍"}
               <small>{points(row.factors.amount)}</small></td>
-            <td>{row.catalyst.note} · {points(row.factors.catalyst)}
+            <td>{isBeijingListing(row.stock) ? "未覆盖" : row.catalyst.note} · {points(row.factors.catalyst)}
               {document ? <small><a href={document.url} target="_blank" rel="noreferrer">{document.disclosureDate} {document.publishedAt ? exchangeClock("CN", new Date(document.publishedAt)).time : "仅日期"} · {document.title}</a></small> : null}</td>
             <td>{row.raw ?? "—"} / {row.risk == null ? "—" : points(-row.risk)}<small>{row.raw == null ? "日 K 日期或基础项缺失" : "已剔除原量价项"}</small></td>
           </tr>;
@@ -152,7 +164,7 @@ export default function CandidateValidation(props: Props) {
         {batch ? <><select aria-label="留存日期" value={batch.date} disabled={!!progress} onChange={(event) => setSelected(event.target.value)}>
           {batches?.map((item) => <option key={item.date} value={item.date}>{item.date} · {item.strategy}</option>)}
         </select>
-          <button type="button" disabled={!!progress || pending || batch.rows.every((row) => !!row.result)}
+          <button type="button" disabled={!!progress || pending || batch.rows.every(row => !!row.result || isBeijingListing({ market, symbol: row.symbol }))}
             onClick={() => void run("verify")}>核验 {batch.target} 未完成项</button></> : null}
       </div>
       <p>每个市场每天可手动留存一份当日扫描的筛后排名，保留最近 {trackingLimit} 期。按下一交易日常规盘开盘至收盘计算标的涨跌，不代表成交或账户收益。缺日 K、停牌或收盘待核验均保留在名单内。</p>
@@ -167,7 +179,7 @@ function Outcome({ batch }: { batch: CandidateBatch }) {
     <p>{batch.incomplete ? "部分扫描 · " : ""}扫描于当地 {exchangeClock(batch.market, new Date(batch.snapshotAt)).time} · 留存 {exchangeClock(batch.market, new Date(batch.frozenAt)).time} · 核验 {count}/{total} 只 · 上涨 {count ? (100 * up / count).toFixed(1) + "%（" + up + "/" + count + "）" : "—"} · 等权平均 {mean == null ? "—" : signed(mean, 2) + "%"}</p>
     <ol className={styles.results}>{batch.rows.map(({ name, symbol, result, score, coverage }) => <li key={symbol}>
       {name} {symbol} · {score ?? "—"} 分 · 附加项 {coverage}/5
-      <small>{result ? (batch.market === "CN" ? "CNY " : "USD ") + result.open + " → " + result.close + " · " + signed((result.close / result.open - 1) * 100, 2) + "%" : "待核验"}</small>
+      <small>{result ? (batch.market === "CN" ? "CNY " : "USD ") + result.open + " → " + result.close + " · " + signed((result.close / result.open - 1) * 100, 2) + "%" : isBeijingListing({ market: batch.market, symbol }) ? "北交所未覆盖" : "待核验"}</small>
     </li>)}</ol>
   </>;
 }

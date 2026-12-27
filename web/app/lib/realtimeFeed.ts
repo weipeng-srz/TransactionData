@@ -1,8 +1,10 @@
+import { equitySessionClose } from "./equitySessions.ts";
 import { exchangeClock, preferIncomingQuote } from "./quoteEvidence.ts";
 import { minuteRefreshIssue, type MinuteIssue } from "./minuteQuality.ts";
 import type { PortfolioRealtimeSnapshot, RealtimeSnapshot } from "./realtimeMarket.ts";
 import { marketOf, stockStorageKey, type StockMarket } from "./security.ts";
 import { visibleCnMinute } from "./signalEvidence.ts";
+import { usableUSMinute } from "./usMinuteSession.ts";
 
 type Security = { code: string; market?: StockMarket };
 export type RealtimeView = {
@@ -14,15 +16,18 @@ export type RealtimeView = {
   partialMinutes?: boolean;
   issue: string;
 };
-type Listener = (view: RealtimeView, incoming: PortfolioRealtimeSnapshot | null, startedAt: number) => void;
+// A new consumer may have no prior series against which to detect a truncated response.
+export type SharedRealtimeSnapshot = PortfolioRealtimeSnapshot & { sharedMinuteIssue?: "gap" | "regressed" };
+type Listener = (view: RealtimeView, incoming: SharedRealtimeSnapshot | null, startedAt: number) => void;
 type Pending = {
-  promise: Promise<PortfolioRealtimeSnapshot>;
+  promise: Promise<SharedRealtimeSnapshot>;
   controller: AbortController;
   readers: number;
 };
 
 async function fetchSnapshot(stock: Security, signal: AbortSignal, fetchImpl: typeof fetch) {
-  const cn = marketOf(stock) === "CN";
+  const market = marketOf(stock);
+  const cn = market === "CN";
   const response = await fetchImpl(cn ? "/api/realtime-market" : "/api/us-stock-realtime", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -34,26 +39,50 @@ async function fetchSnapshot(stock: Security, signal: AbortSignal, fetchImpl: ty
   if (!body || typeof body !== "object") throw new Error("行情响应无效");
   if (!response.ok || !("code" in body)) throw new Error(("error" in body && body.error) || "实时行情获取失败");
   if (body.code !== stock.code) throw new Error("实时行情股票代码不匹配");
-  if (!Array.isArray(body.minuteCandles) || typeof body.date !== "string" || !Number.isFinite(Date.parse(body.fetchedAt))
-    || ("quoteUnavailable" in body ? !cn || !body.minuteCandles.length
+  const responseMarket = response.headers?.get?.("X-TrendSight-Market");
+  if ((responseMarket && responseMarket !== market) || ("market" in body && body.market !== market)) {
+    throw new Error("实时行情市场不匹配");
+  }
+  if (!Array.isArray(body.minuteCandles) || typeof body.date !== "string"
+    || typeof body.fetchedAt !== "string" || !Number.isFinite(Date.parse(body.fetchedAt))
+    || ("quoteUnavailable" in body ? !cn || body.quoteUnavailable !== true || !body.minuteCandles.length
       : !Array.isArray(body.bids) || !Array.isArray(body.asks) || typeof body.time !== "string"
         || ![body.price, body.open, body.high, body.low, body.volume, body.amount, body.change, body.changePct, body.previousClose].every(Number.isFinite)
-        || body.price <= 0 || body.previousClose <= 0)) {
+        || body.price <= 0 || body.previousClose <= 0 || body.volume < 0 || body.amount < 0)) {
     throw new Error("行情快照字段缺失");
   }
-  if (cn && body.minuteCandles.length) {
-    // A future provider row cannot become the cache watermark and block the next legitimate bar.
-    const stamp = "minuteFetchedAt" in body && body.minuteFetchedAt || body.fetchedAt;
-    const clock = Number.isFinite(Date.parse(stamp)) ? exchangeClock("CN", new Date(stamp)) : null;
-    const bars = body.minuteCandles.filter((bar) => clock && typeof bar?.time === "string"
-      && visibleCnMinute(body.date, bar.time, clock, true) && Number.isFinite(bar.close) && bar.close > 0);
-    if (bars.length !== body.minuteCandles.length) {
-      if (bars.length) return { ...body, minuteCandles: bars };
-      if ("quoteUnavailable" in body) throw new Error("分钟数据时点无法核验");
-      return { ...body, minuteCandles: [], minuteStatus: "error" as const };
-    }
+  // Invalid dates would become the shared watermark and reject later good quotes as regressions.
+  // Untimed US quotes and daily fallback prices deliberately have no intraday clock.
+  const day = new Date(body.date + "T00:00:00Z");
+  const captured = exchangeClock(market, new Date(body.fetchedAt));
+  if ((cn || body.date) && (!Number.isFinite(day.valueOf()) || day.toISOString().slice(0, 10) !== body.date
+    || body.date > captured.date || equitySessionClose(market, body.date) === null)) throw new Error("实时行情日期无法核验");
+  if ("time" in body && (cn || body.time) && (!body.date || !/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(body.time)
+    || (body.date === captured.date && body.time > captured.time))) {
+    throw new Error("实时报价时间无法核验");
   }
-  return body;
+  return validateMinutes(body, market);
+}
+
+function validateMinutes(body: PortfolioRealtimeSnapshot, market: StockMarket): PortfolioRealtimeSnapshot {
+  if (!body.minuteCandles.length) return body;
+  const malformed = body.minuteCandles.some(bar => !bar || typeof bar.time !== "string"
+    || ![bar.open, bar.high, bar.low, bar.close, bar.volume, bar.amount].every(Number.isFinite)
+    || bar.low <= 0 || bar.low > Math.min(bar.open, bar.close) || bar.high < Math.max(bar.open, bar.close)
+    || bar.volume < 0 || bar.amount < 0);
+  // Future rows must not set the watermark ahead of the next legitimate bar.
+  const stamp = "minuteFetchedAt" in body && body.minuteFetchedAt || body.fetchedAt;
+  const clock = Number.isFinite(Date.parse(stamp)) ? exchangeClock(market, new Date(stamp)) : null;
+  const bars = malformed ? [] : body.minuteCandles.filter(bar => clock && (market === "CN"
+    ? visibleCnMinute(body.date, bar.time, clock, true)
+    : usableUSMinute(body.date, bar, clock)));
+  // A chart can sort and deduplicate rows for display. The portfolio must not
+  // turn those same ambiguous observations into confirmed B/S signals.
+  if (!bars.length || bars.some((bar, i) => i > 0 && bars[i - 1].time.slice(0, 5) >= bar.time.slice(0, 5))) {
+    if ("quoteUnavailable" in body) throw new Error("分钟数据时点或数值无法核验");
+    return { ...body, minuteCandles: [], minuteStatus: "error" };
+  }
+  return bars.length === body.minuteCandles.length ? body : { ...body, minuteCandles: bars };
 }
 
 // Keep the two original observations separate. A quote must never re-date old minute bars or confirm their close.
@@ -96,7 +125,10 @@ export function createRealtimeFeed(fetchImpl: typeof fetch = fetch, timeoutMs = 
       cache.delete(key);
       cache.set(key, view);
       if (cache.size > 128) cache.delete(cache.keys().next().value!);
-      listeners.get(key)?.forEach((listener) => listener(view, incoming, startedAt));
+      const shared: SharedRealtimeSnapshot | null = incoming && (view.minuteIssue === "gap" || view.minuteIssue === "regressed")
+        ? { ...incoming, sharedMinuteIssue: view.minuteIssue } : incoming;
+      listeners.get(key)?.forEach((listener) => listener(view, shared, startedAt));
+      return shared;
     };
     const aborted = new Promise<never>((_, reject) => {
       controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
@@ -109,8 +141,7 @@ export function createRealtimeFeed(fetchImpl: typeof fetch = fetch, timeoutMs = 
         || (!("quoteUnavailable" in snapshot) && !preferIncomingQuote(previous?.quote ?? undefined, snapshot))) {
         throw new Error("报价时点倒退");
       }
-      publish(snapshot);
-      return snapshot;
+      return publish(snapshot)!;
     }).catch((error) => {
       if (!controller.signal.aborted || controller.signal.reason?.name === "TimeoutError") {
         publish(null, error instanceof Error ? error.message : "行情刷新失败");
@@ -142,7 +173,7 @@ export function createRealtimeFeed(fetchImpl: typeof fetch = fetch, timeoutMs = 
         if (!subscribers.size) listeners.delete(key);
       };
     },
-    async request(stock: Security, signal: AbortSignal): Promise<PortfolioRealtimeSnapshot> {
+    async request(stock: Security, signal: AbortSignal): Promise<SharedRealtimeSnapshot> {
       signal.throwIfAborted();
       const key = stockStorageKey(stock);
       const request = pending.get(key) ?? start(stock, key);

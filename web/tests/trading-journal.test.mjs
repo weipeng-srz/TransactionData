@@ -349,3 +349,30 @@ test("execution denominators count only reviewed checks at the requested rule ve
   assert.equal(ruleStats(rule.id, entries, 2).executionRate, null);
   assert.equal(ruleStats(rule.id, entries, 1).executionRate, 100);
 });
+
+test("decimal fills and fees keep break-even trades out of wins without rounding away fractional P/L", () => {
+  const flat = [
+    completedTrade({ entryPrice: 1, exitPrice: 1.1, quantity: 100, fees: 10, stopLoss: 0.95 }),
+    completedTrade({ entryPrice: 1.1, exitPrice: 1, direction: "short", quantity: 100, fees: 10, stopLoss: 1.2 }),
+    completedTrade({ entryPrice: 10, exitPrice: 10.01, quantity: 100, fees: 1, stopLoss: 9 }),
+    completedTrade({ entryPrice: 1.0001, exitPrice: 1.0002, quantity: 0.001, fees: 1e-7, stopLoss: 0.9 }),
+  ];
+  for (const item of flat) {
+    const { netPnl, returnPct, rMultiple } = tradeMetrics(item);
+    assert.deepEqual([netPnl, returnPct, rMultiple], [0, 0, 0]);
+  }
+  const win = { ...flat[3], fees: 9e-8 };
+  const loss = { ...flat[3], fees: 1.1e-7 };
+  assert.equal(tradeMetrics(win).netPnl, 1e-8);
+  assert.equal(tradeMetrics(loss).netPnl, -1e-8);
+  const stats = journalStats([...flat, win, loss]);
+  assert.equal(stats.wins, 1);
+  assert.equal(stats.netPnl, 0);
+  assert.equal(stats.closedTrades, 6);
+});
+
+test("currency totals cancel decimal gains and losses independently of input order", () => {
+  const entries = [1.3, 0.9, 0.8].map((exitPrice) => completedTrade({ entryPrice: 1, exitPrice, quantity: 1, fees: 0 }));
+  assert.equal(journalStats(entries, "CN").netPnl, 0);
+  assert.equal(journalStats(entries.reverse(), "CN").netPnl, 0);
+});

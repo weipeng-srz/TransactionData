@@ -9,6 +9,18 @@ export function isStarBoard(stock: ScreenerOpportunity) {
   return stock.market === "CN" && /^(?:688|689)\d{3}$/.test(stock.symbol);
 }
 
+export function isBeijingListing(stock: Pick<ScreenerOpportunity, "market" | "symbol">) {
+  return stock.market === "CN" && /^(?:920\d{3}|[48]\d{5})$/.test(stock.symbol);
+}
+
+// The screener includes Beijing listings, but excludes index and B-share codes.
+export function cnListVenue(code: string) {
+  if (!/^\d{6}$/.test(code)) return;
+  if (/^(?:60|688|689)/.test(code)) return "sh";
+  if (/^(?:00|30)/.test(code)) return "sz";
+  if (isBeijingListing({ market: "CN", symbol: code })) return "bj";
+}
+
 export function isSpecialTreatment(stock: ScreenerOpportunity) {
   return stock.market === "CN" && /^(?:XD|XR|DR)?S?\*?ST/i.test(stock.name.trim());
 }
@@ -39,6 +51,7 @@ function candidateSessionIssue(market: ScreenerFeed["market"], date: string | un
 }
 
 export function candidateQuoteIssue(stock: ScreenerOpportunity, now = new Date()) {
+  if (isBeijingListing(stock)) return "北交所暂不支持独立行情核验";
   const quote = stock.quoteEvidence;
   if (stock.market === "CN") {
     if (!stock.check?.ready) return stock.check?.reason || "展开详情核验报价和分钟 K";

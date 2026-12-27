@@ -36,22 +36,24 @@ function SignalBacktestCard({ backtest, benchmarkName = "沪深300", market = "C
             <input type="number" min="0" max="5" step="0.05" value={backtest.roundTripCostPct} onChange={(event) => onCostChange?.(Math.max(0, Math.min(5, Number(event.target.value) || 0)))} aria-label="回测单次往返交易摩擦百分比" />
             <span>%</span>
           </label>
-          <span className="calc-badge">{backtest.totalSignals} SIGNALS</span>
+          <span className="calc-badge">{backtest.totalSignals} 个信号</span>
         </div>
       </div>
       <p className="method-note">
         {backtest.ruleVersion === "v3" ? "V3 分类研究版" : backtest.ruleVersion === "v2" ? "九转降权研究版" : "标准版"}
         {" · "}{backtest.throughDate ? `回测截至 ${backtest.throughDate}` : "暂无定稿数据"}
         {backtest.excludedDate ? ` · ${backtest.excludedDate} 未定稿，已排除` : ""}
+        {backtest.skippedSignals > 0 ? ` · ${backtest.skippedSignals} 个信号缺下一根开盘或不满足入场条件，已跳过` : ""}
         {" · "}分钟成交请用持仓信号时间线与历史盘口回放。
       </p>
       <div className={styles.directionGrid}>
         <DirectionHero label="B 点 · 可交易方向" primary={primary} count={backtest.buySignals} />
         <DirectionHero label="S 点 · 仅风险提示" primary={sellPrimary} count={backtest.sellSignals} warning />
       </div>
-      <div className="backtest-table-wrap">
+      <p className={styles.basis}>胜率只统计已完成的样本。B 看扣费后的收益，S 用股价涨跌幅取反再扣费，正值表示跌幅超过成本。S 仅验证方向，不代表实际做空收益。</p>
+      <div className={`backtest-table-wrap ${styles.horizons}`} role="region" aria-label="不同日 K 观察期表现，可左右滚动" tabIndex={0}>
         <table className="backtest-table">
-          <thead><tr><th>方向</th><th>观察期</th><th>样本</th><th>胜率</th><th>平均收益</th><th>Profit Factor</th><th>平均成本</th></tr></thead>
+          <thead><tr><th>方向与观察期</th><th>已完成</th><th>其中延迟退出</th><th>未退出</th><th>胜率</th><th>平均方向收益</th><th>Profit Factor</th><th>平均成本</th></tr></thead>
           <tbody>
             {buyHorizons.map((item) => <HorizonRow key={`buy-${item.periods}`} label="B" item={item} />)}
             {sellHorizons.map((item) => <HorizonRow key={`sell-${item.periods}`} label="S" item={item} warning />)}
@@ -68,11 +70,11 @@ function SignalBacktestCard({ backtest, benchmarkName = "沪深300", market = "C
           <Metric label="盈亏比" value={formatRatio(primary.payoffRatio)} />
           <Metric label="Profit Factor" value={formatRatio(primary.profitFactor)} />
           <Metric label="信号序列回撤" value={formatPercent(primary.maxDrawdown)} tone={primary.maxDrawdown} />
-          <Metric label="最大连亏" value={`${primary.maxLossStreak} 次`} />
+          <Metric label="最大连亏" value={primary.samples ? `${primary.maxLossStreak} 次` : "—"} />
           <Metric label={`相对${benchmarkName}`} value={formatPercent(primary.averageExcessReturn)} tone={primary.averageExcessReturn} />
         </div>
       ) : null}
-      <p className="method-note">{backtest.executionModel}；输入的 {backtest.roundTripCostPct.toFixed(2)}% 为回测单次往返交易摩擦百分比基础值，流动性模型会在其上估算手续费、税费与滑点合计假设，并跳过无量{market === "CN" ? "或按板块与历史日期识别的单边涨跌停开盘" : "开盘"}入场。主观察期 B 样本中，{primary?.delayedExits ?? 0} 笔延迟退出、{primary?.pendingExits ?? 0} 笔尚未退出；未退出不计入已完成胜率。价格口径：{priceBasis || "未明确复权，需核对分红送转影响"}。胜率区间使用 Wilson 95% 估计；重叠持有期使样本相关，区间可能偏窄，信号序列回撤不等于资金曲线回撤；卖出信号仅作方向验证，不代表可直接做空。样本少时不应外推。</p>
+      <p className="method-note">{backtest.executionModel}。输入的 {backtest.roundTripCostPct.toFixed(2)}% 为回测单次往返交易摩擦百分比基础值。{backtest.costModel === "liquidity" && "流动性模型会在其上估算手续费、税费与滑点合计假设。"}跳过无量{market === "CN" ? "或按板块与历史日期识别的单边涨跌停开盘" : "开盘"}入场。延迟退出计入已完成。价格口径为{priceBasis || "未明确复权，需核对分红送转影响"}。胜率区间使用 Wilson 95% 估计。重叠持有期使样本相关，区间可能偏窄。信号序列回撤不等于资金曲线回撤，样本少时不应外推。</p>
     </section>
   );
 }
@@ -101,9 +103,16 @@ function SetupStudy({ horizon }: { horizon?: SignalBacktest["horizons"][number] 
 function DirectionHero({ label, primary, count, warning = false }: { label: string; primary: SignalBacktest["horizons"][number] | undefined; count: number; warning?: boolean }) {
   return (
     <div className={`${styles.directionHero} ${warning ? styles.warningHero : ""}`}>
-      <span>{label}</span>
-      <strong className={tone(primary?.averageReturn ?? null)}>{formatPercent(primary?.averageReturn ?? null)}</strong>
-      <small>{primary?.periods ?? 10}期平均 · {count} 个信号 · 胜率 {formatPercent(primary?.winRate ?? null)} · 95%区间 {formatRange(primary?.winRateLow ?? null, primary?.winRateHigh ?? null)}</small>
+      <span>{label}{primary && ` · ${primary.periods} 根日 K`}</span>
+      <dl>
+        <div><dt>{warning ? "平均反向收益" : "平均净收益"}</dt>
+          <dd className={tone(primary?.averageReturn ?? null)}>{formatPercent(primary?.averageReturn ?? null)}</dd></div>
+        <div><dt>胜率</dt><dd>{formatRate(primary?.winRate)}</dd></div>
+        <div><dt>已完成 / 信号</dt><dd>{primary?.samples ?? "—"} / {count}</dd></div>
+      </dl>
+      <small>{primary?.samples
+        ? `${primary.wins} 次胜出 · 胜率 95% 区间 ${formatRange(primary.winRateLow, primary.winRateHigh)}`
+        : count ? "暂无已完成样本，无法估计胜率" : "区间内没有该方向信号"}</small>
     </div>
   );
 }
@@ -111,15 +120,20 @@ function DirectionHero({ label, primary, count, warning = false }: { label: stri
 function HorizonRow({ label, item, warning = false }: { label: "B" | "S"; item: SignalBacktest["horizons"][number]; warning?: boolean }) {
   return (
     <tr className={warning ? styles.warningRow : ""}>
-      <td><strong>{label}</strong></td>
-      <td>{item.periods} 根K线</td>
+      <th scope="row">{label} · {item.periods} 根日 K</th>
       <td>{item.samples}</td>
-      <td>{formatPercent(item.winRate)}</td>
+      <td>{item.delayedExits ?? "—"}</td>
+      <td>{item.pendingExits ?? "—"}</td>
+      <td>{formatRate(item.winRate)}</td>
       <td className={tone(item.averageReturn)}>{formatPercent(item.averageReturn)}</td>
       <td>{formatRatio(item.profitFactor)}</td>
-      <td>{formatPercent(item.averageCostPct ?? null)}</td>
+      <td>{formatRate(item.averageCostPct)}</td>
     </tr>
   );
+}
+
+function formatRate(value: number | null | undefined): string {
+  return value == null || !Number.isFinite(value) ? "—" : `${value.toFixed(2)}%`;
 }
 
 function Metric({ label, value, tone: metricTone }: { label: string; value: string; tone?: number | null }) {

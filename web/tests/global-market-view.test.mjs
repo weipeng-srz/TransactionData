@@ -1,0 +1,193 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { setImmediate } from "node:timers/promises";
+import vm from "node:vm";
+import * as react from "react";
+import * as jsx from "react/jsx-runtime";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import * as indexes from "../app/lib/globalIndexes.ts";
+import * as usIndexes from "../app/lib/usMarketIndexes.ts";
+import * as viewport from "../app/lib/klineViewport.ts";
+import * as sessions from "../app/lib/equitySessions.ts";
+import * as deadlines from "../app/lib/requestDeadline.ts";
+import * as security from "../app/lib/security.ts";
+import * as projection from "../app/lib/robinsonProjection.ts";
+import * as format from "../app/features/global-markets/format.ts";
+
+const compile = (path) => ts.transpileModule(readFileSync(new URL(path, import.meta.url), "utf8"), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+}).outputText;
+const page = compile("../app/global-markets/page.tsx");
+const overview = compile("../app/features/global-markets/MarketOverview.tsx");
+const map = compile("../app/features/global-markets/MarketMap.tsx");
+
+function mount(context) {
+  const state = [], refs = [], timers = [], effects = [], pending = [];
+  let slot = 0, active = "overview", inPage = false, interval, visibility;
+  const document = { visibilityState: "visible", addEventListener(_, fn) { visibility = fn; }, removeEventListener() {} };
+  const window = {
+    location: { search: "?stock=US%3AAAPL" },
+    setTimeout(fn) { timers.push(fn); }, setInterval(fn) { interval = fn; }, clearTimeout() {}, clearInterval() {},
+  };
+  // Run the page's real timer callbacks; child panels render with React's server hooks.
+  const hooks = {
+    useState(value) {
+      if (!inPage) return react.useState(value);
+      const id = slot++;
+      if (!(id in state)) state[id] = value;
+      return [state[id], (update) => { state[id] = typeof update === "function" ? update(state[id]) : update; }];
+    },
+    useRef(value) { return inPage ? refs[slot++] ??= { current: value } : react.useRef(value); },
+    useEffect(fn) { effects.push(fn); }, useMemo(fn) { return fn(); }, useCallback(fn) { return fn; },
+  };
+  const modules = {
+    react: hooks, "react/jsx-runtime": jsx,
+    "../components/AppearanceProvider": { useAppearance: () => ({}) },
+    "../components/SiteBanner": { default: ({ currentStockMarket, currentStockCode }) => `${currentStockMarket}:${currentStockCode}` },
+    "../components/WorkspaceTabs": { WorkspacePanel: ({ view, children }) => view === active ? children : null, WorkspaceTabs: () => null },
+    "../hooks/useWorkspaceView": { useWorkspaceView: () => [active, () => {}] },
+    "../lib/globalIndexes": indexes, "../lib/usMarketIndexes": usIndexes, "../lib/klineViewport": viewport,
+    "../lib/requestDeadline": deadlines, "../lib/security": security, "../lib/equitySessions": sessions,
+    "../../lib/robinsonProjection": projection,
+    "../features/global-markets/format": format, "./format": format,
+  };
+  function load(code) {
+    const exports = {};
+    vm.runInNewContext(code, {
+      exports, window, document, URLSearchParams, AbortController, Error, DOMException,
+      fetch: (_, { signal }) => new Promise((resolve) => pending.push({ signal, resolve })),
+      require: (name) => modules[name] ?? { default: () => null },
+    });
+    return exports;
+  }
+  modules["../features/global-markets/MarketOverview"] = load(overview);
+  modules["../features/global-markets/MarketMap"] = load(map);
+  const Page = load(page).default;
+  function render(view = "overview") {
+    slot = 0;
+    active = view;
+    inPage = true;
+    const element = Page();
+    inPage = false;
+    return renderToStaticMarkup(element);
+  }
+  render();
+  const cleanups = effects.map((fn) => fn());
+  context.after(() => cleanups.forEach((fn) => fn?.()));
+  timers.forEach((fn) => fn());
+  return { render, pending, tick: () => interval(), resume: () => visibility() };
+}
+
+const shanghai = indexes.GLOBAL_INDEXES.find(({ id }) => id === "shanghai");
+const feed = {
+  fetchedAt: "2026-12-14T12:00:00.000Z", quotes: [{
+    ...shanghai, price: 3200, changePct: 0, date: "2026-12-14", time: "15:00", timestampKind: "quote",
+  }],
+  usQuotes: [], fearGauges: [], shanghaiHistory: [], historyIssues: ["VIX 历史刷新失败，沿用 2026-12-11 日线"],
+};
+
+test("global polling lets a slow body finish, reports partial coverage and keeps dated evidence on failure", async (context) => {
+  const app = mount(context);
+  await setImmediate();
+  let release;
+  app.pending[0].resolve({ ok: true, json: () => new Promise((resolve) => { release = resolve; }) });
+  await setImmediate();
+  app.tick();
+  app.resume();
+  await setImmediate();
+  assert.equal(app.pending.length, 1);
+  assert.equal(app.pending[0].signal.aborted, false);
+  release(feed);
+  await setImmediate();
+  const overview = app.render();
+  assert.match(overview, /US:AAPL/);
+  assert.match(overview, /href="#us-volatility"/);
+  assert.match(overview, /VIX 历史刷新失败，沿用 2026-12-11 日线/);
+  assert.match(overview, /缺少现货涨跌幅.*href="#quote-dow"/);
+  assert.doesNotMatch(overview, /缺少现货涨跌幅.*href="#quote-shanghai"/);
+  assert.match(app.render("map"), /现货涨跌幅 1 \/ 5/);
+  app.tick();
+  await setImmediate();
+  app.pending[1].resolve(Response.json({ ...feed, fetchedAt: "bad", quotes: [] }));
+  await setImmediate();
+  assert.match(app.render(), /暂用上次行情.*3,200\.00/);
+  app.tick();
+  await setImmediate();
+  app.pending[2].resolve(Response.json({ ...feed, quotes: [null] }));
+  await setImmediate();
+  assert.match(app.render(), /暂用上次行情.*3,200\.00/);
+});
+
+test("global feed times out a stuck body and ignores it after recovery", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = mount(context);
+  await setImmediate();
+  let release;
+  app.pending[0].resolve({ ok: true, json: () => new Promise((resolve) => { release = resolve; }) });
+  await setImmediate();
+  context.mock.timers.tick(18_000);
+  await setImmediate();
+  assert.match(app.render(), /超时/);
+  assert.equal(app.pending[0].signal.aborted, true);
+  app.tick();
+  await setImmediate();
+  app.pending[1].resolve(Response.json(feed));
+  await setImmediate();
+  release({ ...feed, quotes: [{ ...feed.quotes[0], price: 9999 }] });
+  await setImmediate();
+  const html = app.render();
+  assert.match(html, /3,200\.00/);
+  assert.doesNotMatch(html, /9,999\.00|暂用上次行情/);
+});
+
+test("global panels mark suspect proxies, keep cash first and wait for full history windows", async (context) => {
+  const app = mount(context);
+  await setImmediate();
+  const cash = Array(27).fill(""), proxy = Array(25).fill("");
+  Object.assign(cash, { 1: "45678.12", 2: "1.12", 25: "Dec 11 03:55PM EST", 26: "45172.19" });
+  Object.assign(proxy, { 21: "421.21", 22: "-9.5", 24: "Dec 14 07:00AM EST" });
+  const usQuotes = usIndexes.parseUSMarketResponse(`var hq_str_gb_$dji="${cash}";var hq_str_gb_dia="${proxy}";`, new Date(feed.fetchedAt));
+  const day = { date: "2026-12-10", open: 3199, low: 3195, high: 3210, close: 3200, amountCny: 300e8 };
+  app.pending[0].resolve(Response.json({ ...feed, usQuotes, shanghaiHistory: [day, { ...day, date: "2026-12-11" }] }));
+  await setImmediate();
+  const regions = app.render("regions");
+  assert.equal(usQuotes[0].closePrice, null);
+  assert.match(regions, /最近现货快照.*45,678\.12.*\+1.12%.*方向代理 · DIA.*-9.50%.*代理波动异常/);
+  assert.match(regions, /id="quote-dow".*id="us-volatility"/);
+  assert.doesNotMatch(regions, /421\.21/);
+  const trend = app.render("trend");
+  assert.match(trend, /20日量能位置.*前 20 日样本不足/);
+  assert.match(trend, /近5日指数.*5 日样本不足/);
+  assert.doesNotMatch(trend, /shanghai-amount-ma20/);
+  assert.equal(trend.match(/aria-pressed="true"/g)?.length, 1);
+});
+
+test("stale cash remains in snapshot rankings and is called out in overview, regions and map", async (context) => {
+  const app = mount(context);
+  await setImmediate();
+  app.pending[0].resolve(Response.json({
+    ...feed, fetchedAt: "2026-12-14T02:00:00.000Z",
+    quotes: [{ ...feed.quotes[0], changePct: 1.2, date: "2026-12-11" }],
+  }));
+  await setImmediate();
+  const overview = app.render();
+  assert.match(overview, /1 个开市报价待核验.*href="#quote-shanghai"/);
+  assert.match(overview, /涨幅居前.*上证指数.*报价待核验.*\+1.20%/);
+  assert.match(app.render("regions"), /报价时刻待核验，未计入开市广度/);
+  assert.match(app.render("map"), /报价时刻待核验/);
+});
+
+test("turnover comparisons and MA20 restart after a missing trading day", async (context) => {
+  const app = mount(context);
+  await setImmediate();
+  const dates = sessions.previousEquitySessions("CN", "2026-12-15", 43).reverse().toSpliced(21, 1);
+  const shanghaiHistory = dates.map((date) => ({ date, open: 3200, low: 3195, high: 3210, close: 3200, amountCny: 300e8 }));
+  app.pending[0].resolve(Response.json({ ...feed, shanghaiHistory }));
+  await setImmediate();
+  const trend = app.render("trend");
+  assert.equal(trend.match(/shanghai-amount-bar is-unknown/g)?.length, 2);
+  const path = trend.match(/shanghai-amount-ma20" d="([^"]+)"/)?.[1];
+  assert.deepEqual(path?.match(/[ML]/g), ["M", "L", "M", "L"]);
+});

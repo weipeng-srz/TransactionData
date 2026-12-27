@@ -18,7 +18,7 @@ const quotes = { "000001": { status: "ready", partial: false, price: 12, previou
 
 // Run the actual recorder with controlled React hooks and browser I/O. No calendar
 // component is mounted: observations must belong to the workspace lifecycle.
-function recorder({ initialHistory = null, hydrated = true, blockedStorage = false, storage = {}, navigator = {}, account } = {}) {
+function recorder({ initialHistory = null, hydrated = true, blockedStorage = false, storage = {}, navigator = {}, account, closed } = {}) {
   const slots = [];
   const frames = new Map();
   const timers = new Map();
@@ -27,7 +27,7 @@ function recorder({ initialHistory = null, hydrated = true, blockedStorage = fal
   let nextId = 0;
   let cursor = 0;
   let effects = [];
-  let args = [holdings, quotes, hydrated];
+  let args = [holdings, quotes, hydrated, closed];
   let state;
   const sandbox = {
     earningsStorageKey, holdingsStorageKey: "holdings", observePortfolioEarnings, parseEarningsHistory, recordPortfolioEarnings,
@@ -85,11 +85,23 @@ function recorder({ initialHistory = null, hydrated = true, blockedStorage = fal
     stored, writes, timers,
     get state() { return state; },
     flush,
-    update(nextHoldings, nextQuotes, nextHydrated = true) { args = [nextHoldings, nextQuotes, nextHydrated]; render(); return flush(); },
+    update(nextHoldings, nextQuotes, nextHydrated = true) { args = [nextHoldings, nextQuotes, nextHydrated, closed]; render(); return flush(); },
     tick() { for (const timer of timers.values()) timer.callback(); render(); return flush(); },
     unmount() { for (const slot of slots) slot?.cleanup?.(); },
   };
 }
+
+test("a same-day exit before opening the workspace blocks both the estimate and its persisted snapshot", async () => {
+  const closed = [{ position: { ...holdings["000001"], code: "600000" }, closedAt: "2026-10-09T06:00:00Z" }];
+  const client = recorder({ closed });
+  await client.flush();
+  for (const day of [client.state.current.CNY, JSON.parse(client.stored.get(earningsStorageKey)).days[0]]) {
+    assert.equal(day.unrecordedExit, true);
+    assert.equal(day.profit, null);
+    assert.equal(day.status, "holdings_changed");
+  }
+  client.unmount();
+});
 
 test("records and updates observations without mounting the earnings calendar", async () => {
   const client = recorder();

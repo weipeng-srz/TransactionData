@@ -1,3 +1,6 @@
+import { marketNumber as toNumber, validMarketDay } from "./cnMarketValidation.ts";
+import { exchangeClock } from "./quoteEvidence.ts";
+
 export type FinancialViewMode = "single" | "cumulative" | "ttm";
 
 export type FinancialMetrics = {
@@ -140,10 +143,11 @@ export function buildFinancialAnalysis({
     const cashflowRow = cashflowByDate.get(reportDate) ?? {};
     const indicatorRow = indicatorByDate.get(reportDate) ?? {};
     const cumulativeRaw: NullableNumberMap = {
-      revenue: toNumber(incomeRow.TOTAL_OPERATE_INCOME) ?? toNumber(incomeRow.OPERATE_INCOME),
+      revenue: toNumber(incomeRow.TOTAL_OPERATE_INCOME) ?? toNumber(incomeRow.OPERATE_INCOME)
+        ?? toNumber(indicatorRow.TOTALOPERATEREVE),
       operatingCost: toNumber(incomeRow.OPERATE_COST),
       operatingProfit: toNumber(incomeRow.OPERATE_PROFIT),
-      parentNetProfit: toNumber(incomeRow.PARENT_NETPROFIT),
+      parentNetProfit: toNumber(incomeRow.PARENT_NETPROFIT) ?? toNumber(indicatorRow.PARENTNETPROFIT),
       deductNetProfit: toNumber(incomeRow.DEDUCT_PARENT_NETPROFIT),
       operatingCashFlow: toNumber(cashflowRow.NETCASH_OPERATE),
       investingCashFlow: toNumber(cashflowRow.NETCASH_INVEST),
@@ -153,7 +157,7 @@ export function buildFinancialAnalysis({
     };
     return [{
       reportDate,
-      noticeDate: toDate(incomeRow.NOTICE_DATE),
+      noticeDate: [incomeRow, indicatorRow, balanceRow, cashflowRow].map((row) => toDate(row.NOTICE_DATE)).sort().at(-1) ?? "",
       periodLabel: String(incomeRow.REPORT_DATE_NAME ?? indicatorRow.REPORT_DATE_NAME ?? "").trim() || periodLabel(reportDate),
       reportType: String(incomeRow.REPORT_TYPE ?? indicatorRow.REPORT_TYPE ?? "").trim() || reportType(quarter),
       fiscalYear: Number(reportDate.slice(0, 4)),
@@ -193,7 +197,9 @@ export function buildFinancialAnalysis({
       ...period,
       single: deriveMetrics(singleRaw, null, null, period.cashCoverageComparable),
       cumulative: deriveMetrics(period.cumulativeRaw, period.reportedRoe, period.reportedRoic, period.cashCoverageComparable),
-      ttm: deriveMetrics(ttmRaw, ttmRoe, period.reportedRoic, period.cashCoverageComparable),
+      // The disclosed ROIC covers the reporting period, not a rolling year.
+      ttm: deriveMetrics(ttmRaw, ttmRoe, period.quarter === 4 && trailingPeriods.every(Boolean)
+        ? period.reportedRoic : null, period.cashCoverageComparable),
     };
   });
 
@@ -348,12 +354,15 @@ function compareBalance(current: FinancialBalanceMetrics, comparison?: Financial
 
 function rowsFrom(value: unknown): Row[] {
   const data = (value as { result?: { data?: unknown } } | null)?.result?.data;
-  return (Array.isArray(data) ? data : [])
-    .filter((item): item is Row => Boolean(item && typeof item === "object"))
-    .filter((row, index, rows) => {
-      const date = toDate(row.REPORT_DATE);
-      return Boolean(date) && rows.findIndex((candidate) => toDate(candidate.REPORT_DATE) === date) === index;
-    });
+  const periods = new Map<string, Row>();
+  const today = exchangeClock("CN").date;
+  for (const row of Array.isArray(data) ? data : []) {
+    if (!isDisclosedReport(row, today)) continue;
+    const date = toDate(row?.REPORT_DATE);
+    const prior = periods.get(date);
+    if (!prior || toDate(row.NOTICE_DATE) > toDate(prior.NOTICE_DATE)) periods.set(date, row);
+  }
+  return [...periods.values()];
 }
 
 function rowsByDate(value: unknown): Map<string, Row> {
@@ -409,14 +418,17 @@ function averageNullable(left: number | null, right: number | null): number | nu
   return left == null || right == null ? null : (left + right) / 2;
 }
 
-function toDate(value: unknown): string {
-  return String(value ?? "").match(/^(\d{4}-\d{2}-\d{2})/)?.[1] ?? "";
+export function isDisclosedReport(row: Row, today: string) {
+  const date = toDate(row?.REPORT_DATE);
+  if (!/^\d{4}-(03-31|06-30|09-30|12-31)$/.test(date) || date > today) return false;
+  if (row.CURRENCY && !["CNY", "RMB", "人民币", "人民币元"].includes(String(row.CURRENCY).trim().toUpperCase())) return false;
+  const notice = toDate(row.NOTICE_DATE);
+  return !row.NOTICE_DATE || (notice >= date && notice <= today);
 }
 
-function toNumber(value: unknown): number | null {
-  if (value == null || value === "") return null;
-  const number = Number(value);
-  return Number.isFinite(number) ? number : null;
+export function toDate(value: unknown): string {
+  const day = typeof value === "string" ? value.match(/^(\d{4}-\d{2}-\d{2})(?:$|[ T])/)?.[1] : undefined;
+  return day && validMarketDay(day) ? day : "";
 }
 
 function quarterFromDate(date: string): number {

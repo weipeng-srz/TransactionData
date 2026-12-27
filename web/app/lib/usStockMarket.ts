@@ -1,11 +1,12 @@
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { isUSStockSymbol, normalizeUSSymbol } from "./security.ts";
-import { lookupUSStock } from "./usStockLookup.ts";
+import { resolveUSName } from "./usStockLookup.ts";
 import { adjustUSDailyRows, fetchUSActions } from "./usCorporateActions.ts";
 import { exchangeCorrections } from "./corporateActions.ts";
 import { dailyReviewSession } from "./holdingDailyLevels.ts";
 import { officialUSCloses, publicUSClose } from "./usCloseEvidence.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
+import { equitySessionClose } from "./equitySessions.ts";
 
 const dailyEndpoint = "https://stock.finance.sina.com.cn/usstock/api/jsonp.php/var%20_trendsight=/US_MinKService.getDailyK";
 const maxResponseBytes = 12 * 1024 * 1024;
@@ -19,6 +20,7 @@ export type USDailyRow = {
   close: number;
   volume: number;
   amount: number;
+  amountEstimated?: boolean;
 };
 
 export function normalizeUSMarketRequest(value: unknown): { code: string; days: number } {
@@ -31,7 +33,7 @@ export function normalizeUSMarketRequest(value: unknown): { code: string; days: 
   return { code, days };
 }
 
-export function parseUSDailyResponse(body: string): USDailyRow[] {
+export function parseUSDailyResponse(body: string, code?: string, invalidDates?: Set<string>): USDailyRow[] {
   const start = body.indexOf("[");
   const end = body.lastIndexOf("]");
   if (start < 0 || end <= start) throw new Error("美股日线服务返回了异常内容");
@@ -41,25 +43,55 @@ export function parseUSDailyResponse(body: string): USDailyRow[] {
   } catch {
     throw new Error("美股日线数据无法解析");
   }
-  return (Array.isArray(value) ? value : []).flatMap((raw) => {
+  const days = new Map<string, USDailyRow>();
+  for (const raw of Array.isArray(value) ? value : []) {
+    if (!raw || typeof raw !== "object") continue;
     const item = raw as Record<string, unknown>;
-    const date = String(item.d ?? "").slice(0, 10);
+    if (code && [item.symbol, item.code].some(id => id != null && normalizeUSSymbol(id) !== code)) {
+      throw new Error("美股日线与请求证券不符");
+    }
+    if (typeof item.d !== "string" || !/^\d{4}-\d{2}-\d{2}(?:[ T]\d\d:\d\d:\d\d)?$/.test(item.d)) continue;
+    const date = item.d.slice(0, 10);
+    const day = new Date(date);
+    if (!Number.isFinite(day.valueOf()) || day.toISOString().slice(0, 10) !== date
+      || day.getUTCDay() === 0 || day.getUTCDay() === 6 || equitySessionClose("US", date) === null) continue;
     const open = positiveNumber(item.o);
     const high = positiveNumber(item.h);
     const low = positiveNumber(item.l);
     const close = positiveNumber(item.c);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !open || !high || !low || !close) return [];
     const volume = nonNegativeNumber(item.v);
+    const reported = nonNegativeNumber(item.a);
+    const amount = reported || close * volume;
+    if (!open || !high || !low || !close || low.toFixed(4) === "0.0000"
+      || low > Math.min(open, close) || high < Math.max(open, close)
+      || !Number.isSafeInteger(volume) || (!volume && reported > 0)
+      || !Number.isSafeInteger(Math.round(amount * 10_000))) {
+      invalidDates?.add(date);
+      continue;
+    }
     // Save the source scale before the CSV writer pads raw prices to four places.
     // JSON numbers lack reliable trailing zeros. Only trust explicit decimal strings.
     const digits = [item.o, item.h, item.l, item.c].map(value =>
       typeof value === "string" && /^\d+\.\d{2,3}$/.test(value) ? value.split(".")[1].length : 4);
-    return [{ date, open, high, low, close, volume, amount: nonNegativeNumber(item.a) || close * volume,
-      ...(digits.some(n => n < 4) ? { rawPriceDigits: digits.join("/") } : {}) }];
-  });
+    const row = { date, open, high, low, close, volume, amount,
+      ...(!reported && volume > 0 ? { amountEstimated: true } : {}),
+      ...(digits.some(n => n < 4) ? { rawPriceDigits: digits.join("/") } : {}) };
+    const prior = days.get(date);
+    if (prior && JSON.stringify(prior) !== JSON.stringify(row)) throw new Error("美股日线同日记录冲突：" + date);
+    days.set(date, row);
+  }
+  return [...days.values()].sort((a, b) => a.date.localeCompare(b.date));
 }
 
 export async function fetchUSDailyRows(code: string, days = 180, signal?: AbortSignal): Promise<USDailyRow[]> {
+  const { rows, invalidDate } = await fetchUSHistory(code, days, signal);
+  // A malformed bar inside a ranking window must not silently bring an older
+  // day into the comparison. Providers can also return decades of older data.
+  if (invalidDate) throw new Error("美股日 K 价量异常：" + invalidDate);
+  return rows;
+}
+
+export async function fetchUSHistory(code: string, days: number, signal?: AbortSignal) {
   const deadline = createRequestDeadline(signal, 18_000);
   try {
     return await deadline.run(async () => {
@@ -77,10 +109,17 @@ export async function fetchUSDailyRows(code: string, days = 180, signal?: AbortS
       });
       if (!response.ok) throw new Error(`美股日线服务请求失败：HTTP ${response.status}`);
       const body = await response.text();
+      const captured = new Date();
       if (new TextEncoder().encode(body).byteLength > maxResponseBytes) throw new Error("美股日线响应超过安全上限");
-      const rows = parseUSDailyResponse(body).slice(-request.days);
+      const clock = exchangeClock("US", captured);
+      const invalidDates = new Set<string>();
+      const observed = (date: string) => date < clock.date || (date === clock.date && clock.time >= "09:30:00");
+      const rows = parseUSDailyResponse(body, request.code, invalidDates)
+        .filter(row => observed(row.date))
+        .slice(-request.days);
       if (!rows.length) throw new Error("美股日线服务未返回可用数据");
-      return rows;
+      const invalidDate = [...invalidDates].find(date => observed(date) && (rows.length < request.days || date >= rows[0].date));
+      return { rows, captured, invalidDate };
     });
   } finally {
     deadline.dispose();
@@ -99,10 +138,10 @@ function combineClosingFiles(...files: (string | undefined)[]) {
   }));
 }
 
-async function fetchClosingFile(code: string) {
+async function fetchClosingFile(code: string, signal?: AbortSignal) {
   const endpoint = typeof process === "undefined" ? undefined : process.env?.US_OFFICIAL_CLOSE_URL;
   if (!endpoint) return;
-  const guard = createRequestDeadline(undefined, 2500);
+  const guard = createRequestDeadline(signal, 2500);
   try {
     const url = new URL(endpoint);
     if (url.protocol !== "https:" || url.username || url.password) return;
@@ -119,11 +158,11 @@ async function fetchClosingFile(code: string) {
 
 // Cross-check only the most recently completed session. Older Yahoo prices may
 // have been split-adjusted, and the extended and adjusted fields are not closes.
-async function fetchPublicClose(code: string) {
+async function fetchPublicClose(code: string, signal?: AbortSignal) {
   const session = dailyReviewSession("US");
   const delayed = exchangeClock("US", new Date(Date.now() - 20 * 60_000));
   if (!session || delayed.date + delayed.time < session.date + session.closeTime) return;
-  const guard = createRequestDeadline(undefined, 1900);
+  const guard = createRequestDeadline(signal, 1900);
   try {
     return await guard.run(async () => {
       const symbol = code.replaceAll(".", "-");
@@ -163,40 +202,46 @@ async function fetchPublicClose(code: string) {
   finally { guard.dispose(); }
 }
 
-export async function fetchUSMarketCsv(input: unknown): Promise<string> {
+export async function fetchUSMarketCsv(input: unknown, signal?: AbortSignal): Promise<string> {
   const { code, days } = normalizeUSMarketRequest(input);
-  const [rows, identity, actions, closingFile, publicClose] = await Promise.all([
-    fetchUSDailyRows(code, days),
-    lookupUSStock(code).catch(() => ({ code, name: code, market: "US" as const, currency: "USD" as const })),
-    fetchUSActions(code), fetchClosingFile(code), fetchPublicClose(code),
+  const [{ rows, captured }, name, actions, closingFile, publicClose] = await Promise.all([
+    fetchUSHistory(code, days, signal), resolveUSName(code, signal),
+    fetchUSActions(code, signal), fetchClosingFile(code, signal), fetchPublicClose(code, signal),
   ]);
+  signal?.throwIfAborted();
   const adjustments = adjustUSDailyRows(rows, code, actions);
   const pending = [...adjustments.values()].some(item => item.uncertain);
   const adjusted = [...adjustments.values()].some(item => item.factor !== 1);
   const basis = pending ? "新浪美股日K · 权益待核验" : adjusted ? "新浪美股日K · 前复权" : "新浪美股日K";
-  const contexts = rows.map(({ date, rawPriceDigits }) => {
+  const contexts = rows.map(({ date, rawPriceDigits, amountEstimated }) => {
     const { factor, action, uncertain } = adjustments.get(date)!;
     return ["#DAY", `交易日期=${date}`, `前复权因子=${factor}`,
       ...(rawPriceDigits ? [`原始OHLC小数位=${rawPriceDigits}`] : []),
+      ...(amountEstimated ? ["成交金额估算=1"] : []),
       ...(action ? [`旧股派现=${action.cash}`, `新旧股比=${action.ratio}`, `权益来源=${action.source}`] : []),
       ...(uncertain ? ["权益待核验=1"] : [])];
   });
-  const now = new Date();
-  const session = dailyReviewSession("US", now);
-  // The ex-date can start before the provider publishes a single daily bar
-  // for that session. Carry the event separately without inventing OHLC.
+  const session = dailyReviewSession("US", captured);
+  // A holding can predate this chart window. Keep earlier share-count changes
+  // and ex-dates ahead of the latest bar without synthesizing a price or factor.
   const extra = new Map([...(actions ?? []), ...exchangeCorrections(code)].map(action => [action.date, action]));
   for (const action of extra.values()) {
-    if (!session || action.date <= rows.at(-1)!.date || action.date > session.date) continue;
+    const earlierSplit = action.ratio !== 1 && action.date < rows[0].date;
+    if (!earlierSplit && (!session || action.date <= rows.at(-1)!.date || action.date > session.date)) continue;
     contexts.push(["#DAY", `交易日期=${action.date}`, `旧股派现=${action.cash}`, `新旧股比=${action.ratio}`, `权益来源=${action.source}`]);
   }
-  const fetchedAt = now.toLocaleString("sv-SE", { timeZone: "America/New_York", hour12: false }).replace("T", " ");
+  // Other feeds can finish after the closing bell. Their completion must
+  // never turn a pre-close daily observation into a final candle.
+  const dailyClock = exchangeClock("US", captured);
+  const evidenceClock = exchangeClock("US");
+  const evidenceAt = evidenceClock.date + " " + evidenceClock.time;
   const local = typeof process === "undefined" ? undefined : process.env?.US_OFFICIAL_CLOSES;
-  const official = officialUSCloses(combineClosingFiles(local, closingFile), code, fetchedAt)
+  const official = officialUSCloses(combineClosingFiles(local, closingFile), code, evidenceAt)
     .filter(record => rows.some(row => row.date === record.date));
+  const secondary = publicClose?.date === rows.at(-1)?.date ? publicClose : undefined;
   const metadata = [
     `股票代码=${code}`,
-    `股票名称=${identity.name}`,
+    `股票名称=${name}`,
     "市场=US",
     "币种=USD",
     "时区=America/New_York",
@@ -204,25 +249,33 @@ export async function fetchUSMarketCsv(input: unknown): Promise<string> {
     `复权源=${actions ? "新浪美股复权" : "未取得"}`,
     "成交数据级别=日K聚合",
     "成交时间精度=日线拆分展示",
+    "成交金额口径=上游日成交额按合成量拆分" + (rows.some(row => row.amountEstimated) ? "，缺失按原始收盘价×成交量估算" : ""),
     `数据截止=${rows.at(-1)?.date ?? ""}`,
-    `采集时间=${fetchedAt}`,
+    `采集时间=${dailyClock.date} ${dailyClock.time}`,
+    ...(official.length || secondary ? [`收盘证据采集时间=${evidenceAt}`] : []),
     ...(official.length ? [`官方收盘记录=${JSON.stringify(official)}`] : []),
-    ...(publicClose && publicClose.date === rows.at(-1)?.date ? [`公开收盘记录=${JSON.stringify(publicClose)}`] : []),
+    ...(secondary ? [`公开收盘记录=${JSON.stringify(secondary)}`] : []),
   ];
   const header = ["交易日期", "成交时间", "股票代码", "股票名称", "性质", "成交价格(元)", "成交量(股)", "成交金额(元)", "前复权成交价格(元)", "前复权因子", "交易时段", "数据级别", "原始成交价格(元)"];
-  const sessions = [
-    { time: "09:30:00", price: (row: USDailyRow) => row.open, share: 0.18 },
-    { time: "11:00:00", price: (row: USDailyRow) => row.low, share: 0.27 },
-    { time: "14:00:00", price: (row: USDailyRow) => row.high, share: 0.27 },
-    { time: "16:00:00", price: (row: USDailyRow) => row.close, share: 0.28 },
-  ];
-  const records = rows.flatMap((row) => sessions.map((session) => {
-    const price = session.price(row);
-    const volume = Math.round(row.volume * session.share);
+  const records = rows.flatMap((row) => {
+    const close = equitySessionClose("US", row.date) ?? "16:00:00";
+    const times = ["09:30:00", "11:00:00", close === "13:00:00" ? "12:00:00" : "14:00:00", close];
     const { factor } = adjustments.get(row.date)!;
-    return [row.date, session.time, code, identity.name, "中性盘", price.toFixed(4), String(volume), (price * volume).toFixed(2),
-      (price / factor).toFixed(8), String(factor), "美股常规交易", "日K聚合", price.toFixed(4)];
-  }));
+    // Allocate cumulative shares and ten-thousandths of a dollar, so even a
+    // single sub-cent trade survives the four synthetic price points.
+    const units = Math.round(row.amount * 10_000);
+    let shares = 0, paid = 0;
+    return [row.open, row.low, row.high, row.close].map((price, index) => {
+      const through = Math.round(row.volume * [0.18, 0.45, 0.72, 1][index]);
+      const total = through === row.volume ? units : Math.round(units * (through / row.volume));
+      const volume = through - shares;
+      const amount = (total - paid) / 10_000;
+      shares = through;
+      paid = total;
+      return [row.date, times[index], code, name, "中性盘", price.toFixed(4), String(volume), amount.toFixed(4),
+        (price / factor).toFixed(8), String(factor), "美股常规交易", "日K聚合", price.toFixed(4)];
+    });
+  });
   return `\uFEFF${[
     ["#META", ...metadata],
     ...contexts,
@@ -231,6 +284,10 @@ export async function fetchUSMarketCsv(input: unknown): Promise<string> {
   ].map((row) => row.map(csvCell).join(",")).join("\n")}`;
 }
 
-function positiveNumber(value: unknown): number { const parsed = Number(value); return Number.isFinite(parsed) && parsed > 0 ? parsed : 0; }
-function nonNegativeNumber(value: unknown): number { const parsed = Number(value); return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0; }
+function positiveNumber(value: unknown): number { const parsed = nonNegativeNumber(value); return parsed > 0 ? parsed : 0; }
+function nonNegativeNumber(value: unknown): number {
+  if (typeof value !== "number" && !(typeof value === "string" && /^\d+(?:\.\d+)?$/.test(value.trim()))) return NaN;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : NaN;
+}
 function csvCell(value: string): string { const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value; return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe; }

@@ -208,3 +208,18 @@ test("a rejected strategy save preserves edits and permits a later successful re
   assert.equal(nodes(app.render(), (node) => node.type === "form").length, 0);
   assert.match(text(app.render()), /策略已保存/);
 });
+
+test("strategy search finds linked rule titles and resets a partial match without discarding the editor", () => {
+  const linked = rule({ title: "仓位上限" });
+  const first = strategy({ name: "波段跟踪", ruleIds: [linked.id] });
+  const second = strategy({ name: "日内跟踪" });
+  const app = harness([first, second], [linked]);
+  button(app.render(), "＋ 新建策略").props.onClick();
+  control(app.render(), "策略名称").props.onChange({ target: { value: "尚未保存" } });
+  control(app.render(), "搜索策略").props.onChange({ target: { value: " 仓位上限 " } });
+  assert.match(text(app.render()), /筛选出 1 \/ 2 个策略/);
+  assert.equal(nodes(app.render(), node => node.type === "article").length, 1);
+  button(app.render(), "清除筛选").props.onClick();
+  assert.equal(nodes(app.render(), node => node.type === "article").length, 2);
+  assert.equal(control(app.render(), "策略名称").props.value, "尚未保存");
+});

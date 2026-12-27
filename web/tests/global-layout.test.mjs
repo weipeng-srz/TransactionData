@@ -134,7 +134,8 @@ test("labels the A-share gauge as a transparent pressure proxy", () => {
 test("keeps the spot index primary and reduces extended-hours proxies to direction", () => {
   assert.match(pageSource, /现货指数为主口径/);
   assert.match(pageSource, /方向代理 · \{quote\?\.phaseInstrument\}/);
-  assert.match(pageSource, /const spotValue = usesProxy \? quote\?\.closePrice : quote\?\.phaseValue/);
+  assert.match(pageSource, /const spotValue = quote\?\.cashPrice/);
+  assert.match(pageSource, /const spotChangePct = quote\?\.cashChangePct/);
   assert.doesNotMatch(pageSource, /<small>当前阶段值<\/small>/);
   assert.match(globalStyles, /\.global-us-close-row\.is-proxy/);
 });

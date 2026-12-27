@@ -53,7 +53,7 @@ export default function AnnouncementAlignment({ stockKey, date, time }: { stockK
       : !feed ? <p role="status">公告源暂不可用。<button type="button" onClick={() => { setResult(null); setRetry((attempt) => attempt + 1); }}>重试</button></p>
       : <>
         <p>巨潮资讯网披露原文 · {feed.from} 至 {feed.to}。阶段和最早时间以本查询窗口为准。</p>
-        {feed.truncated && <p>查询范围内的公告超过展示上限。</p>}
+        {feed.truncated && <p>部分公告未返回或未通过核验，当前列表可能不完整。</p>}
         {feed.items.length ? <ul>
           {feed.items.map((item) => {
             // A grouped item's top-level clock is the earliest in the window, not the clock of its headline.
@@ -76,7 +76,7 @@ export default function AnnouncementAlignment({ stockKey, date, time }: { stockK
               </details> : null}
             </li>;
           })}
-        </ul> : <p>巨潮在该日期范围内暂无可展示的原始公告。</p>}
+        </ul> : !feed.truncated && <p>巨潮在该日期范围内暂无可展示的原始公告。</p>}
       </>}
   </details>;
 }

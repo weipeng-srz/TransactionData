@@ -14,6 +14,13 @@ function matchesCsv(previous: StockHoldings[string] | undefined, holding: StockH
   return !!previous && previous.cost === holding.cost && previous.shares === holding.shares && previous.name === holding.name;
 }
 
+// Renaming a stock does not establish a new share basis. The balance date is
+// also used for corporate actions and detecting undocumented intraday edits.
+function csvUpdate(previous: StockHoldings[string] | undefined, holding: StockHoldings[string]) {
+  return previous && previous.cost === holding.cost && previous.shares === holding.shares
+    ? { ...previous, name: holding.name } : holding;
+}
+
 // The preview is opt-in for every change, including additions. Matching rows
 // remain eligible for the separate "also watch" option without rewriting them.
 export function previewSelection(csv: HoldingsCsvImport, holdings: StockHoldings): Selection {
@@ -76,8 +83,7 @@ export function reconcileHoldings(csv: HoldingsCsvImport, holdings: StockHolding
     const action = selection.skipped.includes(key) ? "跳过" : !accepted.has(key) ? "超限"
       : difference;
     if (action === "新增" || action === "更新") {
-      updates[key] = previous?.trades && holding.cost === previous.cost && holding.shares === previous.shares
-        ? { ...previous, name: holding.name } : holding;
+      updates[key] = csvUpdate(previous, holding);
     }
     return { key, stock, holding, previous, action, difference };
   });
@@ -102,7 +108,6 @@ function confirmedRows(key: string) {
   try {
     const stored: unknown = JSON.parse(getConfirmedAccountEntry(key)?.value ?? "[]");
     if (Array.isArray(stored)) return stored;
-    if (key === holdingsStorageKey && stored && typeof stored === "object") return Object.values(stored);
   } catch { /* Refuse a malformed server value below. */ }
   throw new Error("服务器记录无法解析，未覆盖现有数据。");
 }
@@ -132,7 +137,7 @@ export async function submitHoldingChanges(
     needsWatchlist ? refreshAccountStorageKey(watchlistKey) : true]);
   checkBase();
   if (!verified.every(Boolean)) throw new Error("无法确认最新账户版本，请重新核对。");
-  const { active: rows } = readPositionBook(JSON.stringify(confirmedRows(holdingsStorageKey)));
+  const { active: rows } = readPositionBook(getConfirmedAccountEntry(holdingsStorageKey)?.value ?? null);
   const saved = parseHoldings(rows);
   if (Object.keys(saved).length !== rows.length || closed.some((key) => !Object.hasOwn(saved, key) || Object.hasOwn(updates, key))) {
     throw new Error("服务器持仓有无效、重复或缺失记录，未覆盖现有数据。");
@@ -166,6 +171,8 @@ export async function submitHoldingChanges(
   }
   const writes: Record<string, StockHoldings[string] | null> = {};
   for (const key of closed) writes[key] = null;
-  for (const [key, holding] of Object.entries(updates)) writes[key] = { ...holding, origin: "csv", updatedAt };
+  for (const [key, holding] of Object.entries(updates)) {
+    writes[key] = { ...csvUpdate(saved[key], { ...holding, updatedAt }), origin: "csv" };
+  }
   if (Object.keys(writes).length && !commit(writes, rejected).length) throw new Error("持仓未提交，请检查录入明细。");
 }

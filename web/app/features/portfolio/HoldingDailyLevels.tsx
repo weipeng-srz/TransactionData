@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import type { buildHoldingDailyLevels, HoldingDailyHistory } from "../../lib/holdingDailyLevels";
 import { formatNumber } from "../../lib/market";
 import type { StockMarket } from "../../lib/security";
-import { signedPercent } from "./formatting";
+import { formatUnitPrice, signedPercent } from "./formatting";
 import type { describePortfolioFeeds } from "./portfolioFeedStatus";
 import styles from "./HoldingDailyLevels.module.css";
 
@@ -16,7 +16,7 @@ export default function HoldingDailyLevels({ levels, market, turnover, history, 
 }) {
   const { session, closed, volume } = levels;
   const afterClose = session && (session.localDate > session.date || session.localTime >= session.closeTime);
-  const currency = market === "CN" ? "¥" : "$";
+  const currency = market === "CN" ? "CNY" : "USD";
   const zone = market === "CN" ? "北京时间" : "美东时间";
   const emptyLevel = daily.state === "loading" ? "等待日 K" : daily.state === "not-covered" ? "日 K 未覆盖"
     : daily.state === "failed" ? "本次未取得日 K" : !history?.observedAt || history.priceBasis !== "不复权" ? "待核验" : "样本不足";
@@ -36,7 +36,7 @@ export default function HoldingDailyLevels({ levels, market, turnover, history, 
         <dt>{label}</dt>
         <dd>
           {level ? <>
-            <strong>{currency}{formatNumber(level.price, market === "US" && level.price < 1 ? 4 : 2)}</strong>
+            <strong>{formatUnitPrice(level.price, currency)}</strong>
             <time dateTime={level.date}>形成于 {level.date}</time>
             {level.distancePct != null ? <span>距关键位 {signedPercent(level.distancePct)}</span> : <span>现价待核验</span>}
             {level.crossing ? <span className={styles.crossing}>

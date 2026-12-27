@@ -1,6 +1,13 @@
 import { actionReturn, exchangeCorrections, type CorporateAction } from "./corporateActions.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
+import { previousEquitySessions } from "./equitySessions.ts";
 import type { USDailyRow } from "./usStockMarket.ts";
+
+function actionValue(value: unknown) {
+  if (typeof value === "number") return value;
+  if (typeof value === "string" && /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())) return Number(value);
+  return NaN;
+}
 
 // Sina publishes piecewise transformations raw * f + c, newest first.
 // At each boundary express both slopes and cash offsets in that day's units.
@@ -10,12 +17,12 @@ export function parseUSActions(body: string, code: string): CorporateAction[] {
   const value = JSON.parse(body.slice(body.indexOf("{"), body.lastIndexOf("}") + 1));
   if (!Array.isArray(value.data) || value.data.length !== value.total || !value.total) throw new Error("复权信息不全");
   const series = value.data.map((item: Record<string, unknown>) => {
-    const date = String(item.d);
-    const slope = Number(item.f);
-    const cash = Number(item.c);
+    const date = typeof item?.d === "string" ? item.d : "";
+    const slope = actionValue(item?.f);
+    const cash = actionValue(item?.c);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date))
       || new Date(date).toISOString().slice(0, 10) !== date || !Number.isFinite(slope) || slope <= 0
-      || item.c == null || item.c === "" || !Number.isFinite(cash)) throw new Error("复权记录无效");
+      || !Number.isFinite(cash)) throw new Error("复权记录无效");
     return { date, slope, cash };
   }) as { date: string; slope: number; cash: number }[];
   if (series.at(-1)?.date !== "1970-01-01" || series[0].slope !== 1 || series[0].cash !== 0) throw new Error("复权基准缺失");
@@ -29,8 +36,8 @@ export function parseUSActions(body: string, code: string): CorporateAction[] {
   });
 }
 
-export async function fetchUSActions(code: string) {
-  const deadline = createRequestDeadline(undefined, 3500);
+export async function fetchUSActions(code: string, signal?: AbortSignal) {
+  const deadline = createRequestDeadline(signal, 3500);
   try {
     return await deadline.run(async () => {
       const response = await fetch("https://finance.sina.com.cn/us_stock/company/reinstatement/" + encodeURIComponent(code) + "_qfq.js",
@@ -56,7 +63,11 @@ export function adjustUSDailyRows(rows: USDailyRow[], code: string, actions: Cor
     const row = rows[i];
     const prior = rows[i - 1];
     const action = byDate.get(row.date);
-    const result = action && prior && actionReturn(row.close, prior.close, action);
+    // Cash changes the reference by an absolute amount. A close from before
+    // the prior session cannot supply its scale. Pure splits use only a ratio.
+    const expected = action?.cash && prior ? previousEquitySessions("US", row.date, 1)[0] : undefined;
+    const result = action && prior && (!expected || prior.date >= expected)
+      && actionReturn(row.close, prior.close, action);
     const missingEventBar = prior && [...byDate.keys()].some(date => date > prior.date && date < row.date);
     const uncertain = Boolean(prior && (missingEventBar || (action ? !result : Math.abs(row.open / prior.close - 1) >= 0.3)));
     contexts.set(row.date, { factor, action, uncertain });

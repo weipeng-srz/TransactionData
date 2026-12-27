@@ -91,19 +91,46 @@ export function AccountConflicts() {
 
 export function AccountSyncHistory() {
   const status = useSyncExternalStore(subscribeAccountStorage, getAccountStorageStatus, getAccountStorageStatus);
-  const rows = listAccountStorageKeys().sort((a, b) => (b.savedAt ?? "").localeCompare(a.savedAt ?? ""));
+  const rows = listAccountStorageKeys().map((row) => ({
+    ...row,
+    entry: getConfirmedAccountEntry(row.key),
+    priority: row.conflict ? 0 : row.error ? 1 : row.editedAt ? 2 : 3,
+  })).sort((a, b) => a.priority - b.priority || (b.savedAt ?? "").localeCompare(a.savedAt ?? ""));
+  // Keep the displayed and exported versions identical, including confirmed deletions.
+  const entries = rows.map(({ entry }) => entry).filter((entry) => entry !== null);
   return <section className={styles.accountCard} aria-labelledby="data-heading">
     <div className={styles.cardHeading}>
       <h2 id="data-heading">数据同步与备份</h2>
-      <p>按类别查看本窗口最近确认的服务器保存时间（北京时间）。备份含个人数据，请妥善保管。</p>
+      <p>备份仅含本窗口已确认的服务器版本，时间为北京时间。文件含个人数据，请妥善保管。</p>
     </div>
-    {!rows.length && <p>当前账号暂无已保存的数据。</p>}
-    {rows.map(({ key, savedAt, editedAt, error }) => <div className={styles.syncRow} key={key}>
-      <span><strong>{accountCategory(key)}</strong><br />{time(savedAt)}{editedAt && (error ? " · 尚未保存" : " · 保存中")}</span>
-      <button type="button" className={styles.secondaryButton} disabled={getConfirmedAccountEntry(key)?.value == null}
-        onClick={() => backup(accountCategory(key), getConfirmedAccountEntry(key)?.value ?? "null")}>备份{accountCategory(key)}</button>
-    </div>)}
-    {rows.length > 0 && <button type="button" className={styles.secondaryButton}
-      onClick={() => backup("已确认数据", JSON.stringify({ userId: status.userId, entries: rows.map(({ key }) => getConfirmedAccountEntry(key)).filter(Boolean) }, null, 2))}>备份全部已确认数据</button>}
+    {!rows.length ? <p className={styles.helper}>当前账号暂无已保存的数据。</p> : <>
+      <div className={styles.syncTools}>
+        <div>
+          <strong>共 {rows.length} 类</strong>
+          {status.pending > 0 && <span className={styles.errorText}> · {status.pending} 类有未同步更改</span>}
+        </div>
+        <button type="button" className={styles.secondaryButton} disabled={!entries.length}
+          onClick={() => backup("已确认数据", JSON.stringify({ userId: status.userId, entries }, null, 2))}>备份全部已确认数据</button>
+      </div>
+      <ul className={styles.syncList}>
+        {rows.map(({ key, savedAt, editedAt, error, conflict, entry }) => {
+          const label = accountCategory(key);
+          const state = conflict ? "版本冲突" : error ? "保存未确认" : editedAt ? "保存中" : entry?.value === null ? "已删除" : "已确认";
+          return <li className={styles.syncRow} key={key}>
+            <div>
+              <div className={styles.syncTitle}>
+                <strong>{label}</strong>
+                <span className={error || conflict ? styles.errorText : undefined}>{state}</span>
+              </div>
+              <div>{entry ? `${editedAt && entry.value === null ? "已删除 · " : ""}版本 ${entry.revision} · ${time(savedAt)}` : "暂无已确认版本"}</div>
+              {editedAt && <div>本机编辑 · {time(editedAt)}</div>}
+            </div>
+            <button type="button" className={styles.secondaryButton} disabled={entry?.value == null}
+              aria-label={`备份${label}的已确认版本`}
+              onClick={() => { if (entry?.value != null) backup(label, entry.value); }}>{editedAt ? "备份已确认版" : "备份"}</button>
+          </li>;
+        })}
+      </ul>
+    </>}
   </section>;
 }

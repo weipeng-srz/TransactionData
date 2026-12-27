@@ -1,4 +1,4 @@
-import { equitySessionClose } from "./equitySessions.ts";
+import { equitySessionClose, getHoldingDailySession, previousEquitySessions } from "./equitySessions.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 
 const usTimezone = "America/New_York";
@@ -32,7 +32,7 @@ export type USIndexSessionQuote = {
   phaseIsProxy: boolean;
   phaseIssue?: string;
   closePrice: number | null;
-  closeLabel: "上一交易日收盘" | "最近现货收盘";
+  closeLabel: "上一交易日收盘" | "最近现货收盘" | "最近现货快照";
   cashPrice: number | null;
   cashChangePct: number | null;
   cashUpdatedAt: string;
@@ -52,14 +52,15 @@ export const US_QUOTE_SYMBOLS = [...new Set(US_INDEXES.flatMap((item) => [item.c
 export function parseUSMarketResponse(body: string, now = new Date()): USIndexSessionQuote[] {
   const payloads = parsePayloads(body);
   const phase = resolveUSMarketPhase(now);
+  const lastClose = latestCashSession(now);
 
   return US_INDEXES.flatMap((definition) => {
     const cash = parseCashQuote(payloads.get(definition.cashSymbol));
     if (!cash) return [];
     const extended = parseExtendedQuote(payloads.get(definition.extendedSymbol), now);
     const future = parseFutureQuote(payloads.get(definition.futureSymbol));
-    const closePrice = phase === "盘中" ? cash.previousClose : cash.price;
-    const closeLabel = phase === "盘中" ? "上一交易日收盘" : "最近现货收盘";
+    const verifiedClose = lastClose && isCashClose(cash.updatedAt, lastClose, now);
+    const closeLabel = phase === "盘中" ? "上一交易日收盘" : verifiedClose ? "最近现货收盘" : "最近现货快照";
 
     let phaseValue: number | null = cash.price;
     let phaseChangePct: number | null = cash.changePct;
@@ -75,7 +76,7 @@ export function parseUSMarketResponse(body: string, now = new Date()): USIndexSe
         phaseInstrument = `${definition.extendedCode} ETF 延长时段代理`;
         phaseIsProxy = true;
       } else {
-        phaseInstrument = `${definition.code} 最近现货收盘 · 等待${phase}报价`;
+        phaseInstrument = `${definition.code} ${closeLabel} · 等待${phase}报价`;
       }
     } else if (phase === "夜盘") {
       if (future) {
@@ -85,12 +86,14 @@ export function parseUSMarketResponse(body: string, now = new Date()): USIndexSe
         phaseInstrument = `${definition.futureCode} ${definition.futureName} · 夜盘代理`;
         phaseIsProxy = true;
       } else {
-        phaseInstrument = `${definition.code} 最近现货收盘 · 等待夜盘报价`;
+        phaseInstrument = `${definition.code} ${closeLabel} · 等待夜盘报价`;
       }
     } else if (phase !== "盘中") {
-      phaseInstrument = `${definition.code} 最近现货收盘`;
+      phaseInstrument = `${definition.code} ${closeLabel}`;
     }
 
+    const phaseIssue = checkPhaseQuote(phase, phaseIsProxy, phaseUpdatedAt, phaseChangePct, now);
+    const closePrice = phase === "盘中" ? (phaseIssue ? null : cash.previousClose) : verifiedClose ? cash.price : null;
     return [{
       id: definition.id,
       code: definition.code,
@@ -103,7 +106,7 @@ export function parseUSMarketResponse(body: string, now = new Date()): USIndexSe
       phaseUpdatedAt,
       phaseInstrument,
       phaseIsProxy,
-      phaseIssue: checkPhaseQuote(phase, phaseIsProxy, phaseUpdatedAt, phaseChangePct, now),
+      phaseIssue,
       closePrice,
       closeLabel,
       cashPrice: cash.price,
@@ -114,6 +117,35 @@ export function parseUSMarketResponse(body: string, now = new Date()): USIndexSe
   });
 }
 
+function latestCashSession(now: Date) {
+  const session = getHoldingDailySession("US", now);
+  if (!session) return null;
+  if (session.date !== session.localDate || session.localTime >= session.closeTime) return session.date;
+  return previousEquitySessions("US", session.date, 1)[0];
+}
+
+// The quote omits the year. Use the expected market date and round-trip
+// through New York to reject impossible dates and the wrong DST abbreviation.
+function usCashEpoch(stamp: string, year: string) {
+  const parts = stamp.match(/^([A-Z][a-z]{2})\s+(\d{1,2})\s+(0?[1-9]|1[0-2]):([0-5]\d)\s*(AM|PM)\s+(EST|EDT)$/);
+  if (!parts) return NaN;
+  const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].indexOf(parts[1]);
+  if (month < 0) return NaN;
+  const hour = Number(parts[3]) % 12 + (parts[5] === "PM" ? 12 : 0);
+  const epoch = Date.UTC(Number(year), month, Number(parts[2]), hour + (parts[6] === "EST" ? 5 : 4), Number(parts[4]));
+  const clock = exchangeClock("US", new Date(epoch));
+  const date = `${year}-${String(month + 1).padStart(2, "0")}-${parts[2].padStart(2, "0")}`;
+  return clock.date === date && clock.time === `${String(hour).padStart(2, "0")}:${parts[4]}:00` ? epoch : NaN;
+}
+
+function isCashClose(stamp: string, date: string, now: Date) {
+  const epoch = usCashEpoch(stamp, date.slice(0, 4));
+  const close = equitySessionClose("US", date);
+  if (!close || !Number.isFinite(epoch) || epoch > now.getTime()) return false;
+  const clock = exchangeClock("US", new Date(epoch));
+  return clock.date === date && clock.time >= close;
+}
+
 // Quality guard for the mood calculation. Keep an available raw quote visible with its warning.
 function checkPhaseQuote(phase: USMarketPhase, proxy: boolean, updatedAt: string, change: number | null, now: Date) {
   if (phase.endsWith("休市")) return "休市";
@@ -122,14 +154,15 @@ function checkPhaseQuote(phase: USMarketPhase, proxy: boolean, updatedAt: string
   if (change == null) return "涨跌幅缺失";
   if (proxy && Math.abs(change) >= 5) return "代理波动异常（绝对涨跌幅 ≥5%）";
   // Sina futures use a Beijing timestamp. US instruments give a local date and EST/EDT.
-  const us = updatedAt.match(/^([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d{1,2}):(\d{2})\s*(AM|PM)\s+(EST|EDT)$/);
   let epoch = NaN;
   if (phase === "夜盘" && /^\d{4}-\d\d-\d\d \d\d:\d\d(:\d\d)?$/.test(updatedAt)) {
     epoch = Date.parse(updatedAt.replace(" ", "T") + "+08:00");
-  } else if (us) {
-    const hour = Number(us[3]) % 12 + (us[5] === "PM" ? 12 : 0);
-    const year = new Intl.DateTimeFormat("en-US", { timeZone: usTimezone, year: "numeric" }).format(now);
-    epoch = Date.parse(`${us[2]} ${us[1]} ${year} ${String(hour).padStart(2, "0")}:${us[4]} ${us[6] === "EST" ? "-0500" : "-0400"}`);
+    if (Number.isFinite(epoch)) {
+      const clock = exchangeClock("CN", new Date(epoch));
+      if (!`${clock.date} ${clock.time}`.startsWith(updatedAt)) return "时间待核验";
+    }
+  } else if (phase !== "夜盘") {
+    epoch = usCashEpoch(updatedAt, exchangeClock("US", now).date.slice(0, 4));
   }
   const age = (now.getTime() - epoch) / 60_000;
   if (!Number.isFinite(age) || age < -5) return "时间待核验";
@@ -137,10 +170,15 @@ function checkPhaseQuote(phase: USMarketPhase, proxy: boolean, updatedAt: string
   return undefined;
 }
 
+export function hasCurrentUSCashQuote(quote: USIndexSessionQuote | undefined, collected: Date | null): boolean {
+  if (!quote || quote.phase !== "盘中" || quote.phaseIsProxy || quote.phaseIssue) return false;
+  return !collected || !checkPhaseQuote("盘中", false, quote.cashUpdatedAt, quote.cashChangePct, collected);
+}
+
 export function usIndexEvidence(quote: USIndexSessionQuote | undefined, name: string) {
   const signed = (value: number | null) => value == null ? "—" : `${value > 0 ? "+" : ""}${value.toFixed(2)}%`;
   if (!quote) return { cash: `${name} 现货 —`, detail: `${name} · 新浪财经暂无行情`, input: null };
-  const cash = `${name} ${quote.phase === "盘中" ? "现货" : "最近现货收盘"} ${signed(quote.cashChangePct)}`;
+  const cash = `${name} ${quote.phase === "盘中" ? "现货" : quote.closeLabel} ${signed(quote.cashChangePct)}`;
   const proxy = quote.phaseIsProxy ? `${quote.phaseInstrument.split(" ")[0]} ${quote.phase}代理` : "";
   const phase = proxy ? `${proxy} ${signed(quote.phaseChangePct)} · ${quote.phaseUpdatedAt}${quote.phase === "夜盘" ? " 北京时间" : ""}` : quote.phase;
   const detail = `${cash} · ${quote.cashUpdatedAt || "时刻未知"} ｜ ${phase}${quote.phaseIssue ? ` · ${quote.phaseIssue}` : ""} · 新浪财经`;
@@ -180,7 +218,7 @@ function parseCashQuote(payload: string | undefined) {
   const changePct = finiteNumber(fields[2]);
   const previousClose = finiteNumber(fields[26]);
   if (!fields[2] || price == null || price <= 0 || changePct == null) return null;
-  return { price, changePct, previousClose: previousClose && previousClose > 0 ? previousClose : price, updatedAt: fields[25] || fields[3] || "" };
+  return { price, changePct, previousClose: previousClose && previousClose > 0 ? previousClose : null, updatedAt: fields[25] || fields[3] || "" };
 }
 
 function parseExtendedQuote(payload: string | undefined, now: Date) {
@@ -213,6 +251,7 @@ function isCurrentUSDate(value: string, now: Date): boolean {
 }
 
 function finiteNumber(value: unknown): number | null {
+  if (typeof value !== "string" || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value)) return null;
   const number = Number(value);
   return Number.isFinite(number) ? number : null;
 }

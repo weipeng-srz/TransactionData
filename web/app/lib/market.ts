@@ -1,4 +1,6 @@
 import { parseCsvRecords } from "./csv.ts";
+import { marketNumber, validMarketDay, validMarketTime } from "./cnMarketValidation.ts";
+import { cnStockCodePattern, usStockSymbolPattern } from "./security.ts";
 import { readCorporateAction, type CorporateAction } from "./corporateActions.ts";
 import { calculateV3Guides, type GuideSetup } from "./signalGuideV3.ts";
 
@@ -8,6 +10,7 @@ export type TradeSession = "开盘集合竞价" | "连续竞价" | "收盘集合
 
 export type DailyContext = {
   date: string;
+  amountEstimated?: boolean;
   rawPriceDigits?: Record<"open" | "high" | "low" | "close", number>;
   action?: CorporateAction;
   actionUnverified?: boolean;
@@ -216,13 +219,13 @@ export function parseMarketCsv(content: string): ParsedDataset {
     const record = records[index];
     const marker = record[0]?.trim();
     if (marker === "#META") {
-      parseKeyValueCells(record).forEach((value, key) => metadata.set(key, value));
+      parseKeyValueCells(record, metadata);
       continue;
     }
     if (marker === "#DAY") {
       const values = parseKeyValueCells(record);
       const date = values.get("交易日期") ?? "";
-      if (date) {
+      if (validMarketDay(date)) {
         const factor = Number(values.get("前复权因子"));
         const shares = Number(values.get("流通A股本(股)"));
         const action = readCorporateAction(date, values);
@@ -230,6 +233,7 @@ export function parseMarketCsv(content: string): ParsedDataset {
         const [open, high, low, close] = digits && /^[234](\/[234]){3}$/.test(digits) ? digits.split("/").map(Number) : [];
         dailyContexts.set(date, {
           date,
+          ...(values.get("成交金额估算") === "1" ? { amountEstimated: true } : {}),
           ...(open ? { rawPriceDigits: { open, high, low, close } } : {}),
           ...(action ? { action } : {}),
           ...(values.has("权益待核验") || (values.has("权益来源") && !action) ? { actionUnverified: true } : {}),
@@ -278,11 +282,23 @@ export function parseMarketCsv(content: string): ParsedDataset {
   const metadataCode = metadata.get("股票代码") ?? "";
   const metadataName = metadata.get("股票名称")?.trim() ?? "";
   const globalShares = Number(metadata.get("流通A股本(股)"));
+  const sourceAmountBasis = metadata.get("成交金额口径");
+  const dailyAggregate = metadata.get("成交数据级别")?.includes("日K聚合");
+  const splitUSAmount = dailyAggregate && metadata.get("市场") === "US"
+    && sourceAmountBasis?.startsWith("上游日成交额按合成量拆分");
+  const market = metadata.get("市场");
+  const currency = metadata.get("币种");
+  const providerBars = dailyAggregate && (metadata.has("采集时间") || metadata.get("数据序号口径")?.includes("OHLC合成点")
+    || metadata.get("数据来源") === "新浪公开K线" || metadata.get("价格口径")?.startsWith("新浪美股日K")
+    || metadata.get("成交时间精度") === "日线拆分展示");
+  const dayTimes = new Map<string, Set<string>>();
 
   const rows: TickRow[] = [];
   const codes = new Set<string>();
   const stockNames: Record<string, string> = {};
   let skipped = 0;
+  let estimatedAmounts = 0;
+  let lastValidDate = "";
   const priceBasis = metadata.get("价格口径") ?? "";
   let dataLevel = metadata.get("成交数据级别") ?? "Level-1历史分笔";
   if (priceBasis) dataLevel += ` · ${priceBasis}`;
@@ -291,26 +307,60 @@ export function parseMarketCsv(content: string): ParsedDataset {
     const record = records[index];
     if (record.length === 1 && record[0].trim() === "") continue;
 
-    const price = Number(record[adjustedPriceIndex]);
-    const volume = Number(record[volumeIndex]);
+    const price = marketNumber(record[adjustedPriceIndex]);
+    const volume = marketNumber(record[volumeIndex]);
     const date = record[dateIndex]?.trim();
     const time = normalizeTime(record[timeIndex]?.trim());
     const code = codeIndex >= 0 ? record[codeIndex]?.trim() : metadataCode;
-    if (!date || !time || !code || !Number.isFinite(price) || price <= 0 || !Number.isFinite(volume) || volume < 0) {
+    const level = levelIndex >= 0 ? record[levelIndex]?.trim() : "";
+    const syntheticDay = dailyAggregate || level?.includes("日K聚合");
+    const rawPriceFromFile = rawPriceIndex >= 0 ? marketNumber(record[rawPriceIndex]) : null;
+    if (!date || (date !== lastValidDate && !validMarketDay(date)) || !time || !code
+      || price == null || price <= 0 || volume == null || volume < 0
+      || (syntheticDay && rawPriceIndex >= 0 && (rawPriceFromFile == null || rawPriceFromFile <= 0))) {
+      // Dropping one synthetic point can turn the low or high into the close.
+      if (syntheticDay) throw new Error(`第 ${index + 1} 条日K合成记录缺失或无效`);
       skipped += 1;
       continue;
     }
 
+    lastValidDate = date;
+    if (syntheticDay) {
+      const isCN = cnStockCodePattern.test(code);
+      if ((metadataCode && metadataCode !== code) || (codes.size && !codes.has(code))
+        || (!isCN && !usStockSymbolPattern.test(code))
+        || (market && market !== (isCN ? "CN" : "US")) || (currency && currency !== (isCN ? "CNY" : "USD"))) {
+        throw new Error("日K证券代码、市场或币种与文件标识不符");
+      }
+      if (providerBars) {
+        const times = dayTimes.get(date) ?? new Set<string>();
+        if (times.has(time)) throw new Error(`${date} 日K合成时点重复`);
+        times.add(time);
+        dayTimes.set(date, times);
+      }
+    }
     const daily = dailyContexts.get(date);
-    const rawPriceFromFile = rawPriceIndex >= 0 ? Number(record[rawPriceIndex]) : Number.NaN;
-    const rawPrice = Number.isFinite(rawPriceFromFile) && rawPriceFromFile > 0
+    const rawPrice = rawPriceFromFile != null && rawPriceFromFile > 0
       ? rawPriceFromFile
       : daily?.adjustmentFactor
         ? price * daily.adjustmentFactor
         : price;
-    const amountFromFile = amountIndex >= 0 ? Number(record[amountIndex]) : Number.NaN;
-    const amount = Number.isFinite(amountFromFile) && amountFromFile >= 0 ? amountFromFile : rawPrice * volume;
-    const level = levelIndex >= 0 ? record[levelIndex]?.trim() : "";
+    const amountFromFile = amountIndex >= 0 ? marketNumber(record[amountIndex]) : null;
+    const hasAmount = amountFromFile != null && amountFromFile >= 0;
+    const amount = hasAmount ? amountFromFile : rawPrice * volume;
+    // US day bars split the whole session's turnover across synthetic OHLC
+    // points. Their individual prices do not represent those trades.
+    const adjustedAmount = splitUSAmount && daily?.adjustmentFactor && hasAmount
+      ? amount / daily.adjustmentFactor : price * volume;
+    if (!Number.isFinite(rawPrice) || !Number.isFinite(amount) || !Number.isFinite(adjustedAmount)) {
+      if (syntheticDay) throw new Error(`第 ${index + 1} 条日K合成记录金额或价格无效`);
+      skipped += 1;
+      continue;
+    }
+    if (!hasAmount) {
+      estimatedAmounts += 1;
+      if (daily && syntheticDay) daily.amountEstimated = true;
+    }
     if (level) dataLevel = level;
     const rawStatus = rawStatusIndex >= 0 ? record[rawStatusIndex]?.trim() : "";
     const status = statusIndex >= 0 ? record[statusIndex]?.trim() : sideFromRawStatus(rawStatus);
@@ -324,7 +374,7 @@ export function parseMarketCsv(content: string): ParsedDataset {
       rawPrice,
       volume,
       amount,
-      adjustedAmount: price * volume,
+      adjustedAmount,
       status,
       rawStatus,
       sequence: Number.isFinite(parsedSequence) && parsedSequence > 0 ? Math.trunc(parsedSequence) : index - headerRowIndex,
@@ -343,11 +393,16 @@ export function parseMarketCsv(content: string): ParsedDataset {
   if (rows.length === 0) {
     throw new Error("CSV 字段存在，但没有解析到有效的成交记录");
   }
+  for (const [date, times] of dayTimes) {
+    if (times.size !== 4) throw new Error(`复核未取得 ${date} 日K所需的四个合成时点，实际收到 ${times.size} 个`);
+  }
 
   rows.sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`) || a.sequence - b.sequence);
   const listedAShares = globalShares;
-  const amountBasis = metadata.get("成交金额口径")
-    ?? (amountIndex >= 0 || rawPriceIndex >= 0 || dailyContexts.size > 0 ? "原始成交价×成交量" : "前复权价×成交量代理");
+  const fileAmountBasis = sourceAmountBasis || (headers[amountIndex]?.includes("估算") ? "文件估算成交额（代理）" : "文件成交额");
+  const amountBasis = estimatedAmounts
+    ? `${estimatedAmounts === rows.length ? "" : fileAmountBasis + "，"}${estimatedAmounts} 条按价格×成交量估算（代理）`
+    : fileAmountBasis;
   const timePrecision = metadata.get("成交时间精度") ?? "分钟";
   const contexts = Object.fromEntries(dailyContexts);
   return {
@@ -367,12 +422,17 @@ export function parseMarketCsv(content: string): ParsedDataset {
   };
 }
 
-function parseKeyValueCells(record: string[]): Map<string, string> {
-  const values = new Map<string, string>();
+function parseKeyValueCells(record: string[], values = new Map<string, string>()): Map<string, string> {
   for (let index = 1; index < record.length; index += 1) {
     const cell = record[index].trim();
     const separator = cell.indexOf("=");
-    if (separator > 0) values.set(cell.slice(0, separator).trim(), cell.slice(separator + 1).trim());
+    if (separator <= 0) continue;
+    const key = cell.slice(0, separator).trim();
+    const value = cell.slice(separator + 1).trim();
+    if (["股票代码", "市场", "币种"].includes(key) && values.has(key) && values.get(key) !== value) {
+      throw new Error(`CSV 中的${key}标识冲突`);
+    }
+    values.set(key, value);
   }
   return values;
 }
@@ -417,7 +477,7 @@ function calculateDataQuality(
       currentDate = row.date;
       seen = new Set<string>();
     }
-    const visibleKey = `${row.time}|${row.rawPrice}|${row.volume}|${row.status}`;
+    const visibleKey = `${row.code}|${row.time}|${row.rawPrice}|${row.volume}|${row.status}`;
     if (seen.has(visibleKey)) ambiguousDuplicates += 1;
     else seen.add(visibleKey);
     if (row.volume === 0) zeroVolumeRows += 1;
@@ -429,24 +489,20 @@ function calculateDataQuality(
   const sideCoverage = sideRows / denominator;
   const dailyContextCoverage = contextRows / denominator;
   const warnings = ["Level-1分钟分笔不含委托、撤单和订单号，意图结论只能作为代理信号。"];
+  if (/代理|估算/.test(amountBasis)) warnings.push(`成交额口径为${amountBasis}，不能直接当作真实资金流。`);
   if (timePrecision.includes("分钟")) warnings.push("时间精度为分钟，无法识别秒内顺序与拆单链路。");
   if (duplicateRate > 0.01) warnings.push(`${(duplicateRate * 100).toFixed(2)}%记录在可见字段上重复，缺少交易所序号时不能安全去重。`);
   if (sideCoverage < 0.95) warnings.push(`买卖性质覆盖率仅${(sideCoverage * 100).toFixed(1)}%。`);
   if (dailyContextCoverage < 0.99) warnings.push(`按日股本与复权上下文覆盖率为${(dailyContextCoverage * 100).toFixed(1)}%。`);
-  if (amountBasis.includes("代理")) warnings.push("成交额由前复权价格估算，不能直接当作真实资金流。");
   if (zeroVolumeRows > 0) warnings.push(`存在${zeroVolumeRows}条零成交量记录。`);
   return { ambiguousDuplicates, duplicateRate, zeroVolumeRows, sideCoverage, dailyContextCoverage, warnings };
 }
 
 function normalizeTime(value: string | undefined): string {
-  if (!value) return "";
-  const parts = value.split(":");
-  if (parts.length < 2) return "";
-  const hour = Number(parts[0]);
-  const minute = Number(parts[1]);
-  const second = Number(parts[2] ?? 0);
-  if (![hour, minute, second].every(Number.isFinite)) return "";
-  return `${pad(hour)}:${pad(minute)}:${pad(second)}`;
+  const match = value?.match(/^(\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.\d+)?)?$/);
+  if (!match) return "";
+  const time = `${pad(Number(match[1]))}:${pad(Number(match[2]))}:${pad(Number(match[3] ?? 0))}`;
+  return validMarketTime(time) ? time : "";
 }
 
 function pad(value: number): string {

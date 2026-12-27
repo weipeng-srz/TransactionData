@@ -35,7 +35,7 @@ function cnFixture(t, hour, size = 110) {
       return Response.json(Array.from({ length: Math.min(size - offset, 100) }, (_, i) => {
         const code = String(600000 + (state.duplicate ? 0 : offset) + i);
         return { symbol: "sh" + code, code, name: state.name ?? "测试", trade: 12, settlement: 11.9, changepercent: 1,
-          open: 11.9, high: 12.2, low: 11.7, amount: 1e8, volume: 1e7, turnoverratio: 1,
+          open: 11.9, high: 12.2, low: 11.7, amount: 1.2e8, volume: 1e7, turnoverratio: 1,
           ticktime: state.tick, day: state.date };
       }));
     }
@@ -181,8 +181,9 @@ test("US mains, supplements and retries use one deduplicated eligible pool and o
   assert.equal(recovered.diagnostics.failedHistoryCount, 1);
   assert.equal(recovered.diagnostics.sampling.failedHistory.length, 0);
   assert.deepEqual(recovered.diagnostics.sampling.excluded.flatMap(g => g.symbols), ["TK60", "UNSUPPORTEDX"]);
-  assert.equal(recovered.diagnostics.warnings.length, 1);
-  assert.match(recovered.diagnostics.warnings[0], /价格口径/);
+  assert.equal(recovered.diagnostics.warnings.length, 2);
+  assert.match(recovered.diagnostics.warnings[0], /62\/63/);
+  assert.match(recovered.diagnostics.warnings[1], /价格口径/);
   assert.deepEqual([pages, benchmarkReads], [14, 1]);
   assert.throws(() => mergeRound(first, { ...b, tradeDate: "2026-12-23" }), /不一致/);
   assert.throws(() => mergeRound(first, { ...b, market: "CN" }), /不一致/);

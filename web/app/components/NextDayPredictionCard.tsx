@@ -12,6 +12,7 @@ import {
   type PredictionNeighborCount,
   type PredictionWindow,
 } from "../lib/nextDayPrediction";
+import styles from "./NextDayPredictionCard.module.css";
 
 const windows: PredictionWindow[] = [60, 126, 250];
 const neighborOptions: PredictionNeighborCount[] = [5, 10, 15, 20, 30];
@@ -135,12 +136,12 @@ function NextDayPredictionCard({
 
         <div className="next-day-core-metrics">
           <PredictionMetric label={`${report.target.label}上涨概率`} value={percent(report.prediction.upProbability)} emphasized />
-          <PredictionMetric label="较自然上涨率" value={signedPercent(report.prediction.upProbability - report.modelValidation.baselineUpRate, 1)} tone={report.prediction.upProbability - report.modelValidation.baselineUpRate} />
+          <PredictionMetric label="较自然上涨率（百分点）" value={signedNumber(report.modelValidation.probabilityLift * 100, 1)} tone={report.modelValidation.probabilityLift} />
           <PredictionMetric label="预期收盘涨跌" value={signedPercent(report.prediction.expectedCloseReturn)} tone={report.prediction.expectedCloseReturn} />
           <PredictionMetric label="预期开盘缺口" value={signedPercent(report.prediction.expectedOpenGap)} tone={report.prediction.expectedOpenGap} />
           <PredictionMetric label="盘中预计上探" value={signedPercent(report.prediction.expectedHighReturn)} tone={report.prediction.expectedHighReturn} />
           <PredictionMetric label="盘中预计下探" value={signedPercent(report.prediction.expectedLowReturn)} tone={report.prediction.expectedLowReturn} />
-          <PredictionMetric label="消息面概率修正" value={signedPercent(report.prediction.contextAdjustment, 1)} tone={report.prediction.contextAdjustment} />
+          <PredictionMetric label="消息面修正（百分点）" value={report.externalContext.news.available ? signedNumber(report.prediction.contextAdjustment * 100, 1) : "未采用"} tone={report.externalContext.news.available ? report.prediction.contextAdjustment : undefined} />
           <PredictionMetric label="放量概率" value={percent(report.volumePrediction.volumeUpProbability)} />
         </div>
 
@@ -163,7 +164,7 @@ function NextDayPredictionCard({
         </header>
         <p>{researchSummary(report.decisionSupport.action)}</p>
         <div className="next-day-decision-metrics">
-          <div><span>当前涨跌</span><strong className={(report.decisionSupport.currentReturn ?? 0) >= 0 ? "is-up" : "is-down"}>{report.decisionSupport.currentReturn == null ? "—" : signedPercent(report.decisionSupport.currentReturn)}</strong></div>
+          <div><span>{report.mode === "today" ? "目标日已观察涨跌" : "最近已观察涨跌"}</span><strong className={report.decisionSupport.currentReturn == null ? "" : report.decisionSupport.currentReturn >= 0 ? "is-up" : "is-down"}>{report.decisionSupport.currentReturn == null ? "—" : signedPercent(report.decisionSupport.currentReturn)}</strong></div>
           <div><span>统计期望价</span><strong>{formatPrice(report.decisionSupport.expectedPrice)}</strong></div>
           <div><span>统计上沿观察位</span><strong>{formatPrice(report.decisionSupport.takeProfitReference)}</strong></div>
           <div><span>统计下沿观察位</span><strong>{formatPrice(report.decisionSupport.riskReference)}</strong></div>
@@ -191,7 +192,7 @@ function NextDayPredictionCard({
             <article>
               <div><span>市场基准</span><strong>{report.externalContext.market.available ? report.externalContext.market.name : "数据缺失"}</strong></div>
               <dl>
-                <div><dt>当日走势</dt><dd className={report.externalContext.market.return1d >= 0 ? "is-up" : "is-down"}>{report.externalContext.market.available ? signedPercent(report.externalContext.market.return1d) : "—"}</dd></div>
+                <div><dt>{report.externalContext.market.fresh ? "当日走势" : "基准日走势"}</dt><dd className={!report.externalContext.market.available ? "" : report.externalContext.market.return1d >= 0 ? "is-up" : "is-down"}>{report.externalContext.market.available ? signedPercent(report.externalContext.market.return1d) : "—"}</dd></div>
                 <div><dt>近 5 日</dt><dd>{report.externalContext.market.available ? signedPercent(report.externalContext.market.return5d) : "—"}</dd></div>
                 <div><dt>个股相对强弱</dt><dd>{report.externalContext.market.available ? signedPercent(report.externalContext.market.relativeStrength5d) : "—"}</dd></div>
               </dl>
@@ -205,7 +206,9 @@ function NextDayPredictionCard({
                 <div><dt>近 3 日</dt><dd>{report.externalContext.news.freshItemCount} 条</dd></div>
                 <div><dt>加权情绪分</dt><dd>{report.externalContext.news.available ? report.externalContext.news.weightedScore.toFixed(3) : "—"}</dd></div>
               </dl>
-              <p>修正 {signedPercent(report.externalContext.news.probabilityAdjustment, 1)} · 数据可信 {percent(report.externalContext.news.confidence)}</p>
+              <p>{report.externalContext.news.available
+                ? `修正 ${signedNumber(report.externalContext.news.probabilityAdjustment * 100, 1)} 个百分点 · 数据可信 ${percent(report.externalContext.news.confidence)}`
+                : "没有符合截止时点的有效报道，未作消息面修正"}</p>
               <small>检索 {newsItems.length} 条 · 截至 {report.externalContext.news.cutoff} {report.externalContext.news.cutoffTime ?? "收盘时间待核验"}（{market === "US" ? "美东" : "北京"}时间）。按公开发布时间筛选当日及前 14 天，当日缺时刻的报道不计入。{report.externalContext.news.role}。</small>
             </article>
           </div>
@@ -228,10 +231,10 @@ function NextDayPredictionCard({
         <section className="next-day-panel next-day-volume">
           <header><div><p className="eyebrow">VOLUME OUTLOOK</p><h3>{report.target.label}成交活跃度</h3></div><span>{report.volumePrediction.label}</span></header>
           <div className="volume-hero">
-            <div><span>预计成交量</span><strong>{compact(report.volumePrediction.expectedVolume)}</strong><small>20 日均量 {report.volumePrediction.expectedVolumeRatio20.toFixed(2)} 倍</small></div>
+            <div><span>预计成交量（股）</span><strong>{compact(report.volumePrediction.expectedVolume)}</strong><small>20 日均量 {report.volumePrediction.expectedVolumeRatio20.toFixed(2)} 倍</small></div>
             <dl>
-              <div><dt>今日成交量</dt><dd>{compact(report.volumePrediction.currentVolume)}</dd></div>
-              <div><dt>20 日平均</dt><dd>{compact(report.volumePrediction.averageVolume20)}</dd></div>
+              <div><dt>{report.mode === "today" ? "目标日已观察量" : "最近已观察量"}</dt><dd>{compact(report.volumePrediction.currentVolume)} 股</dd></div>
+              <div><dt>20 日平均</dt><dd>{compact(report.volumePrediction.averageVolume20)} 股</dd></div>
             </dl>
           </div>
           <div className="volume-probabilities">
@@ -263,14 +266,15 @@ function NextDayPredictionCard({
         {evidenceExpanded ? <section className="next-day-panel next-day-model" id="next-day-evidence">
           <header><div><p className="eyebrow">WALK-FORWARD CHECK</p><h3>模型有效性与动态权重</h3></div><span className={report.modelValidation.panelEnabled || report.modelValidation.mlEnabled ? "is-enabled" : "is-disabled"}>{report.modelValidation.panelEnabled ? "面板 ML 已启用" : report.modelValidation.mlEnabled ? "个股 ML 已启用" : "ML 已降级"}</span></header>
           <div className="model-metrics">
-            <div><span>Accuracy</span><strong>{modelMetric(report.modelValidation.accuracy)}</strong></div>
+            <div><span>模型准确率</span><strong>{modelMetric(report.modelValidation.accuracy)}</strong></div>
+            <div><span>滚动基准准确率</span><strong>{modelMetric(report.modelValidation.baselineAccuracy)}</strong></div>
             <div><span>ROC-AUC</span><strong>{report.modelValidation.auc == null ? "样本不足" : report.modelValidation.auc.toFixed(3)}</strong></div>
             <div><span>Precision</span><strong>{modelMetric(report.modelValidation.precision)}</strong></div>
             <div><span>Recall</span><strong>{modelMetric(report.modelValidation.recall)}</strong></div>
             <div><span>Brier Score</span><strong>{report.modelValidation.brierScore == null ? "样本不足" : report.modelValidation.brierScore.toFixed(3)}</strong></div>
             <div><span>基准 Brier</span><strong>{report.modelValidation.baselineBrierScore == null ? "样本不足" : report.modelValidation.baselineBrierScore.toFixed(3)}</strong></div>
             <div><span>Brier 改善</span><strong>{report.modelValidation.brierImprovement == null ? "样本不足" : signedNumber(report.modelValidation.brierImprovement, 3)}</strong></div>
-            <div><span>概率提升</span><strong>{signedPercent(report.modelValidation.probabilityLift, 1)}</strong></div>
+            <div><span>较自然上涨率</span><strong>{signedNumber(report.modelValidation.probabilityLift * 100, 1)} 个百分点</strong></div>
             <div><span>自然上涨率</span><strong>{percent(report.modelValidation.baselineUpRate, 1)}</strong></div>
             <div><span>滚动样本</span><strong>{report.modelValidation.validationSamples}</strong></div>
             <div><span>面板验证 Accuracy</span><strong>{percent(report.modelValidation.panelValidationAccuracy, 1)}</strong></div>
@@ -294,13 +298,13 @@ function NextDayPredictionCard({
         <section className="next-day-similar-table">
         <header>
           <div><p className="eyebrow">NEAREST TRADING DAYS</p><h3>历史相似交易日</h3></div>
-          <span>点击日期定位到历史 K 线</span>
+          <span>共 {report.similarDays.items.length} 个样本 · 点击日期定位到历史 K 线</span>
         </header>
-        <div className="table-wrap">
+        <div className={`table-wrap ${styles.similarDays}`} role="region" aria-label="历史相似交易日明细" tabIndex={0}>
           <table>
             <thead><tr><th>日期</th><th>相似度</th><th>当日涨幅</th><th>次日开盘</th><th>次日收盘</th><th>次日最高</th><th>次日最低</th><th>次日量比</th></tr></thead>
             <tbody>
-              {report.similarDays.items.slice(0, 10).map((item) => (
+              {report.similarDays.items.map((item) => (
                 <tr key={item.date}>
                   <td><button type="button" onClick={() => onInspectDate(item.date)}>{item.date}</button></td>
                   <td>{percent(item.similarity, 0)}</td>
@@ -323,7 +327,21 @@ function NextDayPredictionCard({
             <section>
               <h3>当前命中规则</h3>
               {report.activeRules.length ? (
-                <div className="rule-table table-wrap"><table><thead><tr><th>规则</th><th>方向</th><th>样本数</th><th>可信度</th><th>历史上涨率</th><th>平均收益</th></tr></thead><tbody>{report.activeRules.map((rule) => <tr key={rule.key}><td><strong>{rule.name}</strong><small>{rule.description}</small></td><td>{rule.tone === "bullish" ? "偏多" : rule.tone === "risk" ? "风险" : "中性"}</td><td>{rule.sampleSize}</td><td>{rule.confidence}</td><td>{percent(rule.upRate)}</td><ReturnCell value={rule.averageReturn} /></tr>)}</tbody></table></div>
+                <div className="rule-table table-wrap" role="region" aria-label="当前命中规则明细" tabIndex={0}>
+                  <table>
+                    <thead><tr><th>规则</th><th>方向</th><th>样本数</th><th>可信度</th><th>历史上涨率</th><th>平均收益</th></tr></thead>
+                    <tbody>{report.activeRules.map(rule => (
+                      <tr key={rule.key}>
+                        <td><strong>{rule.name}</strong><small>{rule.description}</small></td>
+                        <td>{rule.tone === "bullish" ? "偏多" : rule.tone === "risk" ? "风险" : "中性"}</td>
+                        <td>{rule.sampleSize}</td>
+                        <td>{rule.sampleSize ? rule.confidence : "无样本"}</td>
+                        <td>{rule.sampleSize ? percent(rule.upRate) : "—"}</td>
+                        {rule.sampleSize ? <ReturnCell value={rule.averageReturn} /> : <td>—</td>}
+                      </tr>
+                    ))}</tbody>
+                  </table>
+                </div>
               ) : <p>当前没有命中预设强形态或风险形态，规则层回退到该股票自身隔日上涨基准。</p>}
             </section>
             <section>

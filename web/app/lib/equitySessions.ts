@@ -4,8 +4,8 @@ import type { StockMarket } from "./security.ts";
 // Cash-equity sessions. Weekends are closed even when they are make-up workdays.
 // https://www.sse.com.cn/disclosure/dealinstruc/closed/
 // https://www.szse.cn/English/services/trading/calendar/
-// 2027 statutory holidays, with exchange weekends closed:
-// https://chinajob.mohrss.gov.cn/h5/c/2026-11-09/635850.shtml
+// 2027 SSE trading calendar, checked against the Shenzhen exchange schedule:
+// https://www.sse.com.cn/disclosure/dealinstruc/closed/c/c_20261224_10842072.shtml
 // https://www.nyse.com/trade/hours-calendars
 // https://www.nasdaq.com/docs/2025/01/06/2025holidayandtradinghours.pdf
 const closedDates: Record<StockMarket, Record<string, readonly string[]>> = {
@@ -58,6 +58,9 @@ export function equitySessionLabel(market: StockMarket, date: string, time: stri
     if (!close) return "休市";
     if (clock < "04:00:00") return "夜盘时段";
     if (clock < "09:30:00") return "盘前";
+    // US equities end their extended session at 17:00 ET on half days.
+    // https://m.nasdaqtrader.com/TraderNews.aspx?id=ETA2026-79
+    if (close === "13:00:00" && clock >= "17:00:00") return "休市";
     return clock <= close ? "常规盘" : "盘后";
   }
   if (!close) return "休市";

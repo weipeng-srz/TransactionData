@@ -6,8 +6,23 @@
 .coverage th:first-child { text-align: start; }
 .summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 .75rem; margin-top: .65rem; }
 .confirm span { display: block; overflow-wrap: anywhere; }
+.filter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: var(--portfolio-muted-surface);
+  font-size: .875rem;
+}
+.filter label { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; }
+.filter span, .row small { color: var(--portfolio-secondary); }
+.row small { display: block; line-height: 1.6; }
 .row { align-items: center; font-variant-numeric: tabular-nums; }
-.row label { display: flex; align-items: center; gap: .5rem; min-width: 0; cursor: pointer; }
+.row label { display: flex; align-items: center; gap: .5rem; min-width: 0; min-height: 32px; cursor: pointer; }
+.row input, .filter input { flex: none; accent-color: var(--portfolio-blue); width: 17px; height: 17px; }
 .row span { text-align: end; }
 .row:hover { background: var(--portfolio-muted-surface); }
 .row + h4 { margin: 1rem 0 .25rem; font-weight: 650; }
@@ -16,10 +31,19 @@
 }
 .row[data-action="一致"] { color: var(--portfolio-secondary); }
 .row[data-action="更新"] strong, .row[data-action="新增"] strong { color: var(--portfolio-blue, #0071e3); }
+.row:has(input:checked):not([data-action="一致"]) { background: color-mix(in srgb, var(--portfolio-blue) 6%, transparent); }
 .actions button:disabled { opacity: .6; cursor: default; }
 .actions button:enabled { cursor: pointer; }
 .actions button:first-child:enabled {
   color: #fff;
   background: #0066cf;
   border-color: #0066cf;
+}
+@media (max-width: 820px) {
+  .row label, .filter label { min-height: 44px; }
+  .row span { flex-basis: 100%; text-align: start; padding-inline-start: 25px; }
+  .coverage { font-size: .8125rem; }
+  .coverage :is(th, td) { padding-inline: .2rem; }
+  .filter span { padding-bottom: 6px; }
+  .actions button { min-height: 44px; overflow-wrap: anywhere; }
 }

@@ -7,6 +7,7 @@ import * as jsxRuntime from "react/jsx-runtime";
 import ts from "typescript";
 import * as journal from "../app/lib/tradingJournal.ts";
 import * as security from "../app/lib/security.ts";
+import { currentObservationQuote } from "../app/features/review/useReviewQuotes.ts";
 
 const compiled = ts.transpileModule(readFileSync(new URL("../app/features/review/ReviewWorkspace.tsx", import.meta.url), "utf8"), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
@@ -25,7 +26,7 @@ function WorkspaceTabs() { return null; }
 function WorkspacePanel() { return null; }
 function ReviewDialog() { return null; }
 
-function workspace(accountStorage = memoryStorage(), href = "https://example.test/review", confirmResult = true) {
+function workspace(accountStorage = memoryStorage(), href = "https://example.test/review", confirmResult = true, quotes = {}) {
   const slots = [];
   const pendingEffects = [];
   const timers = new Map();
@@ -99,7 +100,7 @@ function workspace(accountStorage = memoryStorage(), href = "https://example.tes
       if (name === "./ReviewEditor") return { default: ReviewEditor };
       if (name === "./ReviewDialog") return { default: ReviewDialog };
       if (name === "./StrategyLibrary") return { default: StrategyLibrary };
-      if (name === "./useReviewQuotes") return { useReviewQuotes: () => ({ quotes: {}, loading: false, error: "", refresh() {} }) };
+      if (name === "./useReviewQuotes") return { currentObservationQuote, useReviewQuotes: () => ({ quotes, loading: false, error: "", refresh() {} }) };
       throw new Error(`Unexpected dependency ${name}`);
     },
   });
@@ -536,4 +537,254 @@ test("market observations avoid empty price strips while stock observations keep
   assert.match(text(stockCard), /最新行情价/);
   assert.match(text(stockCard), /暂无可用行情/);
   assert.match(text(harness.render()), /未复权价格比较/);
+});
+
+test("record type filters count the current scope and search includes observation notes and plans", () => {
+  const storage = memoryStorage();
+  const stock = validEntry({ id: "trade", nextAction: "等美元回稳" });
+  const note = validEntry({ id: "note", kind: "observation", operation: "observe", thesis: "查看 CASH 指标" });
+  const unrelated = validEntry({ id: "other", code: "600000" });
+  journal.saveJournal(storage, { ...journal.emptyJournal(), entries: [stock, note, unrelated] });
+  const harness = workspace(storage, "https://example.test/review?stock=600519");
+  const records = () => nodes(harness.render(), node => node.type === ReviewFollowUp).map(node => node.props.entry.id);
+  const kinds = () => nodes(harness.render(), node => node.props?.["aria-label"] === "记录类型筛选")[0];
+  const search = value => nodes(harness.render(), node => node.type === "input" && node.props.type === "search")[0].props.onChange({ target: { value } });
+  assert.match(text(kinds()), /全部\s*2交易\s*1观察\s*1/);
+  button(kinds(), "观察 1").props.onClick();
+  assert.deepEqual(records(), ["note"]);
+  assert.equal(button(kinds(), "观察 1").props["aria-pressed"], true);
+  search("  cash  ");
+  assert.deepEqual(records(), ["note"]);
+  search("美元回稳");
+  assert.deepEqual(records(), []);
+  button(kinds(), "交易 1").props.onClick();
+  assert.deepEqual(records(), ["trade"]);
+  button(harness.render(), "重置筛选").props.onClick();
+  assert.equal(records().length, 3);
+  assert.equal(button(kinds(), "全部 3").props["aria-pressed"], true);
+});
+
+test("record counts in insight charts drill down by exact tag and field", () => {
+  const storage = memoryStorage();
+  const hit = validEntry({ id: "hit", tags: ["突破", "突破"] });
+  const partial = validEntry({ id: "partial", title: "突破", tags: ["突破失败"] });
+  const mistake = validEntry({ id: "mistake", mistakes: ["突破"] });
+  journal.saveJournal(storage, { ...journal.emptyJournal(), entries: [hit, partial, mistake] });
+  const harness = workspace(storage);
+  const tabs = () => nodes(harness.render(), node => node.type === WorkspaceTabs)[0];
+  for (const [field, id] of [["tags", hit.id], ["mistakes", mistake.id]]) {
+    tabs().props.onChange("insights");
+    const list = nodes(harness.render(), node => node.type?.name === "PatternList" && node.props.field === field)[0];
+    const chart = list.type(list.props);
+    button(chart, "突破1 篇 ↗").props.onClick();
+    assert.equal(tabs().props.value, "journal");
+    assert.deepEqual(nodes(harness.render(), node => node.type === ReviewFollowUp).map(node => node.props.entry.id), [id]);
+    nodes(harness.render(), node => node.props?.["aria-label"] === "清除样本筛选")[0].props.onClick();
+    assert.equal(nodes(harness.render(), node => node.type === ReviewFollowUp).length, 3);
+  }
+});
+
+test("backup preview shows actual additions, skips duplicate records, and keeps account conflicts intact", async () => {
+  const storage = memoryStorage();
+  const original = validEntry({ id: "conflict", title: "账户中的记录" });
+  const same = validEntry({ id: "same" });
+  const incoming = validEntry({ id: "new" });
+  journal.saveJournal(storage, { ...journal.emptyJournal(), entries: [original, same] });
+  const before = storage.getItem(journal.JOURNAL_STORAGE_KEY);
+  const harness = workspace(storage);
+  const file = nodes(harness.render(), node => node.type === "input" && node.props.type === "file")[0];
+  const payload = { ...journal.emptyJournal(), entries: [{ ...original, title: "文件中的记录" }, same, incoming] };
+  await file.props.onChange({ target: { files: [{ name: "外部备份.json", size: 512, text: async () => JSON.stringify(payload) }] } });
+  const preview = text(harness.render());
+  assert.match(preview, /外部备份\.json/);
+  assert.match(preview, /新增 1 篇复盘/);
+  assert.match(preview, /1 项重复/);
+  assert.match(preview, /1 项冲突/);
+  assert.match(preview, /文件中的记录/);
+  assert.equal(storage.getItem(journal.JOURNAL_STORAGE_KEY), before);
+  await button(harness.render(), "确认合并").props.onClick();
+  const after = journal.readJournal(storage);
+  assert.equal(after.entries.length, 3);
+  assert.equal(after.entries.find(row => row.id === original.id).title, original.title);
+  assert.match(text(harness.render()), /已导入 1 篇复盘/);
+});
+
+test("an invalid or newer backup selection invalidates every earlier preview including late reads", async () => {
+  const harness = workspace();
+  const select = (name, read) => nodes(harness.render(), node => node.type === "input" && node.props.type === "file")[0]
+    .props.onChange({ target: { files: [{ name, size: 512, text: read }] } });
+  const payload = JSON.stringify({ ...journal.emptyJournal(), entries: [validEntry()] });
+  await select("first.json", async () => payload);
+  assert.ok(button(harness.render(), "确认合并"));
+  let complete;
+  const slow = select("slow.json", () => new Promise(resolve => { complete = resolve; }));
+  await select("broken.json", async () => "malformed");
+  complete(payload);
+  await slow;
+  assert.match(text(harness.render()), /导入失败/);
+  assert.doesNotMatch(text(harness.render()), /确认合并|first\.json|slow\.json/);
+  assert.equal(harness.accountStorage.getItem(journal.JOURNAL_STORAGE_KEY), null);
+});
+
+test("a broken journal cannot be exported as an empty backup or advertised as an empty account", () => {
+  const storage = memoryStorage();
+  storage.setItem(journal.JOURNAL_STORAGE_KEY, "malformed");
+  const tree = workspace(storage).render();
+  assert.match(text(tree), /已暂停写入/);
+  assert.equal(button(tree, "导出备份").props.disabled, true);
+  assert.equal(button(tree, "导入备份").props.disabled, true);
+  assert.ok(button(tree, "备份原始数据"));
+  assert.doesNotMatch(text(tree), /从第一篇复盘开始|已完成复盘0 篇/);
+});
+
+test("a draft with completed trade fields distinguishes estimated results from included closed trades", () => {
+  const storage = memoryStorage();
+  const sample = validEntry({ status: "draft", exitDate: "2026-10-13", exitPrice: 99, fees: 3, operationPrice: 99.001 });
+  journal.saveJournal(storage, { ...journal.emptyJournal(), entries: [sample] });
+  const card = nodes(workspace(storage).render(), node => node.type === "article")[0];
+  assert.match(text(card), /¥99\.001/);
+  assert.match(text(card), /¥97\.00/);
+  assert.match(text(card), /草稿.*未计入统计/);
+});
+
+test("backup confirmation rechecks the current account and requires a new choice if another window saves", async () => {
+  const storage = memoryStorage();
+  const harness = workspace(storage);
+  const incoming = { ...journal.emptyJournal(), entries: [validEntry({ id: "new" }), validEntry({ id: "concurrent" })] };
+  const file = nodes(harness.render(), node => node.type === "input" && node.props.type === "file")[0];
+  await file.props.onChange({ target: { files: [{ name: "sample.json", size: 512, text: async () => JSON.stringify(incoming) }] } });
+  assert.match(text(harness.render()), /新增 2 篇复盘/);
+  const fromOther = { ...incoming.entries[1], title: "其他窗口更新的版本" };
+  journal.saveJournal(storage, { ...journal.emptyJournal(), entries: [fromOther] });
+  await button(harness.render(), "确认合并").props.onClick();
+  assert.match(text(harness.render()), /已重新计算差异/);
+  assert.match(text(harness.render()), /新增 1 篇复盘.*1 项冲突/);
+  assert.equal(journal.readJournal(storage).entries.length, 1);
+  await button(harness.render(), "确认合并").props.onClick();
+  const latest = journal.readJournal(storage);
+  assert.equal(latest.entries.length, 2);
+  assert.equal(latest.entries.find(row => row.id === fromOther.id).title, fromOther.title);
+});
+
+test("identical backups never trigger a redundant database write", async () => {
+  const storage = memoryStorage();
+  const sample = { ...journal.emptyJournal(), entries: [validEntry()] };
+  journal.saveJournal(storage, sample);
+  const harness = workspace(storage);
+  let writes = 0;
+  harness.setFlush(async () => { writes++; });
+  const file = nodes(harness.render(), node => node.type === "input" && node.props.type === "file")[0];
+  await file.props.onChange({ target: { files: [{ name: "same.json", size: 512, text: async () => JSON.stringify(sample) }] } });
+  assert.match(text(harness.render()), /没有可新增的内容.*1 项重复/);
+  const confirm = button(harness.render(), "确认合并");
+  assert.equal(confirm.props.disabled, true);
+  await confirm.props.onClick();
+  assert.equal(writes, 0);
+});
+
+test("rule search combines category, wording and status without modifying the saved library", () => {
+  const storage = memoryStorage();
+  const common = { ...journal.createTradingRule(), condition: "等待信号", action: "按计划执行", invalidation: "信号失效" };
+  const rules = [
+    { ...common, id: "first", title: "控制仓位", category: "risk", status: "active" },
+    { ...common, id: "second", title: "回踩确认", category: "entry", status: "testing" },
+  ];
+  journal.saveJournal(storage, { ...journal.emptyJournal(), rules });
+  const saved = storage.getItem(journal.JOURNAL_STORAGE_KEY);
+  const harness = workspace(storage);
+  nodes(harness.render(), node => node.type === WorkspaceTabs)[0].props.onChange("rules");
+  const control = label => nodes(nodes(harness.render(), node => node.type === "label" && text(node).startsWith(label))[0],
+    node => node.type === "select" || node.type === "input")[0];
+  const titles = () => nodes(harness.render(), node => node.type === "article").map(node => text(nodes(node, child => child.type === "h3")[0]));
+  control("搜索规则").props.onChange({ target: { value: "风险" } });
+  assert.deepEqual(titles(), ["控制仓位"]);
+  control("规则状态").props.onChange({ target: { value: "testing" } });
+  assert.deepEqual(titles(), []);
+  assert.match(text(harness.render()), /没有符合筛选条件的规则/);
+  control("搜索规则").props.onChange({ target: { value: "等待信号" } });
+  assert.deepEqual(titles(), ["回踩确认"]);
+  button(harness.render(), "清除规则筛选").props.onClick();
+  assert.deepEqual(titles(), ["控制仓位", "回踩确认"]);
+  assert.equal(storage.getItem(journal.JOURNAL_STORAGE_KEY), saved);
+});
+
+test("a retained review quote is labelled and excluded from quick observation prefill", () => {
+  const storage = memoryStorage();
+  const item = validEntry();
+  journal.saveJournal(storage, { ...journal.emptyJournal(), entries: [item] });
+  const quote = { stale: true, asOfDate: item.date, asOfTime: "12:00:00", updatedAt: "2026-10-13 12:00 北京时间", price: 100.125 };
+  const harness = workspace(storage, "https://example.test/review?stock=600519&compose=1", true, { "CN:600519": quote });
+  assert.equal(editor(harness).props.quote, undefined);
+  assert.equal(editor(harness).props.unavailableQuoteTime, quote.updatedAt);
+  assert.match(text(harness.render()), /上次行情价¥100\.125/);
+});
+
+test("calendar reports both month totals and unique dates independently of record filters", () => {
+  const storage = memoryStorage();
+  const entries = ["2026-10-13", "2026-10-13", "2026-10-15", "2026-11-01"].map((date, i) => validEntry({ id: String(i), date }));
+  journal.saveJournal(storage, { ...journal.emptyJournal(), entries });
+  const harness = workspace(storage);
+  const calendar = nodes(harness.render(), node => node.type?.name === "ReviewCalendar")[0];
+  const october = calendar.type({ ...calendar.props, month: "2026-10" });
+  assert.match(text(october), /10 月共 3 篇 · 2 天有记录/);
+  assert.equal(button(october, "13").props["aria-label"], "2026-10-13，2 篇复盘");
+});
+
+test("an account switch invalidates the backup preview even if both journals are empty", async () => {
+  const harness = workspace();
+  const file = nodes(harness.render(), node => node.type === "input" && node.props.type === "file")[0];
+  const payload = JSON.stringify({ ...journal.emptyJournal(), entries: [validEntry()] });
+  await file.props.onChange({ target: { files: [{ name: "mine.json", size: 512, text: async () => payload }] } });
+  harness.setUser("bob");
+  await button(harness.render(), "确认合并").props.onClick();
+  assert.equal(harness.accountStorage.getItem(journal.JOURNAL_STORAGE_KEY), null);
+  assert.match(text(harness.render()), /登录账户已变化/);
+  assert.doesNotMatch(text(harness.render()), /确认合并|mine\.json/);
+});
+
+test("retrying an unacknowledged merge flushes that exact write and never adds duplicate rows", async () => {
+  const harness = workspace();
+  const file = nodes(harness.render(), node => node.type === "input" && node.props.type === "file")[0];
+  const payload = JSON.stringify({ ...journal.emptyJournal(), entries: [validEntry()] });
+  await file.props.onChange({ target: { files: [{ name: "sample.json", size: 512, text: async () => payload }] } });
+  let attempts = 0;
+  harness.setFlush(async () => { if (++attempts === 1) throw new Error("数据库确认超时"); });
+  await button(harness.render(), "确认合并").props.onClick();
+  assert.match(text(harness.render()), /数据库确认超时/);
+  assert.doesNotMatch(text(harness.render()), /已导入 1 篇复盘/);
+  await button(harness.render(), "确认合并").props.onClick();
+  assert.equal(attempts, 2);
+  assert.equal(journal.readJournal(harness.accountStorage).entries.length, 1);
+  assert.match(text(harness.render()), /已导入 1 篇复盘/);
+});
+
+test("insight coverage counts trades in the selected currency, excluding observations and identifying pending fees", () => {
+  const source = readFileSync(new URL("../app/features/review/ReviewInsights.tsx", import.meta.url), "utf8");
+  const exports = {};
+  vm.runInNewContext(ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText, {
+    exports,
+    require(name) {
+      if (name === "react/jsx-runtime") return jsxRuntime;
+      if (name === "../../lib/tradingJournal") return journal;
+      if (name.endsWith(".css")) return { default: new Proxy({}, { get: (_, key) => key }) };
+      throw new Error(name);
+    },
+  });
+  const closed = validEntry({ status: "complete", exitDate: "2026-10-13", exitPrice: 99, fees: 0 });
+  const pending = { ...closed, id: "fee", fees: null };
+  const observed = { ...closed, id: "watch", kind: "observation", operation: "observe" };
+  const other = { ...closed, id: "usd", market: "US", code: "AAPL" };
+  let edit;
+  const tree = exports.MarketSamples({ entries: [closed, pending, observed, other], market: "CN", onEdit: value => { edit = value; } });
+  const bar = nodes(tree, node => node.type === "progress")[0];
+  assert.equal(bar.props.value, 1);
+  assert.equal(bar.props.max, 2);
+  assert.match(text(tree), /计入净盈亏 1 \/ 2 笔/);
+  button(tree, "待补费用 1").props.onClick();
+  assert.equal(edit, pending);
+  const noTrades = exports.MarketSamples({ entries: [observed, other], market: "CN" });
+  assert.equal(nodes(noTrades, node => node.type === "progress").length, 0);
+  assert.match(text(noTrades), /尚无交易记录/);
 });

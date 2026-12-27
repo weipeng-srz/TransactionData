@@ -43,18 +43,24 @@ export function selectCloseProof<T extends HoldingLevelQuote>(
     && history.dataAt === date && bar && close && history.observedAt >= date + " " + close
     && history.observedAt >= previous.history.observedAt && history.observedAt <= clock.date + " " + clock.time) {
     const old = previous.history.bars.get(date);
-    if (!old || (["open", "high", "low", "close"] as const).some(field => bar[field] !== old[field])
+    if (!old || bar.volume === 0 || (["open", "high", "low", "close"] as const).some(field => bar[field] !== old[field])
       || history.unverifiedDates?.some(day => !previous.history.unverifiedDates?.includes(day))
       || history.actions?.some(action => !previous.history.actions?.some(item =>
         item.date === action.date && item.ratio === action.ratio && item.cash === action.cash))
       || history.officialCloses?.some(row => row.date === date && row.price !== prior.price)
-      || history.publicClose?.date === date && history.publicClose.price !== prior.price) return;
+      || (!history.officialCloses?.some(row => row.date === date) && history.publicClose?.date === date
+        && history.publicClose.price !== prior.price && review.conflict)) return;
   }
   // Only a properly observed regular close can supersede a proven quote.
   // Empty data, malformed fields and extended-hours prints are not corrections.
+  // An independently verified US final trade can precede the scheduled bell by
+  // one minute. A correction to that same trade also revokes its attestation.
+  const correctedLastTrade = market === "US" && quote?.quoteKind === "delayed" && prior.quoteKind === "delayed"
+    && quote.time.padEnd(8, ":00") === prior.time.padEnd(8, ":00") && prior.time < (close ?? "");
   if (quote && !quote.quoteRefreshFailed && quote.volume && quote.volume > 0
     && Date.parse(quote.fetchedAt ?? "") >= Date.parse(prior.fetchedAt ?? "")
-    && isObservedRegularClose(quote, market, clock)
+    && Date.parse(quote.fetchedAt ?? "") <= now.getTime()
+    && (isObservedRegularClose(quote, market, clock) || correctedLastTrade)
     && (["price", "open", "high", "low", "previousClose"] as const).some(field => {
       const value = quote[field];
       return value != null && Number.isFinite(value) && value > 0 && value !== prior[field];

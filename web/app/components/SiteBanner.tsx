@@ -7,16 +7,30 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { prepareWatchlistAddition, type WatchlistStock } from "../lib/watchlist";
 import { isUSStockSymbol, marketLabel, marketOf, normalizeUSSymbol, stockRouteKey, stockStorageKey, type StockIdentity, type StockMarket } from "../lib/security";
 import { publicStockLookupError } from "../lib/stockLookupError";
+import { createRequestDeadline } from "../lib/requestDeadline";
+import { cnStockVenue, parseCnStockCode } from "../lib/cnMarketValidation";
+import { isUSFund } from "../lib/usFundProfiles";
 import { mobileBannerCompact } from "../lib/mobileNavigation";
+import { workspaceNavigationEvent } from "../lib/workspaceNavigation";
 import styles from "./SiteBanner.module.css";
 
 type Match = StockIdentity & { exchange?: string };
+type SearchResults = { matches: Match[]; preferred: number; unavailable?: StockMarket };
 type MarketChoice = StockMarket | "all";
 type BannerPage = "portfolio" | "stock" | "global" | "screener" | "review" | "account";
 type Appearance = "light" | "dark";
 type SearchPhase = "idle" | "opening" | "adding";
 
 const watchlistStorageKey = "ticklens.watchlist.v1";
+const syncLabels = {
+  idle: "账户待同步", loading: "正在同步…", ready: "账户数据已同步", saving: "保存中…", error: "保存失败，请重试",
+};
+
+// Some browsers blur the input without focusing the clicked button. Keep the
+// candidates mounted until the button's own click has selected or opened one.
+function keepSearchFocus(event: React.MouseEvent<HTMLButtonElement>) {
+  if (event.button === 0) event.preventDefault();
+}
 
 export default function SiteBanner({
   activePage,
@@ -43,12 +57,12 @@ export default function SiteBanner({
 }) {
   const { user, syncStatus } = useAuth();
   const [query, setQuery] = useState("");
-  const [matches, setMatches] = useState<Match[]>([]);
+  const [results, setResults] = useState<SearchResults | null>(null);
   const [marketFilter, setMarketFilter] = useState<MarketChoice>("all");
   const [cursor, setCursor] = useState(-1);
-  const exactIndex = matches.findIndex((item) => item.code === query.trim() || item.code === normalizeUSSymbol(query));
-  const selectedIndex = cursor >= 0 ? cursor : matches.length === 1 ? 0 : exactIndex;
-  const suggestion = matches[Math.max(0, selectedIndex)];
+  const matches = results?.matches ?? [];
+  const selectedIndex = cursor >= 0 ? cursor : (results?.preferred ?? -1);
+  const suggestion = matches[selectedIndex];
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
   const [phase, setPhase] = useState<SearchPhase>("idle");
@@ -63,6 +77,7 @@ export default function SiteBanner({
   const [compact, setCompact] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const searchToggleRef = useRef<HTMLButtonElement | null>(null);
+  const focusFrame = useRef(0);
 
   useEffect(() => {
     const media = window.matchMedia("(max-width: 820px)");
@@ -85,24 +100,38 @@ export default function SiteBanner({
   }, []);
 
   const openSearch = useCallback(() => {
+    // The portfolio stays mounted behind an open stock. Only its visible peer handles shortcuts.
+    if (formRef.current?.closest("[hidden]")) return;
     setSearchOpen(true);
+    setSuggestionsOpen(true);
     // Commit the mobile panel before focusing its formerly hidden input.
-    window.requestAnimationFrame(() => searchRef.current?.focus({ preventScroll: true }));
+    window.cancelAnimationFrame(focusFrame.current);
+    focusFrame.current = window.requestAnimationFrame(() => searchRef.current?.focus({ preventScroll: true }));
   }, []);
 
   const dismissSuggestions = useCallback(() => {
     suggestionControllerRef.current?.abort();
     setSuggestionsOpen(false);
-    setMatches([]); setCursor(-1);
+    setResults(null);
+    setCursor(-1);
     setIsSearching(false);
   }, []);
 
-  const closeSearch = useCallback(() => {
+  const cancelSearch = useCallback(() => {
+    window.cancelAnimationFrame(focusFrame.current);
+    operationRef.current?.abort();
+    operationRef.current = null;
+    setPhase("idle");
     setSearchOpen(false);
     dismissSuggestions();
     setMessage("");
-    searchToggleRef.current?.focus({ preventScroll: true });
   }, [dismissSuggestions]);
+
+  const closeSearch = useCallback(() => {
+    const mobile = window.matchMedia("(max-width: 820px)").matches;
+    (mobile ? searchToggleRef : searchRef).current?.focus({ preventScroll: true });
+    cancelSearch();
+  }, [cancelSearch]);
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
@@ -116,10 +145,7 @@ export default function SiteBanner({
       }
       if (event.key === "Escape" && !event.isComposing && !composingRef.current && formRef.current?.contains(document.activeElement)) {
         event.preventDefault();
-        searchRef.current?.focus({ preventScroll: true });
-        dismissSuggestions();
-        setMessage("");
-        if (window.matchMedia("(max-width: 820px)").matches) closeSearch();
+        closeSearch();
       }
     };
     const handleOutsidePointer = (event: PointerEvent) => {
@@ -130,18 +156,24 @@ export default function SiteBanner({
     };
     window.addEventListener("keydown", handleShortcut);
     window.addEventListener("trendsight:open-search", openSearch);
+    // The retained portfolio does not unmount on a stock route change.
+    window.addEventListener(workspaceNavigationEvent, cancelSearch);
+    window.addEventListener("popstate", cancelSearch);
     document.addEventListener("pointerdown", handleOutsidePointer);
     return () => {
       window.removeEventListener("keydown", handleShortcut);
       window.removeEventListener("trendsight:open-search", openSearch);
+      window.removeEventListener(workspaceNavigationEvent, cancelSearch);
+      window.removeEventListener("popstate", cancelSearch);
       document.removeEventListener("pointerdown", handleOutsidePointer);
+      window.cancelAnimationFrame(focusFrame.current);
       operationRef.current?.abort();
     };
-  }, [dismissSuggestions, openSearch, closeSearch]);
+  }, [dismissSuggestions, openSearch, closeSearch, cancelSearch]);
 
   useEffect(() => {
     const input = query.trim();
-    if ((input.length < 2 && !isUSStockSymbol(input)) || phase !== "idle" || !suggestionsOpen) return;
+    if ((input.length < 2 && !isUSStockSymbol(input)) || phase !== "idle" || !suggestionsOpen || results) return;
     const controller = new AbortController();
     suggestionControllerRef.current = controller;
     const timer = window.setTimeout(async () => {
@@ -150,11 +182,11 @@ export default function SiteBanner({
       try {
         const candidates = await lookupStock(input, marketFilter, controller.signal);
         if (controller.signal.aborted) return;
-        setMatches(candidates);
+        setResults(candidates);
         setMessage("");
       } catch (reason) {
         if (controller.signal.aborted) return;
-        setMatches([]); setCursor(-1);
+        setResults(null); setCursor(-1);
         setMessage(reason instanceof Error ? reason.message : "没有找到匹配的 A 股或美股");
         setMessageIsError(true);
       } finally {
@@ -165,24 +197,22 @@ export default function SiteBanner({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [phase, query, suggestionsOpen, marketFilter]);
+  }, [phase, query, suggestionsOpen, marketFilter, results]);
 
-  const resolveStock = async (value = query, signal?: AbortSignal) => {
-    const input = value.trim();
-    if (!input) throw new Error("请输入股票名称或代码");
-    const candidates = matches.length ? matches : await lookupStock(input, marketFilter, signal);
-    const exact = candidates.find((item) => stockRouteKey(item) === input || item.code === normalizeUSSymbol(input) || item.code === input);
-    const stock = (input === query.trim() && cursor >= 0 ? candidates[cursor] : exact) ?? (candidates.length === 1 ? candidates[0] : null);
+  const resolveStock = async (signal: AbortSignal) => {
+    const candidates = results ?? await lookupStock(query, marketFilter, signal);
+    signal.throwIfAborted();
+    const stock = candidates.matches[cursor >= 0 ? cursor : candidates.preferred];
     if (!stock) {
-      setMatches(candidates);
+      setResults(candidates);
       setSuggestionsOpen(true);
-      throw new Error("匹配多只证券，请先选择代码，或用上下键选定。");
+      return null;
     }
     return { code: stock.code, name: stock.name, market: stock.market, currency: stock.currency, addedAt: new Date().toISOString() };
   };
 
-  const openStock = async (value = query) => {
-    if (!value.trim() || operationRef.current) return;
+  const openStock = async () => {
+    if (!query.trim() || operationRef.current) return;
     const controller = new AbortController();
     operationRef.current = controller;
     searchRef.current?.focus({ preventScroll: true });
@@ -191,8 +221,8 @@ export default function SiteBanner({
     setMessage("");
     setMessageIsError(false);
     try {
-      const stock = await resolveStock(value, controller.signal);
-      if (controller.signal.aborted) return;
+      const stock = await resolveStock(controller.signal);
+      if (!stock || controller.signal.aborted) return;
       setQuery("");
       setSearchOpen(false);
       const routeKey = stockRouteKey(stock);
@@ -211,9 +241,9 @@ export default function SiteBanner({
     }
   };
 
-  const addStock = async (value = query) => {
+  const addStock = async () => {
     if (!user) { window.location.assign(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`); return; }
-    if (!value.trim() || operationRef.current) return;
+    if (!query.trim() || operationRef.current) return;
     const controller = new AbortController();
     operationRef.current = controller;
     searchRef.current?.focus({ preventScroll: true });
@@ -222,8 +252,8 @@ export default function SiteBanner({
     setMessage("");
     setMessageIsError(false);
     try {
-      const stock = await resolveStock(value, controller.signal);
-      if (controller.signal.aborted) return;
+      const stock = await resolveStock(controller.signal);
+      if (!stock || controller.signal.aborted) return;
       const { updated, existed } = prepareWatchlistAddition(accountStorage.getItem(watchlistStorageKey), stock);
       accountStorage.setItem(watchlistStorageKey, JSON.stringify(updated));
       window.dispatchEvent(new CustomEvent("ticklens:watchlist-change", { detail: stock }));
@@ -245,10 +275,14 @@ export default function SiteBanner({
   const globalHref = currentStockCode ? `/global-markets?stock=${encodeURIComponent(stockRouteKey({ code: currentStockCode, market: currentStockMarket }))}` : "/global-markets";
   const authQuery = authReturnPath ? `?next=${encodeURIComponent(authReturnPath)}` : "";
   const busy = phase !== "idle";
-  const showSuggestion = suggestionsOpen && Boolean(suggestion) && !busy;
+  const showSuggestion = suggestionsOpen && Boolean(results) && !busy;
+  const blocked = busy || !query.trim() || (showSuggestion && !suggestion);
   const resultsId = `site-stock-results-${activePage}`;
   const statusId = `site-stock-status-${activePage}`;
-  const feedback = phase === "opening" ? "正在查找并打开股票…" : phase === "adding" ? "正在添加自选…" : isSearching ? "正在搜索…" : message;
+  const hint = marketFilter === "US" ? "输入美股代码或名称，例如 AAPL。" : marketFilter === "CN"
+    ? "输入 A 股代码或名称，例如 600519。" : "输入股票名称或代码，例如贵州茅台、600519 或 AAPL。";
+  const feedback = phase === "opening" ? "正在查找并打开股票…" : phase === "adding" ? "正在添加自选…" : isSearching
+    ? "正在搜索…" : message || (suggestionsOpen && !query.trim() ? hint : "");
   const openPortfolioClick = activePage === "stock" && onOpenPortfolio ? (event: React.MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault();
     onOpenPortfolio();
@@ -298,11 +332,12 @@ export default function SiteBanner({
       >
         <div className={styles.mobileSearchHeading}><strong>搜索股票</strong><button type="button" onClick={closeSearch} aria-label="关闭股票搜索">关闭</button></div>
         <div className={styles.searchField}>
-          <select className={styles.marketChoice} aria-label="搜索市场" value={marketFilter} onChange={(event) => {
+          <select className={styles.marketChoice} aria-label="搜索市场" value={marketFilter} disabled={busy} onChange={(event) => {
             dismissSuggestions();
             setMarketFilter(event.target.value as MarketChoice);
             setSuggestionsOpen(true);
             setMessage("");
+            setMessageIsError(false);
             searchRef.current?.focus();
           }}>
             <option value="all">全部</option><option value="CN">A 股</option><option value="US">美股</option>
@@ -313,31 +348,31 @@ export default function SiteBanner({
             id={`site-stock-search-${activePage}`}
             type="search"
             role="combobox"
+            aria-keyshortcuts="Meta+K Control+K"
             aria-autocomplete="list"
             aria-haspopup="dialog"
             aria-expanded={showSuggestion}
             aria-controls={showSuggestion ? resultsId : undefined}
-            aria-describedby={feedback ? statusId : undefined}
+            aria-describedby={showSuggestion ? resultsId + "-selection" : feedback ? statusId : undefined}
             value={query}
             onFocus={() => setSuggestionsOpen(true)}
             onChange={(event) => {
-              suggestionControllerRef.current?.abort();
+              dismissSuggestions();
               setQuery(event.target.value);
               setSuggestionsOpen(true);
-              setMatches([]); setCursor(-1);
-              setIsSearching(false);
               setMessage("");
               setMessageIsError(false);
             }}
             onCompositionStart={() => { composingRef.current = true; }}
             onCompositionEnd={() => { composingRef.current = false; }}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && (composingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) {
-                event.preventDefault();
+              if (composingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+                if (event.key === "Enter") event.preventDefault();
+                return;
               }
-              if ((event.key === "ArrowDown" || event.key === "ArrowUp") && showSuggestion && !event.nativeEvent.isComposing) {
+              if ((event.key === "ArrowDown" || event.key === "ArrowUp") && showSuggestion) {
                 event.preventDefault();
-                const next = event.key === "ArrowDown" ? (cursor + 1) % matches.length : (cursor <= 0 ? matches.length : cursor) - 1;
+                const next = event.key === "ArrowDown" ? (selectedIndex + 1) % matches.length : (selectedIndex <= 0 ? matches.length : selectedIndex) - 1;
                 setCursor(next);
                 document.getElementById(resultsId + "-" + next)?.scrollIntoView({ block: "nearest" });
               }
@@ -350,35 +385,40 @@ export default function SiteBanner({
             maxLength={40}
             readOnly={busy}
           />
-          {showSuggestion && suggestion ? (
+          {showSuggestion && results ? (
             <div id={resultsId} className={styles.suggestion} role="dialog" aria-label="股票搜索结果与操作">
-              <div className={styles.candidates} aria-label="候选证券">
+              <div className={styles.selection} id={resultsId + "-selection"} role="status" aria-atomic="true">
+                {results.unavailable && <span className={styles.partial}>{marketLabel(results.unavailable)}检索暂不可用，请核对候选。</span>}
+                <span>{matches.length} 只 · {suggestion ? "已选 " + suggestion.code : matches.length === 1 && !results.unavailable ? "请核对代码后选择" : "请选择证券"}</span>
+                <span className={styles.keys}>↑↓ 选择 · 回车查看</span>
+              </div>
+              <div className={styles.candidates} role="group" aria-label="候选证券">
                 {matches.map((item, index) => <button key={stockStorageKey(item)} id={resultsId + "-" + index}
-                  type="button" aria-pressed={index === selectedIndex}
+                  type="button" aria-pressed={index === selectedIndex} onMouseDown={keepSearchFocus}
                   onClick={() => { setCursor(index); setMessage(""); }}>
-                  <strong>{item.code} · {item.name}</strong>
+                  <strong>{item.name}</strong>
+                  <span className={styles.symbol}>{item.code}</span>
                   <small>{marketLabel(marketOf(item))} · {item.market === "CN"
-                    ? (item.code.startsWith("6") ? "上交所 · 股票" : "深交所 · 股票")
-                    : `${item.exchange || "交易所未提供"} · ${/ETF/i.test(item.name) ? "ETF" : "证券类型待核验"}`} · {item.currency}</small>
+                    ? (cnStockVenue(item.code) === "sh" ? "上交所 · 股票" : "深交所 · 股票")
+                    : `${item.exchange || "交易所未提供"} · ${isUSFund(item.code, item.name) ? "ETF" : "证券类型待核验"}`} · {item.currency}</small>
                 </button>)}
               </div>
-              <span role="status">{selectedIndex < 0 ? "请选择证券 · 可用上下键" : "已选 " + suggestion.code}</span>
               <div className={styles.suggestionActions}>
-                <button type="button" disabled={busy || selectedIndex < 0} onClick={() => void openStock(stockRouteKey(suggestion))}>查看个股</button>
-                {user && <button type="button" disabled={busy || selectedIndex < 0} onClick={() => void addStock(stockRouteKey(suggestion))}>＋ 添加自选</button>}
+                <button type="button" disabled={blocked} onMouseDown={keepSearchFocus} onClick={() => void openStock()}>查看个股</button>
+                {user && <button type="button" disabled={blocked} onMouseDown={keepSearchFocus} onClick={() => void addStock()}>＋ 添加自选</button>}
               </div>
             </div>
           ) : null}
           <kbd aria-hidden="true">⌘ K</kbd>
-          {user && <button className={styles.addButton} type="button" disabled={busy || !query.trim()} onClick={() => void addStock()} aria-label="添加自选股">{phase === "adding" ? "添加中…" : "添加自选"}</button>}
-          <button type="submit" disabled={busy || !query.trim()}>
+          {user && <button className={styles.addButton} type="button" disabled={blocked} onMouseDown={keepSearchFocus} onClick={() => void addStock()} aria-label="添加自选股">{phase === "adding" ? "添加中…" : "添加自选"}</button>}
+          <button type="submit" disabled={blocked} onMouseDown={keepSearchFocus}>
             <span className={styles.desktopButtonLabel}>{phase === "opening" ? "打开中…" : activePage === "stock" ? "切换个股" : "查看个股"}</span>
             <span className={styles.mobileButtonLabel}>{phase === "opening" ? "加载" : "查看"}</span>
           </button>
         </div>
         <p
           id={statusId}
-          className={feedback ? `${styles.searchMessage} ${messageIsError && !busy && !isSearching ? styles.searchError : ""}` : styles.srOnly}
+          className={feedback ? `${styles.searchMessage} ${message && messageIsError && !busy && !isSearching ? styles.searchError : ""}` : styles.srOnly}
           role="status"
           aria-live="polite"
           aria-atomic="true"
@@ -386,7 +426,7 @@ export default function SiteBanner({
       </form>
 
       <div className={styles.bannerActions}>
-        <span className={styles.dataState} data-sync={user ? syncStatus : undefined} title={statusText} aria-live="polite"><i /><span>{user ? syncStatus === "saving" ? "保存中…" : syncStatus === "error" ? "保存失败，请重试" : "账户数据已同步" : statusText}</span></span>
+        <span className={styles.dataState} data-sync={user ? syncStatus : undefined} title={statusText} aria-live="polite"><i /><span>{user ? syncLabels[syncStatus] : statusText}</span></span>
         <Link className={styles.accountLink} href={user ? "/account" : `/login${authQuery}`} aria-current={activePage === "account" ? "page" : undefined} aria-label={user ? "个人中心" : "登录"}><span className={styles.accountAvatar} aria-hidden="true">{user ? Array.from(user.displayName || user.email)[0]?.toLocaleUpperCase() : "访"}</span><span className={styles.accountLabel}>{user ? "个人中心" : "登录"}</span></Link>
         {!user && <Link className={styles.registerLink} href={`/register${authQuery}`}>注册</Link>}
         <button className={styles.iconButton} type="button" onClick={onToggleAppearance} aria-label={`切换到${appearance === "light" ? "深色" : "浅色"}外观`} title={`切换到${appearance === "light" ? "深色" : "浅色"}外观`}>
@@ -399,34 +439,64 @@ export default function SiteBanner({
   );
 }
 
-async function lookupStock(query: string, filter: MarketChoice, signal?: AbortSignal): Promise<Match[]> {
-  const normalized = query.trim();
-  const queryLooksUS = /^US:/i.test(normalized) || /^[A-Za-z][A-Za-z0-9.-]{0,9}$/.test(normalized);
-  const request = async (endpoint: string): Promise<Match[]> => {
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query: normalized.replace(/^US:/i, ""), multiple: true }),
-      signal,
-    });
-    const body = await response.json();
-    if (!response.ok) throw new Error(String(body.error || "股票查询失败"));
-    const market = endpoint.includes("us-stock") ? "US" : "CN";
-    return (Array.isArray(body) ? body : [body]).flatMap((item): Match[] => {
-      const code = market === "US" ? normalizeUSSymbol(item.code) : String(item.code ?? "");
-      const name = String(item.name ?? "");
-      if (!(market === "US" ? isUSStockSymbol(code) : /^\d{6}$/.test(code)) || !name) return [];
-      return [{ code, name, market, currency: market === "US" ? "USD" : "CNY", exchange: item.exchange }];
-    });
+async function lookupStock(query: string, filter: MarketChoice, signal?: AbortSignal): Promise<SearchResults> {
+  const input = query.trim();
+  const cnCode = parseCnStockCode(input);
+  if (!cnCode && /^(?:sh|sz|bj)?\d{6}(?:\.(?:sh|sz|bj))?$/i.test(input)) {
+    throw new Error("请核对沪深股票代码、证券类型和交易所。");
+  }
+  const explicitUS = /^US:/i.test(input);
+  if ((cnCode && filter === "US") || (explicitUS && filter === "CN")) {
+    throw new Error("代码与搜索市场不符，请切换市场。");
+  }
+  if (explicitUS && !isUSStockSymbol(input)) throw new Error("请输入有效的美股代码，例如 US:AAPL。");
+  const normalized = cnCode || input.replace(/^US:/i, "");
+  const usCode = explicitUS || (filter !== "CN" && !cnCode && isUSStockSymbol(input));
+  const markets: StockMarket[] = filter !== "all" ? [filter] : cnCode ? ["CN"] : usCode ? ["US"] : ["CN", "US"];
+  const request = async (market: StockMarket): Promise<Match[]> => {
+    const deadline = createRequestDeadline(signal, 15_000);
+    try {
+      return await deadline.run(async () => {
+        const response = await fetch(market === "US" ? "/api/us-stock-lookup" : "/api/local-stock-lookup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query: normalized, multiple: true }),
+          signal: deadline.signal,
+        });
+        const body = await response.json();
+        if (response.status === 404 && typeof body?.error === "string" && body.error.includes("没有找到")) return [];
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const currency = market === "US" ? "USD" : "CNY";
+        return (Array.isArray(body) ? body : [body]).map((item): Match => {
+          const code = typeof item?.code !== "string" ? "" : market === "US" ? normalizeUSSymbol(item.code) : item.code.trim();
+          const name = typeof item?.name === "string" ? item.name.trim() : "";
+          const valid = market === "US" ? isUSStockSymbol(code) : /^[036]\d{5}$/.test(code) && parseCnStockCode(code) === code;
+          if (!valid || !name
+            || (item.market != null && item.market !== market) || (item.currency != null && item.currency !== currency)) {
+            throw new Error("无效证券");
+          }
+          return { code, name, market, currency, exchange: typeof item.exchange === "string" ? item.exchange : undefined };
+        });
+      });
+    } catch {
+      throw new Error("股票检索服务暂不可用");
+    } finally {
+      deadline.dispose();
+    }
   };
-  const cn = "/api/local-stock-lookup";
-  const us = "/api/us-stock-lookup";
-  const endpoints = filter === "US" ? [us] : filter === "CN" ? [cn] :
-    queryLooksUS ? [us] : /^\d{6}$/.test(normalized) ? [cn] : [cn, us];
   const errors: unknown[] = [];
-  const results = await Promise.all(endpoints.map((url) => request(url).catch((error) => { errors.push(error); return []; })));
+  let unavailable: StockMarket | undefined;
+  const results = await Promise.all(markets.map((market) => request(market).catch((error) => {
+    errors.push(error);
+    unavailable = market;
+    return [];
+  })));
   if (signal?.aborted) throw signal.reason;
   const candidates = results.flat();
   if (!candidates.length) throw publicStockLookupError(errors);
-  return candidates;
+  // A lone fuzzy ticker or an incomplete cross-market search is not proof of identity.
+  const exact = candidates.findIndex((item) => item.code === normalizeUSSymbol(normalized));
+  const singleName = !unavailable && !cnCode && !explicitUS && candidates.length === 1
+    && candidates[0].name.toLowerCase() === normalized.toLowerCase();
+  return { matches: candidates, preferred: singleName ? 0 : exact, unavailable };
 }

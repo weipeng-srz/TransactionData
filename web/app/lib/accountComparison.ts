@@ -51,6 +51,17 @@ export function compareJournal(comparison: AccountComparison) {
       if (selected) (combined[section] as Item[]).push(selected);
     }
   }
+  // One window may delete the source while the other adds a rule. Preserve
+  // historical imports that already lacked a source, but never create a new gap.
+  if (!overlaps && combined.rules.length) {
+    const retained = new Set(combined.entries.map((entry) => entry.id));
+    const original = new Set(base.entries.map((entry) => entry.id));
+    const sources = new Map(base.rules.map((rule) => [rule.id, rule.sourceEntryId]));
+    for (const { id, sourceEntryId } of combined.rules) {
+      if (sourceEntryId && !retained.has(sourceEntryId) &&
+        (original.has(sourceEntryId) || sources.get(id) !== sourceEntryId)) overlaps += 1;
+    }
+  }
   return { changes, overlaps, combined: overlaps ? null : JSON.stringify(parseJournal(combined)) };
 }
 

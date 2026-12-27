@@ -91,6 +91,22 @@ test("wrong login is generic, valid login survives a fresh handler and logout re
   assert.equal(sqlite.prepare("SELECT COUNT(*) AS total FROM auth_sessions").get().total, 1);
 });
 
+test("an account-bound logout cannot revoke a replacement account or expire its cookie", async (t) => {
+  const { handlers } = fixture(t);
+  const alice = await register(handlers);
+  const bob = await register(handlers, { ...credentials, email: "bob@example.com" });
+  const intended = { userId: alice.body.user.id };
+  const changed = await handlers.logout(request("logout", intended, bob.cookie));
+  assert.equal(changed.status, 401);
+  assert.equal((await changed.json()).code, "ACCOUNT_CHANGED");
+  assert.equal(changed.headers.has("set-cookie"), false);
+  const done = await handlers.logout(request("logout", intended, alice.cookie));
+  assert.equal(done.status, 200);
+  assert.equal(done.headers.has("set-cookie"), false, "an old response must not overwrite a newer login cookie");
+  assert.equal((await (await handlers.me(request("me", undefined, alice.cookie))).json()).user, null);
+  assert.equal((await (await handlers.me(request("me", undefined, bob.cookie))).json()).user.id, bob.body.user.id);
+});
+
 test("anonymous access cannot be forged with old user headers, localhost, random or expired cookies", async (t) => {
   const { handlers, advance } = fixture(t);
   assert.equal(await resolveUserKey(new Request("http://localhost/api/research-state", { headers: { "oai-authenticated-user-email": credentials.email } })), null);

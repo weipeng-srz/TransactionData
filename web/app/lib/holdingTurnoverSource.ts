@@ -73,20 +73,31 @@ async function fetchStockBars(code: string, limit: number): Promise<TurnoverBar[
   });
 }
 
-function fetchIndexBars(security: Security): Promise<TurnoverBar[]> {
+function fetchIndexBars(security: Security, date: string, time: string): Promise<TurnoverBar[]> {
+  let incomplete: TurnoverBar[] | undefined;
   return Promise.any(eastmoneyTrendsHosts.map(async (host) => {
     const text = await sourceText(host + eastmoneyTrends, {
       secid: `90.${security.code}`,
       fields1: "f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13", fields2: "f51,f52,f53,f54,f55,f56,f57,f58",
       ut: "bd1d9ddb04089700cf9c27f6f7426281", ndays: "2", iscr: "0", iscca: "0",
     }, "https://quote.eastmoney.com/");
-    const data = (JSON.parse(text) as { data?: { code?: unknown; trends?: unknown } }).data;
-    if (data?.code !== security.code || !Array.isArray(data.trends) || !data.trends.length) throw new Error("东方财富未返回对应行业指数");
-    return parseBars(data.trends, (raw) => {
+    const { rc, data } = JSON.parse(text) as { rc?: number; data?: { code?: unknown; trends?: unknown } };
+    if ((rc !== undefined && rc !== 0) || data?.code !== security.code || !Array.isArray(data.trends) || !data.trends.length) {
+      throw new Error("东方财富未返回对应行业指数");
+    }
+    const bars = parseBars(data.trends, (raw) => {
       const fields = String(raw).split(",");
       return [fields[0], fields[2], fields[6]];
     });
-  }));
+    if (sameClockReturn(bars, date, time) != null) return bars;
+    incomplete = bars;
+    throw new Error("行业指数缺少同刻价格或前收");
+  })).catch((reason) => {
+    // Preserve a normal missing observation when neither mirror has the
+    // requested cutoff. Only a failure of both feeds is a transport error.
+    if (incomplete) return incomplete;
+    throw reason;
+  });
 }
 
 async function directoryRows(filter: string, columns: string, size: number): Promise<Record<string, unknown>[]> {
@@ -106,7 +117,8 @@ async function fetchIndustry(code: string): Promise<Industry | null> {
     "SECUCODE,BOARD_CODE_BK_2LEVEL,BOARD_NAME_2LEVEL,BOARD_CODE_BK_3LEVEL,BOARD_NAME_3LEVEL",
     1,
   );
-  if (profile?.SECUCODE !== securityCode) return null;
+  if (!profile) return null;
+  if (profile.SECUCODE !== securityCode) throw new Error("东方财富行业目录证券代码不匹配");
   const boardCode = String(profile.BOARD_CODE_BK_2LEVEL ?? "");
   const boardName = String(profile.BOARD_NAME_2LEVEL ?? "").trim();
   if (!/^BK\d{4}$/.test(boardCode) || !boardName) return null;
@@ -175,7 +187,9 @@ async function gatherTurnoverReport(code: string, now: Date): Promise<HoldingTur
     return changePct == null ? null : { ...security, changePct };
   };
   const [index, ...peers] = await Promise.allSettled([
-    cacheRequest(indexHistories, industry.board.code, historyTtl, () => fetchIndexBars(industry.board))
+    cacheRequest(indexHistories, `${industry.board.code}:${turnover.date}:${turnover.time}`, historyTtl,
+      () => fetchIndexBars(industry.board, turnover.date, turnover.time),
+      bars => sameClockReturn(bars, turnover.date, turnover.time) != null)
       .then((bars) => toReturn(industry.board, bars)),
     ...industry.peers.map((peer) => fetchStockBars(peer.code, 100).then((bars) => toReturn(peer, bars))),
   ]);
@@ -189,5 +203,6 @@ export function fetchHoldingTurnoverReport(code: string, now = new Date()): Prom
   const session = getHoldingDailySession("CN", now);
   const timeBucket = Math.floor(now.valueOf() / historyTtl);
   return cacheRequest(histories, `${code}:${session?.date ?? ""}:${timeBucket}`, historyTtl, () => gatherTurnoverReport(code, now),
-    (report) => !report.turnoverFailed && !report.turnover.delayed && !report.industryFailed);
+    (report) => !report.turnoverFailed && !report.turnover.delayed && !report.profileError && !report.industryFailed
+      && (!report.industryName || !report.turnover.time || report.industry != null));
 }

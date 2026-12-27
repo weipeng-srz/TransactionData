@@ -2,10 +2,12 @@ import { exchangeClock } from "./quoteEvidence.ts";
 import { hasMinuteGap, minuteRefreshIssue } from "./minuteQuality.ts";
 import { clockMinuteOfDay } from "./cnTradingSession.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
+import { normalizeUSSymbol } from "./security.ts";
 import type { RealtimeMinuteCandle, RealtimeSnapshot } from "./realtimeMarket.ts";
 import { nextUSClose, usableUSMinute, usMinuteOffset, usMinuteSources } from "./usMinuteSession.ts";
 
 type USMinuteResult = Pick<RealtimeSnapshot, "minuteSupplement" | "minuteBackupNote"> & {
+  code?: string;
   source: string; date: string; candles: RealtimeMinuteCandle[]; noTradeMinutes: string[]; fetchedAt: string;
 };
 type MinuteRow = { date: string; time: string; values: number[] };
@@ -48,6 +50,7 @@ function selectSession(rows: MinuteRow[], source: string, now: Date) {
   const candles = new Map<string, RealtimeMinuteCandle>();
   const noTrade = new Set<string>();
   let date = "";
+  let conflict = "";
   for (const row of rows) {
     if (row.date < date) continue;
     const [open, close, high, low, volume, amount] = row.values;
@@ -58,6 +61,7 @@ function selectSession(rows: MinuteRow[], source: string, now: Date) {
     if (date !== row.date) {
       candles.clear();
       noTrade.clear();
+      conflict = "";
       date = row.date;
     }
     // A positive print supersedes a zero-volume placeholder. Never synthesize a candle.
@@ -66,8 +70,12 @@ function selectSession(rows: MinuteRow[], source: string, now: Date) {
       continue;
     }
     noTrade.delete(row.time);
+    const prior = candles.get(bar.time);
+    if (prior && (["open", "high", "low", "close"] as const)
+      .some(key => prior[key].toFixed(4) !== bar[key].toFixed(4))) conflict = bar.time;
     candles.set(bar.time, bar);
   }
+  if (conflict) throw new Error("美股分钟 " + conflict + " 同刻价格冲突");
   return { date, source, fetchedAt: now.toISOString(), noTradeMinutes: [...noTrade].sort(),
     candles: [...candles.values()].sort((a, b) => a.time.localeCompare(b.time)) };
 }
@@ -76,7 +84,7 @@ function minuteNumber(value: unknown) {
   return typeof value === "number" || (typeof value === "string" && value.trim()) ? Number(value) : NaN;
 }
 
-export function parseSinaUSMinutes(body: string, now = new Date()) {
+export function parseSinaUSMinutes(body: string, now = new Date(), code?: string) {
   const start = body.indexOf("[");
   const end = body.lastIndexOf("]");
   if (start < 0 || end < start) throw new Error("未返回美股分钟数据");
@@ -84,7 +92,10 @@ export function parseSinaUSMinutes(body: string, now = new Date()) {
   if (!Array.isArray(rows) || rows.length > 4096) throw new Error("美股分钟数据格式异常");
   // Sina labels minute ends in New York time, spanning multiple sessions.
   return selectSession(rows.flatMap((row) => {
-    if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:00$/.test(row?.d)) return [];
+    if (code && [row?.symbol, row?.code].some(id => id != null && normalizeUSSymbol(id) !== code)) {
+      throw new Error("美股分钟数据与请求证券不符");
+    }
+    if (typeof row?.d !== "string" || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:00$/.test(row.d)) return [];
     return [{ date: row.d.slice(0, 10), time: row.d.slice(11, 16), values: [row.o, row.c, row.h, row.l, row.v, row.a].map(minuteNumber) }];
   }), usMinuteSources.sina, now);
 }
@@ -130,7 +141,7 @@ async function fetchUSMinutes(code: string, source: "sina" | "eastmoney", signal
       if (source === "sina") {
         const url = new URL(sinaEndpoint);
         url.search = new URLSearchParams({ symbol: code, type: "1", ___qn: "3" }).toString();
-        return parseSinaUSMinutes(await readProvider(url, deadline.signal));
+        return parseSinaUSMinutes(await readProvider(url, deadline.signal), new Date(), code);
       }
       const id = await eastmoneyId(code, deadline.signal);
       const url = new URL("https://push2his.eastmoney.com/api/qt/stock/kline/get");
@@ -231,16 +242,26 @@ export async function loadUSMinutes(code: string, signal: AbortSignal, quote?: P
       ...snapshot, minuteCandles: last.candles, minuteStatus: "ready", minuteFetchedAt: last.fetchedAt, minuteSource: last.source,
     }, "US"))) break;
   }
+  if (last) last = { ...last, code };
   if (last && (last.candles.length || last.noTradeMinutes.length)) {
-    if (completed.size >= 128) completed.delete(completed.keys().next().value!);
+    // Another request can finish while this one waits for the backup. Compare
+    // primary observations so a late supplement cannot roll back a newer feed.
+    const current = completed.get(code);
+    if (current) {
+      const cachedAt = current.minuteSupplement?.primaryFetchedAt ?? current.fetchedAt;
+      const incomingAt = last.minuteSupplement?.primaryFetchedAt ?? last.fetchedAt;
+      if (current.date > last.date || (current.date === last.date && (cachedAt > incomingAt
+        || (cachedAt === incomingAt && current.candles.length >= last.candles.length)))) return last;
+    } else if (completed.size >= 128) completed.delete(completed.keys().next().value!);
     completed.set(code, last);
   }
   return last;
 }
 
 export function combineUSMinutes(quote: RealtimeSnapshot, minutes?: USMinuteResult): RealtimeSnapshot {
-  // Do not join the opening minutes of a new day to the previous regular close.
-  const ready = minutes && minutes.date === quote.date && (minutes.candles.length > 0 || minutes.noTradeMinutes.length > 0);
+  // Neither another listing nor a new session can supply missing quote evidence.
+  const ready = minutes && (!minutes.code || minutes.code === quote.code)
+    && minutes.date === quote.date && (minutes.candles.length > 0 || minutes.noTradeMinutes.length > 0);
   return { ...quote, minuteSource: minutes?.source ?? usMinuteSources.unavailable,
     minuteStatus: ready ? "ready" : minutes ? "empty" : "error",
     minuteFetchedAt: minutes?.fetchedAt,

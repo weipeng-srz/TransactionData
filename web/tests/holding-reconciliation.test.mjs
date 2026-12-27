@@ -117,7 +117,7 @@ test("malformed or duplicate account rows cannot be silently dropped by a fresh 
   await client.refreshAccountStorageKey(holdKey);
   await assert.rejects(submitHoldingChanges(changes, { ...base, revision: 5 }, assert.fail, assert.fail), /服务器持仓/);
   service.records.set(holdKey, { ...original, revision: 6 });
-  service.records.set(watchKey, { key: watchKey, value: '[{"code":"invalid"}]', revision: 1 });
+  service.records.set(watchKey, { key: watchKey, value: '[{"code":"invalid"}]', revision: 1, mutationId: "fixture-watch" });
   await client.refreshAccountStorageKey(holdKey);
   await assert.rejects(submitHoldingChanges(changes, { ...base, revision: 6 }, assert.fail, assert.fail), /服务器自选/);
   assert.deepEqual(service.writes, []);
@@ -155,6 +155,24 @@ test("the watch server acknowledgement precedes a single holdings write and unch
   assert.equal(result["000001"].shares, 200);
   assert.equal(result["600000"].cost, 1.323);
   assert.equal(client.getConfirmedAccountEntry(holdKey).revision, 5);
+});
+
+test("name-only imports keep the actual balance date through preview, submission and server acknowledgement", async t => {
+  const trade = { date: "2026-12-18", side: "buy", shares: 20, price: 4.225, before: 0, priorCost: 0 };
+  const holdings = { ...before, "US:ABC": { ...before["US:ABC"], trades: [trade] } };
+  const service = await demoAccount(t, holdings);
+  const csv = positions.parseHoldingsCsv(header + "\n000001,甲更名,100,10\nABC,乙更名,20,4.225", "2026-12-24T06:00:00Z");
+  const { changes } = reconcileHoldings(csv, holdings, []);
+  for (const key of ["000001", "US:ABC"]) assert.equal(changes.updates[key].updatedAt, stamp);
+  await submitHoldingChanges(changes, { ...base, holdings }, assert.fail, getCommit());
+  await client.flushAccountStorageKey(holdKey);
+  const saved = positions.parseHoldings(JSON.parse(service.records.get(holdKey).value));
+  assert.deepEqual(saved["US:ABC"].trades, [trade]);
+  for (const key of ["000001", "US:ABC"]) {
+    assert.equal(saved[key].name, csv.holdings[key].name);
+    assert.equal(saved[key].updatedAt, stamp);
+    assert.equal(saved[key].recordRevision, 5);
+  }
 });
 
 test("a later holdings conflict keeps both the confirmed transfer and pending holdings without faking a receipt", async (t) => {
@@ -333,4 +351,68 @@ test("CSV preview requires opt-in changes, resets a partial acknowledgement and 
   submit().onClick();
   assert.deepEqual(Object.keys(commits[0].updates), ["600000"]);
   assert.deepEqual(commits[0].closeOnly, []);
+});
+
+// Keep the actual hook's undo state between renders and use the same mock
+// account transport as the import and acknowledgement tests above.
+function holdingSyncRenderer() {
+  const state = [];
+  let cursor = 0;
+  const react = {
+    useState(initial) {
+      const index = cursor++;
+      if (!(index in state)) state[index] = initial;
+      return [state[index], value => { state[index] = typeof value === "function" ? value(state[index]) : value; }];
+    },
+    useRef: current => state[cursor++] ??= { current }, useMemo: fn => fn(), useCallback: fn => fn,
+    useEffect() {}, useSyncExternalStore: (_, read) => read(),
+  };
+  const modules = { react, "../lib/accountStorage": client, "../lib/holdings": positions, "../lib/security": security };
+  const exports = {};
+  vm.runInNewContext(hook, { exports, require: path => modules[path] });
+  return () => { cursor = 0; return exports.useHoldingsSync(true); };
+}
+
+test("unchanged balances retain their date, wait for acknowledgement and distinguish undo from reopening", async t => {
+  await demoAccount(t);
+  const render = holdingSyncRenderer();
+  const key = "000001";
+  render().commit({ [key]: { ...before[key], updatedAt: new Date().toISOString() } });
+  assert.equal(render().rows[0].status, "saving");
+  await client.flushAccountStorageKey(holdKey);
+  assert.equal(render().rows[0].status, "confirmed");
+  assert.equal(render().holdings[key].updatedAt, stamp);
+  render().commit({ [key]: null });
+  await client.flushAccountStorageKey(holdKey);
+  await render().undoRemoval();
+  await client.flushAccountStorageKey(holdKey);
+  assert.equal(render().holdings[key].priorClosedAt, undefined);
+  assert.equal(render().holdings[key].updatedAt, stamp);
+  render().commit({ [key]: null });
+  await client.flushAccountStorageKey(holdKey);
+  const closedAt = render().closed[0].closedAt;
+  for (const shares of [101, 102]) {
+    render().commit({ [key]: { ...before[key], shares, updatedAt: new Date().toISOString() } });
+    await client.flushAccountStorageKey(holdKey);
+    assert.equal(render().holdings[key].priorClosedAt, closedAt);
+  }
+});
+
+test("undo cannot overwrite a later archive for the same security even after repeated confirmation", async t => {
+  const service = await demoAccount(t);
+  const render = holdingSyncRenderer();
+  const key = "000001";
+  render().commit({ [key]: null });
+  await client.flushAccountStorageKey(holdKey);
+  const latest = service.records.get(holdKey);
+  const replacement = { ...render().closed[0], position: { ...before[key], cost: 11, shares: 200 } };
+  service.records.set(holdKey, { ...latest, revision: 7, mutationId: "reclosed",
+    value: JSON.stringify([...Object.values(render().holdings), replacement]) });
+  for (let i = 0; i < 2; i++) {
+    await render().undoRemoval();
+    assert.match(render().undoMessage, /归档已变化/);
+    assert.equal(render().holdings[key], undefined);
+    assert.equal(render().closed[0].position.shares, 200);
+  }
+  assert.deepEqual(service.writes, [holdKey]);
 });

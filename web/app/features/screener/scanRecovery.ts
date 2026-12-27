@@ -1,4 +1,6 @@
 import type { ScanCheckpoint, ScreenerFeed, ScreenerMarket, ScreenerStrategyEvidence } from "../../lib/screenerTypes";
+import { usStockSymbolPattern } from "../../lib/security.ts";
+import { cnListVenue } from "../../lib/screenerAssessment.ts";
 
 export const completedCache = "screener-completed";
 export const partialCache = "screener-partial";
@@ -19,14 +21,58 @@ export function publicSnapshot(feed: ScreenerFeed): ScreenerFeed {
   return { ...feed, diagnostics: { ...feed.diagnostics, checkpoint: undefined, round: undefined } };
 }
 
+function strings(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(item => typeof item === "string");
+}
+
+// Both a cached snapshot and a streamed response can be incomplete. Validate
+// the fields used by the table and the detail drawer before adopting either.
+export function isValidScreenerFeed(value: unknown, market: ScreenerMarket): value is ScreenerFeed {
+  const feed = value as ScreenerFeed | null;
+  if (!feed || feed.market !== market || !Number.isFinite(Date.parse(feed.fetchedAt))
+    || typeof feed.tradeDate !== "string" || typeof feed.source !== "string" || !feed.snapshot || !feed.brief
+    || !Number.isFinite(feed.snapshot.moodScore) || !Array.isArray(feed.opportunities)
+    || (feed.snapshot.indexEvidence != null && !strings(feed.snapshot.indexEvidence))
+    || !Array.isArray(feed.themes) || !feed.themes.every(theme => theme && typeof theme.name === "string"
+      && Number.isFinite(theme.change) && Number.isInteger(theme.heat) && theme.heat >= 1 && theme.heat <= 5)
+    || !Array.isArray(feed.sourceLinks) || !feed.sourceLinks.every(link => link && typeof link.url === "string")
+    || !Array.isArray(feed.structure?.rows) || !feed.structure.rows.every(row => row && strings(row.names))
+    || !Array.isArray(feed.structure.stats) || !feed.structure.stats.every(item => item && typeof item.label === "string")
+    || !Array.isArray(feed.strategyEvidence) || (feed.strategyEvidence.length && !validItems(feed.strategyEvidence))
+    || typeof feed.diagnostics?.incomplete !== "boolean" || !strings(feed.diagnostics.warnings)
+    || ![feed.diagnostics.universeCount, feed.diagnostics.scannedCount, feed.diagnostics.analyzedCount,
+      feed.diagnostics.qualityCount, feed.diagnostics.prefilterCount].every(n => Number.isInteger(n) && n >= 0)) return false;
+  const sample = feed.diagnostics.sampling;
+  if (sample && (!Number.isSafeInteger(sample.cap) || sample.cap <= 0
+    || !Array.isArray(sample.excluded) || !sample.excluded.every(g => g && strings(g.symbols))
+    || !Array.isArray(sample.groups) || !sample.groups.every(Boolean) || !strings(sample.shortHistory)
+    || !strings(sample.failedHistory) || !strings(sample.basisExcluded) || (sample.requested && !strings(sample.requested)))) return false;
+  const seen = new Set<string>();
+  for (const stock of feed.opportunities) {
+    if (!stock || stock.market !== market || typeof stock.symbol !== "string"
+      || (market === "CN" ? !cnListVenue(stock.symbol) || stock.currency !== "CNY"
+        : !usStockSymbolPattern.test(stock.symbol) || stock.currency !== "USD")
+      || seen.has(stock.symbol) || typeof stock.name !== "string" || !stock.audit || !stock.plan || !stock.chart
+      || !strings(stock.chart.dates) || !Array.isArray(stock.chart.prices) || !Array.isArray(stock.chart.volumes)
+      || stock.chart.dates.length !== stock.chart.prices.length || stock.chart.dates.length !== stock.chart.volumes.length
+      || !stock.chart.prices.every(Number.isFinite) || !stock.chart.volumes.every(Number.isFinite)
+      || !strings(stock.strategies) || !strings(stock.themes) || !strings(stock.reasons) || !strings(stock.risks)
+      || (stock.riskEvidence && !Array.isArray(stock.riskEvidence.factors))
+      || (stock.researchScore && (!Array.isArray(stock.researchScore.dimensions) || !stock.researchScore.dimensions.every(Boolean)))
+      || ![stock.price, stock.score, stock.risk, stock.change, stock.volumeRatio, stock.turnover,
+        stock.phaseAnalysis?.mainUptrend?.score, stock.phaseAnalysis?.accumulation?.score,
+        stock.plan.stopPrice, stock.plan.watchLow, stock.plan.watchHigh, stock.plan.rewardRisk].every(Number.isFinite)
+      || stock.price <= 0) return false;
+    seen.add(stock.symbol);
+  }
+  return true;
+}
+
 export function cachedScan(text: string, market: ScreenerMarket, partial: boolean): ScreenerFeed | null {
   try {
-    const feed = JSON.parse(text) as ScreenerFeed;
-    if (feed.market !== market || !Number.isFinite(Date.parse(feed.fetchedAt)) || feed.delivery === "fallback"
-      || feed.diagnostics?.incomplete !== partial || feed.diagnostics.sampling?.requested || !feed.snapshot
-      || !Array.isArray(feed.opportunities) || !Array.isArray(feed.themes) || !Array.isArray(feed.sourceLinks)
-      || !Array.isArray(feed.structure?.rows) || !Array.isArray(feed.structure.stats) || !feed.brief
-      || !Array.isArray(feed.diagnostics.warnings)) return null;
+    const feed: unknown = JSON.parse(text);
+    if (!isValidScreenerFeed(feed, market) || feed.delivery === "fallback"
+      || feed.diagnostics.incomplete !== partial || feed.diagnostics.sampling?.requested) return null;
     return publicSnapshot(feed);
   } catch { return null; }
 }

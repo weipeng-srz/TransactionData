@@ -1,4 +1,8 @@
 import { lookupStock } from "./stockLookup.ts";
+import { createRequestDeadline } from "./requestDeadline.ts";
+import { cnStockVenue, marketNumber as finiteNumber, matchesCnSeries, parseCnStockCode, validCnPrices, validMarketDay } from "./cnMarketValidation.ts";
+import { equitySessionClose } from "./equitySessions.ts";
+import { exchangeClock } from "./quoteEvidence.ts";
 
 const sinaKlineEndpoint = "https://quotes.sina.cn/cn/api/jsonp_v2.php/ticklens=/CN_MarketDataService.getKLineData";
 const sinaFactorBase = "https://finance.sina.com.cn/realstock/company";
@@ -12,6 +16,8 @@ export type RemoteMarketRequest = {
 };
 
 type KlineRow = {
+  code?: unknown;
+  symbol?: unknown;
   day?: unknown;
   open?: unknown;
   high?: unknown;
@@ -23,12 +29,24 @@ type KlineRow = {
 type FactorEvent = { date: string; factor: number };
 type MarketProfile = { date: string; listedAShares: number };
 
+function cnIndexCode(rawCode: string): string {
+  const value = rawCode.toLowerCase();
+  // A legacy benchmark link uses this suffix. The explicit index kind selects
+  // the Shanghai Composite, while the same code with stock kind is Shenzhen.
+  if (value === "000001.sz") return "000001";
+  const match = value.match(/^(sh|sz)?((?:000|399)\d{3})(?:\.(sh|sz))?$/);
+  if (!match) return "";
+  const [, prefix, code, suffix] = match;
+  const venue = code.startsWith("000") ? "sh" : "sz";
+  return (prefix && prefix !== venue) || (suffix && suffix !== venue) ? "" : code;
+}
+
 export function normalizeRemoteMarketRequest(value: unknown): RemoteMarketRequest {
   if (!value || typeof value !== "object") throw new Error("请求内容无效");
   const input = value as { code?: unknown; days?: unknown; kind?: unknown };
   const rawCode = String(input.code ?? "").trim();
-  const code = rawCode.replace(/^(?:sh|sz)/i, "").replace(/\.(?:sh|sz)$/i, "");
-  if (!/^\d{6}$/.test(code)) throw new Error("请输入有效的 6 位沪深代码");
+  const code = input.kind === "index" ? cnIndexCode(rawCode) : parseCnStockCode(rawCode);
+  if (!code) throw new Error("请输入有效的 6 位沪深代码");
   const days = input.days == null ? 250 : Number(input.days);
   if (!Number.isInteger(days) || days < 20 || days > 1250) throw new Error("历史区间必须在 20 到 1250 个交易日之间");
   return { code, days, kind: input.kind === "index" ? "index" : "stock" };
@@ -36,19 +54,18 @@ export function normalizeRemoteMarketRequest(value: unknown): RemoteMarketReques
 
 export async function fetchRemoteMarketCsv(request: RemoteMarketRequest): Promise<string> {
   const symbol = toSinaSymbol(request.code, request.kind);
-  const [rows, name, factors, marketProfile] = await Promise.all([
+  const [{ rows, fetchedAt }, name, factors, marketProfile] = await Promise.all([
     fetchKlines(symbol, request.days),
     resolveName(request.code, request.kind),
     request.kind === "stock" ? fetchFactors(symbol) : Promise.resolve([] as FactorEvent[]),
     request.kind === "stock" ? fetchMarketProfile(symbol, request.code).catch(() => null) : Promise.resolve(null),
   ]);
   if (!rows.length) throw new Error("行情服务没有返回可用的历史数据");
-  const fetchedAt = new Date().toISOString();
   // The float and adjustment providers can be a session ahead of the last
   // daily candle. Carry only today's metadata, never an extra OHLC bar.
-  const today = new Date(fetchedAt).toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
+  const today = exchangeClock("CN", new Date(fetchedAt)).date;
   const ahead = marketProfile?.date === today && rows.at(-1)!.date < today;
-  const applicableProfile = marketProfile && (ahead || rows.some((row) => row.date === marketProfile.date)) ? marketProfile : null;
+  const applicableProfile = marketProfile && (ahead || marketProfile.date === rows.at(-1)!.date) ? marketProfile : null;
   const metadata = [
     "#META",
     `股票代码=${request.code}`,
@@ -111,7 +128,7 @@ export async function fetchRemoteMarketCsv(request: RemoteMarketRequest): Promis
 }
 
 export async function fetchLatestRemotePrice(code: string, kind: "stock" | "index" = "stock"): Promise<number> {
-  const rows = await fetchKlines(toSinaSymbol(code, kind), 20);
+  const { rows } = await fetchKlines(toSinaSymbol(code, kind), 20);
   const latest = rows.at(-1);
   if (!latest) throw new Error("没有可用的最新价格");
   return latest.close;
@@ -124,6 +141,10 @@ async function fetchKlines(symbol: string, days: number) {
   endpoint.searchParams.set("ma", "no");
   endpoint.searchParams.set("datalen", String(days));
   const body = await safeFetchText(endpoint, "https://finance.sina.com.cn/");
+  // Attribute the observation to the K-line body, before parsing or waiting
+  // for name, capital and adjustment lookups that might straddle the close.
+  const fetchedAt = new Date().toISOString();
+  const today = exchangeClock("CN", new Date(fetchedAt)).date;
   const start = body.indexOf("[");
   const end = body.lastIndexOf("]");
   if (start < 0 || end <= start) throw new Error("行情服务返回了异常内容");
@@ -133,57 +154,76 @@ async function fetchKlines(symbol: string, days: number) {
   } catch {
     throw new Error("行情服务返回了无法解析的数据");
   }
-  return (Array.isArray(value) ? value : []).flatMap((item) => {
+  if (!Array.isArray(value)) throw new Error("行情服务返回了异常内容");
+  const seen = new Set<string>();
+  const rows = value.map((item) => {
+    if (!item || typeof item !== "object") throw new Error("日 K 记录不完整");
     const row = item as KlineRow;
-    const date = String(row.day ?? "").slice(0, 10);
+    if (!matchesCnSeries(row, symbol)) throw new Error("日 K 证券代码不匹配");
+    const date = String(row.day ?? "");
     const open = finiteNumber(row.open);
     const high = finiteNumber(row.high);
     const low = finiteNumber(row.low);
     const close = finiteNumber(row.close);
     const volume = finiteNumber(row.volume);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || [open, high, low, close, volume].some((number) => number == null) || close! <= 0) return [];
-    return [{ date, open: open!, high: high!, low: low!, close: close!, volume: Math.max(0, Math.round(volume!)) }];
-  });
+    if (!validMarketDay(date) || date > today || seen.has(date) || equitySessionClose("CN", date) === null) {
+      throw new Error("日 K 日期无效或重复");
+    }
+    if (open == null || high == null || low == null || close == null || !validCnPrices(open, high, low, close)
+      || volume == null || !Number.isSafeInteger(volume) || volume < 0) throw new Error(`${date} 日 K 价格或成交量异常`);
+    seen.add(date);
+    return { date, open, high, low, close, volume };
+  }).sort((left, right) => left.date.localeCompare(right.date));
+  return { rows, fetchedAt };
 }
 
 async function fetchFactors(symbol: string): Promise<FactorEvent[]> {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = exchangeClock("CN").date;
   const endpoint = `${sinaFactorBase}/${symbol}/qfq.js?d=${today}`;
   const body = await safeFetchText(endpoint, "https://finance.sina.com.cn/");
   const start = body.indexOf("{");
   const end = body.lastIndexOf("}");
   if (start < 0 || end <= start) throw new Error("前复权因子服务返回了异常内容，无法确认价格口径");
-  const payload = JSON.parse(body.slice(start, end + 1)) as { data?: Array<{ d?: unknown; f?: unknown }> };
+  const declared = body.slice(0, start).match(/\b((?:sh|sz)\d{6})qfq\s*=\s*$/)?.[1];
+  if (declared && declared !== symbol) throw new Error("前复权因子证券代码不匹配");
+  const payload = JSON.parse(body.slice(start, end + 1)) as { total?: unknown; data?: Array<{ d?: unknown; f?: unknown }> };
   if (!Array.isArray(payload.data)) throw new Error("前复权因子服务缺少数据，无法确认价格口径");
+  if (payload.total !== undefined && finiteNumber(payload.total) !== payload.data.length) throw new Error("前复权因子数量不完整");
+  const seen = new Set<string>();
   return payload.data.map((item) => {
     const date = String(item?.d ?? "");
     const factor = finiteNumber(item?.f);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || factor == null || factor <= 0) {
+    if (!validMarketDay(date) || seen.has(date) || factor == null || factor <= 0) {
       throw new Error("前复权因子数据不完整，无法确认价格口径");
     }
+    seen.add(date);
     return { date, factor };
   }).sort((left, right) => right.date.localeCompare(left.date));
 }
 
 async function fetchMarketProfile(symbol: string, expectedCode: string): Promise<MarketProfile | null> {
   const body = await safeFetchText(`${tencentQuoteEndpoint}${symbol}`, "https://gu.qq.com/");
-  return parseTencentMarketProfile(body, expectedCode);
+  const profile = parseTencentMarketProfile(body, expectedCode);
+  const clock = exchangeClock("CN");
+  return profile && (profile.date < clock.date || (profile.date === clock.date && profile.time <= clock.time)) ? profile : null;
 }
 
 export function parseTencentMarketProfile(body: string, expectedCode: string) {
-  const match = body.match(/="([\s\S]*)";?\s*$/);
-  if (!match) return null;
-  const fields = match[1].split("~");
+  const match = body.match(/^\s*v_((?:sh|sz)\d{6})\s*=\s*"([^"]*)";?\s*$/);
+  if (!match || match[1] !== cnStockVenue(expectedCode) + expectedCode) return null;
+  const fields = match[2].split("~");
   if (String(fields[2] ?? "").trim() !== expectedCode) return null;
   const timestamp = String(fields[30] ?? "").trim().match(/^(\d{4})(\d{2})(\d{2})(?:([01]\d|2[0-3])([0-5]\d)([0-5]\d))?$/);
   const listedAShares = [fields[72], fields[76]].map(Number).find((value) => Number.isSafeInteger(value) && value > 0);
   if (!timestamp || !listedAShares) return null;
+  const date = `${timestamp[1]}-${timestamp[2]}-${timestamp[3]}`;
+  if (!validMarketDay(date) || equitySessionClose("CN", date) === null) return null;
   const quoted = fields[38]?.trim() ? finiteNumber(fields[38]) : null;
   return {
-    date: `${timestamp[1]}-${timestamp[2]}-${timestamp[3]}`,
+    date,
     time: timestamp[4] ? `${timestamp[4]}:${timestamp[5]}:${timestamp[6]}` : "",
     listedAShares,
-    quotedTurnoverPct: quoted != null && quoted > 0 ? quoted : null,
+    quotedTurnoverPct: quoted != null && quoted >= 0 ? quoted : null,
   };
 }
 
@@ -198,35 +238,36 @@ async function resolveName(code: string, kind: "stock" | "index"): Promise<strin
 
 function toSinaSymbol(code: string, kind: "stock" | "index"): string {
   if (kind === "index") {
-    if (code === "000300" || code === "000001") return `sh${code}`;
-    return `sz${code}`;
+    if (!code || cnIndexCode(code) !== code) throw new Error("沪深指数代码无效");
+    return (code.startsWith("000") ? "sh" : "sz") + code;
   }
-  return `${/^[569]/.test(code) ? "sh" : "sz"}${code}`;
+  if (!code || parseCnStockCode(code) !== code) throw new Error("沪深证券代码无效");
+  return cnStockVenue(code) + code;
 }
 
 async function safeFetchText(endpoint: string | URL, referer: string): Promise<string> {
-  let response: Response;
+  const deadline = createRequestDeadline(undefined, 14_000);
   try {
-    response = await fetch(endpoint, {
-      headers: { Accept: "application/json,text/javascript,*/*;q=0.8", Referer: referer, "User-Agent": "Mozilla/5.0 (compatible; TickLens/2.0)" },
-      signal: AbortSignal.timeout(14_000),
+    return await deadline.run(async () => {
+      const response = await fetch(endpoint, {
+        cache: "no-store",
+        headers: { Accept: "application/json,text/javascript,*/*;q=0.8", Referer: referer, "User-Agent": "Mozilla/5.0 (compatible; TickLens/2.0)" },
+        signal: deadline.signal,
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const body = await response.text();
+      if (body.length > maxResponseBytes) throw new Error("行情响应超过安全上限");
+      return body;
     });
   } catch (reason) {
     throw new Error(`行情网络请求失败：${reason instanceof Error ? reason.message : "连接异常"}`);
+  } finally {
+    deadline.dispose();
   }
-  if (!response.ok) throw new Error(`行情服务请求失败：HTTP ${response.status}`);
-  const body = await response.text();
-  if (body.length > maxResponseBytes) throw new Error("行情响应超过安全上限");
-  return body;
 }
 
 function factorForDate(events: FactorEvent[], date: string): number {
   return events.find((event) => event.date <= date)?.factor ?? 1;
-}
-
-function finiteNumber(value: unknown): number | null {
-  const number = Number(value);
-  return Number.isFinite(number) ? number : null;
 }
 
 function splitVolume(volume: number, count: number): number[] {

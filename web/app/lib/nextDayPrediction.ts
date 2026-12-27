@@ -1,6 +1,6 @@
-import { equitySessionClose } from "./equitySessions.ts";
+import { equitySessionClose, equitySessionLabel } from "./equitySessions.ts";
 import { newsAtCutoff } from "./predictionNews.ts";
-import { nextTradingDate, newsAgeDays } from "./researchWindows.ts";
+import { isCurrentRiskQuote, nextTradingDate, newsAgeDays } from "./researchWindows.ts";
 import type { Candle } from "./market.ts";
 import type { NewsItem } from "./news.ts";
 import panelArtifactData from "./nextDayPanelArtifact.json" with { type: "json" };
@@ -193,7 +193,7 @@ export type NextDayPredictionReport = {
     brierScore: number | null;
     baselineBrierScore: number | null;
     baselineUpRate: number;
-    baselineAccuracy: number;
+    baselineAccuracy: number | null;
     validationSamples: number;
     mlEnabled: boolean;
     panelEnabled: boolean;
@@ -447,7 +447,7 @@ export function buildNextDayPrediction(
     })))
     : baselineUpRate;
 
-  const validation = validateLogistic(featureVectors, rows.map((row) => row.nextUp), baselineUpRate);
+  const validation = validateLogistic(featureVectors, rows.map((row) => row.nextUp));
   const finalLogistic = trainLogistic(featureVectors, rows.map((row) => row.nextUp), 220);
   const rawMlProbability = predictLogistic(finalLogistic, currentFeature.vector);
   const brierImprovement = validation.brierScore != null && validation.baselineBrierScore != null
@@ -479,8 +479,9 @@ export function buildNextDayPrediction(
   const legacyComponentProbabilities = [ruleProbability, analogUpRate, ...(validation.mlEnabled ? [mlProbability] : [])];
   const legacyComponentSpread = Math.max(...legacyComponentProbabilities) - Math.min(...legacyComponentProbabilities);
   const legacyEnsembleAgreement = clamp(1 - legacyComponentSpread / 0.45, 0, 1);
+  const marketContext = buildMarketContext(currentFeature, options.benchmarkName ?? "市场基准", candles[latestIndex].date);
   const panelEligible = (options.market ?? "CN") === "CN"
-    && currentFeature.benchmarkAvailable
+    && marketContext.fresh
     && !prepared.isPartialSession
     && candles[latestIndex].date > nextDayPanelArtifact.trainedThrough;
   const panelProbability = panelEligible
@@ -524,8 +525,8 @@ export function buildNextDayPrediction(
   const analogReturnWeight = 1 - returnMlWeight;
   const expectedOpenGap = weightedValueMean(analogOpenReturns, analogWeights) * analogReturnWeight + ridgePredictions[0] * returnMlWeight;
   const expectedCloseReturn = weightedValueMean(analogReturns, analogWeights) * analogReturnWeight + ridgePredictions[1] * returnMlWeight;
-  const expectedHighReturn = Math.max(expectedOpenGap, weightedValueMean(analogHighReturns, analogWeights) * analogReturnWeight + ridgePredictions[2] * returnMlWeight);
-  const expectedLowReturn = Math.min(expectedOpenGap, weightedValueMean(analogLowReturns, analogWeights) * analogReturnWeight + ridgePredictions[3] * returnMlWeight);
+  const expectedHighReturn = Math.max(expectedOpenGap, expectedCloseReturn, weightedValueMean(analogHighReturns, analogWeights) * analogReturnWeight + ridgePredictions[2] * returnMlWeight);
+  const expectedLowReturn = Math.min(expectedOpenGap, expectedCloseReturn, weightedValueMean(analogLowReturns, analogWeights) * analogReturnWeight + ridgePredictions[3] * returnMlWeight);
   const expectedVolumeRatio20 = clamp(weightedValueMean(analogVolumeRatios, analogWeights) * analogReturnWeight + ridgePredictions[4] * returnMlWeight, 0.2, 4);
   const volumeUpProbability = weightedValueMean(similarItems.map((item) => item.nextVolumeRatio20 >= 1.2 ? 1 : 0), analogWeights);
   const quietProbability = weightedValueMean(similarItems.map((item) => item.nextVolumeRatio20 < 0.8 ? 1 : 0), analogWeights);
@@ -533,17 +534,16 @@ export function buildNextDayPrediction(
   const normalProbability = clamp(1 - quietProbability - activeProbability, 0, 1);
   const averageVolume20 = mean(candles.slice(Math.max(0, latestIndex - 19), latestIndex + 1).map((item) => item.volume));
 
-  const marketContext = buildMarketContext(currentFeature, options.benchmarkName ?? "市场基准", candles[latestIndex].date);
   const bullishFactors = [...new Set([
     ...buildBullishFactors(currentFeature, activeRules),
-    ...(currentFeature.benchmarkAvailable && currentFeature.benchmarkReturn1d >= 0.008 ? [`${marketContext.name}当日上涨 ${formatPercentValue(currentFeature.benchmarkReturn1d)}，市场环境偏暖`] : []),
-    ...(currentFeature.relativeStrength5d >= 0.025 ? [`近 5 日跑赢${marketContext.name} ${formatPercentValue(currentFeature.relativeStrength5d)}`] : []),
+    ...(marketContext.fresh && currentFeature.benchmarkReturn1d >= 0.008 ? [`${marketContext.name}当日上涨 ${formatPercentValue(currentFeature.benchmarkReturn1d)}，市场环境偏暖`] : []),
+    ...(marketContext.fresh && currentFeature.relativeStrength5d >= 0.025 ? [`近 5 日跑赢${marketContext.name} ${formatPercentValue(currentFeature.relativeStrength5d)}`] : []),
     ...(newsContext.weightedScore >= 0.18 ? [`截至切片时点的消息面偏正向（加权分 ${newsContext.weightedScore.toFixed(2)}）`] : []),
   ])].slice(0, 8);
   const riskFactors = [...new Set([
     ...buildRiskFactors(currentFeature, activeRules),
-    ...(currentFeature.benchmarkAvailable && currentFeature.benchmarkReturn1d <= -0.012 ? [`${marketContext.name}当日下跌 ${formatPercentValue(Math.abs(currentFeature.benchmarkReturn1d))}，系统性风险上升`] : []),
-    ...(currentFeature.relativeStrength5d <= -0.03 ? [`近 5 日跑输${marketContext.name} ${formatPercentValue(Math.abs(currentFeature.relativeStrength5d))}`] : []),
+    ...(marketContext.fresh && currentFeature.benchmarkReturn1d <= -0.012 ? [`${marketContext.name}当日下跌 ${formatPercentValue(Math.abs(currentFeature.benchmarkReturn1d))}，系统性风险上升`] : []),
+    ...(marketContext.fresh && currentFeature.relativeStrength5d <= -0.03 ? [`近 5 日跑输${marketContext.name} ${formatPercentValue(Math.abs(currentFeature.relativeStrength5d))}`] : []),
     ...(newsContext.weightedScore <= -0.18 ? [`截至切片时点的消息面偏负向（加权分 ${newsContext.weightedScore.toFixed(2)}）`] : []),
   ])].slice(0, 8);
   const signalScore = clamp(Math.round(
@@ -600,7 +600,7 @@ export function buildNextDayPrediction(
   const panelReason = panelProbability != null
     ? `跨股票面板模型 ${nextDayPanelArtifact.version} 已通过 ${nextDayPanelArtifact.validation.samples} 条时间外样本验证，以 ${Math.round(panelWeight * 100)}% 权重参与组合；${regimeCalibrationEligible ? `市场状态校准使用 ${regimeCalibration.samples} 条独立股票样本并保守收缩。` : "市场状态校准在当前切片尚不可用，未参与预测。"}`
     : `跨股票面板模型仅用于晚于训练截止日 ${nextDayPanelArtifact.trainedThrough}、带同期基准的 A 股完整收盘切片，当前场景自动回退到个股模型。`;
-  const validationReason = `${panelReason}${validation.mlEnabled
+  const validationReason = `${panelReason} 个股滚动验证的方向与 Brier 基准均按每一步此前样本的上涨率计算。${validation.mlEnabled
     ? " 个股滚动 ML 同时通过方向、AUC 与 Brier 门槛，保留其动态子权重。"
     : validation.validationSamples < 12
       ? " 个股滚动验证样本不足，其 ML 子权重自动降为 0。"
@@ -712,11 +712,14 @@ export function buildNextDayPrediction(
 
 export function preparePredictionInput(sourceCandles: Candle[], options: NextDayPredictionOptions): PreparedPredictionInput {
   const mode = options.mode ?? "tomorrow";
-  const ordered = sourceCandles
-    .filter((candle) => !candle.provisional && /^\d{4}-\d{2}-\d{2}$/.test(candle.date) && [candle.open, candle.high, candle.low, candle.close].every((value) => Number.isFinite(value) && value > 0))
+  const valid = sourceCandles
+    .filter((candle) => /^\d{4}-\d{2}-\d{2}$/.test(candle.date) && [candle.open, candle.high, candle.low, candle.close].every((value) => Number.isFinite(value) && value > 0))
     .sort((left, right) => left.date.localeCompare(right.date));
-  const snapshot = isUsableSnapshot(options.realtimeSnapshot) ? options.realtimeSnapshot : null;
+  // Never compress an unresolved internal session into a one-day label.
+  while (valid.at(-1)?.provisional) valid.pop();
+  const ordered = valid.slice(valid.findLastIndex(candle => candle.provisional) + 1);
   const market = options.market ?? "CN";
+  const snapshot = isUsableSnapshot(options.realtimeSnapshot, market) ? options.realtimeSnapshot : null;
   const latestCompleted = ordered.at(-1);
   const closingTime = (date?: string) => {
     const close = date && equitySessionClose(market, date);
@@ -737,14 +740,14 @@ export function preparePredictionInput(sourceCandles: Candle[], options: NextDay
         mode,
         targetDate: snapshot.date,
         targetLabel: `检验 ${snapshot.date}`,
-        basis: `严格使用 ${snapshot.date} 之前的完整日 K；今日行情仅用于检验预测与风控，不进入模型特征`,
+        basis: `严格使用 ${snapshot.date} 之前的完整日 K，观察价位以昨收为基准。今日行情仅用于检验预测与风控，不进入模型特征`,
         usesCurrentSession: false,
         isPartialSession: false,
         sessionProgress: estimateSessionProgress(snapshot.time, market, snapshot.marketStatus, snapshot.date),
         asOfTime: closingTime(latestCompleted?.date),
         observedCurrentReturn: snapshot.price / snapshot.previousClose - 1,
         observedVolume: snapshot.volume,
-        decisionReferencePrice: snapshot.price,
+        decisionReferencePrice: snapshot.previousClose,
       };
     }
     const target = ordered.at(-1);
@@ -754,14 +757,14 @@ export function preparePredictionInput(sourceCandles: Candle[], options: NextDay
       mode,
       targetDate: target?.date ?? null,
       targetLabel: `回看 ${target?.date ?? "待核验"}`,
-      basis: "回看最后一根完整日 K，目标日不进入模型特征" + excluded,
+      basis: "回看最后一根完整日 K，观察价位以目标日前收为基准，目标日不进入模型特征" + excluded,
       usesCurrentSession: false,
       isPartialSession: false,
       sessionProgress: 1,
       asOfTime: closingTime(previous?.date),
       observedCurrentReturn: target && previous?.close ? target.close / previous.close - 1 : null,
       observedVolume: target?.volume ?? null,
-      decisionReferencePrice: target?.close ?? null,
+      decisionReferencePrice: previous?.close ?? null,
     };
   }
 
@@ -806,15 +809,20 @@ export function preparePredictionInput(sourceCandles: Candle[], options: NextDay
   };
 }
 
-function isUsableSnapshot(snapshot: RealtimeSnapshot | null | undefined): snapshot is RealtimeSnapshot {
-  return Boolean(snapshot
-    && /^\d{4}-\d{2}-\d{2}$/.test(snapshot.date)
-    && snapshot.previousClose > 0 && Number.isFinite(snapshot.amount) && Number.isFinite(snapshot.volume)
-    && [snapshot.open, snapshot.high, snapshot.low, snapshot.price].every((value) => Number.isFinite(value) && value > 0));
+function isUsableSnapshot(snapshot: RealtimeSnapshot | null | undefined, market: StockMarket): snapshot is RealtimeSnapshot {
+  if (!snapshot || !/^\d{4}-\d{2}-\d{2}$/.test(snapshot.date) || snapshot.quoteKind === "daily-bar" || snapshot.quoteKind === "daily-close"
+    || ![snapshot.open, snapshot.high, snapshot.low, snapshot.price, snapshot.previousClose, snapshot.volume].every(value => Number.isFinite(value) && value > 0)
+    || snapshot.high < Math.max(snapshot.open, snapshot.price) || snapshot.low > Math.min(snapshot.open, snapshot.price)
+    || !Number.isFinite(snapshot.amount) || snapshot.amount < 0 || equitySessionLabel(market, snapshot.date, snapshot.time) === "午休") return false;
+  // Replay inputs can predate the capture timestamp field. When present, check
+  // freshness at capture, so a historical slice never depends on today's clock.
+  if (snapshot.fetchedAt == null) return true;
+  const captured = new Date(snapshot.fetchedAt);
+  return Number.isFinite(captured.getTime()) && isCurrentRiskQuote(snapshot, market, captured);
 }
 
 function isPartialMarketSession(status: string): boolean {
-  return !/已收盘|休市|最近收盘/.test(status) && /交易中|午间休市|盘中/.test(status);
+  return status === "午间休市" || (!/已收盘|休市|最近收盘/.test(status) && /交易中|盘中/.test(status));
 }
 
 function representsLiveTradingSession(snapshot: RealtimeSnapshot, market: StockMarket): boolean {
@@ -943,16 +951,19 @@ function buildMarketContext(
   name: string,
   cutoff: string,
 ): NextDayPredictionReport["externalContext"]["market"] {
+  const fresh = feature.benchmarkAvailable && feature.benchmarkAsOf === cutoff;
   return {
     available: feature.benchmarkAvailable,
     name,
     asOf: feature.benchmarkAsOf,
-    fresh: feature.benchmarkAvailable && feature.benchmarkAsOf === cutoff,
+    fresh,
     return1d: feature.benchmarkReturn1d,
     return5d: feature.benchmarkReturn5d,
     relativeStrength5d: feature.relativeStrength5d,
     regime: feature.marketRegime,
-    role: feature.benchmarkAvailable ? "同日期市场收益、趋势、波动和个股相对强弱已进入相似日与 ML 特征" : "基准行情缺失，模型自动退化为个股特征",
+    role: fresh ? "同日期市场收益、趋势、波动和个股相对强弱已进入相似日与 ML 特征"
+      : feature.benchmarkAvailable ? `个股模型沿用 ${feature.benchmarkAsOf} 的基准特征，暂停同期面板和当日市场判断`
+      : "基准行情缺失，模型自动退化为个股特征",
   };
 }
 
@@ -973,7 +984,7 @@ function buildDecisionSupport(input: {
   const upside = Math.max(input.expectedHighReturn, input.q75, 0.005);
   const downside = Math.min(input.expectedLowReturn, input.q25, -0.005);
   const riskRewardRatio = Math.abs(downside) > 1e-6 ? upside / Math.abs(downside) : null;
-  const marketPressure = input.marketContext.available && input.marketContext.return1d <= -0.012;
+  const marketPressure = input.marketContext.fresh && input.marketContext.return1d <= -0.012;
   let action: NextDayPredictionReport["decisionSupport"]["action"] = "等待确认";
   let tone: NextDayPredictionReport["decisionSupport"]["tone"] = "neutral";
 
@@ -1014,7 +1025,8 @@ function buildDecisionSupport(input: {
     checks: [
       `上涨概率 ${formatPercentValue(input.upProbability)}，预期收盘 ${formatSignedPercent(input.expectedCloseReturn)}`,
       `统计观察带 ${formatSignedPercent(downside)} ～ ${formatSignedPercent(upside)}`,
-      input.marketContext.available ? `${input.marketContext.name}：${input.marketContext.regime} ${formatSignedPercent(input.marketContext.return1d)}` : "大盘基准暂不可用，降低结论可信度",
+      input.marketContext.fresh ? `${input.marketContext.name} ${input.marketContext.regime} ${formatSignedPercent(input.marketContext.return1d)}`
+        : input.marketContext.available ? `基准仅至 ${input.marketContext.asOf}，当日市场压力待核验` : "大盘基准暂不可用，降低结论可信度",
     ],
   };
 }
@@ -1114,13 +1126,17 @@ function featureAt(candles: Candle[], index: number, benchmarkLookup?: Benchmark
   };
 }
 
-function validateLogistic(vectors: number[][], labels: number[], baselineUpRate: number) {
+function validateLogistic(vectors: number[][], labels: number[]) {
   const validationStart = Math.max(40, Math.floor(vectors.length * 0.6));
   const probabilities: number[] = [];
+  const baselines: number[] = [];
   const actuals: number[] = [];
   if (vectors.length >= 52) {
     for (let index = validationStart; index < vectors.length; index += 1) {
-      const model = trainLogistic(vectors.slice(0, index), labels.slice(0, index), 52);
+      // Each benchmark gets exactly the information available to this fit.
+      const priorLabels = labels.slice(0, index);
+      const model = trainLogistic(vectors.slice(0, index), priorLabels, 52);
+      baselines.push(mean(priorLabels));
       probabilities.push(predictLogistic(model, vectors[index]));
       actuals.push(labels[index]);
     }
@@ -1135,9 +1151,11 @@ function validateLogistic(vectors: number[][], labels: number[], baselineUpRate:
   const precision = predictedPositive ? truePositive / predictedPositive : null;
   const recall = actualPositive ? truePositive / actualPositive : null;
   const brierScore = actuals.length ? mean(probabilities.map((probability, index) => (probability - actuals[index]) ** 2)) : null;
-  const baselineBrierScore = actuals.length ? mean(actuals.map((actual) => (baselineUpRate - actual) ** 2)) : null;
-  const baselineAccuracy = Math.max(baselineUpRate, 1 - baselineUpRate);
-  const mlEnabled = actuals.length >= 12 && accuracy != null && auc != null && brierScore != null && baselineBrierScore != null
+  const baselineBrierScore = actuals.length ? mean(actuals.map((actual, i) => (baselines[i] - actual) ** 2)) : null;
+  const baselineAccuracy = actuals.length
+    ? actuals.filter((actual, i) => (baselines[i] >= 0.5 ? 1 : 0) === actual).length / actuals.length
+    : null;
+  const mlEnabled = actuals.length >= 12 && accuracy != null && baselineAccuracy != null && auc != null && brierScore != null && baselineBrierScore != null
     && accuracy > baselineAccuracy && auc >= 0.52 && brierScore < baselineBrierScore;
   return { accuracy, auc, precision, recall, brierScore, baselineBrierScore, baselineAccuracy, validationSamples: actuals.length, mlEnabled };
 }
@@ -1236,7 +1254,8 @@ function buildBullishFactors(feature: FeatureState, rules: NextDayRuleResult[]):
   if (feature.upperShadow <= 0.01) factors.push(`上影线仅 ${formatPercentValue(feature.upperShadow)}`);
   if (feature.aboveMA5 && feature.aboveMA20) factors.push("收盘同时站稳 MA5 与 MA20");
   if (feature.ma5Rising && feature.ma20Rising) factors.push("MA5 与 MA20 斜率同步向上");
-  for (const rule of rules.filter((item) => item.tone === "bullish")) factors.push(`${rule.name}：历史 ${rule.sampleSize} 次，隔日上涨率 ${formatPercentValue(rule.upRate)}`);
+  for (const rule of rules.filter((item) => item.tone === "bullish")) factors.push(rule.sampleSize
+    ? `${rule.name}历史出现 ${rule.sampleSize} 次，隔日上涨率 ${formatPercentValue(rule.upRate)}` : `${rule.name}暂无历史样本`);
   return [...new Set(factors)].slice(0, 6);
 }
 
@@ -1248,7 +1267,8 @@ function buildRiskFactors(feature: FeatureState, rules: NextDayRuleResult[]): st
   if (feature.ma20Deviation >= 0.12) factors.push(`收盘偏离 MA20 ${formatPercentValue(feature.ma20Deviation)}，趋势过热`);
   if (!feature.aboveMA20) factors.push("收盘仍位于 MA20 下方，中期结构偏弱");
   if (feature.return1d <= -0.05) factors.push(`当日下跌 ${formatPercentValue(Math.abs(feature.return1d))}，不自动视为超跌机会`);
-  for (const rule of rules.filter((item) => item.tone === "risk")) factors.push(`${rule.name}：历史 ${rule.sampleSize} 次，隔日平均 ${formatSignedPercent(rule.averageReturn)}`);
+  for (const rule of rules.filter((item) => item.tone === "risk")) factors.push(rule.sampleSize
+    ? `${rule.name}历史出现 ${rule.sampleSize} 次，隔日平均 ${formatSignedPercent(rule.averageReturn)}` : `${rule.name}暂无历史样本`);
   return [...new Set(factors)].slice(0, 6);
 }
 

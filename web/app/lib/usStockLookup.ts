@@ -17,7 +17,9 @@ export function parseUSStockSuggestions(body: string): StockIdentity[] {
   const seen = new Set<string>();
   return match[1].split(";").flatMap((record) => {
     const fields = record.split(",");
-    const code = normalizeUSSymbol(fields[2]);
+    const code = normalizeUSSymbol(fields[2]).replaceAll("$", ".");
+    const alternate = normalizeUSSymbol(fields[3]).replaceAll("$", ".");
+    if (alternate && alternate !== code) return [];
     const name = String(fields[4] || fields[0] || code).trim();
     if (fields[1] !== "41" || !isUSStockSymbol(code) || !name || seen.has(code)) return [];
     seen.add(code);
@@ -25,12 +27,27 @@ export function parseUSStockSuggestions(body: string): StockIdentity[] {
   });
 }
 
-export async function lookupUSStock(query: string, signal?: AbortSignal): Promise<StockIdentity> {
+export async function lookupUSStock(query: string, signal?: AbortSignal, allowExactName = false): Promise<StockIdentity> {
   const [first] = await lookupUSCandidates(query, signal);
-  if (first) return first;
   const code = normalizeUSSymbol(query);
-  if (isUSStockSymbol(code)) return { code, name: code, market: "US", currency: "USD" };
+  // A ticker request also supplies the name for history, financials and fallback
+  // quotes. A nearby search suggestion cannot identify the requested security.
+  if (first && (!isUSStockSymbol(code) || first.code === code
+    || (allowExactName && /[a-z]/.test(query) && first.name.toLowerCase() === query.trim().toLowerCase()))) return first;
   throw new Error("没有找到匹配的美股代码或名称");
+}
+
+// A missing name must not hold up a valid quote or reassign another ticker's name.
+export async function resolveUSName(code: string, signal?: AbortSignal) {
+  const deadline = createRequestDeadline(signal, 1800);
+  try {
+    return (await lookupUSStock(code, deadline.signal)).name;
+  } catch {
+    signal?.throwIfAborted();
+    return code;
+  } finally {
+    deadline.dispose();
+  }
 }
 
 export async function lookupUSCandidates(query: string, signal?: AbortSignal): Promise<StockIdentity[]> {
@@ -39,7 +56,7 @@ export async function lookupUSCandidates(query: string, signal?: AbortSignal): P
     return await deadline.run(async () => {
       const normalizedQuery = normalizeUSStockLookupRequest({ query }).query;
       const url = new URL(lookupEndpoint);
-      url.searchParams.set("key", normalizedQuery);
+      url.searchParams.set("key", normalizedQuery.replace(/^US:/i, ""));
       url.searchParams.set("name", "trendsight");
       const response = await fetch(url, {
         headers: {
@@ -53,6 +70,7 @@ export async function lookupUSCandidates(query: string, signal?: AbortSignal): P
       const bytes = await response.arrayBuffer();
       if (bytes.byteLength > maxResponseBytes) throw new Error("美股检索响应超过安全上限");
       const body = decodeText(bytes, "gbk");
+      if (!/^\s*var\s+trendsight="[^"]*";?\s*$/.test(body)) throw new Error("美股检索响应格式异常");
       const candidates = parseUSStockSuggestions(body);
       const querySymbol = normalizeUSSymbol(normalizedQuery);
       const exact = candidates.find((item) => item.code === querySymbol)

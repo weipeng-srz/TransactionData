@@ -1,0 +1,238 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import test from "node:test";
+import vm from "node:vm";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ts from "typescript";
+import * as formatting from "../app/features/portfolio/formatting.ts";
+import * as security from "../app/lib/security.ts";
+import * as workbench from "../app/lib/portfolioWorkbench.ts";
+import { parseNewsCsv } from "../app/lib/news.ts";
+import { buildSessionProfits } from "../app/lib/quoteEvidence.ts";
+import { createRequestDeadline } from "../app/lib/requestDeadline.ts";
+import { parseUSMarketResponse } from "../app/lib/usMarketIndexes.ts";
+import { convertPortfolioTotalsToCny } from "../app/lib/watchlist.ts";
+
+const require = createRequire(import.meta.url);
+const styles = new Proxy({}, { get: (_, key) => key });
+const read = name => readFileSync(new URL(`../app/components/${name}.tsx`, import.meta.url), "utf8");
+const home = ts.createSourceFile("PortfolioHome.tsx", read("PortfolioHome"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const body = home.statements.find(node => node.name?.text === "PortfolioHome").body;
+const options = { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true, module: ts.ModuleKind.CommonJS };
+
+// Execute the real closures with controlled state. No account or external provider is used.
+function homeScope(names, state) {
+  const statements = [...home.statements, ...body.statements].filter(node =>
+    (ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
+    || (ts.isVariableStatement(node) && names.includes(node.declarationList.declarations[0].name.getText(home))));
+  assert.equal(statements.length, names.length);
+  const source = statements.map(node => node.getText(home)).join("\n") + `\nglobalThis.result = { ${names.join(", ")} };`;
+  const sandbox = { require, exports: {}, styles, useCallback: fn => fn, useState: React.useState, ...formatting, ...security, ...state };
+  vm.runInNewContext(ts.transpileModule(source, { compilerOptions: options }).outputText, sandbox);
+  return sandbox.result;
+}
+
+const bank = { code: "000001", name: "平安银行" };
+const apple = { code: "AAPL", name: "Apple", market: "US", currency: "USD" };
+const stocks = [bank, apple];
+const holdings = { "000001": { ...bank, shares: 100, cost: 10 }, "US:AAPL": { ...apple, shares: 10, cost: 100 } };
+const asOf = "2026-12-24";
+const appleQuote = { status: "ready", date: asOf, price: 110.23, previousClose: 112, changePct: -1.6, newsStatus: "ready" };
+const quotes = { "US:AAPL": { ...appleQuote, dailyFetch: "error" } };
+const digest = workbench.buildPortfolioWorkbenchDigest(stocks, holdings, quotes);
+const sessionProfits = buildSessionProfits(holdings, quotes, { CN: "", US: asOf });
+
+test("holding search narrows the chosen coverage group without changing the full-list counts", () => {
+  function visible(holdingFilter, listQuery, listView = "holdings") {
+    const result = homeScope(["filteredStocks", "query", "visibleStocks"], {
+      digest, sessionProfits, listView, holdingFilter, listQuery, sortedWatchlist: stocks, levelResults: null,
+    });
+    return [result.filteredStocks.length, result.visibleStocks.map(security.stockStorageKey)];
+  }
+  assert.deepEqual(visible("unpriced", "平安"), [1, ["000001"]]);
+  assert.deepEqual(visible("provisional", " us:aa "), [1, ["US:AAPL"]]);
+  assert.deepEqual(visible("provisional", "银行"), [1, []]);
+  assert.deepEqual(visible("provisional", "000", "watchlist"), [2, ["000001"]]);
+  assert.deepEqual(visible("provisional", "s", "watchlist"), [2, []]);
+  assert.deepEqual(visible("provisional", "Aapl", "watchlist"), [2, ["US:AAPL"]]);
+  assert.equal(digest.totals.positioned, 2);
+  assert.equal(sessionProfits.US.priced, 0);
+});
+
+test("valuation exposes separate unpriced and provisional lists and keeps each denominator visible", () => {
+  const { FxConversionPanel } = homeScope(["FxConversionPanel", "toneClass"], { convertPortfolioTotalsToCny });
+  const markup = renderToStaticMarkup(React.createElement(FxConversionPanel, {
+    totals: digest.totals, sessionProfits, preference: { usdCny: "7.2" },
+  }));
+  assert.match(markup, /价格估值 1\/2/);
+  assert.match(markup, /交易日盈亏已计入 0\/2/);
+  assert.match(markup, /只看未估值持仓[\s\S]*000001/);
+  assert.match(markup, /只看暂估持仓[\s\S]*AAPL[\s\S]*日 K 拉取失败/);
+  assert.match(markup, /已估值成本 —/);
+  assert.match(markup, /\$1,102\.30/);
+});
+
+test("a partially readable position book cannot be submitted to the earnings recorder as complete", () => {
+  const closed = [{ code: "000001" }];
+  for (const [hydrated, invalidBook] of [[true, true], [false, false], [true, false]]) {
+    const result = homeScope(["earningsRecorder"], {
+      holdings, quotes, hydrated, holdingsSync: { invalidBook, closed },
+      usePortfolioEarningsRecorder: (_positions, _quotes, record, archived) => {
+        assert.equal(archived, closed);
+        return record;
+      },
+    });
+    assert.equal(result.earningsRecorder, hydrated && !invalidBook);
+  }
+  assert.match(read("PortfolioHome"), /<PriceMonitors[^>]*paused=\{holdingsSync.invalidBook \|\| holdingsSync.pending \|\| holdingsSync.undoPending\}/);
+});
+
+test("review KPIs lead to distinct panels and holding return has its own sign, separate from daily change", () => {
+  const modules = {
+    "next/link": "a", "../lib/portfolioWorkbench": workbench, "../lib/security": security,
+    "../features/portfolio/formatting": formatting, "../lib/requestDeadline": { createRequestDeadline },
+    "../features/screener/useCandidateQuotes": { useCandidateQuotes: () => null },
+    "../lib/screenerAssessment": {}, "./PortfolioWorkbenchSummary.module.css": { __esModule: true, default: styles },
+  };
+  const sandbox = { exports: {}, require: id => modules[id] ?? require(id) };
+  vm.runInNewContext(ts.transpileModule(read("PortfolioWorkbenchSummary"), { compilerOptions: options }).outputText, sandbox);
+  const ready = workbench.buildPortfolioWorkbenchDigest(stocks, holdings, { "US:AAPL": appleQuote });
+  ready.bsSignals = [{ key: "US:AAPL", kind: "technical", market: "US", side: "B", price: .4778 }];
+  ready.attentionNews = ["US", "CN"].map(market => ({ key: market, market, publishedAt: "2026-12-24 12:00:00" }));
+  const markup = renderToStaticMarkup(React.createElement(sandbox.exports.default, { digest: ready, watchlist: stocks, active: false }));
+  const targets = [...markup.matchAll(/aria-controls="([^"]+-panel-[^"]+)"/g)].map(match => match[1]);
+  assert.equal(new Set(targets).size, 4);
+  for (const id of targets) assert.ok(markup.includes(`id="${id}" tabindex="-1"`));
+  assert.match(markup, /持仓收益 <b class="positive">\+10\.2%/);
+  assert.match(markup, /当日涨跌 <b class="negative">-1\.6%/);
+  assert.match(markup, /\$0\.4778/);
+  assert.match(markup, /美东 12-24 12:00/);
+  assert.match(markup, /北京 12-24 12:00/);
+});
+
+test("only the exact requested benchmark may populate the shared market cache", async () => {
+  for (const [market, requested] of [["CN", "000300"], ["US", "SPY"]]) {
+    const cache = new Map();
+    let codes;
+    const { loadPortfolioBenchmark } = homeScope(["loadPortfolioBenchmark"], {
+      portfolioBenchmarkRequests: cache, requestPortfolioText: async (_url, payload) => {
+        assert.equal(payload.code, requested);
+        return "fixture";
+      },
+      parseMarketCsv: () => ({ codes }),
+      aggregateCandles: (_rows, code) => [{ code }],
+      benchmarkSignalBars: bars => bars,
+    });
+    for (codes of [[], ["000001"], [requested, "AAPL"]]) {
+      await assert.rejects(loadPortfolioBenchmark(market), /证券与请求不匹配/);
+      assert.equal(cache.size, 0);
+    }
+    codes = [requested];
+    const accepted = await loadPortfolioBenchmark(market);
+    assert.equal(accepted.candles[0].code, requested);
+    assert.equal(await loadPortfolioBenchmark(market), accepted);
+  }
+});
+
+test("an older or incomplete daily refresh cannot replace the accepted cache or publish its models", async () => {
+  let state = {}, day = "2026-12-21", complete = true;
+  const writes = [];
+  const { loadQuote, pendingDailyWrites } = homeScope(["loadQuote", "emptyQuote", "pausedModels", "pendingDailyWrites"], {
+    setQuotes: update => { state = update(state); },
+    requestPortfolioText: async () => day, loadNews: async () => [], loadPortfolioBenchmark: async () => null,
+    parseMarketCsv: () => ({ codes: [bank.code] }), aggregateCandles: () => [{ date: day, close: 10 }],
+    readHoldingDailyHistory: () => ({ bars: new Map(complete ? [[day, {}]] : []), dataAt: day, priceBasis: "不复权", observedAt: day }),
+    writeCachedText: (_endpoint, _payload, text) => writes.push(text),
+    rawDailyQuote: () => ({ date: day, price: 20 }), preferIncomingQuote: () => true,
+    realtimeFeed: { request: async () => ({ price: 20 }) }, receiveRealtime: row => row,
+    exchangeClock: () => ({ date: asOf }), dailySignalState: () => ({}), reviewDailyClose: () => ({}),
+    reviewedDailyBars: bars => bars, calculateIndicators: () => ({}), analyzeMarketIntent: () => null,
+    calculateRiskMetrics: () => ({}), backtestGuideSignals: () => ({}), emptyFinancialDataset: () => ({}),
+    buildStockScore: input => ({ price: input.currentPrice }), buildNextDayPrediction: () => ({}),
+  });
+  const effect = body.statements.find(node => node.getText(home).includes("latestQuotes.current = feedQuotes;"));
+  async function refresh() {
+    await loadQuote(bank, new AbortController().signal);
+    vm.runInNewContext(effect.getText(home), { feedQuotes: state, latestQuotes: {}, pendingDailyWrites, useEffect: callback => callback() });
+    return state[bank.code];
+  }
+  assert.equal((await refresh()).score.price, 10);
+  day = "2026-12-18";
+  const delayed = await refresh();
+  assert.equal(delayed.dailyHistory.dataAt, "2026-12-21");
+  assert.equal(delayed.predictionStatus, "error");
+  assert.equal(delayed.score, null);
+  complete = false;
+  day = "2026-12-22";
+  assert.equal((await refresh()).dailyFetch, "error");
+  assert.deepEqual(writes, ["2026-12-21"]);
+});
+
+test("the pulse keeps IXIC cash separate from a current proxy and suppresses stale or anomalous proxy values", () => {
+  const { GlobalMarketPulse } = homeScope(["GlobalMarketPulse", "formatClock", "formatMarketValue", "toneClass", "fearToneClass"], { Link: "a" });
+  function pulse(fetchedAt, time, change) {
+    const proxy = Object.assign(Array(25).fill(""), { 21: "401", 22: String(change), 24: time });
+    const wire = 'var hq_str_gb_ixic="IXIC,12000,2,Dec 11 04:01PM EST";var hq_str_gb_oneq="' + proxy.join(",") + '";';
+    const usQuotes = parseUSMarketResponse(wire, new Date(fetchedAt));
+    const feed = { status: "ready", error: "", data: { fetchedAt, usQuotes, quotes: [] } };
+    return renderToStaticMarkup(React.createElement(GlobalMarketPulse, { feed }));
+  }
+  const staleCash = pulse("2026-12-14T18:00:00Z", "", 0);
+  assert.match(staleCash, /IXIC 最近现货[\s\S]*Dec 11 04:01PM EST[\s\S]*报价超时/);
+  assert.doesNotMatch(staleCash, /现货盘中/);
+  assert.match(staleCash, /未取得/);
+  const when = "2026-12-14T12:00:00Z";
+  for (const [time, change, issue] of [["07:00AM", 9.5, /代理波动异常/], ["04:00AM", -1.25, /报价超时/]]) {
+    const invalid = pulse(when, `Dec 14 ${time} EST`, change);
+    assert.match(invalid, issue);
+    assert.ok(invalid.includes(time));
+    assert.doesNotMatch(invalid, /401\.00|9\.50%|-1\.25%/);
+  }
+  assert.match(pulse(when, "Dec 14 07:00AM EST", -1.25), /12,000\.00[\s\S]*ONEQ[\s\S]*401\.00[\s\S]*-1\.25%[\s\S]*非 IXIC 指数点位/);
+});
+
+test("the portfolio rejects news about a different security and retains its previous reports", async () => {
+  const header = "股票代码,新闻标题,情绪倾向,原文链接";
+  let rows = { "US:AAPL": { newsItems: [{ title: "prior" }] } };
+  const { loadNews } = homeScope(["loadNews"], {
+    setQuotes: update => { rows = update(rows); }, parseNewsCsv,
+    requestPortfolioText: async () => header + "\n000001,财报,中性,https://example.test/cn",
+  });
+  await assert.rejects(loadNews(apple, new AbortController().signal), /证券代码/);
+  assert.equal(rows["US:AAPL"].newsStatus, "error");
+  assert.equal(rows["US:AAPL"].newsItems[0].title, "prior");
+});
+
+test("a slow global response survives the poll tick and an invalid or stalled refresh retains the valid snapshot", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let state, finish;
+  const snapshot = { quotes: [], usQuotes: [{ id: "nasdaq" }], fetchedAt: asOf + "T15:00:00Z" };
+  const bodies = [new Promise(resolve => { finish = resolve; }), {}, new Promise(() => {})];
+  const ref = { current: null };
+  const { loadGlobalFeed } = homeScope(["loadGlobalFeed"], {
+    document: { hidden: false }, globalRequestRef: ref, AbortController, createRequestDeadline, Error,
+    setGlobalFeed: update => { state = typeof update === "function" ? update(state) : update; },
+    fetch: async () => ({ ok: true, json: () => bodies.shift() }),
+  });
+  const first = loadGlobalFeed();
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(10_000);
+  await loadGlobalFeed(true);
+  assert.equal(ref.current.signal.aborted, false);
+  assert.equal(bodies.length, 2);
+  finish(snapshot);
+  await first;
+  assert.equal(state.data, snapshot);
+  await loadGlobalFeed(true);
+  assert.equal(state.data, snapshot);
+  assert.match(state.error, /快照/);
+  const stalled = loadGlobalFeed(true);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(18_001);
+  await stalled;
+  assert.equal(ref.current, null);
+  assert.equal(state.data, snapshot);
+  assert.match(state.error, /超时/);
+});

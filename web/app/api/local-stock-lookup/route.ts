@@ -26,7 +26,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    return Response.json(multiple ? await lookupStockCandidates(query) : await lookupStock(query), {
+    return Response.json(multiple ? await lookupStockCandidates(query, request.signal) : await lookupStock(query, request.signal), {
       headers: { "Cache-Control": "no-store" },
     });
   } catch (reason) {

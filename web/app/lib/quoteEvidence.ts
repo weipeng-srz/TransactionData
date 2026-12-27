@@ -1,4 +1,5 @@
 import { cnTradingMinutePhase, clockMinuteOfDay } from "./cnTradingSession.ts";
+import { equitySessionClose } from "./equitySessions.ts";
 import { currencyOf, marketOf, stockStorageKey, type StockMarket } from "./security.ts";
 import { attributeDay } from "./holdingTrades.ts";
 export { attributeDay };
@@ -52,6 +53,16 @@ export function wasQuoteObserved(quote: QuoteEvidence, market: StockMarket): boo
   return `${clock.date} ${clock.time}` >= `${quote.date} ${quote.time.length === 5 ? quote.time + ":00" : quote.time}`;
 }
 
+function validQuoteClock(quote: QuoteEvidence, market: StockMarket, now: Date, clock = exchangeClock(market, now)) {
+  const date = new Date(quote.date + "T00:00:00Z");
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== quote.date || quote.date > clock.date) return false;
+  if (equitySessionClose(market, quote.date) === null) return false;
+  if (quote.fetchedAt && !(Date.parse(quote.fetchedAt) <= now.getTime())) return false;
+  if (quote.quoteKind === "daily-close" || quote.quoteKind === "daily-bar") return true;
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(quote.time)) return false;
+  return (quote.date < clock.date || quote.time <= clock.time) && (!quote.fetchedAt || wasQuoteObserved(quote, market));
+}
+
 export function describeQuote(quote: QuoteEvidence | undefined, market: StockMarket, newestDate = "", now = new Date()) {
   const zone = market === "CN" ? "北京时间" : "美东时间";
   if (!hasQuotePrice(quote)) {
@@ -60,15 +71,17 @@ export function describeQuote(quote: QuoteEvidence | undefined, market: StockMar
   }
   const stamp = quote.date ? `${quote.date} ${quote.time || (quote.quoteKind === "daily-close" ? "收盘" : quote.quoteKind === "daily-bar" ? "日 K" : "时间未提供")} · ${zone}` : "报价时间未核验";
   const source = quote.source;
-  if (!quote.date) return { kind: "unverified", label: "报价时间未核验", stamp, source } as const;
   const clock = exchangeClock(market, now);
+  if (!validQuoteClock(quote, market, now, clock)) return { kind: "unverified", label: "报价时间未核验", stamp, source } as const;
   const quoteMinute = clockMinuteOfDay(quote.time);
   const currentMinute = clockMinuteOfDay(clock.time);
   const phase = cnTradingMinutePhase(clock.time);
-  // Do not age a close during lunch or across the opening gap.
+  // Freeze the morning cutoff at 11:30 during lunch and opening grace.
+  // A quote that was already stale at 11:30 must not become fresh at noon.
+  const lunch = clock.time > "11:30:00" && clock.time < "13:03:00";
   const lateCN = market === "CN" && quote.date === clock.date && quoteMinute !== null && currentMinute !== null
-    && currentMinute - quoteMinute > 2
-    && ((phase === "morning" && currentMinute >= 9 * 60 + 33)
+    && (lunch ? 11 * 60 + 30 : currentMinute) - quoteMinute > 2
+    && (lunch || (phase === "morning" && currentMinute >= 9 * 60 + 33)
       || ((phase === "afternoon" || phase === "closing-auction") && currentMinute >= 13 * 60 + 3)
       || (currentMinute > 15 * 60 && quoteMinute < 15 * 60 && quote.quoteKind !== "daily-close"));
   if (quote.date < newestDate || lateCN || quote.quoteRefreshFailed) {
@@ -93,12 +106,25 @@ export function buildQuoteCoverage<T extends { code: string; market?: StockMarke
   for (const stock of stocks) {
     const market = marketOf(stock);
     const quote = quotes[stockStorageKey(stock)];
-    if (hasQuotePrice(quote) && quote.date > dates[market]) dates[market] = quote.date;
+    if (hasQuotePrice(quote) && quote.date > dates[market] && (!quote.code || quote.code === stock.code)
+      && validQuoteClock(quote, market, now)) dates[market] = quote.date;
   }
   return { dates, rows: stocks.map((stock) => {
     const key = stockStorageKey(stock);
     return { key, stock, ...describeQuote(quotes[key], marketOf(stock), dates[marketOf(stock)], now) };
   }) };
+}
+
+// Keep the displayed quote, but do not derive a fresh return or observation
+// from an out-of-date trade. CN uses the same lunch/open grace as its label.
+export function staleTradingQuote(quote: QuoteEvidence, market: StockMarket, now: Date) {
+  const status = describeQuote(quote, market, "", now);
+  if (status.kind === "stale" || status.kind === "unverified") return true;
+  if (market !== "US") return false;
+  const clock = exchangeClock(market, now);
+  const close = equitySessionClose(market, quote.date);
+  return Boolean(close && quote.date === clock.date && clock.time >= "09:30:00" && clock.time < close
+    && (clockMinuteOfDay(clock.time) ?? 0) - (clockMinuteOfDay(quote.time) ?? 0) > 20);
 }
 
 // The display amount may be provisional. All aggregation paths also check its evidence.
@@ -150,10 +176,17 @@ export function buildSessionProfits(holdings: StockHoldings, quotes: Record<stri
 }
 
 export function preferIncomingQuote(current: QuoteEvidence | undefined, incoming: QuoteEvidence) {
-  if (!hasQuotePrice(incoming)) return false;
+  const received = Date.parse(incoming.fetchedAt ?? "");
+  if (!hasQuotePrice(incoming) || (current?.code && incoming.code && current.code !== incoming.code)
+    || (incoming.fetchedAt && !Number.isFinite(received))) return false;
   if (!hasQuotePrice(current)) return true;
   if (incoming.date !== current.date) return incoming.date > current.date;
   if (Boolean(incoming.time) !== Boolean(current.time)) return Boolean(incoming.time);
-  if (incoming.time && current.time && incoming.time !== current.time) return incoming.time > current.time;
-  return !current.fetchedAt || Boolean(incoming.fetchedAt && incoming.fetchedAt >= current.fetchedAt);
+  if (incoming.time && current.time) {
+    const nextTime = incoming.time.padEnd(8, ":00");
+    const lastTime = current.time.padEnd(8, ":00");
+    if (nextTime !== lastTime) return nextTime > lastTime;
+  }
+  const previous = Date.parse(current.fetchedAt ?? "");
+  return !Number.isFinite(previous) || received >= previous;
 }

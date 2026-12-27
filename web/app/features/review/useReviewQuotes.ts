@@ -1,10 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { equitySessionClose } from "../../lib/equitySessions.ts";
+import { exchangeClock } from "../../lib/quoteEvidence.ts";
 import { isUSStockSymbol, normalizeUSSymbol } from "../../lib/security.ts";
 
 export type ReviewQuoteEntry = { market: "CN" | "US"; code: string };
-export type ReviewQuote = { price: number; updatedAt: string; asOfDate: string };
+export type ReviewQuote = { price: number; updatedAt: string; asOfDate: string; asOfTime?: string; dailyClose?: true; stale?: true };
 type QuoteResponse = { code?: unknown; price?: unknown; date?: unknown; time?: unknown; source?: unknown; quoteKind?: unknown; fetchedAt?: unknown; error?: unknown };
 
 export function uniqueReviewQuoteEntries(entries: ReviewQuoteEntry[]): ReviewQuoteEntry[] {
@@ -24,31 +26,62 @@ export function reviewQuoteFromResponse(entry: ReviewQuoteEntry, snapshot: Quote
   if (typeof snapshot.price !== "number" || !Number.isFinite(snapshot.price) || snapshot.price <= 0) {
     throw new Error("行情未返回有效价格");
   }
-  const date = typeof snapshot.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(snapshot.date) ? snapshot.date : "";
-  const time = typeof snapshot.time === "string" && /^\d{2}:\d{2}(?::\d{2})?$/.test(snapshot.time) ? snapshot.time : "";
+  const date = snapshot.date ?? "";
+  const time = snapshot.time ?? "";
+  if (typeof date !== "string" || (date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+    !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date))) {
+    throw new Error("行情日期无效");
+  }
+  if (typeof time !== "string" || (time && !/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(time))) {
+    throw new Error("行情时间无效");
+  }
+  const fetchedAt = typeof snapshot.fetchedAt === "string" && snapshot.fetchedAt ? new Date(snapshot.fetchedAt) : null;
+  if (snapshot.fetchedAt != null && snapshot.fetchedAt !== "" && (!fetchedAt || !Number.isFinite(fetchedAt.valueOf()))) {
+    throw new Error("行情采集时间无效");
+  }
+  const now = new Date();
+  const received = exchangeClock(entry.market, fetchedAt && fetchedAt < now ? fetchedAt : now);
+  const normalizedTime = time.length === 5 ? time + ":00" : time;
+  if (date > received.date || (date === received.date && normalizedTime > received.time)) {
+    throw new Error("行情时间晚于采集时点");
+  }
+  const dailyClose = snapshot.quoteKind === "daily-close" || (snapshot.quoteKind == null && /日\s*K/.test(String(snapshot.source)));
   let updatedAt = "行情时间未提供";
   if (entry.market === "CN" && date) {
     updatedAt = `${date}${time ? ` ${time}` : ""} 北京时间`;
-  } else if (entry.market === "US" && (snapshot.quoteKind === "daily-close" || (snapshot.quoteKind == null && String(snapshot.source).includes("日K"))) && date) {
+  } else if (entry.market === "US" && dailyClose && date) {
     updatedAt = `${date}${time ? ` ${time}` : ""} 美东收盘`;
   } else if (entry.market === "US" && snapshot.quoteKind === "daily-bar" && date) {
     updatedAt = `${date} 日 K 备用价 · 美东时间`;
   } else if (entry.market === "US" && snapshot.quoteKind === "delayed" && date && time) {
     updatedAt = `${date} ${time} 美东时间 · 延时报价`;
   } else if (entry.market === "US") {
-    const fetchedAt = typeof snapshot.fetchedAt === "string" ? new Date(snapshot.fetchedAt) : null;
-    updatedAt = fetchedAt && Number.isFinite(fetchedAt.getTime())
+    updatedAt = fetchedAt && fetchedAt <= now
       ? `延时报价 · 获取于 ${fetchedAt.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })} 北京时间`
       : "延时报价 · 行情时间未提供";
   }
-  return { price: snapshot.price, updatedAt, asOfDate: date };
+  const quote: ReviewQuote = { price: snapshot.price, updatedAt, asOfDate: date };
+  if (date && dailyClose) quote.dailyClose = true;
+  if (date && time && !dailyClose && snapshot.quoteKind !== "daily-bar" && (entry.market === "CN" || snapshot.quoteKind === "delayed")) {
+    quote.asOfTime = normalizedTime;
+  }
+  return quote;
+}
+
+/** Auto-fill only a successful, timed quote from the current exchange day. */
+export function currentObservationQuote(quote: ReviewQuote | undefined, market: "CN" | "US", now = new Date()) {
+  if (!quote?.asOfTime || quote.stale) return undefined;
+  const clock = exchangeClock(market, now);
+  return quote.asOfDate === clock.date && quote.asOfTime <= clock.time ? quote : undefined;
 }
 
 export async function loadReviewQuotes(
   entries: ReviewQuoteEntry[],
-  { signal, onQuote, fetchImpl = fetch, timeoutMs = 25_000 }: {
+  { signal, onQuote, onFailure, previous, fetchImpl = fetch, timeoutMs = 25_000 }: {
     signal: AbortSignal;
     onQuote: (key: string, quote: ReviewQuote) => void;
+    onFailure?: (key: string) => void;
+    previous?: Readonly<Record<string, ReviewQuote>>;
     fetchImpl?: typeof fetch;
     timeoutMs?: number;
   },
@@ -59,6 +92,7 @@ export async function loadReviewQuotes(
   async function worker() {
     while (!signal.aborted && cursor < queue.length) {
       const entry = queue[cursor++];
+      const key = `${entry.market}:${entry.code}`;
       const controller = new AbortController();
       let cancel: () => void = () => {};
       const cancelled = new Promise<never>((_, reject) => {
@@ -87,9 +121,22 @@ export async function loadReviewQuotes(
           cancelled,
         ]);
         const quote = reviewQuoteFromResponse(entry, snapshot);
-        if (!signal.aborted && !controller.signal.aborted) onQuote(`${entry.market}:${entry.code}`, quote);
+        const last = previous?.[key];
+        if (last && quote.asOfDate < last.asOfDate) throw new Error("行情日期倒退");
+        if (last && quote.asOfDate === last.asOfDate && !quote.dailyClose) {
+          // A daily close has no source time. Only a print at the verified
+          // session close (including short sessions) can replace it that day.
+          if (last.dailyClose && (!quote.asOfTime || quote.asOfTime !== equitySessionClose(entry.market, quote.asOfDate))) {
+            throw new Error("收盘价不可被较早的报价覆盖");
+          }
+          if (last.asOfTime && (!quote.asOfTime || quote.asOfTime < last.asOfTime)) throw new Error("行情时点倒退");
+        }
+        if (!signal.aborted && !controller.signal.aborted) onQuote(key, quote);
       } catch {
-        if (!signal.aborted) failed.push(`${entry.market}:${entry.code}`);
+        if (!signal.aborted) {
+          failed.push(key);
+          onFailure?.(key);
+        }
       } finally {
         clearTimeout(timeout);
         signal.removeEventListener("abort", cancel);
@@ -107,6 +154,7 @@ export function useReviewQuotes(entries: ReviewQuoteEntry[]): {
   refresh: () => void;
 } {
   const [quotes, setQuotes] = useState<Record<string, ReviewQuote>>({});
+  const latest = useRef(quotes);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
@@ -117,6 +165,10 @@ export function useReviewQuotes(entries: ReviewQuoteEntry[]): {
     const stocks = JSON.parse(signature) as ReviewQuoteEntry[];
     const controller = new AbortController();
     let active = false;
+    function update(key: string, quote: ReviewQuote) {
+      latest.current = { ...latest.current, [key]: quote };
+      setQuotes(latest.current);
+    }
     async function load() {
       if (active || controller.signal.aborted) return;
       active = true;
@@ -125,10 +177,15 @@ export function useReviewQuotes(entries: ReviewQuoteEntry[]): {
       try {
         const failed = await loadReviewQuotes(stocks, {
           signal: controller.signal,
-          onQuote: (key, quote) => setQuotes((previous) => ({ ...previous, [key]: quote })),
+          previous: latest.current,
+          onQuote: update,
+          onFailure: (key) => {
+            const last = latest.current[key];
+            if (last && !last.stale) update(key, { ...last, stale: true });
+          },
         });
         if (!controller.signal.aborted) {
-          setError(failed.length ? `${failed.length} 只股票行情暂未更新（${failed.join("、")}），已保留上次行情。` : "");
+          setError(failed.length ? `${failed.length} 只股票行情暂未更新（${failed.join("、")}）。` : "");
         }
       } finally {
         active = false;

@@ -319,3 +319,25 @@ test("conflict previews describe only the changed fields of a review", async () 
   const server = { ...local, lesson: "另一窗口更新了复盘" };
   assert.deepEqual(differingFields(local, server), [{ name: "核心经验", local: local.lesson, server: server.lesson }]);
 });
+
+test("a source review deleted in one window cannot be auto-merged with a new rule linked in another", async () => {
+  const { compareJournal } = await import("../app/lib/accountComparison.ts");
+  const entry = { ...createReviewEntry("2026-01-02"), kind: "observation", title: "来源记录" };
+  const rule = { ...journal().rules[0], sourceEntryId: entry.id };
+  const wrap = (state) => ({ value: JSON.stringify(state) });
+  const base = wrap({ ...emptyJournal(), entries: [entry] });
+  const linked = wrap({ ...emptyJournal(), entries: [entry], rules: [rule] });
+  const deleted = wrap(emptyJournal());
+  for (const [local, server] of [[linked, deleted], [deleted, linked]]) {
+    const preview = compareJournal({ key: JOURNAL_STORAGE_KEY, base, local, server });
+    assert.equal(preview.overlaps, 1);
+    assert.equal(preview.combined, null);
+  }
+  // Historical imports with an already missing source must remain editable.
+  const old = { ...emptyJournal(), rules: [rule] };
+  const other = { ...entry, id: "independent" };
+  const compatible = compareJournal({ key: JOURNAL_STORAGE_KEY, base: wrap(old), local: wrap(old),
+    server: wrap({ ...old, entries: [other] }) });
+  assert.equal(compatible.overlaps, 0);
+  assert.equal(JSON.parse(compatible.combined).rules[0].sourceEntryId, entry.id);
+});

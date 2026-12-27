@@ -10,6 +10,37 @@ const headers = { "Cache-Control": "private, no-store", Vary: "Cookie" };
 type Dependencies = { getDatabase: typeof getDb; identifyUser: typeof resolveUserKey; now: () => string };
 const defaults: Dependencies = { getDatabase: getDb, identifyUser: resolveUserKey, now: () => new Date().toISOString() };
 const error = (message: string, status: number, code: string) => Response.json({ error: message, code }, { status, headers });
+const maxEnvelopeBytes = 4096;
+// A one-byte control character can become six bytes in the outer JSON string.
+const maxWireBytes = 6 * accountDataMaxBytes + maxEnvelopeBytes;
+
+async function readAccountRequest(request: Request) {
+  if (Number(request.headers.get("Content-Length")) > maxWireBytes) return null;
+  const reader = request.body?.getReader();
+  if (!reader) return { raw: "", bytes: 0 };
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let bytes = 0;
+  let raw = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      bytes += value?.byteLength ?? 0;
+      if (bytes > maxWireBytes) {
+        void reader.cancel().catch(() => {});
+        return null;
+      }
+      try {
+        raw += decoder.decode(value, { stream: !done });
+      } catch {
+        // Invalid UTF-8 must follow the malformed JSON path, never replace
+        // bytes in a saved draft. Transport errors still propagate as 503.
+        void reader.cancel().catch(() => {});
+        return { raw: "", bytes };
+      }
+      if (done) return { raw, bytes };
+    }
+  } finally { reader.releaseLock(); }
+}
 
 export function createAccountDataHandlers(overrides: Partial<Dependencies> = {}) {
   const dependencies = { ...defaults, ...overrides };
@@ -37,15 +68,20 @@ export function createAccountDataHandlers(overrides: Partial<Dependencies> = {})
     try {
       const userId = await dependencies.identifyUser(request);
       if (!userId) return error("请先登录", 401, "UNAUTHENTICATED");
-      const raw = await request.text();
-      if (new TextEncoder().encode(raw).byteLength > accountDataMaxBytes + 4096) return error("账户数据超过保存上限", 413, "PAYLOAD_TOO_LARGE");
+      const payload = await readAccountRequest(request);
+      if (!payload) return error("账户数据超过保存上限", 413, "PAYLOAD_TOO_LARGE");
       let input: AccountDataWrite;
-      try { input = JSON.parse(raw); } catch { return error("请求格式无效", 400, "INVALID_ACCOUNT_DATA"); }
+      try { input = JSON.parse(payload.raw); } catch { return error("请求格式无效", 400, "INVALID_ACCOUNT_DATA"); }
       if (!input || input.userId !== userId) return error("登录账号已变化，请重新加载", 401, "ACCOUNT_CHANGED");
       if (!isAccountDataKey(input.key) || (input.value !== null && typeof input.value !== "string") ||
         !Number.isSafeInteger(input.revision) || input.revision < 0 || typeof input.mutationId !== "string" ||
         !/^[a-zA-Z0-9-]{16,80}$/.test(input.mutationId)) return error("账户数据格式无效", 400, "INVALID_ACCOUNT_DATA");
-      if (input.value !== null && new TextEncoder().encode(input.value).byteLength > accountDataMaxBytes) return error("账户数据超过保存上限", 413, "PAYLOAD_TOO_LARGE");
+      const encoder = new TextEncoder();
+      if (input.value !== null && encoder.encode(input.value).byteLength > accountDataMaxBytes) return error("账户数据超过保存上限", 413, "PAYLOAD_TOO_LARGE");
+      // Charge only the canonical escaped contents to the value. Delimiters,
+      // excess whitespace, other fields and noncanonical escapes use the envelope.
+      const encodedValueBytes = input.value === null ? 0 : encoder.encode(JSON.stringify(input.value)).byteLength - 2;
+      if (payload.bytes - encodedValueBytes > maxEnvelopeBytes) return error("账户数据超过保存上限", 413, "PAYLOAD_TOO_LARGE");
       if (input.key === JOURNAL_STORAGE_KEY && input.value !== null) {
         try { parseJournal(input.value); } catch {
           // Keep the existing journal intact and avoid echoing private journal text in errors.

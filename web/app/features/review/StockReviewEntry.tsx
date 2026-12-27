@@ -10,8 +10,8 @@ import styles from "./StockReviewEntry.module.css";
 const operationLabels = { buy: "买入", sell: "卖出", add: "加仓", reduce: "减仓", observe: "观察" };
 const snapshot = () => accountStorage.getItem(JOURNAL_STORAGE_KEY);
 const serverSnapshot = () => null;
-const money = (value: number | null, market: JournalMarket) => value == null ? "—" : `${market === "US" ? "$" : "¥"}${value.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const signed = (value: number) => `${value > 0 ? "+" : ""}${value.toFixed(2)}`;
+const money = (value: number | null, market: JournalMarket) => value == null ? "—" : `${market === "US" ? "$" : "¥"}${value.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
+const signed = (value: number, precision = 2) => value.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: precision, signDisplay: "exceptZero" });
 const memoFields = [["thesis", "核心论点"], ["counterEvidence", "反方证据"], ["invalidation", "失效条件"], ["reviewDate", "下次复核日期"]] as const;
 const memoChecks = [["source", "已核对原始公告 / SEC 申报"], ["valuation", "已与同业估值和盈利质量比较"], ["downside", "已定义最大可承受损失"], ["catalyst", "已写明催化剂与失效日期"]] as const;
 
@@ -60,15 +60,18 @@ export default function StockReviewEntry({ code, name, market, active, researchT
 
   return <section id="research-tools" className={styles.section} aria-labelledby="stock-review-heading">
     <header className={styles.header}>
-      <div><h2 id="stock-review-heading">{name || code} · 交易复盘</h2><p>把操作价格、交易逻辑与复盘结论留在同一条记录里，持续检验自己的交易规则。</p></div>
-      <div className={styles.actions}><a href="/review">完整复盘中心</a><a className={styles.primary} href={createUrl}>＋ 新建复盘</a></div>
+      <div><h2 id="stock-review-heading">{name || code} · 交易复盘</h2><p>{market === "US" ? "美股 · USD" : "A 股 · CNY"} · {code} · 按操作日期倒序排列</p></div>
+      <div className={styles.actions}><a href="/review">完整复盘中心</a>{!error && <a className={styles.primary} href={createUrl}>＋ 新建复盘</a>}</div>
     </header>
     <div className={styles.summary}>
-      <span>共 <strong>{entries.length}</strong> 篇</span><span>已完成 <strong>{completed}</strong></span><span>草稿 <strong>{entries.length - completed}</strong></span>
+      {!error && <><span>共 <strong>{entries.length}</strong> 篇</span><span>已完成 <strong>{completed}</strong></span><span>草稿 <strong>{entries.length - completed}</strong></span></>}
       <span role="status">{saveStatus} · {checkStatus}</span><button type="button" onClick={retryCheck}>核对版本</button>
     </div>
     {error ? <p className={styles.notice} role="alert">{error}<a href="/review">前往复盘中心处理</a></p> : entries.length ? <>
-      <div className={styles.listHeading}><p>按操作日期排列 · 点击记录继续编辑</p><button type="button" onClick={refresh} disabled={loading}>{loading ? "更新行情中…" : "刷新行情"}</button></div>
+      <div className={styles.listHeading}>
+        <p>{quote ? `${quote.stale ? "上次行情" : "行情时点"} · ${quote.updatedAt}` : loading ? "正在获取最新行情…" : "暂无可用行情，可稍后刷新"}</p>
+        <button type="button" onClick={refresh} disabled={loading}>{loading ? "更新行情中…" : "刷新行情"}</button>
+      </div>
       {quoteError && <p className={styles.notice} role="status">{quoteError}</p>}
       <div className={styles.records}>{entries.slice(0, 6).map((entry) => {
         const comparable = entry.date <= today && quote?.asOfDate && quote.asOfDate >= entry.date;
@@ -78,11 +81,13 @@ export default function StockReviewEntry({ code, name, market, active, researchT
           <h3><a href={`/review?entry=${encodeURIComponent(entry.id)}`}>{entry.title || "未命名复盘"}</a></h3>
           <dl className={styles.prices}>
             <div><dt>操作时价格</dt><dd>{money(entry.operationPrice, market)}</dd></div>
-            <div><dt>最新行情价</dt><dd>{money(quote?.price ?? null, market)}</dd></div>
-            <div><dt>操作后标的涨跌</dt><dd data-direction={change ? change.percent > 0 ? "up" : change.percent < 0 ? "down" : "" : ""}>{change ? `${signed(change.percent)}%` : "—"}</dd>{change && <small>{signed(change.amount)} {market === "US" ? "USD" : "CNY"}</small>}</div>
+            <div><dt>{quote?.stale ? "上次行情价" : "最新行情价"}</dt><dd>{money(quote?.price ?? null, market)}</dd></div>
+            <div><dt>操作后标的涨跌</dt><dd data-direction={change ? change.percent > 0 ? "up" : change.percent < 0 ? "down" : "" : ""}>{change ? `${signed(change.percent)}%` : "—"}</dd>{change && <small>{signed(change.amount, 4)} {market === "US" ? "USD" : "CNY"}</small>}</div>
           </dl>
-          <p className={styles.quoteTime}>{quote ? `行情时点：${quote.updatedAt}${!comparable ? " · 行情日期不足以计算操作后涨跌" : ""}` : loading ? "正在获取最新行情…" : "暂无可用行情，可稍后刷新"}</p>
-          <p className={styles.lesson}><span>复盘结论</span>{entry.lesson || "尚未填写，继续编辑补充这次操作的经验。"}</p>
+          {entry.quoteTime && <p className={styles.quoteTime}>观察报价 · {entry.quoteTime}</p>}
+          {quote && !comparable && <p className={styles.quoteTime}>行情日期不足以计算操作后涨跌</p>}
+          {entry.lesson ? <p className={styles.lesson}><span>复盘结论</span>{entry.lesson}</p> :
+            entry.thesis && entry.thesis !== entry.title && <p className={styles.lesson}><span>决策依据</span>{entry.thesis}</p>}
           {entry.nextAction && <p className={styles.next}><span>下一步</span>{entry.nextAction}</p>}
           {entry.ruleChecks.length > 0 && <p className={styles.ruleChecks}>规则检查 {entry.ruleChecks.filter((check) => check.result !== "pending").length}/{entry.ruleChecks.length}</p>}
         </article>;

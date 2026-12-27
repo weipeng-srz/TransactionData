@@ -18,7 +18,7 @@ function readHoldings(value: string | null): StockHoldings {
 function editMatchesServer({ key, value }: Edit, confirmed: StockHoldings) {
   const current = Object.hasOwn(confirmed, key) ? confirmed[key] : undefined;
   return value === null ? current == null
-    : current?.updatedAt === value.updatedAt && current.shares === value.shares
+    : current?.updatedAt === value.updatedAt && current.recordRevision === value.recordRevision && current.shares === value.shares
       && current.cost === value.cost && current.name === value.name && JSON.stringify(current.trades) === JSON.stringify(value.trades);
 }
 
@@ -38,12 +38,13 @@ export function useHoldingsSync(active: boolean) {
   const book = useMemo(() => {
     try { return readPositionBook(stored); } catch { return null; }
   }, [stored]);
+  const closedPositions = useMemo(() => [...(book?.closed.values() ?? [])], [book]);
   const confirmed = useMemo(() => readHoldings(entry?.value ?? null), [entry]);
   const [operation, setOperation] = useState<Operation | null>(null);
   const [verifyMessage, setVerifyMessage] = useState("");
   const checking = useRef(false);
   const [removal, setRemoval] = useState<{
-    stock: StockHolding; after: StockHoldings; revision: number; reviewed?: number; userId: string;
+    stock: StockHolding; closedAt: string; after: StockHoldings; revision: number; reviewed?: number; userId: string;
   } | null>(null);
   const [undoMessage, setUndoMessage] = useState("");
   const [undoPending, setUndoPending] = useState(false);
@@ -92,7 +93,7 @@ export function useHoldingsSync(active: boolean) {
     });
   }, []);
 
-  const commit = useCallback((updates: Record<string, StockHolding | null>, invalidRows: string[] = []) => {
+  const commit = useCallback((updates: Record<string, StockHolding | null>, invalidRows: string[] = [], restoring?: string) => {
     const { userId } = getAccountStorageStatus();
     if (!userId) throw new Error("请先登录账户");
     let removed: StockHolding | null = null;
@@ -132,6 +133,18 @@ export function useHoldingsSync(active: boolean) {
         continue;
       }
       if (!existing) count++;
+      // A name change or a confirmation of the same balance does not establish
+      // a new inventory basis after a split or a missing transaction.
+      if (existing && normalized.shares === existing.shares && normalized.cost === existing.cost
+          && JSON.stringify(normalized.trades) === JSON.stringify(existing.trades)) {
+        normalized.updatedAt = existing.updatedAt;
+        normalized.origin ??= existing.origin;
+      }
+      const archived = closed.get(key);
+      if (archived && restoring !== key) {
+        normalized.priorClosedAt = archived.closedAt;
+        if (Date.parse(normalized.updatedAt) < Date.parse(archived.closedAt)) normalized.updatedAt = new Date().toISOString();
+      } else if (existing?.priorClosedAt) normalized.priorClosedAt = existing.priorClosedAt;
       closed.delete(key);
       normalized.origin ??= normalized.trades?.length ? "trade" : "manual";
       normalized.recordRevision = (getConfirmed()?.revision ?? 0) + 1;
@@ -140,9 +153,14 @@ export function useHoldingsSync(active: boolean) {
     }
     setVerifyMessage("");
     try {
-      if (edits.length) accountStorage.setItem(holdingsStorageKey, JSON.stringify([...Object.values(next), ...closed.values()]));
+      if (edits.length) {
+        const encoded = JSON.stringify([...Object.values(next), ...closed.values()]);
+        readPositionBook(encoded);
+        accountStorage.setItem(holdingsStorageKey, encoded);
+      }
       if (removed) {
-        setRemoval({ stock: removed, after: next, revision: (getConfirmed()?.revision ?? 0) + 1, userId });
+        const closedAt = closed.get(stockStorageKey(removed))!.closedAt;
+        setRemoval({ stock: removed, closedAt, after: next, revision: (getConfirmed()?.revision ?? 0) + 1, userId });
         setUndoMessage("");
       }
       setOperation({ edits, rejected });
@@ -172,12 +190,17 @@ export function useHoldingsSync(active: boolean) {
         return;
       }
       const key = stockStorageKey(removal.stock);
+      const archived = readPositionBook(latest?.value ?? null).closed.get(key);
+      if (archived?.closedAt !== removal.closedAt || JSON.stringify(archived.position) !== JSON.stringify(removal.stock)) {
+        setUndoMessage("清仓归档已变化或不存在，未恢复旧持仓。请核对最新记录。");
+        return;
+      }
       if ((revision !== removal.revision || message) && removal.reviewed !== revision) {
         setRemoval({ ...removal, reviewed: revision });
         setUndoMessage(`服务器版本 ${removal.revision} → ${revision}。已变更记录 · ${message || "当前股数和成本无变化"}。再次撤销只恢复 ${key}。`);
         return;
       }
-      if (commit({ [key]: removal.stock }).length) {
+      if (commit({ [key]: removal.stock }, [], key).length) {
         setRemoval(null);
         setUndoMessage("");
       }
@@ -195,7 +218,7 @@ export function useHoldingsSync(active: boolean) {
   }) ?? [];
   return {
     holdings, commit, verify, verifyMessage, pending, rows,
-    closed: [...(book?.closed.values() ?? [])], invalidBook: !book,
+    closed: closedPositions, invalidBook: !book,
     removed: removal?.stock ?? null, undoRemoval, undoMessage, undoPending,
     rejected: operation?.rejected ?? [],
     confirmedCount: Object.keys(confirmed).length,

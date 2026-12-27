@@ -44,6 +44,7 @@
 .inputRow button { flex-shrink: 0; }
 .chips { display: flex; flex-wrap: wrap; gap: 7px; }
 .editor .tag { display: flex; align-items: center; gap: 10px; min-height: 31px; padding: 5px 10px; font-size: 11px; background: var(--apple-fill); border-radius: 6px; }
+.editor .tag, .editor .choice, .quick .hint, .quick legend { max-width: 100%; overflow-wrap: anywhere; }
 .tag span { color: var(--apple-secondary); font-size: 15px; }
 .editor fieldset { min-width: 0; margin: 24px 0 0; border: 0; border-top: 1px solid var(--apple-border); padding: 20px 0 0; }
 .editor > .formBody { margin: 0; padding: 0; border: 0; width: 100%; }
@@ -89,6 +90,7 @@
 .deriveBox button { justify-self: start; color: var(--apple-accent); }
 .footer { position: sticky; bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 20px; border: 1px solid var(--apple-border); border-radius: 12px; background: var(--apple-surface); box-shadow: 0 6px 24px #0000000d; z-index: 5; }
 .footer > div:first-child { display: grid; gap: 5px; }
+.editor .findError { color: var(--apple-red, #d72c32); border-color: currentColor; font-weight: 600; font-variant-numeric: tabular-nums; }
 .footer strong { font-size: 13px; }
 .footer span { color: var(--apple-secondary); font-size: 11px; line-height: 1.6; }
 .footerActions { display: flex; gap: 8px; flex-shrink: 0; }
@@ -153,4 +155,7 @@
   .editor .section { padding: 20px; }
   .editor .grid { row-gap: 14px; }
   .editor .footer { bottom: 0; padding-block: 12px; border-radius: 12px 12px 0 0; }
+}
+@media (max-height: 500px) {
+  .editor .footer { position: static; }
 }

@@ -1,6 +1,16 @@
 import { formatNumber } from "../../lib/market.ts";
 import type { StockCurrency } from "../../lib/security.ts";
 
+// Unit quotes can be finer than cents. Never round a positive sub-cent price to zero.
+const priceFormatter = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+const lowPriceFormatter = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+export function formatUnitPrice(value: number | null | undefined, currency?: StockCurrency): string {
+  if (value == null || !Number.isFinite(value) || value <= 0) return "—";
+  const prefix = currency === "USD" ? "$" : currency === "CNY" ? "¥" : "";
+  if (value < 0.000001) return prefix + String(value);
+  return prefix + (value < 1 ? lowPriceFormatter : priceFormatter).format(value);
+}
+
 export function formatCurrency(value: number, currency: StockCurrency = "CNY"): string {
   if (!Number.isFinite(value)) return "—";
   return `${currency === "USD" ? "$" : "¥"}${value.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;

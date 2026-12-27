@@ -8,12 +8,16 @@ import * as security from "../app/lib/security.ts";
 import * as watchlist from "../app/lib/watchlist.ts";
 import * as lookupError from "../app/lib/stockLookupError.ts";
 import * as mobileNavigation from "../app/lib/mobileNavigation.ts";
+import * as requestDeadline from "../app/lib/requestDeadline.ts";
+import * as cnMarketValidation from "../app/lib/cnMarketValidation.ts";
+import * as usFundProfiles from "../app/lib/usFundProfiles.ts";
+import * as workspaceNavigation from "../app/lib/workspaceNavigation.ts";
 
 const compiled = ts.transpileModule(readFileSync(new URL("../app/components/SiteBanner.tsx", import.meta.url), "utf8"), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
 
-function bannerHarness({ mobile = true, scrollY = 0, user = { displayName: "测试", email: "test@example.test" }, fetchStock } = {}) {
+function bannerHarness({ mobile = true, scrollY = 0, user = { displayName: "测试", email: "test@example.test" }, syncStatus = "ready", fetchStock } = {}) {
   const slots = [];
   const effects = [];
   const frames = new Map();
@@ -24,7 +28,7 @@ function bannerHarness({ mobile = true, scrollY = 0, user = { displayName: "测�
   const requests = [];
   const opened = [];
   const storage = new Map();
-  const document = { activeElement: null, querySelectorAll: () => [] };
+  const document = { activeElement: null, querySelectorAll: () => [], getElementById: () => null };
   let cursor = 0;
   let nextId = 0;
   let dirty = true;
@@ -32,6 +36,7 @@ function bannerHarness({ mobile = true, scrollY = 0, user = { displayName: "测�
   let modalOpen = false;
   class FakeNode {
     children = [];
+    closest() { return null; }
     focus(options) { document.activeElement = this; this.focusOptions = options; }
     contains(target) { return target === this || this.children.some((child) => child.contains(target)); }
   }
@@ -98,11 +103,15 @@ function bannerHarness({ mobile = true, scrollY = 0, user = { displayName: "测�
       if (name === "react/jsx-runtime") return jsxRuntime;
       if (name === "next/link") return { default: "a" };
       if (name.endsWith(".css")) return { default: new Proxy({}, { get: (_, key) => key }) };
-      if (name === "./AuthProvider") return { useAuth: () => ({ user, syncStatus: "synced" }) };
+      if (name === "./AuthProvider") return { useAuth: () => ({ user, syncStatus }) };
       if (name === "../lib/accountStorage") return { accountStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) } };
       if (name === "../lib/security") return security;
       if (name === "../lib/watchlist") return watchlist;
       if (name === "../lib/stockLookupError") return lookupError;
+      if (name === "../lib/requestDeadline") return requestDeadline;
+      if (name === "../lib/cnMarketValidation") return cnMarketValidation;
+      if (name === "../lib/usFundProfiles") return usFundProfiles;
+      if (name === "../lib/workspaceNavigation") return workspaceNavigation;
       if (name === "../lib/mobileNavigation") return mobileNavigation;
       throw new Error(`Unexpected dependency ${name}`);
     },
@@ -160,7 +169,7 @@ function bannerHarness({ mobile = true, scrollY = 0, user = { displayName: "测�
     },
     dispatch: fire,
     settle,
-    async complete() { for (let i = 0; i < 12; i += 1) { await Promise.resolve(); settle(); } },
+    async complete() { await new Promise(setImmediate); settle(); },
     async suggest() { const callbacks = [...timers.values()]; timers.clear(); await Promise.all(callbacks.map((callback) => callback())); settle(); },
     unmount() { slots.forEach((slot) => slot?.cleanup?.()); },
   };
@@ -265,6 +274,7 @@ test("closing search aborts pending suggestions and prevents late result reopeni
   harness.click("搜索股票");
   harness.change("AAPL");
   const pending = harness.suggest();
+  await harness.complete();
   harness.click("关闭股票搜索");
   assert.equal(harness.requests[0].signal.aborted, true);
   finish({ ok: true, json: async () => ({ code: "AAPL", name: "Apple", market: "US" }) });
@@ -305,6 +315,7 @@ test("unmount cancels scheduled work, aborts lookup and removes banner subscript
   const harness = bannerHarness({ fetchStock: () => new Promise((resolve) => { finish = resolve; }) });
   harness.change("AAPL");
   const pending = harness.suggest();
+  await harness.complete();
   harness.unmount();
   assert.equal(harness.requests[0].signal.aborted, true);
   assert.equal(harness.frames.size, 0);
@@ -313,4 +324,271 @@ test("unmount cancels scheduled work, aborts lookup and removes banner subscript
   for (const callbacks of harness.listeners.values()) assert.equal(callbacks.size, 0);
   finish({ ok: true, json: async () => ({ code: "AAPL", name: "Apple", market: "US" }) });
   await pending;
+});
+
+test("closing mobile search or pressing Escape cancels submitted lookups, including late watchlist writes", async () => {
+  for (const mode of ["open", "add"]) {
+    let finish;
+    const harness = bannerHarness({ fetchStock: () => new Promise((resolve) => { finish = resolve; }) });
+    harness.click("搜索股票");
+    harness.change("AAPL");
+    if (mode === "open") harness.byLabel("快速搜索股票").props.onSubmit({ preventDefault() {} });
+    else harness.click("添加自选股");
+    await harness.complete();
+    assert.equal(harness.input().props.readOnly, true);
+    if (mode === "open") harness.click("关闭股票搜索");
+    else harness.key("Escape");
+    assert.equal(harness.requests[0].signal.aborted, true);
+    finish({ ok: true, json: async () => [{ code: "AAPL", name: "Apple" }] });
+    await harness.complete();
+    assert.equal(harness.opened.length, 0);
+    assert.equal(harness.storage.size, 0);
+    assert.equal(harness.input().props.readOnly, false);
+    assert.equal(harness.header()["data-search-open"], false);
+    harness.unmount();
+  }
+});
+
+test("a lone approximate code cannot silently open a different stock or enter the watchlist", async () => {
+  for (const query of ["000001", "US:AAP", "AAP"]) {
+    const harness = bannerHarness();
+    harness.click("搜索股票");
+    harness.change(query);
+    await harness.suggest();
+    const candidate = () => harness.find((element) => element.props?.["aria-pressed"] !== undefined);
+    assert.equal(candidate().props["aria-pressed"], false);
+    harness.byLabel("快速搜索股票").props.onSubmit({ preventDefault() {} });
+    await harness.complete();
+    assert.deepEqual(harness.opened, []);
+    harness.click("添加自选股");
+    await harness.complete();
+    assert.equal(harness.storage.size, 0);
+    assert.equal(harness.requests.length, 1);
+    candidate().props.onClick();
+    harness.settle();
+    assert.equal(candidate().props["aria-pressed"], true);
+    harness.byLabel("快速搜索股票").props.onSubmit({ preventDefault() {} });
+    await harness.complete();
+    assert.deepEqual(harness.opened, [query === "000001" ? "600519" : "US:AAPL"]);
+    harness.unmount();
+  }
+});
+
+test("unavailable markets are named and partial results require a deliberate selection", async () => {
+  const harness = bannerHarness({ fetchStock: async (url) => url.includes("us-stock")
+    ? { ok: false, status: 502, json: async () => ({ error: "code lookup failed" }) }
+    : { ok: true, json: async () => [{ code: "600519", name: "贵州茅台" }] } });
+  harness.click("搜索股票");
+  harness.change("茅台");
+  harness.byLabel("快速搜索股票").props.onSubmit({ preventDefault() {} });
+  await harness.complete();
+  assert.deepEqual(harness.opened, []);
+  assert.ok(harness.elements().some((item) => /美股.*暂不可用/.test(String(item.props?.children))));
+  assert.equal(harness.timers.size, 0, "submitting an ambiguous query must not start a second automatic request");
+  harness.find((item) => item.props?.["aria-pressed"] === false).props.onClick();
+  harness.settle();
+  harness.byLabel("快速搜索股票").props.onSubmit({ preventDefault() {} });
+  await harness.complete();
+  assert.deepEqual(harness.opened, ["600519"]);
+  assert.equal(harness.requests.length, 2);
+  harness.unmount();
+});
+
+test("search keeps exact mainland code prefixes, suffixes and leading zeros in the A-share lookup", async () => {
+  for (const query of ["sz000001", "000001.SZ", "000001"]) {
+    const harness = bannerHarness({ fetchStock: async () => ({ ok: true, json: async () => [{ code: "000001", name: "平安银行" }] }) });
+    harness.change(query);
+    harness.byLabel("快速搜索股票").props.onSubmit({ preventDefault() {} });
+    await harness.complete();
+    assert.deepEqual(harness.opened, ["000001"]);
+    assert.deepEqual(harness.requests.map(({ url }) => url), ["/api/local-stock-lookup"]);
+    assert.deepEqual(JSON.parse(harness.requests[0].body), { query: "000001", multiple: true });
+    harness.unmount();
+  }
+});
+
+test("HTTP outages and invalid payloads do not masquerade as zero matches", async () => {
+  for (const response of [
+    { ok: false, status: 503, json: async () => ({ error: "Service unavailable" }) },
+    { ok: true, json: async () => { throw new SyntaxError("invalid JSON"); } },
+    { ok: true, json: async () => [{ code: "AAPL", name: "Apple", market: "CN" }] },
+  ]) {
+    const harness = bannerHarness({ fetchStock: async () => response });
+    harness.change("AAPL");
+    await harness.suggest();
+    assert.equal(harness.find((item) => item.props?.role === "status").props.children, lookupError.stockLookupUnavailableMessage);
+    assert.equal(harness.opened.length, 0);
+    harness.unmount();
+  }
+});
+
+test("an exact ticker remains keyboard navigable while composition and hidden workspaces ignore shortcuts", async () => {
+  const harness = bannerHarness({ fetchStock: async () => ({ ok: true, json: async () => [
+    { code: "AAPL", name: "Apple" }, { code: "AAPU", name: "Daily AAPL ETF" },
+  ] }) });
+  const form = harness.byLabel("快速搜索股票").props.ref.current;
+  form.closest = () => ({ hidden: true });
+  harness.key("k", { ctrlKey: true });
+  assert.equal(harness.header()["data-search-open"], false);
+  form.closest = () => null;
+  harness.click("搜索股票");
+  harness.change("aapl");
+  await harness.suggest();
+  const selected = () => harness.find((item) => item.props?.["aria-pressed"] === true).props.id;
+  const down = () => {
+    harness.input().props.onKeyDown({ key: "ArrowDown", nativeEvent: {}, preventDefault() {} });
+    harness.settle();
+  };
+  assert.equal(selected(), "site-stock-results-stock-0");
+  harness.input().props.onCompositionStart();
+  down();
+  assert.equal(selected(), "site-stock-results-stock-0");
+  harness.input().props.onCompositionEnd();
+  down();
+  assert.equal(selected(), "site-stock-results-stock-1");
+  harness.byLabel("快速搜索股票").props.onSubmit({ preventDefault() {} });
+  await harness.complete();
+  assert.deepEqual(harness.opened, ["US:AAPU"]);
+  assert.equal(harness.requests.length, 1);
+  harness.unmount();
+});
+
+test("a stalled response body releases search after 15 seconds and allows retry", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let stalled = true;
+  const harness = bannerHarness({ fetchStock: async () => ({
+    ok: true, json: async () => stalled ? new Promise(() => {}) : [{ code: "AAPL", name: "Apple" }],
+  }) });
+  harness.change("AAPL");
+  const submit = () => harness.byLabel("快速搜索股票").props.onSubmit({ preventDefault() {} });
+  submit();
+  await harness.complete();
+  context.mock.timers.tick(14_999);
+  await harness.complete();
+  assert.equal(harness.input().props.readOnly, true);
+  context.mock.timers.tick(1);
+  await harness.complete();
+  assert.equal(harness.requests[0].signal.aborted, true);
+  assert.equal(harness.input().props.readOnly, false);
+  assert.equal(harness.find((item) => item.props?.role === "status").props.children, lookupError.stockLookupUnavailableMessage);
+  stalled = false;
+  submit();
+  await harness.complete();
+  assert.deepEqual(harness.opened, ["US:AAPL"]);
+  harness.unmount();
+});
+
+test("guest examples open both markets directly and the search action uses the shared banner", () => {
+  const source = readFileSync(new URL("../app/components/GuestHome.tsx", import.meta.url), "utf8");
+  const output = ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const harness = bannerHarness({ user: null });
+  const exports = {};
+  const imports = {
+    "react/jsx-runtime": jsxRuntime,
+    "next/link": { default: "a" },
+    "./AppearanceProvider": { useAppearance: () => ({ appearance: "light" }) },
+    "./SiteBanner": { default: "header" },
+    "./GuestHome.module.css": { default: {} },
+  };
+  vm.runInNewContext(output, { exports, window: harness.window, Event, require: (name) => imports[name] });
+  const routes = [];
+  const tree = exports.default({ onOpenStock: (code) => routes.push(code) });
+  const nodes = (node) => Array.isArray(node) ? node.flatMap(nodes) : node?.props ? [node, ...nodes(node.props.children)] : [];
+  const elements = nodes(tree);
+  elements.find((item) => item.props["aria-keyshortcuts"]).props.onClick();
+  harness.settle();
+  assert.equal(harness.header()["data-search-open"], true);
+  const examples = elements.find((item) => item.props["aria-label"] === "股票查询示例");
+  for (const item of nodes(examples).filter((item) => item.type === "button")) item.props.onClick();
+  assert.deepEqual(routes, ["600519", "000001", "US:AAPL", "US:NVDA"]);
+  assert.deepEqual(elements.filter((item) => item.type === "a").map((item) => item.props.href), ["/login", "/register"]);
+  harness.unmount();
+});
+
+test("the account badge never labels an idle or loading account as already synced", () => {
+  for (const [syncStatus, label] of [["idle", "账户待同步"], ["loading", "正在同步…"], ["ready", "账户数据已同步"], ["saving", "保存中…"], ["error", "保存失败，请重试"]]) {
+    const harness = bannerHarness({ mobile: false, syncStatus });
+    const badge = harness.find((item) => item.props?.["data-sync"] === syncStatus);
+    assert.equal(badge.props.children[1].props.children, label);
+    harness.unmount();
+  }
+});
+
+test("explicit market conflicts and invalid US identifiers never reach the wrong lookup", async () => {
+  for (const [market, query] of [["US", "600519"], ["CN", "US:AAPL"], ["all", "US:000001"]]) {
+    const harness = bannerHarness();
+    harness.byLabel("搜索市场").props.onChange({ target: { value: market } });
+    harness.change(query);
+    await harness.suggest();
+    assert.equal(harness.requests.length, 0);
+    assert.match(harness.find((item) => item.props?.role === "status").props.children, /不符|有效的美股代码/);
+    harness.unmount();
+  }
+});
+
+test("a conflicting CN venue or unsupported Beijing venue is not stripped or routed to a US security", async () => {
+  for (const query of ["sh000001", "000001.SH", "600519.SZ", "sz600519", "sh600519.SZ", "bj920001", "920001.BJ", "920001", "430047", "831087", "399001"]) {
+    const harness = bannerHarness();
+    harness.change(query);
+    harness.byLabel("快速搜索股票").props.onSubmit({ preventDefault() {} });
+    await harness.complete();
+    assert.equal(harness.requests.length, 0, query);
+    assert.equal(harness.opened.length, 0, query);
+    assert.match(harness.find((item) => item.props?.role === "status").props.children, /交易所|沪深/);
+    harness.unmount();
+  }
+});
+
+test("candidate security types use the same fund identification as the stock page", async () => {
+  const harness = bannerHarness({ fetchStock: async () => ({ ok: true, json: async () => [
+    { code: "NFLX", name: "Netflix Inc.", exchange: "Nasdaq" },
+    { code: "QQQ", name: "Invesco QQQ Trust", exchange: "Nasdaq" },
+    { code: "EXAMPLE", name: "Sample ETF" },
+  ] }) });
+  harness.change("NFLX");
+  await harness.suggest();
+  const captions = harness.elements().filter((item) => item.type === "small" && Array.isArray(item.props.children)).map((item) => item.props.children.join(""));
+  assert.match(captions[0], /Nasdaq · 证券类型待核验 · USD/);
+  assert.match(captions[1], /Nasdaq · ETF · USD/);
+  assert.match(captions[2], /交易所未提供 · ETF · USD/);
+  harness.unmount();
+});
+
+test("a fuzzy name needs confirmation even when the lookup returned a single stock", async () => {
+  const harness = bannerHarness({ fetchStock: async (url) => ({ ok: true, json: async () => url.includes("us-stock") ? [] : [{ code: "000001", name: "平安银行" }] }) });
+  harness.change("平安");
+  await harness.suggest();
+  assert.equal(harness.byLabel("添加自选股").props.disabled, true);
+  harness.find((item) => item.props?.["aria-pressed"] === false).props.onClick();
+  harness.settle();
+  assert.equal(harness.byLabel("添加自选股").props.disabled, false);
+  harness.change("平安银行");
+  await harness.suggest();
+  assert.equal(harness.byLabel("添加自选股").props.disabled, false);
+  harness.unmount();
+});
+
+test("late results from a retained portfolio cannot navigate back or write after a new selection", async () => {
+  for (const event of ["trendsight:workspace-navigation", "popstate"]) {
+    for (const action of ["open", "add"]) {
+      let finish;
+      const harness = bannerHarness({ mobile: false, fetchStock: () => new Promise((resolve) => { finish = resolve; }) });
+      harness.change("AAPL");
+      if (action === "open") harness.byLabel("快速搜索股票").props.onSubmit({ preventDefault() {} });
+      else harness.click("添加自选股");
+      await harness.complete();
+      harness.window.location.search = "?stock=600519";
+      harness.dispatch(event);
+      harness.byLabel("快速搜索股票").props.ref.current.closest = () => ({ hidden: true });
+      finish({ ok: true, json: async () => [{ code: "AAPL", name: "Apple" }] });
+      await harness.complete();
+      assert.equal(harness.requests[0].signal.aborted, true);
+      assert.deepEqual(harness.opened, []);
+      assert.equal(harness.storage.size, 0);
+      assert.equal(harness.input().props.readOnly, false);
+      harness.unmount();
+    }
+  }
 });

@@ -1,9 +1,9 @@
 import { createRequestDeadline } from "./requestDeadline.ts";
 import type { RealtimeSnapshot } from "./realtimeMarket.ts";
 import { isUSStockSymbol, normalizeUSSymbol } from "./security.ts";
-import { fetchUSDailyRows } from "./usStockMarket.ts";
-import { lookupUSStock } from "./usStockLookup.ts";
-import { equitySessionClose, equitySessionLabel } from "./equitySessions.ts";
+import { fetchUSHistory } from "./usStockMarket.ts";
+import { resolveUSName } from "./usStockLookup.ts";
+import { equitySessionClose, equitySessionLabel, previousEquitySessions } from "./equitySessions.ts";
 import { cancelledUSPrint, extendedQuote } from "./usMinuteSession.ts";
 
 const quoteEndpoint = "https://hq.sinajs.cn/list=gb_";
@@ -18,33 +18,42 @@ export function normalizeUSRealtimeRequest(value: unknown): { code: string } {
 }
 
 export function parseUSQuoteResponse(body: string, code: string, now = new Date()): RealtimeSnapshot {
-  const match = body.match(/="([\s\S]*)";?\s*$/);
-  if (!match || !match[1].trim()) throw new Error("美股报价服务暂未返回该证券的数据");
-  const fields = match[1].split(",");
+  const match = body.match(/^\s*var\s+hq_str_gb_([\w.$-]+)\s*=\s*"([^"]*)";?\s*$/);
+  if (!match || !match[2].trim()) throw new Error("美股报价服务暂未返回该证券的数据");
+  const symbol = normalizeUSSymbol(code);
+  if (match[1].toUpperCase().replaceAll("$", ".") !== symbol) throw new Error("美股报价与请求证券不符");
+  const fields = match[2].split(",");
   if (fields.length < 27) throw new Error("美股报价字段不完整");
   const price = positiveNumber(fields[1]);
-  const previousClose = positiveNumber(fields[26]) || price - finiteNumber(fields[4]);
+  const delta = finiteNumber(fields[4]);
+  const previousClose = positiveNumber(fields[26]) || positiveNumber(price - delta);
   if (!price || !previousClose) throw new Error("美股报价暂未返回有效价格");
+  // Keep zero placeholders out of the OHLC evidence. A live price alone
+  // does not establish today's opening print, trading range or closing bar.
+  const open = positiveNumber(fields[5]), high = positiveNumber(fields[6]), low = positiveNumber(fields[7]);
+  if ((high && high < Math.max(open, price)) || (low && low > Math.min(open || price, price))) {
+    throw new Error("美股报价与当日高低区间不符");
+  }
+  const change = price - previousClose;
   // Fields 1–10 are regular-session quote data. Field 24 timestamps the separate extended-hours price.
   const { date, time } = parseRegularQuoteClock(fields[25], now);
   const extended = parseRegularQuoteClock(fields[24], now);
-  if (cancelledUSPrint(normalizeUSSymbol(code), date, time)) throw new Error("该时段交易已撤销");
-  const usExtended = extendedQuote(normalizeUSSymbol(code), extended.date, extended.time, positiveNumber(fields[21]), positiveNumber(fields[27]));
+  if (cancelledUSPrint(symbol, date, time)) throw new Error("该时段交易已撤销");
+  const usExtended = extendedQuote(symbol, extended.date, extended.time, positiveNumber(fields[21]), positiveNumber(fields[27]));
   const phase = usMarketStatus(now);
   const volume = nonNegativeNumber(fields[10]);
+  if (!Number.isSafeInteger(volume)) throw new Error("美股报价成交量无效");
   return {
-    code: normalizeUSSymbol(code),
-    name: String(fields[0] ?? "").trim() || normalizeUSSymbol(code),
+    code: symbol,
+    name: String(fields[0] ?? "").trim() || symbol,
     date,
     time,
     marketStatus: phase === "交易中" && date !== newYorkExchangeClock(now).date ? "常规时段报价待更新" : phase,
     price,
     previousClose,
-    open: positiveNumber(fields[5]) || price,
-    high: positiveNumber(fields[6]) || price,
-    low: positiveNumber(fields[7]) || price,
-    change: finiteNumber(fields[4]) || price - previousClose,
-    changePct: finiteNumber(fields[2]) || ((price / previousClose) - 1) * 100,
+    open, high, low,
+    change,
+    changePct: change / previousClose * 100,
     volume,
     amount: positiveNumber(fields[30]) || volume * price,
     amountEstimated: !positiveNumber(fields[30]),
@@ -107,19 +116,20 @@ async function fetchUSRealtimeSnapshotInternal(code: string, signal?: AbortSigna
 }
 
 async function fallbackFromDaily(code: string, signal?: AbortSignal): Promise<RealtimeSnapshot> {
-  const [rows, identity] = await Promise.all([
-    fetchUSDailyRows(code, 20, signal),
-    lookupUSStock(code, signal).catch(() => ({ code, name: code, market: "US" as const, currency: "USD" as const })),
+  const [{ rows, captured }, name] = await Promise.all([
+    fetchUSHistory(code, 20, signal),
+    resolveUSName(code, signal),
   ]);
   signal?.throwIfAborted();
   const latest = rows.at(-1);
   const previous = rows.at(-2);
   if (!latest) throw new Error("没有最近交易日数据");
-  const previousClose = previous?.close ?? latest.open;
-  const closed = latest.date < newYorkExchangeClock(new Date()).date;
+  if (!previous || previous.date !== previousEquitySessions("US", latest.date, 1)[0]) throw new Error("日 K 缺少前一交易日收盘价");
+  const previousClose = previous.close;
+  const closed = latest.date < newYorkExchangeClock(captured).date;
   return {
     code,
-    name: identity.name,
+    name,
     date: latest.date,
     time: "",
     marketStatus: closed ? "最近收盘" : "日 K 备用",
@@ -132,12 +142,13 @@ async function fallbackFromDaily(code: string, signal?: AbortSignal): Promise<Re
     changePct: previousClose ? ((latest.close / previousClose) - 1) * 100 : 0,
     volume: latest.volume,
     amount: latest.amount,
+    amountEstimated: latest.amountEstimated,
     bids: [],
     asks: [],
     minuteCandles: [],
     source: "新浪美股日 K 备用价",
     quoteKind: closed ? "daily-close" : "daily-bar",
-    fetchedAt: new Date().toISOString(),
+    fetchedAt: captured.toISOString(),
   };
 }
 
@@ -190,7 +201,11 @@ function newYorkExchangeClock(now: Date): { date: string; time: string } {
 }
 
 function decodeText(bytes: ArrayBuffer, encoding: "gbk" | "utf-8"): string { try { return new TextDecoder(encoding).decode(bytes); } catch { return new TextDecoder().decode(bytes); } }
-function positiveNumber(value: unknown): number { const parsed = Number(value); return Number.isFinite(parsed) && parsed > 0 ? parsed : 0; }
-function nonNegativeNumber(value: unknown): number { const parsed = Number(value); return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0; }
-function finiteNumber(value: unknown): number { const parsed = Number(value); return Number.isFinite(parsed) ? parsed : 0; }
+function positiveNumber(value: unknown): number { const parsed = finiteNumber(value); return parsed > 0 ? parsed : 0; }
+function nonNegativeNumber(value: unknown): number { const parsed = finiteNumber(value); return parsed >= 0 ? parsed : NaN; }
+function finiteNumber(value: unknown): number {
+  if (typeof value !== "number" && !(typeof value === "string" && /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(value.trim()))) return NaN;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : NaN;
+}
 function errorMessage(reason: unknown): string { return reason instanceof Error ? reason.message : "连接异常"; }

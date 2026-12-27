@@ -40,16 +40,21 @@ export function parseSignalObservations(value: unknown, now: string): SignalObse
     seen.add(seriesKey);
     const normalized: SignalObservation["bars"] = [];
     const barKeys = new Set<string>();
-    const cutoff = period === "1m" ? Math.min(Date.parse(observedAt), Date.parse(now)) : Date.parse(observedAt);
-    const clock = exchangeClock(stockKey.startsWith("US:") ? "US" : "CN", new Date(cutoff));
+    const market = stockKey.startsWith("US:") ? "US" : "CN";
+    const cutoff = Math.min(Date.parse(observedAt), Date.parse(now));
+    const clock = exchangeClock(market, new Date(cutoff));
     for (const bar of bars) {
       if (!isObject(bar)) return null;
       const { date, time, provisional, signal } = bar;
       if (typeof date !== "string" || !datePattern.test(date) || date > clock.date || typeof time !== "string"
         || (period === "1m" ? time.length !== 5 || (stockKey.startsWith("US:")
           ? usMinuteOffset(date, time) == null || (date === clock.date && time + ":00" > clock.time)
-          : !visibleCnMinute(date, time, clock, provisional === true)) : time !== "")
+          : !visibleCnMinute(date, time, clock, provisional === true, series.ruleVersion == null)) : time !== "")
         || typeof provisional !== "boolean") return null;
+      if (period === "1d" && !provisional && date === clock.date) {
+        const close = equitySessionClose(market, date);
+        if (!close || clock.time < close) return null;
+      }
       const key = `${date}:${time}`;
       if (barKeys.has(key)) return null;
       barKeys.add(key);

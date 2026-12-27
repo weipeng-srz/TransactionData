@@ -17,20 +17,22 @@ export default function SignalInspection({ signal, currency, source, annotation,
   const clock = signal.time ? `${signal.date} ${signal.time}` : signal.date;
   const status = signal.period === "1m" && signal.state === "confirmed" ? "历史确认" : signalStateLabels[signal.state];
   const followUp = signal.invalidatedTime ? signal.invalidatedTime + " 两根 5 分钟 K 确认失效" : minuteFollowUp(signal, minuteSeries, currency === "USD" ? "US" : "CN", review ?? null);
-  const money = new Intl.NumberFormat("zh-CN", { style: "currency", currency, maximumFractionDigits: 3 });
-  const price = signal.price != null && signal.price > 0 ? money.format(signal.price) : "未取得";
+  const money = new Intl.NumberFormat("zh-CN", { style: "currency", currency, maximumFractionDigits: currency === "USD" ? 4 : 3 });
+  const priceLabel = signal.state === "withdrawn" ? "撤销前触发价" : signal.state === "forming" ? "暂态触发价" : "触发价";
+  const price = signal.price != null && Number.isFinite(signal.price) && signal.price > 0 ? money.format(signal.price) : "未取得";
   const timestamp = (value: string) => new Date(value).toLocaleString("zh-CN", { hour12: false, timeZone: currency === "USD" ? "America/New_York" : "Asia/Shanghai" });
   return <details className={styles.inspection}>
     <summary>
       <span className={styles.badge} data-state={signal.state}>{signalLabel(signal)} · {status}</span>
       <span>{clock} · {period}</span>
+      <span className={styles.trigger}>{priceLabel} {price}</span>
       {review ? <span className={styles.context} data-risk={review.highRisk || Boolean(followUp)}>{review.label} · {followUp || review.warning}</span> : null}
       {!review && followUp && <small>{followUp}</small>}
       {annotation ? <small>{annotation}</small> : null}
     </summary>
     <dl>
       <div><dt>触发 K 线</dt><dd>{clock} · {zone} · {period}</dd></div>
-      <div><dt>{signal.state === "withdrawn" ? "撤销前触发价" : signal.state === "forming" ? "暂态触发价" : "触发价"}</dt><dd>{price}</dd></div>
+      <div><dt>{priceLabel}</dt><dd>{price}</dd></div>
       <div><dt>证据范围</dt><dd>{signal.evidenceScope === "account" ? "账户时间线" : "本页观测，可能含历史补算"}</dd></div>
       <div><dt>事件 ID</dt><dd>{signal.eventId ?? signal.key}</dd></div>
       <div><dt>规则版本</dt><dd>{signal.ruleVersion ?? "未知"}</dd></div>

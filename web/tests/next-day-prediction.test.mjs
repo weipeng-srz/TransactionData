@@ -443,3 +443,51 @@ test("US news follows exchange time across DST and early closes, with no fallbac
   assert.equal(report.externalContext.news.cutoffTime, "13:00:00");
   assert.equal(report.externalContext.news.itemCount, 1);
 });
+
+test("expanded prediction evidence exposes all selected neighbors and labels probability differences in points", () => {
+  const code = ts.transpileModule(cardSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const exports = {};
+  const dependencies = {
+    react: {
+      ...React,
+      useState(initial) {
+        return React.useState(initial === false ? true : initial === 15 ? 30 : initial);
+      },
+    },
+    "react/jsx-runtime": jsx,
+    "../lib/nextDayPrediction": { buildNextDayPrediction, preparePredictionInput },
+    "./NextDayPredictionCard.module.css": { default: {} },
+  };
+  vm.runInNewContext(code, { exports, require: name => dependencies[name] });
+  const candles = candlesEndingOn("2026-06-30");
+  const report = buildNextDayPrediction(candles, { neighbors: 30, market: "CN" });
+  assert.equal(report.similarDays.items.length, 30);
+  const html = renderToStaticMarkup(React.createElement(exports.default, {
+    candles, benchmarkCandles: [], newsItems: [], market: "CN", realtimeSnapshot: null,
+  }));
+  assert.match(html, /较自然上涨率（百分点）/);
+  assert.match(html, /滚动基准准确率/);
+  assert.match(html, /未作消息面修正/);
+  const evidence = html.split("历史相似交易日明细")[1].split("</table>")[0];
+  assert.equal((evidence.match(/<button/g) ?? []).length, 30);
+  for (const item of report.similarDays.items) assert.ok(evidence.includes(item.date));
+
+  // The model retains its priors, but a zero-count rule has no observed return.
+  dependencies["../lib/nextDayPrediction"].buildNextDayPrediction = () => ({
+    ...report,
+    activeRules: [{ key: "zero", name: "无历史命中", tone: "risk", sampleSize: 0, upRate: 0.5, averageReturn: 0 }],
+    modelValidation: { ...report.modelValidation, baselineAccuracy: null },
+    externalContext: {
+      ...report.externalContext,
+      market: { ...report.externalContext.market, available: true, fresh: false, asOf: "2026-06-29" },
+    },
+  });
+  const missing = renderToStaticMarkup(React.createElement(exports.default, {
+    candles, benchmarkCandles: [], newsItems: [], market: "CN", realtimeSnapshot: null,
+  }));
+  assert.match(missing, /无样本<\/td><td>—<\/td><td>—<\/td>/);
+  assert.match(missing, /滚动基准准确率<\/span><strong>样本不足/);
+  assert.match(missing, /基准日走势/);
+});

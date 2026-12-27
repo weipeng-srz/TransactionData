@@ -1,5 +1,5 @@
-import { attributeDay } from "./holdingTrades.ts";
-import type { StockHoldings } from "./holdings.ts";
+import { attributeDay, cleanProfit, holdingBasisDate, unverifiedOpening } from "./holdingTrades.ts";
+import type { ClosedPosition, StockHoldings } from "./holdings.ts";
 import { sessionPriceChange, type PriceReview } from "./corporateActions.ts";
 import { equitySessionClose } from "./equitySessions.ts";
 import { provisionalProfitReason, type ProfitEvidence } from "./quoteEvidence.ts";
@@ -100,8 +100,9 @@ export function recordPortfolioEarnings(
   quotes: Record<string, EarningsQuote | undefined>,
   now = new Date(),
   holdingsRevision?: number,
+  closed?: readonly ClosedPosition[],
 ): EarningsHistory {
-  return observePortfolioEarnings(history, holdings, quotes, now, holdingsRevision).history;
+  return observePortfolioEarnings(history, holdings, quotes, now, holdingsRevision, closed).history;
 }
 
 /** Keep this round's evidence separate from the best account snapshot, in one pass. */
@@ -111,6 +112,7 @@ export function observePortfolioEarnings(
   quotes: Record<string, EarningsQuote | undefined>,
   now: Date,
   holdingsRevision?: number,
+  closed: readonly ClosedPosition[] = [],
 ) {
   const current: Partial<Record<StockCurrency, EarningsDay>> = {};
   let days = history.days;
@@ -125,14 +127,21 @@ export function observePortfolioEarnings(
     if (!existing && !currentQuotes.some((quote) => isQuoteForDay(quote, currency, date))) continue;
     const priorRows = existing?.signature.split("|").filter(Boolean) ?? [];
     const liveRows = signature.split("|");
-    const documented = positions.filter(h => h.trades?.at(-1)?.date === date);
+    const documented = positions.filter(h => {
+      const last = h.trades?.at(-1);
+      return last && !unverifiedOpening(h, date) && (last.date === date
+        || (h.trades?.[0].before === 0 && last.date < date));
+    });
     const explained = documented.length > 0 && priorRows.every(row =>
       liveRows.includes(row) || documented.some(h => row.startsWith(stockStorageKey(h) + ":")))
       && positions.every((h, i) => documented.includes(h) || priorRows.includes(liveRows[i]));
     // A removed balance has no exit proceeds. A different position's fills
     // cannot explain the missing sale on a later refresh or another device.
-    const unrecordedExit = existing?.unrecordedExit || priorRows.some(row =>
-      !positions.some(h => row.startsWith(stockStorageKey(h) + ":")));
+    const exitedToday = (at: string) => earningsMarketDate(currency, new Date(at)) === date;
+    const unrecordedExit = existing?.unrecordedExit
+      || closed.some(({ position, closedAt }) => currencyOf(position) === currency && exitedToday(closedAt))
+      || positions.some(holding => holding.priorClosedAt && exitedToday(holding.priorClosedAt))
+      || priorRows.some(row => !positions.some(h => row.startsWith(stockStorageKey(h) + ":")));
     const changed = unrecordedExit || (!explained && (existing?.status === "holdings_changed"
       || (existing !== undefined && existing.signature !== signature)))
       || positions.some(h => !documented.includes(h) && earningsMarketDate(currency, new Date(h.updatedAt)) >= date);
@@ -151,7 +160,7 @@ export function observePortfolioEarnings(
       // A suspect event before this position was recorded cannot change its share basis.
       const unresolved = quote.dailyHistory?.unverifiedDates;
       if (unresolved?.length) {
-        const recorded = earningsMarketDate(currency, new Date(holding.updatedAt));
+        const recorded = holdingBasisDate(holding, currency === "USD" ? "US" : "CN");
         if (unresolved.some(day => day === date || (day > recorded && day < date))) return;
       }
       if (provisionalProfitReason(quote)) {
@@ -181,7 +190,7 @@ export function observePortfolioEarnings(
       ...(!changed && complete && currentQuotes.every(quote => quote?.verifiedCloseDate === date)
         ? { closeVerified: true as const } : {}),
       status: changed ? "holdings_changed" : complete ? "estimated" : "incomplete_quotes",
-      profit: !changed && complete ? profit : null,
+      profit: !changed && complete ? cleanProfit(profit, openingValue) : null,
       openingValue: !changed && complete ? openingValue : null,
       observedAt: now.toISOString(),
       quoteTime: quoteTimes.sort()[0] ?? "",

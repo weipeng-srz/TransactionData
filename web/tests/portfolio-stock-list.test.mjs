@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import * as market from "../app/lib/market.ts";
 import * as holdings from "../app/lib/holdings.ts";
+import * as holdingTrades from "../app/lib/holdingTrades.ts";
 import * as security from "../app/lib/security.ts";
 import * as prediction from "../app/lib/portfolioPrediction.ts";
 import * as quoteEvidence from "../app/lib/quoteEvidence.ts";
@@ -24,7 +25,7 @@ const dependencies = {
   "../../components/PriceReviewNote": { default: () => null, __esModule: true },
   "../../lib/market": market, "../../lib/holdings": holdings, "../../lib/security": security,
   "../../lib/portfolioPrediction": prediction, "../../lib/portfolioPresentation": presentation,
-  "./formatting": formatting, "../../lib/quoteEvidence": quoteEvidence,
+  "./formatting": formatting, "../../lib/quoteEvidence": quoteEvidence, "../../lib/holdingTrades": holdingTrades,
   "./portfolioFeedStatus": feedStatus, "../../lib/holdingDailyLevels": dailyLevels, "./HoldingDailyLevels": { default: () => null, __esModule: true },
   "./HoldingTurnoverComparison": { default: () => React.createElement("h4", {}, "同刻量能与同行"), __esModule: true },
   "./HoldingTurnoverMetric": { default: () => null, __esModule: true },
@@ -171,4 +172,58 @@ test("an unverified share count keeps observed prices, timestamps and feed final
     assert.doesNotMatch(html, /未取得报价|待报价|重试日 K|\$233\.50|\$46\.50/);
     if (view === "holdings") assert.match(html, /日 K 已定稿/);
   }
+});
+
+test("the displayed unit price, range, cost and fund-flow date keep their own precision and session", () => {
+  const quoted = { ...quote, price: 0.4778, high: 0.4799, low: 0.4751, previousClose: 0.4777, change: 0.0001, changePct: 0.02 };
+  const held = { "US:AAPL": { shares: 10, cost: 0.4765 } };
+  const html = renderToStaticMarkup(React.createElement(PortfolioStockList, {
+    ...props, view: "holdings", quotes: { "US:AAPL": quoted }, holdings: held,
+  }));
+  assert.match(html, /\$0\.4778/);
+  assert.match(html, /成本 \$0\.4765/);
+  assert.match(html, /0\.4799 \/ 0\.4751/);
+  assert.match(html, /\+0\.0001/);
+  assert.match(html, /2026-10-08 · 主动净额/);
+  assert.doesNotMatch(html, /今日主动净额|今日量价净额|今日行情/);
+  assert.match(html, /行情来源与时间/);
+});
+
+test("missing opening balances and quotes before the latest fill cannot show a computed daily gain", () => {
+  const render = trade => renderToStaticMarkup(React.createElement(PortfolioStockList, {
+    ...props, view: "holdings", holdings: { "US:AAPL": { shares: 10, cost: 100, trades: [trade] } },
+  }));
+  const trade = { side: "buy", date: quote.date, before: 5, shares: 5, price: 100, priorCost: 100 };
+  const uncertain = render({ ...trade, openingUnverified: true });
+  assert.match(uncertain, /成交前余额缺少流水，当日盈亏待核对/);
+  assert.doesNotMatch(uncertain, /当日新建仓|查看估算明细|隔夜持仓及当日成交/);
+  const backdated = render({ ...trade, date: "2026-10-07", openingUnverified: true, priorBalanceDate: "2026-10-09" });
+  assert.match(backdated, /成交前余额缺少流水，当日盈亏待核对/);
+  assert.doesNotMatch(backdated, /查看估算明细|隔夜持仓及当日成交/);
+  assert.match(render({ ...trade, date: "2026-10-09" }), /报价早于最近成交，等待更新/);
+  assert.match(render(trade), /隔夜持仓及当日成交/);
+});
+
+test("missing high and low are independent and are never replaced by the last quote", () => {
+  const render = values => renderToStaticMarkup(React.createElement(PortfolioStockList, {
+    ...props, view: "watchlist", quotes: { "US:AAPL": { ...quote, ...values } },
+  }));
+  assert.match(render({ high: 0, low: 108 }), /— \/ 108\.00/);
+  assert.match(render({ high: 112, low: 0 }), /112\.00 \/ —/);
+  assert.match(render({ high: null, low: null }), /— \/ —/);
+});
+
+test("a flat miniature candle is centered and an incomplete neighbouring OHLC bar leaves a gap", () => {
+  const bar = { key: "2026-12-18", open: 10, high: 10, low: 10, close: 10 };
+  const render = candles => renderToStaticMarkup(React.createElement(PortfolioStockList, {
+    ...props, view: "watchlist", quotes: { "US:AAPL": { ...quote, candles } },
+  }));
+  const sparse = render([bar, { ...bar, key: "2026-12-21", high: 0 }]);
+  assert.match(sparse, /有效 1\/2 日 K 线/);
+  assert.equal((sparse.match(/class="candleUp"/g) ?? []).length, 1);
+  assert.match(sparse, /<rect x="[^"]+" y="28"/);
+  assert.doesNotMatch(sparse, /NaN|Infinity/);
+  const unavailable = render([{ ...bar, low: 0 }]);
+  assert.match(unavailable, /K 线待更新/);
+  assert.doesNotMatch(unavailable, /class="miniKline"/);
 });

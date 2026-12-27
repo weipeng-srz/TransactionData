@@ -10,6 +10,7 @@ import { confirmationDelivery, summarizeMinuteLatency } from "../app/lib/holding
 import { replayEvents } from "../app/lib/minuteReplay.ts";
 import { exportHoldingSignalCsv } from "../app/features/portfolio/holdingSignalCsv.ts";
 import { readSignalPages } from "../app/features/portfolio/useHoldingSignalTimeline.ts";
+import { createRequestDeadline } from "../app/lib/requestDeadline.ts";
 import { usMinuteSources } from "../app/lib/usMinuteSession.ts";
 
 const date = "2026-12-07";
@@ -293,7 +294,7 @@ test("online event retries the same local observation without resetting its avai
     useEffect(effect) { const cleanup = effect(); if (cleanup) t.after(cleanup); },
   };
   vm.runInNewContext(code, {
-    exports, require: () => hooks, AbortController, TextEncoder, window, document,
+    exports, require: name => name === "react" ? hooks : { createRequestDeadline }, AbortController, TextEncoder, window, document,
     Date: class extends Date { constructor() { super(now); } },
     setTimeout(fn) { flush = fn; return 1; }, clearTimeout() {},
     async fetch(url, options) {

@@ -1,4 +1,5 @@
-import { validTrades, type HoldingTrade } from "./holdingTrades.ts";
+import { cleanProfit, validTrades, type HoldingTrade } from "./holdingTrades.ts";
+import { parseCnStockCode, validMarketDay } from "./cnMarketValidation.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import { parseCsvRecords } from "./csv.ts";
 import {
@@ -19,6 +20,7 @@ export type StockHolding = {
   shares: number;
   cost: number;
   updatedAt: string;
+  priorClosedAt?: string;
   trades?: HoldingTrade[];
   origin?: "csv" | "manual" | "trade";
   recordRevision?: number;
@@ -60,38 +62,70 @@ export function parseHoldings(value: unknown): StockHoldings {
       : [];
   const holdings: StockHoldings = {};
 
-  for (const candidate of candidates.slice(0, maxHoldings)) {
+  let active = 0;
+  for (const candidate of candidates) {
+    if (candidate && typeof candidate === "object" && Object.hasOwn(candidate, "closedAt")) continue;
     const holding = normalizeHolding(candidate);
-    if (holding) holdings[stockStorageKey(holding)] = holding;
+    if (!holding) continue;
+    const key = stockStorageKey(holding);
+    if (!Object.hasOwn(holdings, key)) active++;
+    holdings[key] = holding;
+    if (active === maxHoldings) break;
   }
   return holdings;
+}
+
+// Legacy records may omit market and currency. Explicit contradictions cannot
+// be repaired by changing the unit of the stored balance or watchlist entry.
+export function portfolioIdentity(item: Partial<Pick<StockHolding, "code" | "market" | "currency">>) {
+  const market = marketOf(item);
+  const currency: StockCurrency = market === "US" ? "USD" : "CNY";
+  if ((item.market !== undefined && item.market !== market)
+    || (item.currency !== undefined && item.currency !== currency)
+    || (typeof item.code !== "string" && !Number.isSafeInteger(item.code))) return null;
+  const raw = String(item.code).trim();
+  if (!(market === "US" ? isUSStockSymbol(raw) : /^\d{6}$/.test(raw))) return null;
+  return { market, currency, code: market === "US" ? normalizeUSSymbol(raw) : raw };
+}
+
+function balanceNumber(value: unknown) {
+  if (typeof value === "number") return value;
+  return typeof value === "string" && /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim()) ? Number(value) : NaN;
+}
+
+export function validPortfolioTime(value: unknown): value is string {
+  return typeof value === "string" && validMarketDay(value.slice(0, 10)) && Number.isFinite(Date.parse(value));
 }
 
 export function normalizeHolding(value: unknown): StockHolding | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const candidate = value as Partial<StockHolding>;
-  const market = marketOf(candidate);
-  const currency = currencyOf(candidate);
-  const rawCode = String(candidate.code ?? "").trim();
-  const code = market === "US" ? normalizeUSSymbol(rawCode) : rawCode;
-  const name = typeof candidate.name === "string" ? candidate.name.trim().slice(0, 40) : "";
-  const shares = Number(candidate.shares);
-  const cost = Number(candidate.cost);
-  const updatedAt = String(candidate.updatedAt ?? "");
+  const identity = portfolioIdentity(candidate);
+  if (!identity) return null;
+  const { code, market, currency } = identity;
+  const name = typeof candidate.name === "string" ? candidate.name.trim() : "";
+  const shares = balanceNumber(candidate.shares);
+  const cost = balanceNumber(candidate.cost);
+  const updatedAt = candidate.updatedAt;
   if (
-    !(market === "US" ? isUSStockSymbol(code) : /^\d{6}$/.test(code))
-    || !Number.isInteger(shares)
+    !Number.isInteger(shares)
     || shares <= 0
     || shares > maxShares
     || !Number.isFinite(cost)
     || cost <= 0
     || cost > maxCost
-    || Number.isNaN(Date.parse(updatedAt))
+    || !validPortfolioTime(updatedAt)
+    || (candidate.name !== undefined && (typeof candidate.name !== "string" || name.length > 40))
+    || (candidate.origin !== undefined && !["csv", "manual", "trade"].includes(candidate.origin))
+    || (candidate.recordRevision !== undefined && (!Number.isSafeInteger(candidate.recordRevision) || candidate.recordRevision <= 0))
+    || (candidate.priorClosedAt !== undefined && !validPortfolioTime(candidate.priorClosedAt))
+    || Object.hasOwn(value, "closedAt") || Object.hasOwn(value, "position")
   ) return null;
   if (candidate.trades !== undefined && !validTrades(candidate.trades, shares, cost, market, exchangeClock(market, new Date(updatedAt)).date)) return null;
   return { code, ...(name ? { name } : {}), ...(market === "US" ? { market, currency } : {}), shares, cost, updatedAt,
-    ...(["csv", "manual", "trade"].includes(candidate.origin ?? "") ? { origin: candidate.origin } : {}),
-    ...(Number.isSafeInteger(candidate.recordRevision) && candidate.recordRevision! > 0 ? { recordRevision: candidate.recordRevision } : {}),
+    ...(candidate.origin ? { origin: candidate.origin } : {}),
+    ...(candidate.recordRevision ? { recordRevision: candidate.recordRevision } : {}),
+    ...(candidate.priorClosedAt ? { priorClosedAt: candidate.priorClosedAt } : {}),
     ...(candidate.trades ? { trades: candidate.trades } : {}) };
 }
 
@@ -106,16 +140,18 @@ export function readPositionBook(raw: string | null) {
     const value = JSON.parse(raw ?? "[]");
     if (!value || typeof value !== "object") throw new Error();
     const keys = new Set<string>();
-    for (const row of Object.values(value) as Record<string, unknown>[]) {
+    for (const [storedKey, row] of Object.entries(value as Record<string, Record<string, unknown>>)) {
       const archive = row && Object.hasOwn(row, "closedAt");
       const position = normalizeHolding(archive ? row.position : row);
       if (!position) throw new Error();
       const key = stockStorageKey(position);
+      if (!Array.isArray(value) && stockStorageKey({ code: storedKey, market: position.market }) !== key) throw new Error();
       if (keys.has(key)) throw new Error();
       keys.add(key);
       if (!archive) active.push(position);
       else {
-        if (typeof row.closedAt !== "string" || !Number.isFinite(Date.parse(row.closedAt)) || normalizeHolding(row)) throw new Error();
+        if (!validPortfolioTime(row.closedAt) || Date.parse(row.closedAt) < Date.parse(position.updatedAt)
+          || Object.keys(row).some(field => field !== "position" && field !== "closedAt")) throw new Error();
         closed.set(key, { closedAt: row.closedAt, position });
       }
     }
@@ -139,13 +175,15 @@ export function exportHoldingsCsv(
 ): string {
   const names = new Map(stocks.map((stock) => [stockStorageKey(stock), stock.name]));
   const includeMarket = Object.values(holdings).some((holding) => marketOf(holding) === "US");
+  // The importer accepts decimal prices, not exponent notation.
+  const costFormat = new Intl.NumberFormat("en-US", { useGrouping: false, maximumSignificantDigits: 17 });
   const rows = Object.values(holdings)
     .sort((left, right) => stockStorageKey(left).localeCompare(stockStorageKey(right)))
     .map((holding) => [
       holding.code,
-      names.get(stockStorageKey(holding))?.trim() || holding.name || holding.code,
+      holding.name?.trim() || names.get(stockStorageKey(holding))?.trim() || holding.code,
       String(holding.shares),
-      String(holding.cost),
+      costFormat.format(holding.cost),
       ...(includeMarket ? [marketOf(holding), currencyOf(holding)] : []),
     ]);
   return `\uFEFF${[
@@ -154,11 +192,40 @@ export function exportHoldingsCsv(
   ].map((row) => row.map(escapeCsvField).join(",")).join("\r\n")}\r\n`;
 }
 
-function csvHoldingNumber(value: string) {
+function csvHoldingNumber(value: string, integer = false) {
+  if (integer && /\.\d*[1-9]/.test(value)) return NaN;
   return /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(value) ? Number(value.replaceAll(",", "")) : NaN;
 }
 
+// An unmatched quote in an optional column can swallow later securities.
+// Fail the whole file if row boundaries are ambiguous, even in partial mode.
+function checkHoldingCsvQuotes(content: string) {
+  let line = 1;
+  let quotedAt = 0;
+  for (let index = 0; index < content.length; index++) {
+    const char = content[index];
+    if (char === "\n") line++;
+    if (char !== '"') continue;
+    const next = content[index + 1];
+    if (quotedAt) {
+      if (next === '"') { index++; continue; }
+      if (next && next !== "," && next !== "\n" && !(next === "\r" && content[index + 2] === "\n")) {
+        throw new Error(`第 ${line} 行 CSV 引号结束后存在多余字符`);
+      }
+      quotedAt = 0;
+    } else {
+      if (index && content[index - 1] !== "," && content[index - 1] !== "\n") {
+        throw new Error(`第 ${line} 行 CSV 引号必须从字段开头开始`);
+      }
+      quotedAt = line;
+    }
+  }
+  if (quotedAt) throw new Error(`第 ${quotedAt} 行 CSV 引号未闭合，请核对后重试`);
+}
+
 export function parseHoldingsCsv(content: string, updatedAt = new Date().toISOString(), allowPartial = false): HoldingsCsvImport {
+  content = content.replace(/^\uFEFF/, "");
+  checkHoldingCsvQuotes(content);
   // Quoted names can contain newlines. Track physical lines so an error points to the original CSV.
   const lines = content.split(/\r?\n/);
   let offset = 0;
@@ -195,9 +262,13 @@ export function parseHoldingsCsv(content: string, updatedAt = new Date().toISOSt
     const marketValue = record[indexes.market]?.trim().toUpperCase() ?? "";
     const currencyValue = record[indexes.currency]?.trim().toUpperCase() ?? "";
     const costValue = record[indexes.cost]?.trim() ?? "";
-    const market: StockMarket = isUSStockSymbol(rawCode) ? "US" : "CN";
+    const mainland = /^(?:sh|sz|bj)\d{6}$|^\d{6}\.(?:sh|sz|bj)$/i.test(rawCode);
+    const market: StockMarket = !mainland && isUSStockSymbol(rawCode) ? "US" : "CN";
     const currency: StockCurrency = market === "US" ? "USD" : "CNY";
-    const code = market === "US" ? normalizeUSSymbol(rawCode) : /^\d{1,6}$/.test(rawCode) ? rawCode.padStart(6, "0") : rawCode;
+    // A bare legacy six-digit balance remains exportable and importable even
+    // when the live feed does not cover its venue. Check explicit venues.
+    const code = market === "US" ? normalizeUSSymbol(rawCode)
+      : /^\d{1,6}$/.test(rawCode) ? rawCode.padStart(6, "0") : mainland ? parseCnStockCode(rawCode) : "";
     const marketAliases = market === "US" ? ["US", "美股"] : ["CN", "A股", "A 股", "沪深A股"];
     const currencyAliases = market === "US" ? ["USD", "美元", "$"] : ["CNY", "RMB", "人民币", "¥", "￥"];
     if (record.length > headers.length) return fail(`第 ${line} 行 ${code}：多余列，含逗号的值需用双引号括起`);
@@ -207,7 +278,7 @@ export function parseHoldingsCsv(content: string, updatedAt = new Date().toISOSt
       return fail(`第 ${line} 行 ${code}：成本符号与 ${currency} 不匹配`);
     }
     const name = String(record[indexes.name] ?? "").trim();
-    const shares = csvHoldingNumber(record[indexes.shares]?.trim() ?? "");
+    const shares = csvHoldingNumber(record[indexes.shares]?.trim() ?? "", true);
     const cost = csvHoldingNumber(costValue.replace(/^[¥￥$]\s*/, ""));
     if (!(market === "US" ? isUSStockSymbol(code) : /^\d{6}$/.test(code))) return fail(`第 ${line} 行 ${rawCode || "空代码"}：股票代码与市场不匹配`);
     if (!name || name.length > 40) return fail(`第 ${line} 行 ${code}：股票名称不能为空且不能超过 40 个字符`);
@@ -235,22 +306,21 @@ export function calculateHoldingMetrics(
     || cost <= 0
     || currentPrice == null
     || !Number.isFinite(currentPrice)
-    || currentPrice < 0
+    || currentPrice <= 0
   ) return null;
   const costValue = shares * cost;
   const marketValue = shares * currentPrice;
-  const profit = marketValue - costValue;
-  return {
-    costValue,
-    marketValue,
-    profit,
-    profitPct: costValue === 0 ? 0 : (profit / costValue) * 100,
-  };
+  const profit = cleanProfit(marketValue - costValue, costValue);
+  const profitPct = (profit / costValue) * 100;
+  if (!Number.isFinite(profitPct)) return null;
+  return { costValue, marketValue, profit, profitPct };
 }
 
 function findHeader(headers: string[], candidates: string[]): number {
   const normalizedCandidates = candidates.map((value) => value.toLowerCase());
-  return headers.findIndex((header) => normalizedCandidates.includes(header.toLowerCase()));
+  const matches = headers.flatMap((header, index) => normalizedCandidates.includes(header.toLowerCase()) ? [index] : []);
+  if (matches.length > 1) throw new Error(`CSV 表头「${candidates[0]}」重复，请只保留一列`);
+  return matches[0] ?? -1;
 }
 
 function escapeCsvField(value: string): string {

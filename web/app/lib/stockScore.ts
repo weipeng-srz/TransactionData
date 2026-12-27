@@ -83,6 +83,7 @@ type DimensionInput = {
 export function buildStockScore(input: StockScoreInput): StockScoreReport {
   const latestIndex = input.candles.length - 1;
   const latest = input.candles[latestIndex];
+  const dailyProxy = input.intent?.basis === "daily-price-volume";
   const price = positiveNumber(input.currentPrice) ?? positiveNumber(latest?.close);
   const ma5 = input.indicators.ma5[latestIndex] ?? null;
   const ma10 = input.indicators.ma10[latestIndex] ?? null;
@@ -94,7 +95,10 @@ export function buildStockScore(input: StockScoreInput): StockScoreReport {
   const macdDea = finite(input.indicators.macdDea[latestIndex]);
   const k = finite(input.indicators.k[latestIndex]);
   const d = finite(input.indicators.d[latestIndex]);
-  const recentGuide = latestGuide(input.indicators, latest?.provisional ? latestIndex - 1 : latestIndex);
+  const recentGuide = latestGuide({
+    ...input.indicators,
+    guidePoints: input.indicators.guidePoints.map((guide, i) => input.candles[i]?.provisional ? null : guide),
+  }, latest?.provisional ? latestIndex - 1 : latestIndex);
   const latestFinancial = input.financials.analysis.periods[0];
   const ttm = latestFinancial?.ttm;
   const ttmYoY = latestFinancial?.ttmYoY;
@@ -177,8 +181,8 @@ export function buildStockScore(input: StockScoreInput): StockScoreReport {
           text: input.intent ? `${input.intent.label}，模型强度 ${signed(input.intent.score, 2)}` : "资金行为样本尚未生成",
           weight: 1.35,
         },
-        metricItem(input.intent?.activeNetRatio ?? null, scale(input.intent?.activeNetRatio ?? null, -35, 35), `主动净比 ${percent(input.intent?.activeNetRatio ?? null)}`),
-        metricItem(input.intent?.largeNetRatio ?? null, scale(input.intent?.largeNetRatio ?? null, -35, 35), `大额净比 ${percent(input.intent?.largeNetRatio ?? null)}`),
+        metricItem(input.intent?.activeNetRatio ?? null, scale(input.intent?.activeNetRatio ?? null, -35, 35), `${dailyProxy ? "日 K 收盘位置代理" : "主动净比"} ${percent(input.intent?.activeNetRatio ?? null)}`),
+        metricItem(input.intent?.largeNetRatio ?? null, scale(input.intent?.largeNetRatio ?? null, -35, 35), `${dailyProxy ? "日 K 量价代理 CMF20" : "大额净比"} ${percent(input.intent?.largeNetRatio ?? null)}`),
         metricItem(input.intent?.closeVsVwapPct ?? null, scale(input.intent?.closeVsVwapPct ?? null, -3, 3), `收盘相对 VWAP ${percent(input.intent?.closeVsVwapPct ?? null)}`),
         metricItem(
           holder.institutionalChangePp,

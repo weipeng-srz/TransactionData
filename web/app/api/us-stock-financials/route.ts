@@ -22,7 +22,7 @@ export async function POST(request: Request) {
           navSource: nav ? "issuer" : snapshot ? "snapshot" : "unavailable" },
       }, { headers: { "Cache-Control": nav ? "public, max-age=300" : "no-store", "X-TrendSight-Source": "us-fund-profile" } });
     }
-    return Response.json(await fetchUSFinancials(code), { headers: { "Cache-Control": "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400", "X-TrendSight-Source": "sec-company-facts" } });
+    return Response.json(await fetchUSFinancials(code, request.signal), { headers: { "Cache-Control": "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400", "X-TrendSight-Source": "sec-company-facts" } });
   } catch (reason) {
     return Response.json({ error: reason instanceof Error ? reason.message : "获取美股财报失败" }, { status: 502, headers: { "Cache-Control": "no-store" } });
   }

@@ -1,5 +1,5 @@
 import { selectCloseProof, type CloseProof } from "../../lib/closeContinuity.ts";
-import { dailyReviewSession, type HoldingLevelQuote } from "../../lib/holdingDailyLevels.ts";
+import { dailyReviewSession, retainUSHistoryEvidence, type HoldingLevelQuote } from "../../lib/holdingDailyLevels.ts";
 import { parseStockRoute, type StockMarket } from "../../lib/security.ts";
 import type { PortfolioQuote } from "./types.ts";
 
@@ -26,21 +26,23 @@ export function updatePortfolioFeeds(current: Quotes, update: (rows: Quotes) => 
     const stock = parseStockRoute(key);
     if (!stock) continue;
     const ready = row.dailyFetch === "ready" && row.realtimeFetch === "ready" && !row.dailyHistoryRetained;
-    const changed = !prior || row.dailyHistory !== prior.dailyHistory || row.fetchedAt !== prior.fetchedAt
-      || row.price !== prior.price || row.minuteCandles !== prior.minuteCandles || row.time !== prior.time
-      || row.quoteRefreshFailed !== prior.quoteRefreshFailed || row.dailyFetch !== prior.dailyFetch
-      || row.dailyHistoryRetained !== prior.dailyHistoryRetained || row.realtimeFetch !== prior.realtimeFetch;
+    // Provider corrections can keep the original quote and collection timestamps.
+    const changed = !prior || (["code", "date", "time", "fetchedAt", "price", "previousClose", "open", "high", "low",
+      "volume", "quoteKind", "minuteCandles", "minuteStatus", "minuteFetchedAt", "minuteSource", "quoteRefreshFailed",
+      "dailyHistory", "dailyFetch", "dailyHistoryRetained", "realtimeFetch"] as const).some(field => row[field] !== prior[field]);
     if (!changed) continue;
-    const closeProof = selectCloseProof(prior?.closeProof, stock.code, stock.market, row.dailyHistory, closingFields(row), ready, now);
+    const history = stock.market === "US" && row.dailyHistory?.code === stock.code
+      ? retainUSHistoryEvidence(prior?.dailyHistory, row.dailyHistory) : row.dailyHistory;
+    const closeProof = selectCloseProof(prior?.closeProof, stock.code, stock.market, history, closingFields(row), ready, now);
     const retainedClose = closeProof && closeProof === prior?.closeProof ? {
       at: closeProof.at,
       reason: row.quoteRefreshFailed || row.realtimeFetch === "error" ? "报价刷新失败"
         : row.dailyFetch === "error" ? "日 K 刷新失败"
         : row.dailyFetch === "loading" || row.realtimeFetch === "loading" ? "行情刷新中" : "本次收盘证据不足",
     } : undefined;
-    if (!closeProof && !row.closeProof && !row.retainedClose) continue;
+    if (!closeProof && !row.closeProof && !row.retainedClose && history === row.dailyHistory) continue;
     if (result === next) result = { ...next };
-    result[key] = { ...row, closeProof, retainedClose };
+    result[key] = { ...row, dailyHistory: history, closeProof, retainedClose };
   }
   return result;
 }

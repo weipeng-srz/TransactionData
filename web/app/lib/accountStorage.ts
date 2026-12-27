@@ -1,4 +1,5 @@
 import { accountDataMaxBytes, isAccountDataKey, type AccountDataEntry, type AccountDataWrite } from "./accountData.ts";
+import { createRequestDeadline } from "./requestDeadline.ts";
 
 export type AccountStorageStatus = {
   userId: string | null;
@@ -14,6 +15,17 @@ export type AccountComparison = {
 };
 type ChangeListener = (key: string, reason?: "merged") => void;
 type Fetcher = (input: string, init?: RequestInit) => Promise<Response>;
+type AccountResponse = {
+  response: Response;
+  body: { userId?: string; entries?: AccountDataEntry[]; entry?: AccountDataEntry; error?: string; code?: string } | null;
+};
+
+function validAccountEntry(entry: AccountDataEntry | undefined): entry is AccountDataEntry {
+  return !!entry && isAccountDataKey(entry.key) && (entry.value === null || typeof entry.value === "string")
+    && Number.isSafeInteger(entry.revision) && entry.revision > 0
+    && typeof entry.mutationId === "string" && !!entry.mutationId.trim()
+    && (entry.updatedAt === undefined || (typeof entry.updatedAt === "string" && Number.isFinite(Date.parse(entry.updatedAt))));
+}
 
 /** Explicit in-memory facade. Never reads or writes shared browser storage. */
 export function createAccountStorageClient(fetcher: Fetcher = (input, init) => fetch(input, init)) {
@@ -39,12 +51,26 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
     status = { userId: null, phase: "idle", pending: 0, error: null };
     for (const listener of listeners) listener();
   }
-  async function responseBody(response: Response, epoch: number) {
-    const body = await response.json() as { userId?: string; entries?: AccountDataEntry[]; entry?: AccountDataEntry; error?: string };
+  // Bound both the transport and body. A late response may not commit a value
+  // or expire a session after this request has timed out.
+  async function request(path: string, init: RequestInit, timeoutMs = 20_000): Promise<AccountResponse> {
+    const deadline = createRequestDeadline(undefined, timeoutMs);
+    try {
+      const transport = fetcher(path, { ...init, credentials: "same-origin", cache: "no-store", signal: deadline.signal });
+      return await deadline.run(async () => {
+        const response = await transport;
+        deadline.signal.throwIfAborted();
+        const body = await response.json().catch(() => null);
+        return { response, body };
+      });
+    } finally { deadline.dispose(); }
+  }
+  function responseBody({ response, body }: AccountResponse, epoch: number) {
     if (!response.ok) {
       if (epoch === generation && response.status === 401 && typeof window !== "undefined") window.dispatchEvent(new Event("account-session-expired"));
-      throw new Error(body.error || "账户数据保存失败，请重试");
+      throw new Error(body?.error || "账户数据请求失败，请重试");
     }
+    if (!body || typeof body !== "object") throw new Error("账户数据响应无效，请重试");
     return body;
   }
   async function hydrate(userId: string) {
@@ -53,11 +79,11 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
     status = { ...status, userId };
     publish("loading");
     try {
-      const body = await responseBody(await fetcher(`/api/account-data?userId=${encodeURIComponent(userId)}`, { credentials: "same-origin", cache: "no-store" }), epoch);
+      const body = responseBody(await request(`/api/account-data?userId=${encodeURIComponent(userId)}`, {}), epoch);
       if (epoch !== generation) return;
       if (body.userId !== userId || !Array.isArray(body.entries)) throw new Error("账户数据身份不匹配，请重新登录");
       for (const entry of body.entries) {
-        if (!isAccountDataKey(entry.key) || (entry.value !== null && typeof entry.value !== "string") || !Number.isSafeInteger(entry.revision) || entry.revision < 1) throw new Error("账户数据格式异常，请重试");
+        if (!validAccountEntry(entry) || entries.has(entry.key)) throw new Error("账户数据格式异常，请重试");
         entries.set(entry.key, entry);
       }
       publish("ready");
@@ -71,30 +97,37 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
   async function readKey(key: string, userId: string, epoch: number) {
     if (!isAccountDataKey(key)) throw new Error("不支持的账户数据类型");
     const params = new URLSearchParams({ userId, key });
-    const body = await responseBody(await fetcher(`/api/account-data?${params}`, {
-      credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(10_000),
-    }), epoch);
+    const body = responseBody(await request(`/api/account-data?${params}`, {}, 10_000), epoch);
     if (epoch !== generation) return;
     if (body.userId !== userId || !Array.isArray(body.entries) || body.entries.length > 1) throw new Error("无法核验账户数据");
     const entry = body.entries[0];
-    if (!entry) return null;
-    if (entry.key !== key || (entry.value !== null && typeof entry.value !== "string")
-      || !Number.isSafeInteger(entry.revision) || entry.revision < 1) throw new Error("账户数据格式异常，请重试");
+    const previous = entries.get(key);
+    // Deletions are versioned tombstones. An absent or older row cannot verify
+    // a previously observed revision, nor can a changed value at the same revision.
+    if (previous && (!entry || entry.revision < previous.revision || (entry.revision === previous.revision
+      && (entry.value !== previous.value || entry.mutationId !== previous.mutationId)))) {
+      throw new Error("无法核验账户数据版本，已保留上次记录，请重试");
+    }
+    if (!body.entries.length) return null;
+    if (!validAccountEntry(entry) || entry.key !== key) throw new Error("账户数据格式异常，请重试");
     return entry;
   }
   async function compareKey(key: string): Promise<AccountComparison> {
     const { userId } = status;
     const local = pending.get(key);
     if (!userId || !local) throw new Error("此项已无待保存的更改");
-    const server = await readKey(key, userId, generation);
-    if (server === undefined || pending.get(key) !== local) throw new Error("本机编辑已变化，请重新对照");
+    const epoch = generation;
+    const server = await readKey(key, userId, epoch);
+    if (epoch !== generation || server === undefined || pending.get(key) !== local) throw new Error("本机编辑已变化，请重新对照");
     return { userId, key, local, base: entries.get(key) ?? null, server };
   }
   async function refreshKey(key: string) {
     const { userId, phase } = status;
     if (!userId || phase === "loading" || pending.has(key)) return;
-    const entry = await readKey(key, userId, generation);
-    if (entry === undefined || pending.has(key)) return;
+    const epoch = generation;
+    const entry = await readKey(key, userId, epoch);
+    // Account changes can run between readKey resolving and this continuation.
+    if (epoch !== generation || status.userId !== userId || entry === undefined || pending.has(key)) return;
     if (!entry) return true;
     const previous = entries.get(key);
     if (!previous || entry.revision > previous.revision
@@ -131,16 +164,18 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
     const userId = status.userId;
     publish("saving");
     const task = (async () => {
-      const failed = new Set<string>();
+      const failed = new Map<string, { error: Error; rejected?: QueuedChange }>();
       const rechecks = new Map<string, number>();
-      let firstError: Error | null = null;
       while (pending.size && epoch === generation) {
-        const key = [...pending.keys()].find((candidate) => !failed.has(candidate));
+        const key = [...pending.keys()].find((candidate) => {
+          const failure = failed.get(candidate);
+          return !failure || (failure.rejected && failure.rejected !== pending.get(candidate));
+        });
         if (!key) break;
+        failed.delete(key);
         // A confirmed conflict cannot be retried blindly. Other keys stay independent.
         if (conflicts.has(key)) {
-          failed.add(key);
-          firstError ??= new Error(keyErrors.get(key));
+          failed.set(key, { error: new Error(keyErrors.get(key)) });
           continue;
         }
         let write = unresolved.get(key);
@@ -150,11 +185,25 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
           unresolved.set(key, write);
         }
         const { change, input } = write;
+        let rejected: QueuedChange | undefined;
         try {
-          const response = await fetcher("/api/account-data", { method: "PUT", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
+          const result = await request("/api/account-data", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
+          if (epoch !== generation) return;
+          const { response } = result;
+          // The API rejects these payloads before writing. A correction may
+          // proceed at the original revision. Ambiguous failures must still
+          // retry the exact mutation before any newer edit can be sent.
+          if ((response.status === 413 && result.body?.code === "PAYLOAD_TOO_LARGE") ||
+            (response.status === 400 && (result.body?.code === "INVALID_ACCOUNT_DATA" || result.body?.code === "INVALID_JOURNAL_DATA"))) {
+            unresolved.delete(key);
+            rejected = change;
+            if (pending.get(key) !== change) continue;
+          }
+          const conflict = response.status === 409 && (result.body?.code === "ACCOUNT_DATA_CONFLICT" ||
+            (result.body?.code == null && typeof result.body?.error === "string" && !!result.body.error.trim()));
           // Only automatic observations opt in. A definitive 409 allows a fresh CAS
           // after reading the winning revision. Transport failures retain the old mutation.
-          if (response.status === 409 && epoch === generation && change.recompute) {
+          if (conflict && change.recompute) {
             const attempts = rechecks.get(key) ?? 0;
             if (attempts >= 2) throw new Error("自动记录同步繁忙，当前记录已保留，请稍后重试。");
             const server = await readKey(key, userId, epoch);
@@ -174,24 +223,28 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
               continue;
             }
           }
-          if (response.status === 409 && epoch === generation) conflicts.add(key);
-          const body = await responseBody(response, epoch);
+          if (conflict) conflicts.add(key);
+          const body = responseBody(result, epoch);
           if (epoch !== generation) return;
-          if (body.userId !== userId || !body.entry || body.entry.key !== key || body.entry.mutationId !== change.mutationId || body.entry.value !== change.value || !Number.isSafeInteger(body.entry.revision) || body.entry.revision <= input.revision) throw new Error("账户保存结果无效，请重试");
+          if (body.userId !== userId || !validAccountEntry(body.entry) || body.entry.key !== key || body.entry.mutationId !== change.mutationId || body.entry.value !== change.value || body.entry.revision !== input.revision + 1) throw new Error("账户保存结果无效，请重试");
           unresolved.delete(key);
-          keyErrors.delete(key);
           entries.set(key, body.entry);
-          if (pending.get(key) === change) pending.delete(key);
+          const confirmed = pending.get(key) === change;
+          if (confirmed) pending.delete(key);
+          const recovered = confirmed && keyErrors.delete(key);
           publish(pending.size ? "saving" : "ready");
+          // A background retry can finish after the editor has surfaced an
+          // error and stopped waiting. Refresh its copy on the final receipt.
+          if (recovered && epoch === generation) for (const listener of changeListeners) listener(key);
         } catch (reason) {
           if (epoch !== generation) return;
           const failure = reason instanceof Error ? reason : new Error("账户数据保存失败，请重试");
-          firstError ??= failure;
-          failed.add(key);
+          failed.set(key, { error: failure, rejected });
           keyErrors.set(key, failure.message);
         }
       }
       if (epoch !== generation) return;
+      const firstError = failed.values().next().value?.error;
       if (firstError) {
         publish("error", firstError.message);
         throw firstError;
@@ -205,19 +258,23 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
   async function flushKey(key: string) {
     const epoch = generation;
     try { await flush(); } catch (error) {
+      if (epoch !== generation) throw new Error("登录账户已变化，请重新打开");
       if (pending.has(key)) throw new Error(keyErrors.get(key) ?? (error instanceof Error ? error.message : "保存失败"));
     }
     if (epoch !== generation) throw new Error("登录账户已变化，请重新打开");
     if (pending.has(key)) throw new Error(keyErrors.get(key) ?? "此项仍在等待保存");
   }
   async function combineJournal(comparison: AccountComparison) {
+    const epoch = generation;
     const { compareJournal } = await import("./accountComparison.ts");
+    if (epoch !== generation) throw new Error("登录账户已变化，请重新打开");
     if (active) await active.catch(() => {});
-    const { combined } = compareJournal(comparison);
     const { key, local, server, userId } = comparison;
-    if (!combined || !server || userId !== status.userId || pending.get(key) !== local || !conflicts.has(key)) {
+    if (epoch !== generation || !server || userId !== status.userId || pending.get(key) !== local || !conflicts.has(key)) {
       throw new Error("无法安全合并，请重新核对差异");
     }
+    const { combined } = compareJournal(comparison);
+    if (!combined) throw new Error("无法安全合并，请重新核对差异");
     if (new TextEncoder().encode(combined).byteLength > accountDataMaxBytes) throw new Error("合并后超过保存上限，请先导出");
     // Use the inspected revision as a CAS precondition. A later edit causes a new 409.
     entries.set(key, server);
@@ -231,6 +288,7 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
       for (const listener of changeListeners) listener(key);
     }
     await flushKey(key);
+    if (epoch !== generation || status.userId !== userId) throw new Error("登录账户已变化，请重新打开");
     for (const listener of changeListeners) listener(key, "merged");
   }
   function listKeys() {

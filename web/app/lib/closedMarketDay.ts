@@ -1,7 +1,9 @@
+import { isObservedRegularClose } from "./equitySessions.ts";
 import type { ParsedDataset, TickRow } from "./market.ts";
+import { exchangeClock } from "./quoteEvidence.ts";
+import { validCnDailySnapshot } from "./realtimeDailyCandle.ts";
 import type { RealtimeSnapshot } from "./realtimeMarket.ts";
 
-const chinaTimezone = "Asia/Shanghai";
 const closeTime = "15:00:00";
 
 export function mergeClosedCnRealtimeDay(
@@ -11,8 +13,7 @@ export function mergeClosedCnRealtimeDay(
 ): ParsedDataset {
   if (!snapshot || !dataset.dataLevel.includes("日K聚合")) return dataset;
   if (!dataset.codes.includes(snapshot.code) || !isFinalSnapshotForToday(snapshot, now)) return dataset;
-  if (![snapshot.open, snapshot.high, snapshot.low, snapshot.price].every((value) => Number.isFinite(value) && value > 0)) return dataset;
-  if (!Number.isFinite(snapshot.volume) || snapshot.volume < 0 || !Number.isFinite(snapshot.amount) || snapshot.amount < 0) return dataset;
+  if (!validCnDailySnapshot(snapshot, now)) return dataset;
 
   const context = contextForDate(dataset, snapshot.date);
   const adjustmentFactor = context?.adjustmentFactor && context.adjustmentFactor > 0 ? context.adjustmentFactor : 1;
@@ -63,9 +64,8 @@ export function mergeClosedCnRealtimeDay(
 }
 
 function isFinalSnapshotForToday(snapshot: RealtimeSnapshot, now: Date): boolean {
-  const today = now.toLocaleDateString("sv-SE", { timeZone: chinaTimezone });
-  const time = now.toLocaleTimeString("sv-SE", { timeZone: chinaTimezone, hour12: false, hourCycle: "h23" });
-  return snapshot.date === today && time >= closeTime && snapshot.time >= closeTime;
+  const clock = exchangeClock("CN", now);
+  return snapshot.date === clock.date && isObservedRegularClose(snapshot, "CN", clock);
 }
 
 function contextForDate(dataset: ParsedDataset, date: string) {

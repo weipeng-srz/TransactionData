@@ -94,10 +94,21 @@ export function matchesUSDailyPrice(price: number, daily: number, digits?: numbe
   return price < 1 && Math.round(ticks / step) * step === raw;
 }
 
-export function disputedUSClose(history: HoldingDailyHistory | undefined, date: string) {
-  const official = history?.officialCloses?.find(item => item.date === date);
+const fields = ["open", "high", "low"] as const;
+
+function matchingPublicClose(history: HoldingDailyHistory | undefined, date: string, asOf?: string) {
+  const secondary = history?.publicClose?.date === date ? history.publicClose : history?.priorPublicCloses?.find(item => item.date === date);
   const bar = history?.bars.get(date);
-  return Boolean(official && (!bar || !matchesUSDailyPrice(official.price, bar.close, bar.rawPriceDigits?.close)));
+  return secondary && bar && secondary.code === history?.code && (!asOf || secondary.observedAt <= asOf)
+    && fields.every(field => matchesUSDailyPrice(secondary[field], bar[field], bar.rawPriceDigits?.[field], field))
+    ? secondary : undefined;
+}
+
+export function disputedUSClose(history: HoldingDailyHistory | undefined, date: string) {
+  const official = history?.officialCloses?.find(item => item.date === date && (!history.code || item.code === history.code));
+  const independent = official ?? matchingPublicClose(history, date);
+  const bar = history?.bars.get(date);
+  return Boolean(independent && (!bar || !matchesUSDailyPrice(independent.price, bar.close, bar.rawPriceDigits?.close)));
 }
 
 export function reviewUSCloseEvidence(
@@ -106,7 +117,8 @@ export function reviewUSCloseEvidence(
 ) {
   const target = date + " " + closeTime;
   if (asOf < target) return;
-  const official = history?.officialCloses?.find(item => item.date === date && localStamp(item.publishedAt) <= asOf);
+  const official = history?.officialCloses?.find(item => item.date === date && (!history.code || item.code === history.code)
+    && localStamp(item.publishedAt) <= asOf);
   const secondary = history?.publicClose?.date === date && history.publicClose.code === history.code
     && history.publicClose.observedAt <= asOf ? history.publicClose : undefined;
   const expected = knownListings.get((history?.code ?? quote?.code) + ":" + date);
@@ -121,9 +133,7 @@ export function reviewUSCloseEvidence(
   const reported = quoteTime === closeTime ? regular : undefined;
   const lastPrint = quoteTime === lastRegularMinute(closeTime) ? regular : undefined;
   const observed = reported ?? lastPrint;
-  const fields = ["open", "high", "low"] as const;
-  const supported = official ?? (secondary && bar && fields.every(field => matchesUSDailyPrice(
-    secondary[field], bar[field], bar.rawPriceDigits?.[field], field)) ? secondary : undefined);
+  const supported = official ?? (bar && matchingPublicClose(history, date, asOf));
   // An independent completed session can verify an illiquid final print.
   // Never change its timestamp or treat that print as the final minute bar.
   const corroborated = Boolean(supported && bar && quote && history?.code && supported.code === history.code

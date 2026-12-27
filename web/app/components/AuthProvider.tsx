@@ -35,6 +35,8 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
   const userRef = useRef<AuthUser | null>(null);
   const requestRef = useRef<Promise<AuthUser | null> | null>(null);
   const generationRef = useRef(0);
+  const logoutGenerationRef = useRef<number | null>(null);
+  const hydrationRetryRef = useRef<number | null>(null);
   const channelRef = useRef<BroadcastChannel | null>(null);
   const logoutRedirectRef = useRef(false);
   const [recoveries, setRecoveries] = useState(new Map<string, string>());
@@ -79,15 +81,18 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
           if (generation !== generationRef.current) return userRef.current;
         }
         userRef.current = next;
+        hydrationRetryRef.current = null;
         setUser(next);
         setStatus(next ? "authenticated" : "guest");
         setError(null);
         return next;
       } catch (reason) {
         if (generation !== generationRef.current) return userRef.current;
+        hydrationRetryRef.current = null;
         const message = reason instanceof Error ? reason.message : "暂时无法加载账号，请重试。";
         setError(message);
         if (!userRef.current || getAccountStorageStatus().userId !== userRef.current.id) setStatus("error");
+        else setStatus((current) => current === "loading" ? "error" : current);
         throw reason;
       }
     })();
@@ -98,19 +103,45 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
   }, [preservePending]);
 
   const logout = useCallback(async () => {
-    await flushAccountStorage();
-    await authRequest("/api/auth/logout", { method: "POST", body: "{}" });
-    generationRef.current += 1;
+    const userId = userRef.current?.id;
+    if (!userId || getAccountStorageStatus().userId !== userId) throw new Error("登录账号已变化，请重新确认。");
+    if (logoutGenerationRef.current === generationRef.current) throw new Error("正在退出登录，请稍候。");
+    const generation = ++generationRef.current;
+    logoutGenerationRef.current = generation;
     requestRef.current = null;
-    clearAccountStorage();
-    userRef.current = null;
-    logoutRedirectRef.current = true;
-    setUser(null);
-    setStatus("guest");
-    setError(null);
-    setNotice(null);
-    channelRef.current?.postMessage("session-changed");
-  }, []);
+    try {
+      await flushAccountStorage();
+      const storage = getAccountStorageStatus();
+      if (generation !== generationRef.current || userRef.current?.id !== userId || storage.userId !== userId) {
+        throw new Error("登录账号已变化，已停止退出。");
+      }
+      if (storage.pending || storage.phase !== "ready") throw new Error("还有更改未确认保存，请稍后再退出。");
+
+      // After the last acknowledgement, close the editor and its write queue
+      // together. On an uncertain logout, recheck the cookie before reopening.
+      setStatus("loading");
+      setUser(null);
+      userRef.current = null;
+      clearAccountStorage();
+      try {
+        await authRequest("/api/auth/logout", { method: "POST", body: JSON.stringify({ userId }) });
+      } catch (reason) {
+        if (generation === generationRef.current) {
+          setNotice("退出登录未确认，请核对当前账号后重试。");
+          await refresh(true).catch(() => {});
+        }
+        throw reason;
+      }
+      if (generation !== generationRef.current) throw new Error("登录账号已变化，请重新确认。");
+      logoutRedirectRef.current = true;
+      setStatus("guest");
+      setError(null);
+      setNotice(null);
+      channelRef.current?.postMessage("session-changed");
+    } finally {
+      if (logoutGenerationRef.current === generation) logoutGenerationRef.current = null;
+    }
+  }, [refresh]);
 
   const retrySync = useCallback(async () => {
     await retryAccountStorage();
@@ -151,16 +182,26 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
     updateSync();
     void refresh().catch(() => {});
     const checkSession = () => {
-      if (document.visibilityState === "visible") void refresh().catch(() => {});
+      if (document.visibilityState === "visible" && logoutGenerationRef.current !== generationRef.current) void refresh().catch(() => {});
     };
     const expireSession = () => {
-      const pending = getAccountStorageStatus().pending;
+      const { pending, phase } = getAccountStorageStatus();
+      const repeated = phase === "loading" && hydrationRetryRef.current === generationRef.current;
       generationRef.current += 1;
       requestRef.current = null;
       preservePending();
       clearAccountStorage();
       userRef.current = null;
       setUser(null);
+      // A cookie may change between /me and hydration. Recheck once, then
+      // pause if the two endpoints still disagree instead of polling in a loop.
+      if (repeated) {
+        setNotice(null);
+        setStatus("error");
+        setError("未能确认账户数据的登录状态，请重新加载。");
+        return;
+      }
+      hydrationRetryRef.current = phase === "loading" ? generationRef.current : null;
       setStatus("loading");
       setNotice(pending ? "登录状态已失效，未同步的更改未能保存。请重新登录后确认数据。" : "登录状态已变化，请重新登录以继续使用个人工作台。");
       void refresh().catch(() => {});
@@ -172,9 +213,18 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
     if (typeof BroadcastChannel !== "undefined") {
       const channel = new BroadcastChannel("trendsight-auth");
       channelRef.current = channel;
-      channel.onmessage = checkSession;
+      channel.onmessage = ({ data }) => {
+        if (data !== "session-changed") return;
+        // A previous probe may have read the old cookie. Even hidden windows
+        // must hide private content and verify the new session independently.
+        setStatus("loading");
+        setUser(null);
+        void refresh(true).catch(() => {});
+      };
     }
     return () => {
+      generationRef.current += 1;
+      requestRef.current = null;
       unsubscribe();
       window.removeEventListener("focus", checkSession);
       document.removeEventListener("visibilitychange", checkSession);

@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import { formatCurrency, formatUnitPrice } from "../features/portfolio/formatting";
 import { useCandidateQuotes } from "../features/screener/useCandidateQuotes";
+import { createRequestDeadline } from "../lib/requestDeadline";
 import {
   buildPortfolioSignalAvailability,
   discoveryReviewPool,
@@ -29,7 +31,49 @@ const markets: StockMarket[] = ["CN", "US"];
 const actionPageSize = 6;
 const holdingPageSize = 8;
 
+// Each market finishes independently. Leaving the review tab cancels only unfinished work.
+function useDiscoveryMarket(
+  market: StockMarket,
+  loading: boolean,
+  refresh: boolean,
+  setDiscovery: Dispatch<SetStateAction<DiscoveryState>>,
+  setReviewTime: (time: Date) => void,
+) {
+  useEffect(() => {
+    if (!loading) return;
+    const controller = new AbortController();
+    const deadline = createRequestDeadline(controller.signal, 25_000);
+    void deadline.run(async () => {
+      const response = await fetch(`/api/screener?market=${market}${refresh ? "&refresh=1" : ""}`, { signal: deadline.signal });
+      const payload = await response.json() as ScreenerFeed & { error?: string };
+      if (!response.ok || payload?.market !== market || !Array.isArray(payload.opportunities) || !payload.diagnostics) {
+        throw new Error(payload?.error || `${marketName(market)}选股数据暂不可用`);
+      }
+      return payload;
+    }).then((payload) => {
+      if (controller.signal.aborted) return;
+      setReviewTime(new Date());
+      setDiscovery((current) => ({
+        feeds: { ...current.feeds, [market]: payload },
+        markets: { ...current.markets, [market]: "ready" },
+        errors: { ...current.errors, [market]: undefined },
+      }));
+    }).catch((reason) => {
+      if (controller.signal.aborted) return;
+      const message = deadline.signal.aborted ? "候选扫描超过 25 秒"
+        : reason instanceof Error ? reason.message : "选股数据暂不可用";
+      setDiscovery((current) => ({
+        ...current,
+        markets: { ...current.markets, [market]: "error" },
+        errors: { ...current.errors, [market]: message },
+      }));
+    }).finally(deadline.dispose);
+    return () => controller.abort();
+  }, [market, loading, refresh, setDiscovery, setReviewTime]);
+}
+
 export default function PortfolioWorkbenchSummary({
+  active,
   watchlist,
   digest,
   usdCny,
@@ -37,6 +81,7 @@ export default function PortfolioWorkbenchSummary({
   onAddStock,
   onRetryNews,
 }: {
+  active: boolean;
   watchlist: WatchlistStock[];
   digest: PortfolioWorkbenchDigest;
   usdCny?: number;
@@ -45,7 +90,7 @@ export default function PortfolioWorkbenchSummary({
   onRetryNews: (stock: WatchlistStock) => Promise<void>;
 }) {
   const [discovery, setDiscovery] = useState<DiscoveryState>({ feeds: {}, markets: { CN: "loading", US: "loading" }, errors: {} });
-  const [scanRequest, setScanRequest] = useState({ version: 0, markets });
+  const [manualScan, setManualScan] = useState(false);
   const [showAllConflicts, setShowAllConflicts] = useState(false);
   const [includeObservedActions, setIncludeObservedActions] = useState(false);
   const [visibleActionCount, setVisibleActionCount] = useState(actionPageSize);
@@ -62,7 +107,7 @@ export default function PortfolioWorkbenchSummary({
   const cnTargets = useMemo(() => CN && { ...CN, opportunities: discoveryReviewPool(CN, watchlist).slice(0, 3) }, [CN, watchlist]);
   const cnIssue = CN && candidateSnapshotIssue(CN, reviewTime);
   const usIssue = US && candidateSnapshotIssue(US, reviewTime);
-  const checks = useCandidateQuotes(cnTargets, null, Boolean(cnIssue || !cnTargets?.opportunities.length));
+  const checks = useCandidateQuotes(cnTargets, null, Boolean(!active || cnIssue || !cnTargets?.opportunities.length));
   const ideas = useMemo(() => selectPortfolioDiscoveryIdeas({
     CN: cnTargets && { ...cnTargets, opportunities: cnTargets.opportunities.map(stock => ({ ...stock, check: checks?.[stock.symbol] })) },
     US,
@@ -78,45 +123,8 @@ export default function PortfolioWorkbenchSummary({
     };
   }, []);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    scanRequest.markets.forEach((market) => {
-      const marketController = new AbortController();
-      const abortMarket = () => marketController.abort();
-      const timeout = window.setTimeout(abortMarket, 25_000);
-      controller.signal.addEventListener("abort", abortMarket, { once: true });
-      fetch(`/api/screener?market=${market}${scanRequest.version ? "&refresh=1" : ""}`, { signal: marketController.signal })
-        .then(async (response) => {
-          const payload = await response.json() as ScreenerFeed | { error?: string };
-          if (!response.ok || !("opportunities" in payload) || payload.market !== market) {
-            throw new Error("error" in payload && payload.error ? payload.error : `${marketName(market)}选股数据暂不可用`);
-          }
-          if (controller.signal.aborted) return;
-          setReviewTime(new Date());
-          setDiscovery((current) => ({
-            feeds: { ...current.feeds, [market]: payload },
-            markets: { ...current.markets, [market]: "ready" },
-            errors: { ...current.errors, [market]: undefined },
-          }));
-        })
-        .catch((reason) => {
-          if (controller.signal.aborted) return;
-          const message = marketController.signal.aborted
-            ? `${marketName(market)}候选扫描超过 25 秒`
-            : reason instanceof Error ? reason.message : `${marketName(market)}选股数据暂不可用`;
-          setDiscovery((current) => ({
-            ...current,
-            markets: { ...current.markets, [market]: "error" },
-            errors: { ...current.errors, [market]: message },
-          }));
-        })
-        .finally(() => {
-          window.clearTimeout(timeout);
-          controller.signal.removeEventListener("abort", abortMarket);
-        });
-    });
-    return () => controller.abort();
-  }, [scanRequest]);
+  useDiscoveryMarket("CN", active && discovery.markets.CN === "loading", manualScan, setDiscovery, setReviewTime);
+  useDiscoveryMarket("US", active && discovery.markets.US === "loading", manualScan, setDiscovery, setReviewTime);
 
   const visibleConflicts = showAllConflicts ? digest.conflicts : digest.conflicts.slice(0, 3);
   const actionableActions = digest.actions.filter((item) => item.actionable);
@@ -144,7 +152,7 @@ export default function PortfolioWorkbenchSummary({
     });
   }, [digest.holdings, holdingFilter, holdingQuery, holdingSort]);
   const visibleHoldings = filteredHoldings.slice(0, visibleHoldingCount);
-  const holdingHasControls = digest.holdings.length > 6;
+  const holdingHasControls = digest.holdings.length > 6 || !!holdingQuery || holdingFilter !== "all" || holdingSort !== "priority";
   const visibleSignals = showAllSignals ? digest.bsSignals : digest.bsSignals.slice(0, 6);
   const visibleNews = showAllNews ? digest.attentionNews : digest.attentionNews.slice(0, 4);
   const newsFailedStocks = watchlist.filter((stock) => digest.newsCoverage.failedKeys.includes(stockStorageKey(stock)));
@@ -166,12 +174,20 @@ export default function PortfolioWorkbenchSummary({
       });
       return { feeds, markets: nextMarkets, errors: nextErrors };
     });
-    setScanRequest((current) => ({ version: current.version + 1, markets: requested }));
+    setManualScan(true);
   };
   const retryFailedNews = async () => {
     for (const stock of newsFailedStocks) {
       try { await onRetryNews(stock); } catch { /* each stock keeps its own visible failure state */ }
     }
+  };
+  const jumpTo = (panel: "positions" | "priority" | "signals" | "news") => {
+    setMobileChapter(panel === "positions" || panel === "priority" ? "priority" : "evidence");
+    requestAnimationFrame(() => {
+      const target = document.getElementById(`${workbenchId}-panel-${panel}`);
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "start" });
+    });
   };
 
   return (
@@ -179,8 +195,8 @@ export default function PortfolioWorkbenchSummary({
       <header className={styles.header}>
         <div>
           <p>WATCHLIST BRIEFING</p>
-          <h2 id="workbench-summary-title">自选决策工作台</h2>
-          <span>先处理组合风险与数据缺口，再看信号、持仓、新闻和研究候选</span>
+          <h2 id="workbench-summary-title">组合研究复核</h2>
+          <span>自选与持仓合计跟踪 {digest.quoteCoverage.tracked} 只证券</span>
         </div>
         <div className={styles.asOf}>
           <span>行情可用 {digest.quoteCoverage.ready + digest.quoteCoverage.partial}/{digest.quoteCoverage.tracked || 0}{digest.quoteCoverage.partial ? ` · ${digest.quoteCoverage.partial} 只部分可用` : ""}{digest.quoteCoverage.loading ? ` · ${digest.quoteCoverage.loading} 只加载中` : ""}{digest.quoteCoverage.failed ? ` · ${digest.quoteCoverage.failed} 只失败` : ""}{digest.quoteCoverage.lagging ? ` · ${digest.quoteCoverage.lagging} 只落后同市场` : ""}</span>
@@ -189,10 +205,14 @@ export default function PortfolioWorkbenchSummary({
       </header>
 
       <div className={styles.kpis} aria-label="自选工作台关键数字">
-        <SummaryKpi label="持仓股票" value={`${digest.totals.positioned} 只`} detail={currencyTotalsText(digest.totals.byCurrency)} />
-        <SummaryKpi label="技术 B/S 触发" value={signalKpi.value} detail={signalKpi.detail} tone={signalKpi.tone} />
-        <SummaryKpi label="需优先复核" value={`${digest.actionableCount} 只`} detail={digest.holdingConflictCount ? `${digest.holdingConflictCount} 只持仓存在模型分歧` : `${digest.observeCount} 只继续观察`} tone={digest.actionableCount ? "warning" : "neutral"} />
-        <SummaryKpi label="新闻关注" value={newsKpi.value} detail={newsKpi.detail} tone={digest.newsCoverage.failed ? "risk" : digest.newsCoverage.loading ? "warning" : "neutral"} />
+        <SummaryKpi label="需优先复核" value={`${digest.actionableCount} 只`} detail={digest.holdingConflictCount ? `${digest.holdingConflictCount} 只持仓存在模型分歧` : `${digest.observeCount} 只继续观察`} tone={digest.actionableCount ? "warning" : "neutral"}
+          controls={`${workbenchId}-panel-priority`} onClick={() => jumpTo("priority")} />
+        <SummaryKpi label="持仓股票" value={`${digest.totals.positioned} 只`} detail={currencyTotalsText(digest.totals.byCurrency)}
+          controls={`${workbenchId}-panel-positions`} onClick={() => jumpTo("positions")} />
+        <SummaryKpi label="技术 B/S 触发" value={signalKpi.value} detail={signalKpi.detail} tone={signalKpi.tone}
+          controls={`${workbenchId}-panel-signals`} onClick={() => jumpTo("signals")} />
+        <SummaryKpi label="新闻关注" value={newsKpi.value} detail={newsKpi.detail} tone={digest.newsCoverage.failed ? "risk" : digest.newsCoverage.loading ? "warning" : "neutral"}
+          controls={`${workbenchId}-panel-news`} onClick={() => jumpTo("news")} />
       </div>
 
       <nav className="platform-mobile-section-nav" aria-label="决策工作台信息分组">
@@ -202,7 +222,7 @@ export default function PortfolioWorkbenchSummary({
       </nav>
 
       <div className={`${styles.primaryGrid} platform-mobile-visibility`} data-active={mobileChapter === "priority"}>
-        <article className={`${styles.panel} ${styles.priorityPanel}`}>
+        <article className={`${styles.panel} ${styles.priorityPanel}`} id={`${workbenchId}-panel-priority`} tabIndex={-1} aria-label="持仓操作复核">
           <PanelHeader eyebrow="PRIORITY QUEUE" title="持仓操作复核" meta={`需复核 ${digest.actionableCount} 只 · 继续观察 ${digest.observeCount} 只`} />
           {digest.conflicts.length ? (
             <div className={styles.conflictBanner} role="status">
@@ -216,7 +236,7 @@ export default function PortfolioWorkbenchSummary({
               <button key={item.key} className={styles.actionRow} type="button" onClick={() => onOpenStock(stockRouteKey({ code: item.code, market: item.market }))}>
                 <ActionBadge action={item.action} />
                 <span><b>{item.stockName}</b><small>{item.reason}{item.secondaryReasons.length ? ` 另需关注：${item.secondaryReasons.join("；")}` : ""}</small></span>
-                <span className={styles.actionMeta}><b>{item.referencePrice == null ? item.source : money(item.referencePrice, item.currency)}</b><small>{item.referenceLabel}{item.source !== "明日模型" || item.confidence == null ? "" : ` · 模型置信分 ${item.confidence}/100`}{item.quoteDate ? ` · 行情 ${item.quoteDate.slice(5)}` : ""}</small></span>
+                <span className={styles.actionMeta}><b>{item.referencePrice == null ? item.source : formatUnitPrice(item.referencePrice, item.currency)}</b><small>{item.referenceLabel}{item.source !== "明日模型" || item.confidence == null ? "" : ` · 模型置信分 ${item.confidence}/100`}{item.quoteDate ? ` · 行情 ${item.quoteDate.slice(5)}` : ""}</small></span>
               </button>
             )) : <EmptyCopy>{digest.observeCount ? `${digest.observeCount} 只持仓暂归为继续观察；没有需要优先复核的操作候选。` : "尚未形成持仓复核队列；先记录持仓并等待行情完成。"}</EmptyCopy>}
           </div>
@@ -248,7 +268,7 @@ export default function PortfolioWorkbenchSummary({
           <p className={styles.modelNotice}>“止损/止盈/加减仓”均为模型复核候选；执行前必须核对个人交易计划、持有周期、目标仓位和风险预算。</p>
         </article>
 
-        <article className={styles.panel}>
+        <article className={styles.panel} id={`${workbenchId}-panel-positions`} tabIndex={-1} aria-label="持仓分析">
           <PanelHeader eyebrow="POSITIONS" title="持仓分析" meta={`共 ${digest.holdings.length} 只 · 需复核 ${holdingStats.review} 只 · 默认风险优先`} />
           {holdingHasControls ? (
             <div className={styles.positionControls}>
@@ -289,7 +309,7 @@ export default function PortfolioWorkbenchSummary({
               </label>
             </div>
           ) : null}
-          {holdingHasControls ? <div className={styles.positionColumns} aria-hidden="true"><span>股票</span><span>市值 / 权重</span><span>累计 / 当日</span><span>复核状态</span></div> : null}
+          {holdingHasControls ? <div className={styles.positionColumns} aria-hidden="true"><span>股票</span><span>市值 / 权重</span><span>持仓 / 股价</span><span>复核状态</span></div> : null}
           <div className={`${styles.positionList} ${holdingHasControls ? styles.positionViewport : ""}`} id={`${workbenchId}-holdings`}>
             {visibleHoldings.length ? visibleHoldings.map((position) => (
               <button key={position.key} className={styles.positionRow} type="button" onClick={() => onOpenStock(stockRouteKey({ code: position.code, market: position.market }))}>
@@ -299,7 +319,10 @@ export default function PortfolioWorkbenchSummary({
                   <b>{money(position.marketValue, position.currency)}</b>
                   {position.portfolioWeightPct != null ? <small>全仓 {percent(position.portfolioWeightPct)} · USD/CNY {usdCny}</small> : null}
                 </span>
-                <span><small>累计 / 当日</small><b className={toneClass(position.profitPct)}>{signedPercent(position.profitPct)} / {signedPercent(position.dayChangePct)}</b></span>
+                <span className={styles.positionMoves}>
+                  <small>持仓收益 <b className={toneClass(position.profitPct)}>{signedPercent(position.profitPct)}</b></small>
+                  <small>当日涨跌 <b className={toneClass(position.dayChangePct)}>{signedPercent(position.dayChangePct)}</b></small>
+                </span>
                 <ActionBadge action={position.action.action} />
               </button>
             )) : <EmptyCopy>{digest.holdings.length ? "没有符合当前筛选条件的持仓。" : "在自选股中记录持股数与成本价后，这里会按币种计算市值、收益、集中度与操作复核。"}</EmptyCopy>}
@@ -321,22 +344,22 @@ export default function PortfolioWorkbenchSummary({
       </div>
 
       <div className={`${styles.secondaryGrid} platform-mobile-visibility`} data-active={mobileChapter === "evidence"}>
-        <article className={styles.panel}>
+        <article className={styles.panel} id={`${workbenchId}-panel-signals`} tabIndex={-1} aria-label="B/S 触发与证据倾向">
           <PanelHeader eyebrow="B / S & EVIDENCE" title="B/S 触发与证据倾向" meta="技术触发含日期和价格；综合倾向不等于价格 B/S 点" />
           <div className={styles.signalList} id={`${workbenchId}-signals`}>
             {visibleSignals.length ? visibleSignals.map((signal) => (
               <button key={signal.key} className={styles.signalRow} type="button" onClick={() => onOpenStock(stockRouteKey({ code: signal.code, market: signal.market }))}>
                 <i className={signal.kind === "technical" ? signal.side === "B" ? styles.buySignal : styles.sellSignal : signal.side === "B" ? styles.positiveEvidence : styles.riskEvidence}>{signal.kind === "technical" ? signal.side : signal.side === "B" ? "偏强" : "偏弱"}</i>
                 <span><b>{signal.stockName} · {signal.headline}</b><small>{signal.detail}</small></span>
-                <span><b>{signal.kind === "technical" ? signal.price == null ? "—" : price(signal.price, signal.market === "US" ? "USD" : "CNY") : signal.score}</b><small>{signal.kind === "technical" ? `日 K 收盘价 · ${signal.occurredAt || "时点待核验"}` : `覆盖 ${signal.coverage ?? 0}%`}{signal.hasHolding ? " · 持仓" : " · 自选"}</small></span>
+                <span><b>{signal.kind === "technical" ? formatUnitPrice(signal.price, signal.market === "US" ? "USD" : "CNY") : signal.score}</b><small>{signal.kind === "technical" ? `日 K 收盘价 · ${signal.occurredAt || "时点待核验"}` : signal.coverage == null ? "覆盖待核验" : `覆盖 ${signal.coverage}%`}{signal.hasHolding ? " · 持仓" : " · 自选"}</small></span>
               </button>
             )) : <EmptyCopy>{signalKpi.emptyText}</EmptyCopy>}
           </div>
           {digest.bsSignals.length > 6 ? <ListToggle controls={`${workbenchId}-signals`} expanded={showAllSignals} onClick={() => setShowAllSignals((value) => !value)} expandLabel={`查看其余 ${digest.bsSignals.length - 6} 条信号`} collapseLabel="收起信号" /> : null}
         </article>
 
-        <article className={`${styles.panel} ${styles.newsPanel}`}>
-          <PanelHeader eyebrow="NEWS RADAR" title="自选股关注新闻" meta={`覆盖 ${digest.newsCoverage.ready}/${digest.newsCoverage.tracked || 0} 只 · 仅列近 ${14} 日重点事件`} />
+        <article className={`${styles.panel} ${styles.newsPanel}`} id={`${workbenchId}-panel-news`} tabIndex={-1} aria-label="自选与持仓新闻">
+          <PanelHeader eyebrow="NEWS RADAR" title="自选与持仓新闻" meta={`覆盖 ${digest.newsCoverage.ready}/${digest.newsCoverage.tracked || 0} 只 · 仅列近 14 日重点事件`} />
           {digest.newsCoverage.loading || digest.newsCoverage.failed ? (
             <div className={`${styles.coverageBanner} ${digest.newsCoverage.failed ? styles.coverageError : ""}`} role="status">
               <span>{digest.newsCoverage.loading ? `${digest.newsCoverage.loading} 只新闻仍在加载` : ""}{digest.newsCoverage.loading && digest.newsCoverage.failed ? " · " : ""}{digest.newsCoverage.failed ? `${digest.newsCoverage.failed} 只新闻获取失败，不能视为无风险` : ""}</span>
@@ -347,7 +370,9 @@ export default function PortfolioWorkbenchSummary({
             {visibleNews.length ? visibleNews.map((item) => (
               <a key={item.key} href={item.url} target="_blank" rel="noreferrer" className={styles.newsRow}>
                 <span className={`${styles.newsTone} ${item.attention === "风险" ? styles.riskNews : item.attention === "利好" ? styles.positiveNews : ""}`}>{item.attention}</span>
-                <span><b>{item.stockName} · {item.title}</b><small>{item.eventType} · {item.media} · 来源质量 {item.sourceQuality}{item.publishedAt ? ` · ${item.publishedAt.slice(5, 16)}` : ""}</small>
+                <span><b>{item.stockName} · {item.title}</b><small>
+                  {item.publishedAt ? `${item.market === "US" ? "美东" : "北京"} ${item.publishedAt.slice(5, 16)}` : "发布时间待核验"}
+                  {" · "}{item.eventType} · {item.media} · 来源质量 {item.sourceQuality}</small>
                   {item.eventSummary ? <small title={item.eventSummary}>{item.eventSummary}</small> : null}
                 </span>
                 <i aria-hidden="true">↗</i>
@@ -379,12 +404,14 @@ export default function PortfolioWorkbenchSummary({
                 <header><span>{idea.market === "US" ? "美股" : "A股"} · {idea.sector} · 报价 {idea.check?.date || idea.quoteEvidence?.tradeDate} {idea.check?.time || idea.quoteEvidence?.time}</span><b>{idea.recommendation === "强烈关注" ? "A级候选" : "B级候选"}</b></header>
                 <button type="button" onClick={() => onOpenStock(stockRouteKey({ code: idea.symbol, market: idea.market }))}><strong>{idea.name}</strong><small>{idea.symbol} · {idea.signal}</small></button>
                 <div><span><small>评分 /100</small><b>{idea.score}</b></span><span><small>风险 /100 ↑</small><b>{idea.risk}</b></span><span><small>风险收益比</small><b>{idea.plan.rewardRisk.toFixed(1)}x</b></span><span><small>成交额</small><b>{idea.amount}</b></span></div>
-                <p>模型研究候选，非买入建议。观察 {price(idea.plan.watchLow, idea.currency)}–{price(idea.plan.watchHigh, idea.currency)}；失效/止损参考 {price(idea.plan.stopPrice, idea.currency)}。</p>
+                <p>模型研究候选，非买入建议。观察 {formatUnitPrice(idea.plan.watchLow, idea.currency)}–{formatUnitPrice(idea.plan.watchHigh, idea.currency)}；失效/止损参考 {formatUnitPrice(idea.plan.stopPrice, idea.currency)}。</p>
                 <footer><span>模型 {idea.audit.modelVersion} · 完整度 {idea.audit.completeness}%</span><button type="button" onClick={() => onAddStock({ code: idea.symbol, name: idea.name, market: idea.market, currency: idea.currency, addedAt: new Date().toISOString() })}>＋ 加入自选</button></footer>
               </div>
             ))}
           </div>
-        ) : discoveryLoading ? <div className={styles.discoveryLoading}>候选按市场渐进返回，已完成的市场会立即展示…</div> : <EmptyCopy>本批暂无通过报价、交易状态和模型门槛的候选。可在智能选股中查看未核验样本。</EmptyCopy>}
+        ) : discoveryLoading ? <div className={styles.discoveryLoading}>候选按市场渐进返回，已完成的市场会立即展示…</div>
+          : discoveryHasError || cnIssue || usIssue ? <EmptyCopy>候选扫描不完整，请重试或刷新后再核对。</EmptyCopy>
+          : <EmptyCopy>本批暂无通过报价、交易状态和模型门槛的候选。可在智能选股中查看未核验样本。</EmptyCopy>}
         <div className={styles.discoveryFooter}>
           <span>候选不结合你的现金、行业暴露和个人风险预算，因此不提供“建议仓位”。</span>
           <Link href="/screener">打开智能选股 <b aria-hidden="true">→</b></Link>
@@ -394,8 +421,14 @@ export default function PortfolioWorkbenchSummary({
   );
 }
 
-function SummaryKpi({ label, value, detail, tone = "neutral" }: { label: string; value: string; detail: string; tone?: "neutral" | "warning" | "risk" }) {
-  return <article className={tone === "neutral" ? "" : tone === "risk" ? styles.riskKpi : styles.warningKpi}><span>{label}</span><strong>{value}</strong><small>{detail}</small></article>;
+function SummaryKpi({ label, value, detail, tone = "neutral", controls, onClick }: {
+  label: string; value: string; detail: string; tone?: "neutral" | "warning" | "risk"; controls: string; onClick: () => void;
+}) {
+  return <button type="button" aria-controls={controls} onClick={onClick} className={tone === "neutral" ? "" : tone === "risk" ? styles.riskKpi : styles.warningKpi}>
+    <span>{label}<span aria-hidden="true">↓</span></span>
+    <strong>{value}</strong>
+    <small>{detail}</small>
+  </button>;
 }
 
 function PanelHeader({ eyebrow, title, meta }: { eyebrow: string; title: string; meta: string }) {
@@ -462,12 +495,7 @@ function marketName(market: StockMarket): string {
 }
 
 function money(value: number | null, currency: "CNY" | "USD"): string {
-  if (value == null || !Number.isFinite(value)) return "—";
-  return new Intl.NumberFormat("zh-CN", { style: "currency", currency, maximumFractionDigits: value >= 1000 ? 0 : 2 }).format(value);
-}
-
-function price(value: number, currency: "CNY" | "USD"): string {
-  return `${currency === "USD" ? "$" : "¥"}${value.toFixed(value >= 100 ? 2 : 3)}`;
+  return value == null ? "—" : formatCurrency(value, currency);
 }
 
 function percent(value: number | null): string {

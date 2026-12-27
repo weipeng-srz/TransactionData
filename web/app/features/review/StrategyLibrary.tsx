@@ -27,8 +27,10 @@ export default function StrategyLibrary({ strategies, rules, entries, onSave, di
   const dirty = Boolean(editor && JSON.stringify(editor.draft) !== editor.initial);
   const draftId = editor?.draft.id;
   const query = search.trim().toLowerCase();
+  const ruleIndex = new Map(rules.map((rule) => [rule.id, rule]));
   const filtered = strategies.filter((strategy) => (status === "all" || strategy.status === status)
-    && (!query || `${strategy.name} ${strategy.description}`.toLowerCase().includes(query)))
+    && (!query || `${strategy.name} ${strategy.description}`.toLowerCase().includes(query)
+      || strategy.ruleIds.some((ruleId) => ruleIndex.get(ruleId)?.title.toLowerCase().includes(query))))
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   const activeCount = strategies.filter((strategy) => strategy.status === "active").length;
 
@@ -107,19 +109,23 @@ export default function StrategyLibrary({ strategies, rules, entries, onSave, di
       <footer className={styles.editorFooter}><p>{editor.draft.status === "archived" ? "停用后不再用于新复盘，历史记录与样本仍然保留。" : "调整策略名称和规则组合，只影响之后选择策略的复盘。"}</p><div><button type="button" disabled={saving} onClick={closeEditor}>取消编辑</button><button type="submit" className={styles.primary} disabled={disabled || saving}>{editor.draft.status === "archived" ? "保存为停用策略" : "保存策略"}</button></div></footer>
     </form>}
     <div className={styles.filters}>
-      <label>搜索策略<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="名称或适用场景" /></label>
+      <label>搜索策略<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="名称、适用场景或关联规则" /></label>
       <label>策略状态<select value={status} onChange={(event) => setStatus(event.target.value as typeof status)}><option value="all">全部策略</option><option value="active">使用中</option><option value="archived">已停用</option></select></label>
-      <span>{activeCount} 个使用中 · {strategies.length - activeCount} 个已停用</span>
+      <span role="status">{query || status !== "all" ? `筛选出 ${filtered.length} / ${strategies.length} 个策略` : `${activeCount} 个使用中 · ${strategies.length - activeCount} 个已停用`}</span>
+      {filtered.length > 0 && (query || status !== "all") && <button type="button" onClick={() => { setSearch(""); setStatus("all"); }}>清除筛选</button>}
     </div>
     {!filtered.length ? <div className={styles.empty}><h3>{strategies.length ? "没有符合筛选的策略" : "从一套能执行的策略开始"}</h3><p>{strategies.length ? "调整名称或状态筛选，查看其他策略。" : "给你的交易方法起个名字，把适用场景与执行规则放在一起。"}</p>{strategies.length ? <button type="button" onClick={() => { setSearch(""); setStatus("all"); }}>清除筛选</button> : <button type="button" disabled={disabled || saving} onClick={() => openEditor()}>建立第一套策略</button>}</div> : <div className={styles.cards}>{filtered.map((strategy) => {
       const samples = entries.filter((entry) => entry.strategyId === strategy.id).sort((left, right) => right.date.localeCompare(left.date));
       const completed = samples.filter((entry) => entry.status === "complete").length;
-      const availableRuleCount = strategy.ruleIds.filter((ruleId) => rules.some((rule) => rule.id === ruleId && rule.status !== "retired")).length;
+      const availableRuleCount = strategy.ruleIds.filter((ruleId) => {
+        const rule = ruleIndex.get(ruleId);
+        return rule && rule.status !== "retired";
+      }).length;
       return <article className={styles.card} key={strategy.id}>
         <header><span className={styles.badge} data-active={strategy.status === "active"}>{strategy.status === "active" ? "使用中" : "已停用"}</span><button type="button" disabled={disabled || saving} onClick={() => openEditor(strategy)} aria-label={`编辑策略 ${strategy.name}`}>编辑策略</button></header>
         <h3>{strategy.name}</h3><p className={styles.description}>{strategy.description || "尚未补充适用场景，可通过编辑策略完善。"}</p>
         <dl className={styles.metrics}><div><dt>关联规则</dt><dd>{strategy.ruleIds.length}<small> 条 · {availableRuleCount} 条可用</small></dd></div><div><dt>复盘样本</dt><dd>{samples.length}<small> 篇 · {completed} 篇已完成</small></dd></div></dl>
-        {strategy.ruleIds.length > 0 && <div className={styles.ruleTags}>{strategy.ruleIds.map((ruleId) => { const rule = rules.find((item) => item.id === ruleId); return <span key={ruleId} data-unavailable={!rule || rule.status === "retired"}>{rule?.title || "规则不可用"}{rule?.status === "retired" ? " · 已停用" : ""}</span>; })}</div>}
+        {strategy.ruleIds.length > 0 && <div className={styles.ruleTags}>{strategy.ruleIds.map((ruleId) => { const rule = ruleIndex.get(ruleId); return <span key={ruleId} data-unavailable={!rule || rule.status === "retired"}>{rule?.title || "规则不可用"}{rule?.status === "retired" ? " · 已停用" : ""}</span>; })}</div>}
         {samples.length > 0 ? <details className={styles.samples}><summary>回看关联复盘（{samples.length} 篇）</summary><ul>{samples.map((entry) => <li key={entry.id}>{onOpenEntry ? <button type="button" onClick={() => onOpenEntry(entry)}><span>{entry.title || "未命名复盘"}</span><small>{entry.date} · {entry.status === "complete" ? "已完成" : "草稿"}</small></button> : <span>{entry.title || "未命名复盘"} · {entry.date}</span>}</li>)}</ul></details> : <p className={styles.sampleHint}>在复盘中选择此策略后，样本会汇总到这里。</p>}
         {strategy.status === "archived" && <p className={styles.sampleHint}>已停止用于新复盘，历史名称和规则检查仍按当时记录保留。</p>}
       </article>;

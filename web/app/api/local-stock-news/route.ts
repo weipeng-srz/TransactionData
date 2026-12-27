@@ -1,4 +1,4 @@
-import { fetchRemoteNewsCsv, normalizeRemoteNewsRequest } from "../../lib/remoteNews.ts";
+import { fetchRemoteNews, normalizeRemoteNewsRequest } from "../../lib/remoteNews.ts";
 
 export async function POST(request: Request) {
   let code: string;
@@ -14,8 +14,8 @@ export async function POST(request: Request) {
   }
 
   try {
-    const csv = await fetchRemoteNewsCsv(code, limit);
-    return new Response(csv, { headers: { "Content-Type": "text/csv; charset=utf-8", "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=900", "X-TickLens-Source": "sina-news-search" } });
+    const { csv, source } = await fetchRemoteNews(code, limit, request.signal);
+    return new Response(csv, { headers: { "Content-Type": "text/csv; charset=utf-8", "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=900", "X-TickLens-Source": source } });
   } catch (reason) {
     return Response.json({ error: reason instanceof Error ? reason.message : "获取新闻数据失败" }, { status: 502, headers: { "Cache-Control": "no-store" } });
   }

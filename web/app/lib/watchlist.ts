@@ -1,11 +1,9 @@
-import { calculateHoldingMetrics, maxHoldings, type HoldingsCsvImport, type StockHoldings } from "./holdings.ts";
+import { calculateHoldingMetrics, maxHoldings, portfolioIdentity, validPortfolioTime, type HoldingsCsvImport, type StockHoldings } from "./holdings.ts";
 import { attributeDay } from "./holdingTrades.ts";
 import { provisionalProfitReason, type ProfitEvidence } from "./quoteEvidence.ts";
 import {
   currencyOf,
-  isUSStockSymbol,
   marketOf,
-  normalizeUSSymbol,
   stockStorageKey,
   type StockCurrency,
   type StockMarket,
@@ -72,17 +70,15 @@ export function parseWatchlist(value: unknown): WatchlistStock[] {
   for (const candidate of value) {
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) continue;
     const item = candidate as Partial<WatchlistStock>;
-    const market = marketOf(item);
-    const currency = currencyOf(item);
-    const rawCode = String(item.code ?? "").trim();
-    const code = market === "US" ? normalizeUSSymbol(rawCode) : rawCode;
-    const name = String(item.name ?? "").trim();
-    const addedAt = String(item.addedAt ?? "");
+    const identity = portfolioIdentity(item);
+    if (!identity) continue;
+    const { code, market, currency } = identity;
+    const name = typeof item.name === "string" ? item.name.trim() : "";
+    const addedAt = item.addedAt;
     if (
-      !(market === "US" ? isUSStockSymbol(code) : /^\d{6}$/.test(code))
-      || !name
+      !name
       || name.length > 40
-      || Number.isNaN(Date.parse(addedAt))
+      || !validPortfolioTime(addedAt)
       || seen.has(stockStorageKey({ code, market }))
     ) continue;
     seen.add(stockStorageKey({ code, market }));
@@ -121,7 +117,10 @@ export function prepareWatchlistAddition(raw: string | null, stock: WatchlistSto
 // Positions remain visible even when the security is not on the watchlist.
 // Do not apply the watchlist's 50-item cap to the independently stored holdings.
 export function buildPortfolioStocks(watchlist: WatchlistStock[], holdings: StockHoldings): WatchlistStock[] {
-  const stocks = [...watchlist];
+  const stocks = watchlist.map(stock => {
+    const name = holdings[stockStorageKey(stock)]?.name;
+    return name && name !== stock.name ? { ...stock, name } : stock;
+  });
   const seen = new Set(stocks.map(stockStorageKey));
   for (const holding of Object.values(holdings)) {
     const key = stockStorageKey(holding);

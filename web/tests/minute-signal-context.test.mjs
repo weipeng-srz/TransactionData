@@ -180,3 +180,19 @@ test("two complete five-minute closes retire S signals without undoing their con
     assert.match(minuteContext.minuteDecision({ ...record, state: "withdrawn" }, series, "CN", null, false).reason, /撤销/);
   }
 });
+
+test("the collapsed signal retains four USD decimals and distinguishes missing and withdrawn trigger prices", () => {
+  const source = readFileSync(new URL("../app/components/SignalInspection.tsx", import.meta.url), "utf8");
+  const require = createRequire(import.meta.url);
+  const dependencies = { "../lib/signalEvidence": signalEvidence, "../lib/minuteSignalContext": minuteContext, "./SignalInspection.module.css": { default: {} } };
+  const sandbox = { exports: {}, require: name => dependencies[name] ?? require(name) };
+  vm.runInNewContext(ts.transpileModule(source, { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022,
+  } }).outputText, sandbox);
+  const render = (state, price) => renderToStaticMarkup(React.createElement(sandbox.exports.default, {
+    signal: { ...signal(session(10, () => 1), 5), state, price }, source: "fixture", currency: "USD",
+  })).split("</summary>")[0];
+  assert.match(render("confirmed", 0.4371), /触发价.*0\.4371/);
+  assert.match(render("withdrawn", 0.4372), /撤销前触发价.*0\.4372/);
+  assert.match(render("forming", null), /暂态触发价 未取得/);
+});

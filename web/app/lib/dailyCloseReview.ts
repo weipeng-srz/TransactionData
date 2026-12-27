@@ -1,11 +1,33 @@
 import { equitySessionClose, isObservedRegularClose } from "./equitySessions.ts";
-import { dailyReviewSession, readHoldingDailyHistory, verifyHoldingDailyClose,
+import { dailyReviewSession, readHoldingDailyHistory, retainUSHistoryEvidence, verifyHoldingDailyClose,
   type HoldingDailyHistory, type HoldingLevelQuote } from "./holdingDailyLevels.ts";
 import { parseMarketCsv, type Candle } from "./market.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import type { StockMarket } from "./security.ts";
 import { disputedUSClose, reviewUSCloseEvidence } from "./usCloseEvidence.ts";
+
+// A later failed poll cannot certify a close or erase an observed disagreement.
+// Compare the original regular print with the raw bar on that print's own date,
+// even after the next trading session opens.
+function conflictingCnClose(
+  history: HoldingDailyHistory | undefined, quote: HoldingLevelQuote | null, now: Date,
+) {
+  if (!quote?.date || !history || history.priceBasis !== "不复权" || history.covered === false
+    || (history.code && quote.code && history.code !== quote.code) || history.dataAt < quote.date) return;
+  const close = equitySessionClose("CN", quote.date);
+  const bar = history.bars.get(quote.date);
+  const price = quote.price ?? quote.priceReview?.price;
+  if (!close || !bar || bar.date !== quote.date || !price || !Number.isFinite(bar.close) || bar.close <= 0
+    || !Number.isFinite(bar.volume) || (bar.volume ?? 0) <= 0 || !Number.isFinite(quote.volume) || (quote.volume ?? 0) <= 0
+    || Math.abs(price - bar.close) < 0.00011 || !(Date.parse(quote.fetchedAt ?? "") <= now.getTime())
+    || (quote.time > close && Date.parse(quote.minuteFetchedAt ?? "") > now.getTime())) return;
+  const clock = exchangeClock("CN", now);
+  if (!history.observedAt || history.observedAt < quote.date + " " + close
+    || history.observedAt > clock.date + " " + clock.time
+    || !isObservedRegularClose({ ...quote, price, quoteRefreshFailed: false }, "CN", clock)) return;
+  return { date: quote.date, price, close: bar.close };
+}
 
 export function reviewDailyClose(
   history: HoldingDailyHistory | undefined, quote: HoldingLevelQuote | null, market: StockMarket, now = new Date(),
@@ -21,18 +43,9 @@ export function reviewDailyClose(
   const prior = previous && previousClose ? reviewUSCloseEvidence(history, quote, previous, previousClose, asOf) : undefined;
   const evidence = prior?.conflict ? prior : market === "US" && session
     ? reviewUSCloseEvidence(history, quote, session.date, session.closeTime, asOf) : undefined;
-  const bar = session && history?.bars.get(session.date);
-  // A missing response cannot revoke a complete observation. Two independently
-  // observed, volume-bearing closing prices that disagree can.
-  const cnPriceConflict = Boolean(market === "CN" && postClose && !verified && session && bar
-    && history?.priceBasis === "不复权" && history.covered !== false && history.dataAt === session.date
-    && history.observedAt >= target && history.observedAt <= asOf && bar.volume && bar.volume > 0
-    && quote?.date === session.date && (!history.code || history.code === quote.code)
-    && quote.volume && quote.volume > 0 && quote.price && Date.parse(quote.fetchedAt ?? "") <= now.getTime()
-    && isObservedRegularClose(quote, market, { date: session.localDate, time: session.localTime })
-    && Math.abs(quote.price - bar.close) >= 0.00011);
+  const cnPriceConflict = market === "CN" && !verified ? conflictingCnClose(history, quote, now) : undefined;
   const reason = !session ? "交易日历待补充"
-    : cnPriceConflict ? `收盘价冲突 · ${quote?.source} 报价 ${quote?.price} 元 · ${history?.source} 原始日 K 收盘 ${bar?.close} 元`
+    : cnPriceConflict ? `${cnPriceConflict.date} 收盘价冲突 · ${quote?.source} 报价 ${cnPriceConflict.price} 元 · ${history?.source} 原始日 K 收盘 ${cnPriceConflict.close} 元`
     : evidence?.valuationOnly ? "日 K 收盘价冲突，暂停收益定稿和破位与突破判断"
     : evidence?.conflict ? "收盘价冲突，暂停破位与突破判断"
     : !postClose ? `常规时段尚未收盘（${session.closeTime.slice(0, 5)}）`
@@ -49,10 +62,11 @@ export function reviewDailyClose(
       ? `等待独立的 ${session.closeTime.slice(0, 5)} 常规收盘报价`
     : !(quote.volume && quote.volume > 0) ? "收盘报价缺有效成交量"
     : "开高低收或采集时点未通过核验";
-  const conflict = cnPriceConflict || !!evidence?.conflict;
+  const conflictDate = cnPriceConflict?.date ?? (evidence?.conflict ? evidence.date : undefined);
+  const conflict = Boolean(conflictDate);
   const pendingUSClose = market === "US" && postClose && !verified
     && (quote?.date === session?.date || history?.dataAt === session?.date);
-  return { date: session?.date ?? "", postClose, verified, conflict, pendingUSClose, evidence,
+  return { date: session?.date ?? "", postClose, verified, conflict, conflictDate, pendingUSClose, evidence,
     reason: evidence ? reason + " · " + evidence.detail : reason };
 }
 
@@ -61,9 +75,11 @@ export function reviewDailyClose(
 export function reviewedDailyBars(
   candles: Candle[], history: HoldingDailyHistory | undefined, market: StockMarket, review: ReturnType<typeof reviewDailyClose>,
 ) {
-  if (market === "US" && history) {
-    const disputed = (bar: Candle) => disputedUSClose(history, bar.date)
-      || (review.conflict && bar.date === review.evidence?.date);
+  if (review.conflictDate || history) {
+    const disputed = (bar: Candle) => bar.date === review.conflictDate
+      || equitySessionClose(market, bar.date) === null
+      || (history?.covered && bar.date <= history.dataAt && !history.bars.has(bar.date))
+      || (market === "US" && !(review.verified && bar.date === review.date) && disputedUSClose(history, bar.date));
     if (candles.some(disputed)) candles = candles.map(bar => disputed(bar) ? { ...bar, provisional: true } : bar);
   }
   const last = candles.at(-1);
@@ -112,9 +128,16 @@ export async function refreshStockDailyHistory(
       return response.text();
     });
     deadline.signal.throwIfAborted();
-    const dataset = parseMarketCsv(csv);
+    let dataset: ReturnType<typeof parseMarketCsv>;
+    try {
+      dataset = parseMarketCsv(csv);
+    } catch (cause) {
+      throw new Error("日 K 复核未取得完整行情", { cause });
+    }
     if (dataset.codes.length !== 1 || dataset.codes[0] !== code) throw new Error("日 K 复核证券不匹配");
-    const history = readHoldingDailyHistory(dataset, code, market, previous.source, new Date().toISOString(), csv);
+    const current = readHoldingDailyHistory(dataset, code, market, previous.source, new Date().toISOString(), csv);
+    const history = market === "US" ? retainUSHistoryEvidence(previous, current) : current;
+    if (history.adjustmentGap) throw new Error("已知权益事件缺少最新复权因子，保留上次可比日 K");
     if (!history.dataAt || !history.bars.has(history.dataAt) || history.bars.size < previous.bars.size || history.priceBasis !== "不复权"
         || history.dataAt < previous.dataAt || !history.observedAt || history.observedAt < previous.observedAt) {
       throw new Error("日 K 复核未取得更新的完整行情");

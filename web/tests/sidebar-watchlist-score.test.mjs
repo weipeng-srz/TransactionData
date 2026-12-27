@@ -23,7 +23,7 @@ test("shows one stock quote header and retains global market summary coverage", 
   for (const label of ["开盘", "最高", "最低", "成交量", "成交额", "换手率"]) {
     assert.match(stockSource, new RegExp(`label: "${label}"`));
   }
-  assert.match(stockSource, /liveQuote\?\.amount \?\? latestDaily\?\.amount/);
+  assert.match(stockSource, /displaySnapshot \? displaySnapshot\.amount : latestDaily\?\.amount/);
   assert.match(stockSource, /latestDaily\?\.turnoverPct/);
   assert.match(stockSource, /label="个股研究视图"/);
   assert.doesNotMatch(stockSource, /className="app-sidebar research-sidebar"/);

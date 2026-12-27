@@ -72,7 +72,9 @@ function periodReturn(candles: Candle[], periods: number): number | null {
 function forwardReturn(candles: Candle[], index: number, periods: number): number | null {
   const start = candles[index];
   const end = candles[index + periods];
-  return start?.close > 0 && end ? ((end.close / start.close) - 1) * 100 : null;
+  if (!end || candles.slice(index, index + periods + 1).some(bar =>
+    bar.provisional || !Number.isFinite(bar.close) || bar.close <= 0)) return null;
+  return ((end.close / start.close) - 1) * 100;
 }
 function scaleScore(value: number, low: number, high: number): number { return Math.round(Math.max(0, Math.min(100, ((value - low) / (high - low)) * 100))); }
 function inverseScore(value: number, low: number, high: number): number { return 100 - scaleScore(value, low, high); }

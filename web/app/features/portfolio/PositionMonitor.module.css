@@ -1,6 +1,7 @@
 .audit {
   scroll-margin-top: 150px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: 8px;
   padding: 14px 18px;
@@ -12,31 +13,74 @@
 }
 .audit:where(:not(:first-child)) { margin-top: 12px; }
 .audit > span { color: var(--portfolio-secondary); }
-.audit details { min-width: 0; }
-.audit summary { cursor: pointer; font-weight: 600; }
+.audit details { min-width: 0; overflow-wrap: anywhere; }
+.audit summary { cursor: pointer; font-weight: 600; padding-block: 4px; }
 .audit button { background: transparent; border: 0; cursor: pointer; color: var(--portfolio-blue, #0071e3); padding: 3px 6px; font: inherit; }
 .audit button:hover { text-decoration: underline; }
-.scroll { overflow: auto; max-height: 72vh; margin-top: 8px; }
-.scroll table { border-spacing: 0; font-size: 12px; text-align: left; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.audit :is(button, summary, select, .scroll):focus-visible { outline: 2px solid var(--portfolio-blue); outline-offset: 1px; }
+.monitor > summary { color: var(--portfolio-blue); }
+.filters { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-block: 8px; }
+.filters select {
+  max-width: 100%;
+  min-height: 34px;
+  padding: 4px 8px;
+  border: 1px solid var(--portfolio-border-strong);
+  border-radius: 8px;
+  background: var(--portfolio-surface-solid);
+  color: var(--portfolio-text);
+  font: inherit;
+  cursor: pointer;
+}
+.filters span, .scroll small { color: var(--portfolio-secondary); }
+.scroll { overflow: auto; max-height: 72vh; margin-top: 8px; scroll-padding-top: 36px; }
+.scroll table { width: 100%; border-spacing: 0; font-size: 12px; text-align: left; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .scroll th, .scroll td { padding: 4px 9px; border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
-.scroll th { position: sticky; z-index: 1; background: var(--apple-surface, Canvas); }
-.scroll thead th { top: 0; }
-.scroll th:first-child { left: 0; }
-.scroll thead th:first-child { z-index: 2; }
+.scroll th { position: sticky; z-index: 1; background: var(--portfolio-surface-solid); }
+.scroll thead th { top: 0; z-index: 2; padding-block: 8px; color: var(--portfolio-secondary); }
+.scroll th:first-child { left: 0; border-inline-end: 1px solid var(--portfolio-border); }
+.scroll thead th:first-child { z-index: 3; }
+.scroll tbody tr:is(:hover, :focus-within) { background: var(--portfolio-muted-surface); }
+.scroll th button { display: grid; text-align: start; max-width: min(32vw, 14rem); padding-inline: 0; font-weight: 600; }
+.scroll th button span { white-space: normal; overflow-wrap: anywhere; }
+.scroll small { display: block; font: inherit; font-weight: 400; }
+.scroll .numeric { text-align: right; }
+.scroll .issue { color: var(--portfolio-amber); }
 .scroll b { color: var(--portfolio-blue, #0071e3); }
+.conditions { font-variant-numeric: tabular-nums; }
+.conditions form label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.conditions form button:disabled { opacity: .65; cursor: default; }
+.conditions form button[type="submit"]:enabled { color: #fff; background: #0066cf; border-color: #0066cf; }
+.conditions :is(button, summary, select, input):focus-visible { outline: 2px solid var(--portfolio-blue); outline-offset: 2px; }
+.rule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 4px 16px;
+  padding-block: 6px;
+  border-top: 1px solid var(--portfolio-border);
+}
+.rule span { color: var(--portfolio-secondary); }
+.rule[data-reached="true"] strong { color: var(--portfolio-blue); }
 
 @media (min-width: 1000px) {
-  .audit { grid-template-columns: 1fr auto; gap: 6px 20px; align-items: baseline; }
+  .audit { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 20px; align-items: baseline; }
+  .audit > strong { grid-column: span 2; }
   .audit > :is(p, div, details[open]) { grid-column: 1 / -1; }
 }
 @media (max-width: 820px) {
   .audit { padding: 12px 14px 6px; gap: 4px; }
   .audit summary { min-height: 44px; padding-block: 12px; }
   .audit button { min-height: 44px; }
+  .filters { gap: 6px; }
+  .filters select { min-height: 44px; font-size: 16px; }
+  .conditions form :is(button, select, input), .conditions summary { min-height: 44px; }
+  .conditions form :is(input, select) { font-size: 16px; }
+  .conditions form :is(select, label) { width: 100%; }
+  .conditions form label input { flex: 1; min-width: 0; }
+  .rule { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (min-width: 1000px) and (pointer: fine) {
   .scroll { max-height: 80vh; }
-  .scroll th, .scroll td { padding-block: 1px; }
-  .audit .scroll button { min-height: 23px; height: 23px; padding-block: 0; }
+  .scroll tbody th, .scroll td { padding-block: 3px; }
+  .audit .scroll button { padding-block: 0; }
 }

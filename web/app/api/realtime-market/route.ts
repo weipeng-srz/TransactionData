@@ -14,11 +14,11 @@ export async function POST(request: Request) {
   }
 
   try {
-    const snapshot = await fetchRealtimeSnapshot(code);
+    const snapshot = await fetchRealtimeSnapshot(code, request.signal);
     return Response.json(snapshot, { headers: { "Cache-Control": "no-store", "X-TickLens-Source": "realtime-market-auto-fallback" } });
   } catch (reason) {
-    if (includeMinuteFallback) {
-      const minutes = await fetchPortfolioMinuteFallback(code).catch(() => null);
+    if (includeMinuteFallback && !request.signal.aborted) {
+      const minutes = await fetchPortfolioMinuteFallback(code, undefined, request.signal).catch(() => null);
       if (minutes) return Response.json(minutes, { headers: { "Cache-Control": "no-store", "X-TickLens-Source": "realtime-minute-only" } });
     }
     return Response.json({ error: reason instanceof Error ? reason.message : "获取实时行情失败" }, { status: 502, headers: { "Cache-Control": "no-store" } });

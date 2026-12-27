@@ -24,7 +24,8 @@ export default function PortfolioEarnings({ holdings, recorder }: {
     || observed.days.some((day) => day.currency === currency));
   const currency = selectedCurrency ?? availableCurrencies[0] ?? "CNY";
   const today = now ? earningsMarketDate(currency, now) : "";
-  const month = selectedMonth || today.slice(0, 7);
+  const currentMonth = today.slice(0, 7);
+  const month = selectedMonth || currentMonth;
   const summary = summarizeEarnings(observed.days, currency, month);
   const lifetime = summarizeEarnings(observed.days, currency);
   const todayRow = observed.days.find((row) => row.currency === currency && row.date === today);
@@ -32,21 +33,29 @@ export default function PortfolioEarnings({ holdings, recorder }: {
   const retained = todayRow && isRetainedEarningsDay(todayRow, current);
   const positions = Object.values(holdings).filter((holding) => currencyOf(holding) === currency).length;
   const dailyPct = earningsDayReturn(todayRow);
-  const months = [...new Set(observed.days.filter((row) => row.currency === currency).map((row) => row.date.slice(0, 7)))].sort().reverse().slice(0, 12);
+  const months = [...new Set(lifetime.rows.map(row => row.date.slice(0, 7)))].reverse().slice(0, 12)
+    .map(item => ({ item, ...summarizeEarnings(lifetime.rows, currency, item) }));
+  const magnitude = Math.max(0, ...months.map(item => Math.abs(item.profit ?? 0)));
   const rows = new Map(summary.rows.map((row) => [row.date, row]));
   const selected = rows.get(selectedDate) ?? rows.get(today) ?? summary.rows.at(-1);
+
+  function chooseMonth(next: string) {
+    if (next > currentMonth) return;
+    setSelectedMonth(next === currentMonth ? "" : next);
+    setSelectedDate("");
+  }
 
   return (
     <section className={styles.card} aria-labelledby="portfolio-earnings-title">
       <header className={styles.header}>
         <div><p className={styles.eyebrow}>收益记录</p><h2 id="portfolio-earnings-title">持仓收益日历</h2><p>按市场和交易日记录浮动收益估算，月度合计只包含已记录日。</p></div>
         <div className={styles.currencyTabs} aria-label="收益统计币种">
-          {(["CNY", "USD"] as StockCurrency[]).map((item) => <button type="button" key={item} aria-pressed={currency === item} onClick={() => { setSelectedCurrency(item); setSelectedMonth(""); }}>{item === "CNY" ? "A 股 · CNY" : "美股 · USD"}</button>)}
+          {(["CNY", "USD"] as StockCurrency[]).map((item) => <button type="button" key={item} aria-pressed={currency === item} onClick={() => { setSelectedCurrency(item); chooseMonth(""); }}>{item === "CNY" ? "A 股 · CNY" : "美股 · USD"}</button>)}
         </div>
       </header>
       <div className={styles.metrics}>
         <Metric label={retained ? "沿用今日完整快照" : todayRow?.closeVerified ? "收盘已核验 · 税费前" : "今日持仓估算"} value={money(todayRow?.profit ?? null, currency)} tone={tone(todayRow?.profit)} detail={todayRow && dailyPct !== null ? `${dailyPct >= 0 ? "+" : ""}${dailyPct.toFixed(2)}% · ${snapshotTime(todayRow)} 快照` : dayStatus(todayRow)} />
-        <Metric label={`${month ? `${Number(month.slice(5))} 月` : "本月"}已记录合计`} value={money(summary.profit, currency)} tone={tone(summary.profit)} detail={`${summary.recordedDays} 个有效记录日${summary.unavailableDays ? ` · ${summary.unavailableDays} 日不完整` : ""}`} />
+        <Metric label={`${month || "本月"} 已记录合计`} value={money(summary.profit, currency)} tone={tone(summary.profit)} detail={`${summary.recordedDays} 个有效记录日${summary.unavailableDays ? ` · ${summary.unavailableDays} 日不完整` : ""}`} />
         <Metric label="全部记录合计" value={money(lifetime.profit, currency)} tone={tone(lifetime.profit)} detail={lifetime.rows[0] ? `自 ${lifetime.rows[0].date} 开始 · ${lifetime.recordedDays} 日` : "从首次有效行情开始记录"} />
         <Metric label="所选月盈利 / 亏损日" value={`${summary.winningDays} / ${summary.losingDays}`} detail={summary.recordedDays ? `盈利日占比 ${(summary.winningDays / summary.recordedDays * 100).toFixed(0)}% · 持平 ${summary.flatDays} 日` : "等待有效日收益"} />
       </div>
@@ -61,7 +70,15 @@ export default function PortfolioEarnings({ holdings, recorder }: {
       {storageError && <p className={styles.warning} role="status">收益历史暂未保存，请查看账户同步状态并重试。</p>}
       <div className={styles.content}>
         <div className={styles.calendarPanel}>
-          <div className={styles.calendarHeader}><h3>每日收益</h3><label>查看月份 <input aria-label="收益日历月份" type="month" value={month} max={today.slice(0, 7)} onChange={(event) => setSelectedMonth(event.target.value)} /></label></div>
+          <div className={styles.calendarHeader}>
+            <h3>每日收益</h3>
+            <div className={styles.monthControls} role="group" aria-label="切换收益月份">
+              <button type="button" disabled={!month} onClick={() => chooseMonth(adjacentMonth(month, -1))} aria-label="上个月">‹</button>
+              <input aria-label="收益日历月份" type="month" value={month} max={currentMonth} onChange={event => chooseMonth(event.target.value)} />
+              <button type="button" disabled={!month || month >= currentMonth} onClick={() => chooseMonth(adjacentMonth(month, 1))} aria-label="下个月">›</button>
+              <button type="button" disabled={month === currentMonth} onClick={() => chooseMonth("")}>本月</button>
+            </div>
+          </div>
           <div className={styles.calendar} role="list" aria-label={`${month}每日持仓收益估算`}>
             {["一", "二", "三", "四", "五", "六", "日"].map((day) => <span key={day} className={styles.weekday} aria-hidden="true">{day}</span>)}
             {earningsCalendar(month).map((cell, index) => {
@@ -88,16 +105,31 @@ export default function PortfolioEarnings({ holdings, recorder }: {
         </div>
         <div className={styles.monthPanel}>
           <h3>月度收益</h3>
-          {months.length ? <div className={styles.monthList}>{months.map((item) => {
-            const monthly = summarizeEarnings(observed.days, currency, item);
-            return <button type="button" key={item} aria-pressed={month === item} onClick={() => setSelectedMonth(item)}><span><strong>{item}</strong><small>{monthly.recordedDays} 个有效日{monthly.unavailableDays ? ` / ${monthly.unavailableDays} 日待核验` : ""}</small></span><b className={styles[tone(monthly.profit)]}>{money(monthly.profit, currency)}</b></button>;
-          })}</div> : <p className={styles.empty}>{Object.values(holdings).some((holding) => currencyOf(holding) === currency) ? "等待本市场当日有效行情。未观察的历史交易日不会回填。" : "添加本市场持仓后，将在有效行情到达时开始记录。"}</p>}
+          {months.length ? <>
+            <p className={styles.scale}>最近 {months.length} 个有记录月份 · 同一金额刻度，左亏右盈</p>
+            <div className={styles.monthList}>{months.map(({ item, profit, recordedDays, unavailableDays }) =>
+              <button type="button" key={item} aria-pressed={month === item} onClick={() => chooseMonth(item)}>
+                <strong>{item}</strong><b className={styles[tone(profit)]}>{money(profit, currency)}</b>
+                {profit != null && <span className={styles.axis} aria-hidden="true">
+                  <i className={styles[tone(profit)]} style={{ width: `${magnitude ? Math.abs(profit) / magnitude * 50 : 0}%` }} />
+                </span>}
+                <small>{recordedDays} 个有效日{unavailableDays ? ` / ${unavailableDays} 日待核验` : ""}</small>
+              </button>
+            )}</div>
+          </> : <p className={styles.empty}>{positions ? "等待本市场当日有效行情。未观察的历史交易日不会回填。" : "添加本市场持仓后，将在有效行情到达时开始记录。"}</p>}
           <div className={styles.extremes}><span>所选月最佳日 <strong className={styles[tone(summary.best?.profit)]}>{money(summary.best?.profit ?? null, currency)}</strong><small>{summary.best?.date ?? "暂无记录"}</small></span><span>所选月最弱日 <strong className={styles[tone(summary.worst?.profit)]}>{money(summary.worst?.profit ?? null, currency)}</strong><small>{summary.worst?.date ?? "暂无记录"}</small></span></div>
         </div>
       </div>
       <details className={styles.method}><summary>统计口径与记录范围</summary><p>日收益 = 隔夜股数 ×（最新价 + 每股派现 − 原始昨收价）+ 买入股数 × 最新价 − 买入额 + 卖出额 − 卖出股数 × 最新价。以昨收市值加当日买入额为基数，同日更新，历史日保留最后一次完整观察值，可能是盘中估算。月度与全部合计仅相加完整记录日。</p><p>日 K 缺失、延迟或收盘待核验时，持仓页的暂估金额不计入收益日历。刷新失败时保留上次完整观察及其报价时间。</p><p>拆合日、权益口径冲突或无流水的持仓变动不计入合计。含当日减仓影响，不重复加计相对成本的已实现盈亏，未扣手续费和税费，现金分配按除息日税前理论值估算，实际到账以券商为准。旧记录不追溯修订，缺少观察的日期不回填。按上海和纽约交易日期分账，不进行汇率换算。记录按账户保存，清仓后保留历史。</p></details>
     </section>
   );
+}
+
+function adjacentMonth(month: string, offset: -1 | 1) {
+  const first = new Date(`${month}-01T00:00:00Z`);
+  if (!Number.isFinite(first.getTime())) return "";
+  first.setUTCMonth(first.getUTCMonth() + offset);
+  return first.toISOString().slice(0, 7);
 }
 
 function Metric({ label, value, detail, tone: valueTone = "neutral" }: { label: string; value: string; detail: string; tone?: "positive" | "negative" | "neutral" }) {

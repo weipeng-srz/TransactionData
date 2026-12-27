@@ -7,6 +7,7 @@ import * as jsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { stockRouteKey } from "../app/lib/security.ts";
+import * as assessment from "../app/lib/screenerAssessment.ts";
 
 // Render the actual presentation components without bundler-specific CSS loading.
 function loadView(name) {
@@ -21,6 +22,7 @@ function loadView(name) {
       if (module === "react/jsx-runtime") return jsxRuntime;
       if (module === "next/link") return { default: (props) => React.createElement("a", props) };
       if (module.endsWith("security")) return { stockRouteKey };
+      if (module.endsWith("screenerAssessment")) return assessment;
       if (module.endsWith(".css")) return { default: new Proxy({}, { get: (_, key) => key }) };
       throw new Error(`Unexpected view dependency: ${module}`);
     },
@@ -58,6 +60,32 @@ test("saved observations retain their market in direct research links", () => {
   const usEntry = { ...entries[0], market: "US", symbol: "BRK.B", name: "Berkshire" };
   const html = renderToStaticMarkup(React.createElement(ResearchPoolView, { ...poolProps, entries: [usEntry] }));
   assert.ok(html.includes(`href="/?stock=${encodeURIComponent(stockRouteKey({ code: usEntry.symbol, market: usEntry.market }))}"`));
+});
+
+test("Beijing listings stay in the research pool without unsupported stock or review routes", () => {
+  const saved = ["920001", "430001", "830001"].map((symbol, index) => ({ ...entries[index], symbol }));
+  const latest = new Map([[saved[0].symbol, { score: 72 }]]);
+  let opened;
+  const props = { ...poolProps, entries: saved, latest, onEdit() {}, onOpen(item) { opened = item; return true; } };
+  const html = renderToStaticMarkup(React.createElement(ResearchPoolView, props));
+  assert.doesNotMatch(html, /href=|>转复盘</);
+  assert.match(html, /北交所.*观察/);
+  const controls = descendants(ResearchPoolView(props), node => node.type === "button" && node.props["aria-label"]?.includes("机会详情"));
+  assert.equal(controls.length, 1);
+  controls[0].props.onClick();
+  assert.equal(opened, saved[0]);
+});
+
+test("pool distinguishes missing observations from zero and shows the snapshot score change", () => {
+  const latest = new Map([[entries[0].symbol, { score: 0 }], [entries[1].symbol, { score: 81 }]]);
+  const html = renderToStaticMarkup(React.createElement(ResearchPoolView, {
+    ...poolProps, entries: entries.slice(0, 3), latest, previous: true,
+  }));
+  assert.match(html, /旧快照有评分<\/dt><dd>2 \/ 3 只/);
+  assert.match(html, /入池 70 → 旧快照 0<small>变化 -70 分/);
+  assert.match(html, /入池 70 → 旧快照 81<small>变化 \+11 分/);
+  assert.match(html, /入池 70 → 旧快照 —<small>变化待核验/);
+  assert.doesNotMatch(html, /NaN|undefined/);
 });
 
 test("pool opens a current-feed drawer when available and otherwise leaves its direct link usable", () => {

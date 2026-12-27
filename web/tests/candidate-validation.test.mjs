@@ -10,6 +10,7 @@ import * as validation from "../app/lib/candidateValidation.ts";
 import * as evidence from "../app/lib/candidateEvidence.ts";
 import * as account from "../app/lib/accountStorage.ts";
 import * as quote from "../app/lib/quoteEvidence.ts";
+import * as assessment from "../app/lib/screenerAssessment.ts";
 import { isAccountDataKey } from "../app/lib/accountData.ts";
 import { previousEquitySessions } from "../app/lib/equitySessions.ts";
 
@@ -209,7 +210,7 @@ function panelComponent(react = React, storage = account) {
   vm.runInNewContext(code, { exports, Date, AbortController, require(name) {
     if (name === "react") return react;
     if (name === "react/jsx-runtime") return jsxRuntime;
-    return { candidateValidation: validation, candidateEvidence: evidence, accountStorage: storage, quoteEvidence: quote }[name.split("/").at(-1)] ?? { default: {} };
+    return { candidateValidation: validation, candidateEvidence: evidence, accountStorage: storage, quoteEvidence: quote, screenerAssessment: assessment }[name.split("/").at(-1)] ?? { default: {} };
   } });
   return exports.default;
 }
@@ -235,6 +236,24 @@ test("an oversized combined list stays visible and asks for filtering before ret
   assert.match(markup, /disabled=""[^>]*>留存本次排名/);
   assert.match(markup, /完整排名共 101 只。留存前请筛至 100 只以内。/);
   assert.match(markup, /证券100/);
+});
+
+test("a daily slot requires at least one scored row and warns about unscored members", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: now.valueOf() });
+  const unscored = { ...other, scoreContributions: [] };
+  const panel = panelComponent();
+  const render = stocks => renderToStaticMarkup(React.createElement(panel, {
+    stocks, feed: { ...feed, opportunities: stocks }, strategy: "全部评分", previous: false, onOpen() {},
+  }));
+  const empty = render([unscored]);
+  assert.match(empty, /disabled=""[^>]*>留存本次排名/);
+  assert.match(empty, /暂无有效交叉验证分.*不能留存/);
+  const mixed = render([stock, unscored]);
+  assert.doesNotMatch(mixed, /disabled=""[^>]*>留存本次排名/);
+  assert.match(mixed, /1 只待核验.*保留/);
+  const beijing = render([{ ...stock, symbol: "920001" }]);
+  assert.match(beijing, /disabled=""[^>]*>留存本次排名/);
+  assert.match(beijing, /北交所.*次日核验未覆盖/);
 });
 
 test("explicit save and follow-up use separate acknowledged account revisions even if the new scan fails", async (t) => {

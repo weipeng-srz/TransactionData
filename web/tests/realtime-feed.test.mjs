@@ -291,7 +291,7 @@ test("intraday partial responses remain visible until complete, then never displ
     ["09:33", "09:34", "09:35"], ["14:00", "14:01"],
   ].map((times, index) => ({
     ...first, time: times.at(-1) + ":0" + index, minuteCandles: bars(times),
-    fetchedAt: first.date + (index === 4 ? "T06:01:01Z" : "T01:34:0" + index + "Z"),
+    fetchedAt: first.date + ["T01:34:00Z", "T01:34:01Z", "T01:34:02Z", "T01:35:03Z", "T06:01:04Z"][index],
   }));
   const feed = createRealtimeFeed(async () => ok(queue.shift()));
   let view;

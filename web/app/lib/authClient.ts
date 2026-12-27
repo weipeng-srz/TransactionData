@@ -1,3 +1,5 @@
+import { createRequestDeadline } from "./requestDeadline.ts";
+
 export type AuthUser = {
   id: string;
   email: string;
@@ -20,14 +22,35 @@ export function safeAuthReturnPath(value: string | null): string {
   }
 }
 
+async function readAuthResponse(path: string, init?: RequestInit) {
+  const deadline = createRequestDeadline(init?.signal ?? undefined, 20_000);
+  try {
+    return await deadline.run(async () => {
+      const response = await fetch(path, {
+        ...init,
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json", ...init?.headers },
+        signal: deadline.signal,
+      });
+      deadline.signal.throwIfAborted();
+      const data = await response.json().catch(() => null);
+      return { response, data };
+    });
+  } finally { deadline.dispose(); }
+}
+
+function validAuthResult(path: string, data: { user?: AuthUser | null; ok?: boolean }) {
+  if (path === "/api/auth/logout") return data.ok === true;
+  if (path === "/api/auth/me" && data.user === null) return true;
+  const user = data.user;
+  return user && typeof user.bio === "string" && [user.id, user.email, user.displayName, user.createdAt, user.updatedAt]
+    .every((value) => typeof value === "string" && value.trim());
+}
+
 export async function authRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
-    ...init,
-    credentials: "same-origin",
-    cache: "no-store",
-    headers: { "Content-Type": "application/json", ...init?.headers },
-  });
-  const data = await response.json().catch(() => null) as (T & { error?: string; retryAfterSeconds?: number }) | null;
+  // Handle side effects only after the entire response wins the deadline race.
+  const { response, data } = await readAuthResponse(path, init);
   if (!response.ok) {
     if (response.status === 429) {
       const retryAfter = response.headers.get("Retry-After");
@@ -35,12 +58,14 @@ export async function authRequest<T>(path: string, init?: RequestInit): Promise<
       const wait = typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0 ? `请等待 ${Math.ceil(seconds)} 秒后重试。` : "请稍后重试。";
       throw new Error(`${path === "/api/auth/login" ? "登录尝试" : "操作"}过于频繁，已触发安全限流，${wait}`);
     }
-    if (response.status === 401 && !/^\/api\/auth\/(login|register)$/.test(path)) {
+    // A failed session probe cannot itself trigger another probe indefinitely.
+    if (response.status === 401 && path === "/api/auth/me") return { user: null } as T;
+    if (response.status === 401 && typeof window !== "undefined" && !/^\/api\/auth\/(login|register)$/.test(path)) {
       window.dispatchEvent(new Event("account-session-expired"));
     }
     throw new Error(data?.error || "暂时无法连接服务器，请稍后重试。");
   }
-  if (!data) throw new Error("服务器返回了无效响应，请重试。");
+  if (!data || !validAuthResult(path, data)) throw new Error("服务器返回了无效响应，请重试。");
   return data;
 }
 

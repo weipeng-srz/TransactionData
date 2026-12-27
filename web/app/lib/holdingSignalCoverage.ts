@@ -1,3 +1,4 @@
+import { CN_CLOSING_AUCTION_START_MINUTE } from "./cnTradingSession.ts";
 import { equitySessionClose, getHoldingDailySession } from "./equitySessions.ts";
 import type { SignalCoverage, SignalCoverageSpan, SignalObservation, SignalTradeDates } from "./holdingSignalTimeline.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
@@ -6,7 +7,14 @@ import type { StockMarket } from "./security.ts";
 const minuteLabel = (minute: number) => `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
 const minuteSession = (start: number) => Array.from({ length: 120 }, (_, index) => minuteLabel(start + index + 1));
 const cnMinuteSessions = [minuteSession(9 * 60 + 30), minuteSession(13 * 60)];
+const optionalAuctionMinutes = new Set(cnMinuteSessions.flat().slice(CN_CLOSING_AUCTION_START_MINUTE, -1));
 const regularUSMinutes = Array.from({ length: 390 }, (_, index) => minuteLabel(571 + index));
+
+// CN providers can skip 14:58 and 14:59. A supplied but provisional bar
+// remains evidence of an incomplete evaluation, and 15:00 is still required.
+function skippedAuctionMinute(market: StockMarket, time: string, evaluated: Record<string, boolean>) {
+  return market === "CN" && optionalAuctionMinutes.has(time) && !Object.hasOwn(evaluated, time);
+}
 
 function minuteSessions(market: StockMarket, cutoff: string) {
   return market === "US" ? [regularUSMinutes.filter((time) => time <= cutoff)] : cnMinuteSessions;
@@ -46,6 +54,7 @@ export function auditSignalObservation(observation: SignalObservation) {
   } else {
     // Require a continuous same-session input from the open for a historical evaluation.
     for (const time of minuteSessions(market, close.slice(0, 5)).flat()) {
+      if (skippedAuctionMinute(market, time, evaluated)) continue;
       if (!evaluated[time]) break;
       verifiedThrough = time;
     }
@@ -68,7 +77,11 @@ export function describeSignalCoverage(row: StoredSignalCoverage, now: Date): Si
     let previous: SignalCoverageSpan | undefined;
     for (const time of session) {
       if (!time || time > asOf) break;
-      const verified = time <= row.verified_through;
+      if (row.period === "1m" && skippedAuctionMinute(market, time, evaluated)) {
+        previous = undefined; // Do not extend a no-signal span across unreported bars.
+        continue;
+      }
+      const verified = time <= row.verified_through && evaluated[time];
       const attempted = row.period === "1m" && (observed.date > row.trade_date || observed.time > time + ":00");
       const state = verified ? (events.has(time) ? "evaluated" : "no-signal")
         : !Object.hasOwn(evaluated, time) && attempted ? "missing" : "unknown";

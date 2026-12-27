@@ -412,7 +412,7 @@
 .compactDecisionMetrics { margin-top: 10px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
 .compactDecisionMetrics span { min-width: 0; padding: 7px; display: grid; gap: 3px; border-radius: 8px; background: var(--screener-raised); }
 .compactDecisionMetrics small { color: var(--apple-tertiary); font-size: 12px; }
-.compactDecisionMetrics strong { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.compactDecisionMetrics strong { font-size: 12px; overflow-wrap: anywhere; }
 .compactCandidate > p { min-height: 32px; margin: 9px 1px 0; color: var(--apple-secondary); font-size: 12px; line-height: 1.45; }
 .compactCandidateActions { margin-top: 8px; display: flex; gap: 5px; }
 .compactCandidateActions button { min-height: 34px; padding: 0 8px; border: 1px solid var(--apple-border); border-radius: 8px; color: var(--apple-accent); background: var(--apple-surface); font-size: 12px; font-weight: 650; cursor: pointer; }
@@ -747,7 +747,7 @@
 .mobileOpportunityCard > dl { margin: 11px 0 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .mobileOpportunityCard dl div { min-width: 0; padding: 8px; display: grid; gap: 4px; border-radius: 8px; background: var(--screener-raised); }
 .mobileOpportunityCard dt { color: var(--apple-tertiary); font-size: 12px; }
-.mobileOpportunityCard dd { margin: 0; overflow: hidden; font-size: 12px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.mobileOpportunityCard dd { margin: 0; font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
 .mobileOpportunityCard > p { margin: 10px 0 0; display: grid; gap: 4px; color: var(--apple-secondary); font-size: 12px; line-height: 1.45; }
 .mobileOpportunityCard > p strong { color: var(--apple-text); font-size: 12px; }
 .mobileOpportunityCard > footer { margin-top: 10px; display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 5px; }
@@ -855,14 +855,16 @@
 .evidenceCollapsed { padding-block: 14px; }
 .evidenceSummary { margin: 10px 0 0; color: var(--apple-secondary); font-size: 12px; line-height: 1.5; }
 .evidenceGrid { margin-top: 13px; display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 9px; }
-.evidenceGrid article { min-width: 0; padding: 12px; border: 1px solid var(--apple-border); border-radius: 13px; background: var(--apple-surface); }
+.evidenceGrid article { min-width: 0; padding: 12px; display: flex; flex-direction: column; border: 1px solid var(--apple-border); border-radius: 13px; background: var(--apple-surface); }
 .evidenceGrid article > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .evidenceGrid article > div:first-child strong { font-size: 12px; }
 .evidenceGrid article > div:first-child span { padding: 4px 7px; border-radius: 999px; color: var(--apple-accent); background: color-mix(in srgb, var(--apple-accent) 8%, transparent); font-size: 12px; }
-.evidenceGrid dl { margin: 11px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.evidenceGrid dl > div { min-width: 0; display: grid; gap: 3px; }
-.evidenceGrid dt { color: var(--apple-tertiary); font-size: 12px; }
-.evidenceGrid dd { margin: 0; overflow: hidden; font-size: 12px; font-weight: 660; text-overflow: ellipsis; white-space: nowrap; }
+.evidenceGrid dl { margin: auto 0 0; padding-top: 4px; display: grid; gap: 8px; }
+.evidenceGrid dl > div { min-width: 0; display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
+.evidenceGrid dt { color: var(--apple-secondary); font-size: 12px; }
+.evidenceGrid dd { margin: 0; font-size: 14px; font-weight: 660; }
+.evidenceGrid dl > div:last-child { border-top: 1px solid var(--apple-border); padding-top: 8px; }
+.evidenceGrid dl > div:last-child dt { width: 100%; }
 .evidenceGrid .methodButton { width: 100%; margin-top: 10px; justify-content: flex-start; text-align: left; }
 .evidenceEmpty { min-height: 74px; display: grid; place-items: center; color: var(--apple-tertiary); font-size: 12px; }
 
@@ -913,6 +915,9 @@
 .activeFilters > span { color: var(--apple-tertiary); font-size: 12px; }
 .activeFilters button { min-height: 28px; padding: 0 8px; display: inline-flex; align-items: center; gap: 6px; border: 1px solid color-mix(in srgb, var(--apple-accent) 20%, var(--apple-border)); border-radius: 999px; color: var(--apple-accent); background: var(--apple-surface); font-size: 12px; cursor: pointer; }
 .activeFilters button span { font-size: 12px; }
+.filterStateBar .resetFilters { flex: none; border: 0; padding-inline: 6px; min-height: 32px; color: var(--apple-accent); background: none; font-size: 13px; cursor: pointer; }
+.activeFilters button { max-width: 100%; overflow-wrap: anywhere; }
+.resetFilters:hover { text-decoration: underline; }
 .presetManager { display: flex; align-items: center; gap: 5px; }
 .presetManager select,
 .presetManager input { width: 126px; min-height: 34px; padding: 0 9px; border: 1px solid var(--apple-border); border-radius: 8px; color: var(--apple-text); background: var(--apple-surface); font-size: 12px; }
@@ -944,21 +949,22 @@
 .researchPoolCard header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .researchPoolCard h2 { margin: 4px 0 0; font-size: 18px; font-weight: 670; letter-spacing: -.03em; }
 .researchPoolCard header > strong { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 9px; color: var(--apple-accent); background: color-mix(in srgb, var(--apple-accent) 9%, transparent); font-size: 12px; }
-.researchPoolList { margin-top: 12px; display: grid; }
-.poolEntry > a { min-height: 51px; padding: 7px 5px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 0; border-bottom: 1px solid var(--apple-border); color: var(--apple-text); background: transparent; text-align: left; text-decoration: none; cursor: pointer; }
-.poolEntry > a:hover { color: var(--apple-accent); }
-.researchPoolList a > span,
-.researchPoolList a > em { min-width: 0; display: grid; gap: 3px; }
-.researchPoolList strong { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.researchPoolList small { color: var(--apple-tertiary); font-size: 12px; }
+.researchPoolList { margin-top: 12px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr)); gap: 10px; }
+.poolIdentity { min-height: 51px; width: 100%; padding: 0 0 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 0; border-bottom: 1px solid var(--apple-border); color: var(--apple-text); background: transparent; text-align: left; text-decoration: none; cursor: pointer; }
+.poolEntry > span.poolIdentity { cursor: default; }
+.poolEntry > :is(button, a).poolIdentity:hover { color: var(--apple-accent); }
+.poolIdentity > span,
+.poolIdentity > em { min-width: 0; display: grid; gap: 3px; }
+.researchPoolList strong { font-size: 14px; overflow-wrap: anywhere; }
+.researchPoolList small { color: var(--apple-secondary); font-size: 12px; line-height: 1.5; }
 .researchPoolList em { color: var(--apple-accent); font-size: 12px; font-style: normal; font-weight: 680; text-align: right; }
 .emptyPool { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .emptyPool p { margin: 0; color: var(--apple-secondary); font-size: 13px; line-height: 1.6; }
 .emptyPool button { min-height: 40px; padding: 0 14px; border: 1px solid var(--apple-border); border-radius: 10px; color: var(--apple-accent); background: var(--apple-surface); font-size: 13px; font-weight: 600; cursor: pointer; }
-.researchPoolCard > dl { margin: 12px 0 0; padding: 10px; display: grid; grid-template-columns: 1fr 1fr; border-radius: 11px; background: var(--screener-raised); }
+.researchPoolCard > dl { margin: 12px 0 0; padding: 12px 6px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-radius: 11px; background: var(--screener-raised); }
 .researchPoolCard > dl > div { min-width: 0; display: grid; gap: 3px; text-align: center; }
-.researchPoolCard dt { color: var(--apple-tertiary); font-size: 12px; }
-.researchPoolCard dd { margin: 0; overflow: hidden; font-size: 12px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.researchPoolCard dt { color: var(--apple-secondary); font-size: 12px; }
+.researchPoolCard dd { margin: 0; font-size: 15px; font-weight: 650; overflow-wrap: anywhere; }
 
 .miniChart { margin-top: 10px; padding: 14px; border: 1px solid var(--apple-border); border-radius: 16px; background: var(--apple-surface); box-shadow: var(--apple-shadow-card); }
 .miniChart > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -1081,6 +1087,7 @@
 .drawerActions { padding: 14px 0 2px; display: grid; grid-template-columns: auto auto 1fr; gap: 8px; position: sticky; bottom: -22px; background: linear-gradient(transparent, var(--apple-page) 24%); }
 .drawerActions button,
 .drawerActions a { min-height: 46px; padding: 0 15px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--apple-border); border-radius: 11px; font-size: 12px; font-weight: 650; text-decoration: none; cursor: pointer; transition: background 150ms ease, transform 150ms ease, border-color 150ms ease; }
+.drawerActions button:only-child { grid-column: 1 / -1; }
 .drawerActions button { color: var(--apple-accent); background: var(--apple-surface); }
 .drawerActions button:hover { background: color-mix(in srgb, var(--apple-accent) 7%, var(--apple-surface)); }
 .drawerActions a { justify-content: space-between; color: #fff; border-color: var(--apple-accent); background: var(--apple-accent); box-shadow: 0 5px 14px color-mix(in srgb, var(--apple-accent) 18%, transparent); }
@@ -1125,7 +1132,7 @@
   .auditStamp { grid-column: 1 / -1; display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
   .decisionDeckGrid { grid-template-columns: 1fr 1fr; }
   .compactCandidate:last-child { grid-column: 1 / -1; }
-  .filterStateBar { align-items: flex-start; flex-direction: column; }
+  .filterStateBar { align-items: flex-start; }
   .presetManager { width: 100%; }
 }
 
@@ -1134,7 +1141,6 @@
   .marketStrip article { border-bottom: 1px solid var(--apple-border); }
   .marketStrip article:nth-child(2n) { border-right: 0; }
   .marketStrip article:last-child { grid-column: 1 / -1; border-bottom: 0; }
-  .scaleCard { display: none; }
   .strategyBrief { grid-template-columns: auto 1fr; }
   .strategyBrief > p { grid-column: 2; }
   .coveragePanel { grid-template-columns: 1fr; }
@@ -1188,6 +1194,8 @@
   .drawerTabs { top: 64px; }
   .drawerHeader button { width: 44px; height: 44px; }
   .drawerActions { bottom: -16px; }
+}
+@media (max-width: 820px) {
   .tableWrap { display: none; }
   .mobileOpportunityList { display: block; }
   .mobilePoolPager {
@@ -1214,6 +1222,12 @@
     font-weight: 670;
     cursor: pointer;
   }
+}
+@media (min-width: 761px) and (max-width: 820px) {
+  .mobileOpportunityList { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mobileOpportunityCard:only-child { grid-column: 1 / -1; }
+}
+@media (max-width: 760px) {
   .decisionDeckGrid { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; }
   .compactCandidate { min-width: min(88%, 420px); scroll-snap-align: start; }
   .compactCandidate:last-child { display: block; }
@@ -1877,6 +1891,10 @@
 .page .scoreButton { padding: 3px; border: 0; color: var(--apple-accent); background: transparent; cursor: pointer; font-weight: 640; }
 .scoreEvidence span { display: block; }
 .indexEvidence p, .filterExplanation p, .scoreEvidence p, .riskScenario p { margin-block: 6px; }
+.results .emptyState { padding: 18px 12px; text-align: center; }
+.filterExplanation { width: min(100%, 520px); text-align: left; }
+.filterExplanation p { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; }
+.filterExplanation button { min-height: 34px; padding-inline: 8px; border-color: var(--apple-border); color: var(--apple-accent); background: var(--apple-surface); }
 .scoreEvidence h3, .riskScenario h3 { margin: 0; font-size: 15px; color: var(--apple-text); }
 .riskScenario > div, .poolForm { display: grid; gap: 10px; margin-block: 12px; }
 .riskScenario > div { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); }
@@ -1885,9 +1903,10 @@
   width: 100%; min-width: 0; min-height: 44px; padding: 8px; border: 1px solid var(--apple-border);
   border-radius: 9px; background: var(--apple-surface); color: var(--apple-text);
 }
-.poolEntry { min-width: 0; padding: 12px 0; font-size: 13px; }
+.poolEntry { min-width: 0; padding: 12px; display: flex; flex-direction: column; border: 1px solid var(--apple-border); border-radius: 12px; background: var(--apple-surface); font-size: 13px; }
+.poolIdentity > em { flex: 0 0 auto; max-width: 55%; font-size: 13px; }
 .poolEntry p { overflow-wrap: anywhere; margin: 6px 0; line-height: 1.6; }
-.poolEntry > div { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.poolEntry > div { display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 10px; }
 .poolEntry > div > *, .poolForm button, .compareDock button, .compareTable button,
 .methodDialog.compareSheet header button {
   min-height: 40px; width: auto; padding-inline: 10px; display: inline-flex; align-items: center; justify-content: center;
@@ -1904,10 +1923,14 @@
 .compareDock > div button { display: block; overflow-wrap: anywhere; min-width: 0; }
 .compareDock > button, .poolForm button { background: var(--apple-accent); color: white; font-weight: 650; }
 .compareSheet small, .compareDock small { display: block; font-size: 11px; }
-.compareSheet { width: min(640px, 100%); }
-.compareTable { overflow-x: auto; margin-top: 10px; }
+.compareSheet { width: min(700px, 100%); min-width: 0; }
+.compareTable { overflow-x: auto; margin-top: 10px; overscroll-behavior-x: contain; }
+.compareTable:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 2px; }
 .compareTable table { width: 100%; border-spacing: 0; text-align: center; font-size: 13px; }
 .compareTable th, .compareTable td { padding: 8px 4px; border-bottom: 1px solid var(--apple-border); }
+.compareTable th:not(:first-child) { min-width: 114px; max-width: 200px; overflow-wrap: anywhere; }
+.compareTable th small { margin-block: 4px; color: var(--apple-secondary); font-weight: 500; font-size: 12px; }
+.compareTable td { white-space: nowrap; font-weight: 600; }
 .compareTable th:first-child { position: sticky; left: 0; background: var(--apple-surface); white-space: nowrap; text-align: left; }
 .compareTable th button { display: block; margin: auto; padding-inline: 6px; }
 .page .toast { color: #fff; background: #192334; right: 16px; }
@@ -1925,14 +1948,19 @@
   .compareDock > div button { flex: 1; padding-inline: 2px; }
   .page .toast[data-docked="true"] { bottom: calc(132px + env(safe-area-inset-bottom)); }
   .page .compareSheet { padding: 12px 8px; }
-  .compareTable table { font-size: 12px; table-layout: fixed; }
-  .compareTable th, .compareTable td { overflow-wrap: anywhere; }
+  .compareTable table { font-size: 12px; }
   .compareTable th:first-child { width: 76px; }
+  .compareTable th:not(:first-child) { min-width: 106px; }
+  .filterStateBar { flex-wrap: wrap; gap: 6px; }
+  .filterStateBar .resetFilters, .activeFilters button, .filterExplanation button, .poolEntry > div > *, .evidenceGrid .methodButton { min-height: 44px; }
+  .poolEntry > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .page .signalCell { min-width: 235px; text-align: left; }
 .page .stockSticky .gate { max-width: 185px; white-space: normal; text-align: left; }
 .scoreStack { min-width: 102px; display: grid; gap: 4px; justify-items: start; }
 .scoreStack button { text-align: left; line-height: 1.55; }
+.scoreTrack { display: block; margin-top: 3px; height: 4px; border-radius: 4px; background: var(--apple-fill-strong); }
+.scoreTrack i { display: block; height: 100%; border-radius: inherit; background: var(--apple-accent); }
 .page .toast { pointer-events: none; }
 .page .toast button { pointer-events: auto; }
 /* A failed write also opens the shared account sync panel at the bottom. */
@@ -1974,6 +2002,12 @@
 .batchScan button[aria-pressed="true"] { color: white; background: var(--apple-accent); opacity: 1; cursor: default; }
 .batchScan [role="alert"] { color: var(--screener-risk-high); }
 .batchScan > span, .batchScan small { display: block; margin-top: 5px; }
+.batchScan > .roundStatus { width: 100%; justify-content: space-between; }
+.roundStatus > div:first-child { min-width: 0; flex: 1 1 580px; }
+.roundCoverage, .roundControls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.roundCoverage progress { width: 120px; max-width: 100%; accent-color: var(--apple-accent); }
+.roundControls button { background: var(--apple-surface); min-height: 36px; border-color: var(--apple-border); font-weight: 600; }
+.roundControls button:hover { border-color: var(--apple-accent); }
 
 @media (min-width: 821px) {
   .page .commandBar { padding-block: 8px; margin-bottom: 10px; }
@@ -1996,7 +2030,9 @@
   .tableWrap:not(.compactResults) table { min-width: 980px; }
   .tableWrap :is(td, th) { padding-inline: 10px; }
   .tableWrap td { padding-block: 10px; }
-  .tableWrap th:nth-child(n+3):nth-last-child(n+3) { text-align: right; }
+  .tableWrap :is(td, th):nth-child(n+3):nth-last-child(n+3) { text-align: right; }
+  .tableWrap .stockCell > span { width: auto; min-width: 28px; padding-inline: 4px; height: 28px; border-radius: 8px; }
+  .tableWrap td:nth-child(3) > strong { font-size: 15px; }
   .tableWrap .signalCell { white-space: normal; overflow-wrap: anywhere; }
   .tableWrap .limitMeta { max-width: none; }
   .tableWrap .candidateEvidence { margin: 4px 0 0; gap: 2px; }
@@ -2005,7 +2041,7 @@
   .tableWrap .decisionCell { min-width: 0; grid-template-columns: auto auto; gap: 10px; text-align: left; }
   .decisionCell .rowTools { grid-column: 1 / -1; }
   .decisionCell .rowTools button { flex: 1; }
-  .decisionCell .rowTools button:last-child { flex: 0; font-size: 17px; }
+  .decisionCell .rowTools button:nth-child(3) { flex: 0; font-size: 17px; }
   .tableWrap .decisionSticky { min-width: 164px; }
   .tableWrap .scoreStack { min-width: 0; }
   .tableWrap .scoreButton:hover { text-decoration: underline; }
@@ -2039,6 +2075,9 @@
   .scanCounts b { display: block; margin-inline-start: 0; font-size: 18px; }
   .batchScan button, .filterDisclosure > summary, .executionFilters label { min-height: 44px; }
   .batchScan > div { gap: 6px; }
+  .roundCoverage progress { width: 100%; }
+  .roundControls { width: 100%; }
+  .roundControls button { flex: 1 0 auto; }
   .batchScan button[aria-pressed] { flex: 1; padding-inline: 4px; }
   .executionFilters { gap: 4px 12px; }
   .executionFilters select { font-size: 16px; }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createRequestDeadline } from "../../lib/requestDeadline.ts";
 import type {
   SignalObservation, SignalTimelineFilters, SignalTimelineOverview, SignalTimelinePage,
 } from "../../lib/holdingSignalTimeline";
@@ -14,18 +15,29 @@ type TimelineSync = {
 class TimelineChanged extends Error {}
 
 async function signalRequest<T>(userId: string, signal: AbortSignal, query = "", payload?: object): Promise<T> {
-  const response = await fetch(`/api/holding-signals?userId=${encodeURIComponent(userId)}${query}`, {
-    cache: "no-store",
-    signal,
-    ...(payload ? {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ userId, ...payload }),
-    } : {}),
-  });
-  if (response.status === 409) throw new TimelineChanged();
-  if (!response.ok) throw new Error("持仓信号同步失败");
-  return response.json() as Promise<T>;
+  const deadline = createRequestDeadline(signal, 15_000);
+  try {
+    return await deadline.run(async () => {
+      const response = await fetch(`/api/holding-signals?userId=${encodeURIComponent(userId)}${query}`, {
+        cache: "no-store",
+        signal: deadline.signal,
+        ...(payload ? {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ userId, ...payload }),
+        } : {}),
+      });
+      deadline.signal.throwIfAborted();
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => {});
+        if (response.status === 409) throw new TimelineChanged();
+        throw new Error("持仓信号同步失败");
+      }
+      return response.json() as Promise<T>;
+    });
+  } finally {
+    deadline.dispose();
+  }
 }
 
 export function useHoldingSignalTimeline(userId: string | undefined, observations: SignalObservation[]) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { loadReviewQuotes, reviewQuoteFromResponse, uniqueReviewQuoteEntries } from "../app/features/review/useReviewQuotes.ts";
+import { currentObservationQuote, loadReviewQuotes, reviewQuoteFromResponse, uniqueReviewQuoteEntries } from "../app/features/review/useReviewQuotes.ts";
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const cn = { market: "CN", code: "600000" };
@@ -90,4 +90,112 @@ test("timeouts and invalid responses do not prevent other symbols from updating"
   assert.deepEqual((await pending).sort(), ["CN:600000", "CN:600001"]);
   assert.deepEqual(updates, ["US:AAPL"]);
   assert.equal(fetcher.requests[1].options.signal.aborted, true);
+});
+
+test("invalid market dates and future quote timestamps cannot enter post-operation comparisons", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-10-12T19:30:00Z") });
+  const valid = { ...snapshot(cn.code), fetchedAt: "2026-10-12T07:00:00Z" };
+  for (const patch of [{ date: "2026-02-30" }, { date: "invalid" }, { time: "25:30" }, { time: "15:00:61" },
+    { date: "2026-10-13" }, { time: "15:00:01" }, { fetchedAt: "unknown" },
+    { date: "2026-10-14", fetchedAt: "2026-10-14T07:00:00Z" }]) {
+    assert.throws(() => reviewQuoteFromResponse(cn, { ...valid, ...patch }), /行情.*时|日期/);
+  }
+  assert.equal(reviewQuoteFromResponse(cn, valid).asOfDate, "2026-10-12");
+  assert.equal(reviewQuoteFromResponse(cn, { ...valid, date: "", time: "" }).asOfDate, "");
+  const delayed = { ...snapshot(us.code), quoteKind: "delayed", fetchedAt: "2026-10-12T19:00:00Z" };
+  assert.throws(() => reviewQuoteFromResponse(us, { ...delayed, time: "15:01" }), /行情.*时/);
+});
+
+test("quick observation can only adopt a timed quote from the current exchange date", () => {
+  const now = new Date("2026-10-12T19:30:00Z"); // Shanghai 10/13, New York 10/12.
+  const stock = { ...snapshot(us.code), quoteKind: "delayed", fetchedAt: now.toISOString() };
+  const live = reviewQuoteFromResponse(us, stock);
+  assert.equal(currentObservationQuote(live, "US", now), live);
+  assert.equal(currentObservationQuote(live, "US", new Date("2026-10-12T18:00:00Z")), undefined);
+  assert.equal(currentObservationQuote(reviewQuoteFromResponse(cn, snapshot(cn.code)), "CN", now), undefined);
+  for (const quote of [
+    undefined,
+    { ...live, stale: true },
+    reviewQuoteFromResponse(us, { ...stock, time: "" }),
+    reviewQuoteFromResponse(us, { ...stock, date: "" }),
+    reviewQuoteFromResponse(us, { ...stock, quoteKind: "daily-close" }),
+    reviewQuoteFromResponse(us, { ...stock, quoteKind: "daily-bar" }),
+    reviewQuoteFromResponse(us, { ...stock, quoteKind: undefined, source: "新浪美股日 K 备用价" }),
+  ]) assert.equal(currentObservationQuote(quote, "US", now), undefined);
+});
+
+test("a failed symbol is reported immediately without marking healthy quotes or a cancelled batch stale", async () => {
+  const transport = controlledFetch();
+  const controller = new AbortController();
+  const failures = [];
+  const pending = loadReviewQuotes([cn, us, { market: "CN", code: "600001" }], {
+    signal: controller.signal, fetchImpl: transport.fetchImpl, onQuote: () => {},
+    onFailure: (key) => failures.push(key),
+  });
+  transport.requests[0].resolve(snapshot(cn.code));
+  transport.requests[1].resolve({ ...snapshot("600001"), date: "2026-02-30" });
+  await flush();
+  controller.abort();
+  assert.deepEqual(failures, ["CN:600001"]);
+  assert.deepEqual(await pending, failures);
+});
+
+test("refresh rejects older dates and regressed source times but accepts later quotes per symbol", async () => {
+  const old = reviewQuoteFromResponse(cn, { ...snapshot(cn.code, 20), time: "14:55" });
+  const key = "CN:600000";
+  for (const patch of [{ date: "2026-10-09" }, { time: "11:20:00" }, { date: "", time: "" }, { time: "" }]) {
+    const failures = [];
+    const updates = [];
+    const failed = await loadReviewQuotes([cn], {
+      signal: new AbortController().signal, previous: { [key]: old },
+      fetchImpl: async () => Response.json({ ...snapshot(cn.code, 18), ...patch }),
+      onQuote: (symbol, quote) => updates.push([symbol, quote]),
+      onFailure: (symbol) => failures.push(symbol),
+    });
+    assert.deepEqual(updates, [], "a regressed price must not replace a newer quote");
+    assert.deepEqual(failed, [key]);
+    assert.deepEqual(failures, [key]);
+  }
+  const results = [];
+  assert.deepEqual(await loadReviewQuotes([cn, us], {
+    signal: new AbortController().signal, previous: { [key]: old },
+    fetchImpl: async (_url, init) => Response.json(snapshot(JSON.parse(init.body).code, 21)),
+    onQuote: (symbol, quote) => results.push([symbol, quote.price]),
+  }), []);
+  assert.deepEqual(results.sort(), [[key, 21], ["US:AAPL", 21]]);
+});
+
+test("a same-day US closing fallback can replace a stale intraday quote but cannot populate a quick observation", async () => {
+  const key = "US:AAPL";
+  const last = { ...reviewQuoteFromResponse(us, { ...snapshot(us.code), quoteKind: "delayed" }), stale: true };
+  const received = [];
+  const failed = await loadReviewQuotes([us], {
+    signal: new AbortController().signal,
+    previous: { [key]: last },
+    fetchImpl: async () => Response.json({ ...snapshot(us.code, 120), time: "", quoteKind: "daily-close", fetchedAt: "2026-10-13T08:00:00Z" }),
+    onQuote: (symbol, quote) => received.push({ symbol, quote }),
+  });
+  assert.deepEqual(failed, []);
+  assert.equal(received[0].symbol, key);
+  assert.equal(received[0].quote.price, 120);
+  assert.equal(received[0].quote.stale, undefined);
+  assert.equal(currentObservationQuote(received[0].quote, "US", new Date("2026-10-12T20:00:00Z")), undefined);
+});
+
+test("an untimed US closing fallback resists older intraday prices while admitting the actual closing quote", async () => {
+  for (const [date, close] of [["2026-10-13", "16:00:00"], ["2026-11-27", "13:00:00"]]) {
+    const final = reviewQuoteFromResponse(us, { code: us.code, date, price: 150, time: "", quoteKind: "daily-close" });
+    assert.equal(final.asOfTime, undefined, "no source time is invented for a daily bar");
+    const previous = { "US:AAPL": final };
+    const updates = [];
+    const load = (time) => loadReviewQuotes([us], {
+      previous, signal: new AbortController().signal,
+      fetchImpl: async () => Response.json({ code: us.code, date, time, quoteKind: "delayed", price: 120 }),
+      onQuote: (_key, quote) => updates.push(quote),
+    });
+    assert.deepEqual(await load("12:15:00"), ["US:AAPL"]);
+    assert.deepEqual(updates, []);
+    assert.deepEqual(await load(close), []);
+    assert.equal(updates[0].asOfTime, close);
+  }
 });

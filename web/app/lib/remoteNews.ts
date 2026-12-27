@@ -1,5 +1,7 @@
+import { cnStockVenue, parseCnStockCode } from "./cnMarketValidation.ts";
+import { createRequestDeadline } from "./requestDeadline.ts";
 import { lookupStock } from "./stockLookup.ts";
-import { fetchEastmoneyStockNews, type StockNewsFallbackItem } from "./stockNewsFallback.ts";
+import { fetchEastmoneyStockNews, formatPublication, parseSinaNewsList, type StockNewsFallbackItem } from "./stockNewsFallback.ts";
 
 const endpointBase = "https://search.sina.com.cn/api/news";
 const maxResponseBytes = 4 * 1024 * 1024;
@@ -16,81 +18,124 @@ const negative: WeightedTerm[] = [
 
 export function normalizeRemoteNewsRequest(value: unknown): { code: string; limit: number } {
   if (!value || typeof value !== "object") throw new Error("请求内容无效");
-  const input = value as { code?: unknown; limit?: unknown; name?: unknown };
-  const code = String(input.code ?? "").trim().replace(/^(?:sh|sz)/i, "").replace(/\.(?:sh|sz)$/i, "");
+  const input = value as { code?: unknown; limit?: unknown };
+  const code = parseCnStockCode(input.code);
   const limit = input.limit == null ? 30 : Number(input.limit);
-  if (!/^\d{6}$/.test(code)) throw new Error("请输入有效的 6 位沪深股票代码");
+  if (!code) throw new Error("请输入有效的 6 位沪深股票代码并核对交易所");
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("新闻数量必须在 1 到 100 之间");
   return { code, limit };
 }
 
-export async function fetchRemoteNewsCsv(code: string, limit: number): Promise<string> {
-  let name = code;
-  try { name = (await lookupStock(code)).name; } catch { /* use code */ }
-  const { items, portal } = await fetchNewsItems(code, name, limit);
+export async function fetchRemoteNewsCsv(code: string, limit: number, signal?: AbortSignal): Promise<string> {
+  return (await fetchRemoteNews(code, limit, signal)).csv;
+}
+
+export async function fetchRemoteNews(rawCode: string, requestedLimit: number, signal?: AbortSignal) {
+  const { code, limit } = normalizeRemoteNewsRequest({ code: rawCode, limit: requestedLimit });
+  const lookup = createRequestDeadline(signal, 1_800);
+  const identity = await lookupStock(code, lookup.signal).catch(() => null).finally(lookup.dispose);
+  signal?.throwIfAborted();
+  const name = identity?.code === code ? identity.name : code;
+  const { items, portal, source } = await fetchNewsItems(code, name, limit, signal);
   const fetchedAt = formatChinaTime(Date.now());
+  const rows = items.map(({ title, summary, url, media, publishedAt, inTitle, mentions }) => {
+    const sentiment = analyzeSentiment(title, summary, mentions);
+    return [
+      code, name, portal, "新闻/财经", cleanText(media), formatPublication(publishedAt, "Asia/Shanghai"), inTitle ? "1.00" : "0.85",
+      sentiment.label, sentiment.score.toFixed(3), sentiment.positiveTerms.join("；"), sentiment.negativeTerms.join("；"), title, summary, url, fetchedAt,
+    ];
+  });
+  const header = ["股票代码", "股票名称", "检索入口", "频道", "媒体来源", "发布时间", "相关性得分", "情绪倾向", "情绪得分", "正向词", "负向词", "新闻标题", "新闻摘要", "原文链接", "采集时间"];
+  const csv = "\uFEFF" + [header, ...rows].map((row) => row.map(csvCell).join(",")).join("\n");
+  return { csv, source };
+}
+
+async function fetchSinaNews(name: string, signal: AbortSignal) {
+  const endpoint = new URL(endpointBase);
+  endpoint.searchParams.set("q", name);
+  const response = await fetch(endpoint, {
+    headers: { Accept: "application/json", Referer: "https://search.sina.com.cn/", "User-Agent": "Mozilla/5.0 (compatible; TickLens/2.0)" },
+    signal,
+  });
+  if (!response.ok) throw new Error("新浪搜索请求失败");
+  const body = await response.text();
+  if (new TextEncoder().encode(body).byteLength > maxResponseBytes) throw new Error("响应超过安全上限");
+  return parseSinaNewsList(JSON.parse(body));
+}
+
+function matchingArticles(items: StockNewsFallbackItem[], code: string, name: string) {
+  const now = Date.now();
   const seen = new Set<string>();
-  const rows = items.flatMap((item) => {
+  // Reject conflicting venue markers, e.g. 000001.SH is the Shanghai index.
+  // When the name lookup fails, never infer a stock from an index reference.
+  const exchange = cnStockVenue(code);
+  const venues = [exchange, exchange === "sh" ? "xshg" : "xshe"];
+  const symbol = new RegExp("(?:^|[^a-z0-9])(?:(sh|sz|bj|xshg|xshe)[.:]?)?" + code + "(?:\\.([a-z]+))?(?![a-z0-9])", "gi");
+  const identity = (text: string, allowBare: boolean) => {
+    let matches = name !== code && text.includes(name);
+    for (const [, prefix, suffix] of text.normalize("NFKC").matchAll(symbol)) {
+      if ((prefix && !venues.includes(prefix.toLowerCase())) || (suffix && !venues.includes(suffix.toLowerCase()))) return null;
+      if (prefix || suffix || allowBare) matches = true;
+    }
+    return matches;
+  };
+  return items.flatMap((item) => {
+    if (item.publishedAt != null && (!Number.isFinite(item.publishedAt) || item.publishedAt > now)) return [];
     const title = cleanText(item.title);
     const summary = cleanText(item.summary);
     const url = safeUrl(item.url);
-    // Keep separate publications for the dated event grouper and historical cutoffs.
+    const allowBare = name === code && !/上证指数|上证综指|上证综合指数|沪指|指数代码/.test(title + " " + summary);
+    const inTitle = identity(title, allowBare);
+    const inSummary = identity(summary, allowBare);
+    if (inTitle == null || inSummary == null || (!inTitle && !inSummary)) return [];
+    // Keep separate publications for dated events and historical cutoffs.
     const publication = JSON.stringify([url, item.publishedAt, title]);
-    if (!title || !url || seen.has(publication) || (!title.includes(name) && !summary.includes(name))) return [];
+    if (!title || !url || seen.has(publication)) return [];
     seen.add(publication);
-    const sentiment = analyzeSentiment(title, summary);
-    const publishedAt = item.publishedAt != null ? formatChinaTime(item.publishedAt) : "";
-    return [[
-      code, name, portal, "新闻/财经", cleanText(item.media), publishedAt, title.includes(name) ? "1.00" : "0.85",
-      sentiment.label, sentiment.score.toFixed(3), sentiment.positiveTerms.join("；"), sentiment.negativeTerms.join("；"), title, summary, url, fetchedAt,
-    ]];
-  }).slice(0, limit);
-  const header = ["股票代码", "股票名称", "检索入口", "频道", "媒体来源", "发布时间", "相关性得分", "情绪倾向", "情绪得分", "正向词", "负向词", "新闻标题", "新闻摘要", "原文链接", "采集时间"];
-  return `\uFEFF${[header, ...rows].map((row) => row.map(csvCell).join(",")).join("\n")}`;
+    return [{ ...item, title, summary, url, inTitle, mentions: (text: string) => identity(text, allowBare) === true }];
+  }).sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0));
 }
 
-async function fetchNewsItems(code: string, name: string, limit: number): Promise<{ items: StockNewsFallbackItem[]; portal: string }> {
-  try {
-    const endpoint = new URL(endpointBase);
-    endpoint.searchParams.set("q", name);
-    const response = await fetch(endpoint, {
-      headers: { Accept: "application/json", Referer: "https://search.sina.com.cn/", "User-Agent": "Mozilla/5.0 (compatible; TickLens/2.0)" },
-      signal: AbortSignal.timeout(14_000),
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const body = await response.text();
-    if (new TextEncoder().encode(body).byteLength > maxResponseBytes) throw new Error("响应超过安全上限");
-    let payload: unknown;
-    try { payload = JSON.parse(body); } catch { throw new Error("返回了异常内容"); }
-    const rows = (payload as { data?: { list?: unknown } } | null)?.data?.list;
-    return {
-      portal: "新浪搜索",
-      items: (Array.isArray(rows) ? rows : []).map((raw) => {
-        const item = raw as Record<string, unknown>;
-        const ctime = Number(item.ctime);
-        return {
-          title: String(item.title ?? ""),
-          summary: String(item.searchSummary ?? item.intro ?? ""),
-          url: String(item.url ?? ""),
-          media: String(item.media_show ?? "新浪"),
-          publishedAt: ctime > 0 ? ctime * 1000 : null,
-        };
-      }),
-    };
-  } catch (primaryReason) {
+async function fetchNewsItems(code: string, name: string, limit: number, signal?: AbortSignal) {
+  const sources = [
+    { portal: "新浪搜索", source: "sina-news-search", load: (signal: AbortSignal) => fetchSinaNews(name, signal) },
+    { portal: "东方财富个股资讯", source: "eastmoney-stock-news", load: (signal: AbortSignal) => fetchEastmoneyStockNews(code, "CN", limit, signal) },
+  ];
+  // Leave room in the page's 15 s budget for a second source and body reads.
+  let empty;
+  for (const { portal, source, load } of sources) {
+    const deadline = createRequestDeadline(signal, 4_500);
     try {
-      return { items: await fetchEastmoneyStockNews(code, "CN", limit), portal: "东方财富个股资讯" };
-    } catch (fallbackReason) {
-      const primaryMessage = primaryReason instanceof Error ? primaryReason.message : "网络异常";
-      const fallbackMessage = fallbackReason instanceof Error ? fallbackReason.message : "网络异常";
-      throw new Error(`新闻服务暂不可用（主源：${primaryMessage}；备用源：${fallbackMessage}）`);
+      const articles = await deadline.run(() => load(deadline.signal));
+      const items = matchingArticles(articles, code, name).slice(0, limit);
+      if (items.length) return { portal, source, items };
+      empty ??= { portal, source, items };
+    } catch {
+      signal?.throwIfAborted();
+    } finally {
+      deadline.dispose();
     }
   }
+  if (empty) return empty;
+  throw new Error("新闻服务暂不可用，新浪和东方财富均未能返回有效数据");
 }
 
-function analyzeSentiment(title: string, summary: string) {
+// Remove an explicitly negated phrase as a whole so "未大幅增长" does not
+// score the nested "增长". This is a keyword rule, not a sentiment inversion.
+const keywords = [...positive, ...negative].map(({ term }) => term).sort((a, b) => b.length - a.length).join("|");
+const negatedPhrase = new RegExp("(?:没有|并非|未|不|无)(?:" + keywords + ")", "g");
+const continuedAction = new RegExp("^(?:仍有|并|已)?(?:" + keywords + ")");
+
+function analyzeSentiment(title: string, summary: string, mentions: (text: string) => boolean) {
+  // In a market roundup retain the named issuer's clause and an immediate
+  // action without another subject. Leave the displayed original intact.
+  const evidence = (text: string) => text.split(/[，,。；;！？!?|]/).filter((part, i, parts) =>
+    mentions(part) || (i > 0 && continuedAction.test(part.trim()) && mentions(parts[i - 1]))
+  ).join(" ").replace(negatedPhrase, " ");
+  const titleEvidence = evidence(title);
+  const summaryEvidence = evidence(summary);
   const scoreTerms = (terms: WeightedTerm[]) => terms.reduce((result, item) => {
-    const count = countOf(title, item.term) * 2 + countOf(summary, item.term);
+    const count = countOf(titleEvidence, item.term) * 2 + countOf(summaryEvidence, item.term);
     if (count) { result.score += count * item.weight; result.terms.push(item.term); }
     return result;
   }, { score: 0, terms: [] as string[] });

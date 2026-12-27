@@ -104,18 +104,23 @@ test("42 removing a single gate never counts candidates which fail another gate"
 });
 
 test("44 count unique venues and include flat indices, never use missing data as flat", () => {
-  const data = [
-    quote("s_sh000001", ["x", 100, 1, 1]),
-    quote("s_sh000688", ["x", 100, 0, 0]),
-    quote("s_sh000016", ["x", 100, 0, ""]),
-    quote("s_sz399001", ["x", 100, -1, -1]),
+  const data = (clock = []) => [
+    quote("s_sh000001", ["x", 100, 1, 1, ...clock]),
+    quote("s_sh000688", ["x", 100, 0, 0, ...clock]),
+    quote("s_sh000016", ["x", 100, 0, "", ...clock]),
+    quote("s_sz399001", ["x", 100, -1, -1, ...clock]),
   ].join("\n");
-  const quotes = parseGlobalIndexResponse(data, new Date("2026-12-14T02:00:00Z"));
+  const collected = new Date("2026-12-14T02:00:00Z");
+  const undated = summarizeIndexBreadth(parseGlobalIndexResponse(data(), collected), [], collected);
+  assert.equal(undated.open.available, 0);
+  assert.equal(undated.snapshot.risingPct, 33);
+  assert.equal(undated.staleOpenIds.size, 3);
+  const quotes = parseGlobalIndexResponse(data(["", "", "2026-12-14", "09:59:00"]), collected);
   const { venues, snapshot, open } = summarizeIndexBreadth(quotes, [], null);
   assert.deepEqual(venues, ["上海", "深圳"]);
   assert.deepEqual(open, { rising: 1, flat: 1, falling: 1, available: 3, missing: 0, risingPct: 33 });
   assert.equal(snapshot.missing, GLOBAL_INDEXES.length + US_INDEXES.length - 3);
-  const closed = summarizeIndexBreadth(parseGlobalIndexResponse(data, new Date("2026-12-13T02:00:00Z")), [], null);
+  const closed = summarizeIndexBreadth(parseGlobalIndexResponse(data(), new Date("2026-12-13T02:00:00Z")), [], null);
   assert.equal(closed.venues.length, 0);
   assert.equal(closed.open.risingPct, null);
   assert.equal(closed.snapshot.risingPct, 33);

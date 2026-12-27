@@ -1,20 +1,32 @@
-import type { PortfolioRealtimeSnapshot } from "../../lib/realtimeMarket.ts";
+import type { SharedRealtimeSnapshot } from "../../lib/realtimeFeed.ts";
 import { describeUSMinuteCoverage } from "../../lib/minuteQuality.ts";
-import { preferIncomingQuote } from "../../lib/quoteEvidence.ts";
-import type { StockMarket } from "../../lib/security.ts";
+import { preferIncomingQuote, staleTradingQuote } from "../../lib/quoteEvidence.ts";
+import { isUSStockSymbol, type StockMarket } from "../../lib/security.ts";
 import { inspectMinuteSignals, minuteObservedAt } from "../../lib/signalEvidence.ts";
 import type { PortfolioQuote } from "./types.ts";
 
 // The retained series is evidence for display, never a new observation.
 export function currentMinuteSignals(quote?: PortfolioQuote) {
-  return quote?.minuteFetch?.status === "ready" && !quote.quoteRefreshFailed && !quote.priceReview?.issue
-    && quote.dailyFetch !== "error" && quote.dailyFetch !== "delayed" && !quote.dailyHistoryRetained ? quote.minuteSignals : undefined;
+  if (quote?.minuteFetch?.status !== "ready" || quote.quoteRefreshFailed || quote.priceReview?.issue
+    || quote.dailyFetch === "error" || quote.dailyFetch === "delayed" || quote.dailyHistoryRetained
+    || quote.quoteKind === "daily-bar" || quote.quoteKind === "daily-close" || !quote.minuteSignals
+    || quote.minuteSignals.minuteIssue || quote.minuteSignals.date !== quote.date) return;
+  const observed = new Date(quote.minuteSignals.observedAt ?? "");
+  const market = quote.quoteKind === "delayed" || isUSStockSymbol(quote.code) ? "US" : "CN";
+  if (!Number.isFinite(observed.getTime()) || staleTradingQuote(quote, market, observed)) return;
+  return quote.minuteSignals;
 }
 
-export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: PortfolioRealtimeSnapshot, market: StockMarket): PortfolioQuote {
-  const newerQuote = !quote.fetchedAt || snapshot.fetchedAt > quote.fetchedAt
-    || (snapshot.fetchedAt === quote.fetchedAt && quote.realtimeFetch !== "ready");
+export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: SharedRealtimeSnapshot, market: StockMarket): PortfolioQuote {
+  const incomingAt = Date.parse(snapshot.fetchedAt);
+  if (!Number.isFinite(incomingAt) || (quote.code && quote.code !== snapshot.code)
+    || (snapshot.date && snapshot.date < quote.date)) return quote;
+  const previousAt = Date.parse(quote.fetchedAt ?? "");
   const unavailable = "quoteUnavailable" in snapshot;
+  const corrected = incomingAt === previousAt && !unavailable
+    && (["price", "previousClose", "open", "high", "low", "volume", "time"] as const).some(field => snapshot[field] !== quote[field]);
+  const newerQuote = !Number.isFinite(previousAt) || incomingAt > previousAt || corrected
+    || (incomingAt === previousAt && quote.realtimeFetch !== "ready");
   const next: PortfolioQuote = newerQuote && unavailable ? {
     ...quote, status: quote.price ? "ready" : "error",
     quoteRefreshFailed: true, realtimeFetch: "error", error: "实时行情暂不可用",
@@ -49,13 +61,18 @@ export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: Portfoli
   } : quote;
 
   const minuteAt = minuteObservedAt(snapshot);
-  if (quote.minuteFetch && Date.parse(minuteAt) <= Date.parse(quote.minuteFetch.updatedAt)) return next;
+  if (quote.minuteFetch) {
+    const delta = Date.parse(minuteAt) - Date.parse(quote.minuteFetch.updatedAt);
+    // A corrected closing print must recheck the minute it previously confirmed.
+    if (delta < 0 || (delta === 0 && !(corrected && next !== quote))) return next;
+  }
   const source = unavailable ? snapshot.minuteSource : snapshot.minuteSource || snapshot.source;
   const retained = quote.minuteSignals?.date === snapshot.date && (!quote.code || quote.code === snapshot.code)
     ? quote.minuteSignals : undefined;
   const hasMinutes = snapshot.minuteCandles?.length || ("noTradeMinutes" in snapshot && snapshot.noTradeMinutes?.length);
   const incoming = snapshot.date && snapshot.minuteStatus !== "error" && snapshot.minuteStatus !== "empty" && hasMinutes
-    ? inspectMinuteSignals({ ...snapshot, source }, market, retained) : undefined;
+    ? inspectMinuteSignals({ ...snapshot, source }, market, retained, Boolean(snapshot.sharedMinuteIssue)) : undefined;
+  if (incoming && snapshot.sharedMinuteIssue) incoming.minuteIssue = snapshot.sharedMinuteIssue;
   const correctedTrade = market === "US" && !unavailable && snapshot.quoteKind === "delayed" && next.fetchedAt === snapshot.fetchedAt
     && incoming && incoming.lastTime === retained?.lastTime && snapshot.time === incoming.lastTime + ":00"
     && incoming.candles.at(-1)?.close.toFixed(4) !== snapshot.price.toFixed(4);

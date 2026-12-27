@@ -41,7 +41,7 @@ import {
 } from "../lib/cnTradingSession";
 
 type LoadState = { phase: "idle" | "loading" | "success" | "error"; detail: string };
-type HoverPoint = { index: number; x: number; y: number; price: number };
+type HoverPoint = { time: string; pointerY?: number };
 type DownloadState = { phase: "idle" | "loading" | "ready" | "success" | "error"; detail: string; requestKey: string; csv?: string };
 type RealtimeChartQuote = {
   price: number;
@@ -86,12 +86,6 @@ export default function RealtimeTradingPanel({
   const [download, setDownload] = useState<DownloadState & Partial<LevelOneFile> & { stale?: boolean }>({ phase: "idle", detail: "", requestKey: "" });
   const [refreshId, setRefreshId] = useState(0);
   const reloadTrades = useCallback(() => setRefreshId((value) => value + 1), []);
-  const imbalance = useMemo(() => {
-    if (!snapshot) return null;
-    const bid = snapshot.bids.reduce((sum, item) => sum + item.volume, 0);
-    const ask = snapshot.asks.reduce((sum, item) => sum + item.volume, 0);
-    return bid + ask ? ((bid - ask) / (bid + ask)) * 100 : 0;
-  }, [snapshot]);
   const series = useMemo(
     () => minuteSignals !== undefined ? minuteSignals : snapshot ? inspectMinuteSignals(snapshot, market, undefined, minutesStale || Boolean(signalPauseReason)) : null,
     [market, minuteSignals, snapshot, minutesStale, signalPauseReason],
@@ -102,7 +96,8 @@ export default function RealtimeTradingPanel({
   const issue = minuteIssue ?? series?.minuteIssue;
   const quoteStale = load.phase === "error";
   const sourcePaused = Boolean(quoteStale || minutesStale || issue || signalPauseReason);
-  const paused = sourcePaused || !quote || !["close", "available", "delayed"].includes(quote.kind) || snapshot?.quoteKind === "daily-bar";
+  const dailyFallback = snapshot?.quoteKind === "daily-bar" || snapshot?.quoteKind === "daily-close";
+  const paused = sourcePaused || !quote || !["close", "available", "delayed"].includes(quote.kind) || dailyFallback;
   const history = series?.retainedRecords ?? series?.records ?? [];
   const archived = useArchivedSignals(userId, market, snapshot?.code, series?.date, Boolean(series?.records?.length && !paused));
   const recent = series?.records?.find(row => row.state === "confirmed" || row.state === "withdrawn");
@@ -113,14 +108,12 @@ export default function RealtimeTradingPanel({
     ? describeUSMinuteCoverage(snapshot) : undefined, [market, snapshot, quoteStale, issue]);
   const delay = realtimePollDelay(market, snapshot?.marketStatus, quoteStale, minutesStale);
   const pauseNotice = paused && <p role="status" className="realtime-export-info">{[
-    !sourcePaused && quote?.label,
+    !sourcePaused && (dailyFallback ? "日 K 备用价" : quote?.label),
     issue && minuteIssueText(issue, market),
     (minutesStale || issue) && series?.count && !(minuteCoverage && series.minuteIssue) ? "分时快照已过期" : "",
     signalPauseReason,
     minutesStale && delay === 3_000 ? "暂停分钟 B/S 判断，正在重试" : "暂停分钟 B/S 判断",
   ].filter(Boolean).join(" · ")}{minuteCoverage && <><br /><strong>{minuteCoverage}</strong></>}</p>;
-  const digits = market === "US" && snapshot && snapshot.price < 1 ? 4 : 3;
-  const direction = (snapshot?.change ?? 0) >= 0 ? "is-up" : "is-down";
   const lastMinute = series?.candles.at(-1);
   // A verified historical auction remains readable when it is no longer a live signal.
   const closed = Boolean(series?.closed && !sourcePaused && lastMinute && lastMinute.volume > 0);
@@ -132,7 +125,11 @@ export default function RealtimeTradingPanel({
     observedTime: clock && clock.date === series?.date ? clock.time : undefined,
   };
   const lastCnBar = market === "CN" && lastMinute ? describeCnMinuteBar(lastMinute, false, cnReview) : "";
-  const live = !quoteStale && snapshot?.marketStatus === "交易中";
+  const quoteStatus = quoteStale ? "过期快照" : dailyFallback ? "日 K 备用价"
+    : quote?.kind === "previous" || quote?.kind === "stale" || quote?.kind === "unverified" ? quote.label : snapshot?.marketStatus;
+  const chartStatus = quoteStale ? "过期快照" : signalPauseReason ? "待核验报价"
+    : market === "US" && quote?.kind === "delayed" && !dailyFallback ? "常规盘" : quoteStatus;
+  const live = quoteStatus === "交易中";
   const refreshLabel = delay === 3_000 ? "3 秒自动重试" : delay === 1_000 ? "1 秒自动刷新" : "15 秒更新报价";
   const { code, name, date, previousClose, marketStatus } = snapshot ?? {};
   const snapshotKey = market === "CN" && snapshot ? `${snapshot.code}:${snapshot.date}` : "";
@@ -192,18 +189,18 @@ export default function RealtimeTradingPanel({
   };
 
   return (
-    <section className={`realtime-panel ${snapshot ? "has-data" : "is-empty"}`} id="realtime-trading" aria-live="polite">
+    <section className={`realtime-panel ${snapshot ? "has-data" : "is-empty"}`} id="realtime-trading" aria-label="分时行情">
       <header className="realtime-header">
         <div>
-          <p className="eyebrow">LIVE TRADING DAY</p>
-          <h3>{market === "US" ? "美股最新报价" : "当前交易日 · 分钟 K 线与五档盘口"}</h3>
+          <h3>{market === "US" ? "美股分时与时段报价" : "分钟 K 线与五档盘口"}</h3>
+          {quote && <p>{quote.stamp}{quoteStatus !== quote.label && !quoteStale && ` · ${quote.label}`}</p>}
         </div>
         <div className="realtime-header-meta">
           {snapshot ? (
             <>
-              <span className={`market-status ${live ? "is-live" : ""}`}><i />{quoteStale ? "过期快照" : snapshot.marketStatus}</span>
+              <span className={`market-status ${live ? "is-live" : ""}`} role="status"><i />{quoteStatus}</span>
               <span className={`realtime-auto-refresh ${live ? "is-live" : ""}`}><i />{refreshLabel}</span>
-              <span>{quote?.stamp} · {quoteStale ? load.detail : quote?.label}</span>
+              {quoteStale && <span role="status">{load.detail}</span>}
             </>
           ) : null}
           {market === "CN" && snapshot ? (
@@ -221,34 +218,29 @@ export default function RealtimeTradingPanel({
           {download.phase === "success" && sameExport ? <span role="status">{download.detail}</span> : null}
         </div>
       </header>
-      {snapshot && market === "CN" && <p className="realtime-export-info">
-        {snapshot.date} 北京时间 · 分钟 K 按结束时间标记 · {lastCnBar || "未覆盖"} · 报价快照 {snapshot.time || "未知"}（五档为挂单量） · L1 {exportMetadata?.cutoff || "准备后显示截止时刻"}
-      </p>}
-      {snapshot && market === "CN" && <LevelOneFlow
-        key={snapshotKey} metadata={exportMetadata} loading={exportLoading} stale={exportStale}
-        reload={reloadTrades}
-        message={sameExport && (download.phase === "error" || exportStale)
-          ? `${exportStale ? "过期快照 · " : ""}${download.detail}` : ""}
-      />}
-      {snapshot && market === "CN" && <StockFlowEvidence
-        key={`flow-${snapshotKey}`} code={snapshot.code} date={snapshot.date}
-        candles={series?.date === snapshot.date ? series.candles : []} stale={Boolean(minutesStale || issue)}
-        flow={exportMetadata?.flow} staleFlow={exportStale}
-      />}
+      {snapshot && market === "CN" && <div className="realtime-source-row">
+        <span>分钟 K 按结束时间标记 · {lastCnBar || "未覆盖"}</span>
+        <span>L1 {exportMetadata?.cutoff || (sameExport && download.phase === "error" ? "获取失败" : "准备后显示截止时刻")}{exportStale && " · 过期快照"}</span>
+        <button className="quote-jump" type="button" aria-controls="level1-flow" onClick={() => {
+          const target = document.getElementById("level1-flow");
+          target?.focus({ preventScroll: true });
+          target?.scrollIntoView({ block: "start" });
+        }}>查看 L1 资金切片</button>
+      </div>}
       {snapshot ? (
         <div className="realtime-layout">
           <section className="realtime-chart-card">
             <div className="realtime-quote-strip">
-              <RealtimeMetric label="今开" value={snapshot.open.toFixed(digits)} />
-              <RealtimeMetric label="最高" value={snapshot.high.toFixed(digits)} />
-              <RealtimeMetric label="最低" value={snapshot.low.toFixed(digits)} />
-              <RealtimeMetric label="成交量" value={compact(snapshot.volume)} />
-              <RealtimeMetric label="成交额" value={(snapshot.amountEstimated ? "估算 " : "") + compact(snapshot.amount)} />
+              <RealtimeMetric label="今开" value={quotePrice(snapshot.open, market)} />
+              <RealtimeMetric label="最高" value={quotePrice(snapshot.high, market)} />
+              <RealtimeMetric label="最低" value={quotePrice(snapshot.low, market)} />
+              <RealtimeMetric label="成交量" unit="股" value={compact(snapshot.volume)} />
+              <RealtimeMetric label="成交额" unit={market === "US" ? "美元" : "元"} value={(snapshot.amountEstimated ? "估算 " : "") + compact(snapshot.amount)} />
             </div>
             {pauseNotice}
             {series?.count ? <>
               <div className="realtime-signal-bar">
-                <span>分钟信号 · {series.date} {lastCnBar || series.lastTime}</span>
+                <span>分钟信号 · {series.date} {series.lastTime}</span>
                 {market === "US" ? <small>{series.source} · {usDataAge(series.date, series.lastTime, series.minuteFetchedAt || series.observedAt || snapshot.fetchedAt)}
                   {paused ? " · 仅供查看" : closed ? " · 收盘已核对" : " · 下一根确认，末根待核对收盘价"}</small>
                   : closed ? <small>15:00 收盘 K 线已核对</small> : <small>下一根有效 K 线确认前一根。15:00 末根需有成交量，且收盘后报价与分钟收价一致。</small>}
@@ -269,52 +261,45 @@ export default function RealtimeTradingPanel({
                 priceReview={priceReview}
                 guidePoints={paused ? [] : series.analysis.guidePoints}
                 market={market}
-                quote={{ price: snapshot.price, change: snapshot.change, changePct: snapshot.changePct, time: snapshot.time, marketStatus: quoteStale ? "过期快照" : signalPauseReason ? "待核验报价" : market === "US" ? "常规盘" : snapshot.marketStatus }}
+                quote={{ price: snapshot.price, change: snapshot.change, changePct: snapshot.changePct, time: snapshot.time, marketStatus: chartStatus || snapshot.marketStatus }}
               />
             </> : <div className="realtime-empty">
               <strong>{coverage}</strong>
-              <p>{market === "US" ? `${snapshot.minuteSource || "分钟源未覆盖"} · 最近有效日 K ${lastDailyDate || "待取得"} · 延时报价` : "上游未返回有效分钟 K 线，等待刷新。"}</p>
+              <p>{market === "US" ? `${snapshot.minuteSource || "分钟源未覆盖"} · 最近有效日 K ${lastDailyDate || "待取得"} · ${dailyFallback ? "日 K 备用价" : "延时报价"}` : "上游未返回有效分钟 K 线，等待刷新。"}</p>
             </div>}
             <div className="realtime-chart-footer">
-              {series?.count ? <span>1 分钟 K 线 · {series.count} 根{market === "CN" ? " · 可下载当日 L1 成交明细" : ""}</span> : null}
+              {series?.count ? <span>1 分钟 K 线 · {series.count} 根{market === "CN" && series.source ? ` · ${series.source}` : ""}</span> : null}
               {series?.count ? <span>{market === "CN" ? "固定四小时交易轴 · 悬停、点按或方向键定位" : "普通滚轮滚页面 · Ctrl/⌘ + 滚轮缩放 · Shift + 滚轮/横拖平移"}</span> : null}
               {series?.count && clock && (minutesStale || issue || minuteStamp !== snapshot.fetchedAt)
                 ? <span>分钟采集 {clock.date} {clock.time} {market === "US" ? "美东时间" : "北京时间"}</span> : null}
-              <span>{snapshot.source} · 报价获取 {market === "US" && Number.isFinite(Date.parse(snapshot.fetchedAt))
-                ? exchangeClock("US", new Date(snapshot.fetchedAt)).time + " 美东时间" : formatFetchedAt(snapshot.fetchedAt)}</span>
+              <span>{snapshot.source} · 报价获取 {formatFetchedAt(snapshot.fetchedAt, market)}</span>
             </div>
           </section>
 
-          {snapshot.bids.length || snapshot.asks.length ? <aside className="orderbook-card">
-            <div className="orderbook-heading">
-              <div><strong>五档买卖盘</strong><span>实时委托快照</span></div>
-              <span className={(imbalance ?? 0) >= 0 ? "is-up" : "is-down"}>委比 {imbalance == null ? "—" : `${imbalance >= 0 ? "+" : ""}${imbalance.toFixed(1)}%`}</span>
-            </div>
-            <div className="orderbook-columns"><span>档位</span><span>价格</span><span>委托量</span></div>
-            <div className="orderbook-levels asks">
-              {[...snapshot.asks].reverse().map((item) => <OrderLevel key={`ask-${item.level}`} side="卖" level={item.level} price={item.price} volume={item.volume} />)}
-            </div>
-            <div className="orderbook-mid"><strong className={direction}>{snapshot.price.toFixed(3)}</strong><span>昨收 {snapshot.previousClose.toFixed(3)}</span></div>
-            <div className="orderbook-levels bids">
-              {snapshot.bids.map((item) => <OrderLevel key={`bid-${item.level}`} side="买" level={item.level} price={item.price} volume={item.volume} />)}
-            </div>
-            <div className="orderbook-totals">
-              <div><span>买五合计</span><strong>{compact(snapshot.bids.reduce((sum, item) => sum + item.volume, 0))}</strong></div>
-              <div><span>卖五合计</span><strong>{compact(snapshot.asks.reduce((sum, item) => sum + item.volume, 0))}</strong></div>
-            </div>
-          </aside> : market === "US" ? <USSessionQuotes quote={snapshot} />
-            : <aside className="orderbook-card"><div className="realtime-empty"><strong>五档盘口暂不可用</strong><p>本次快照未返回五档买卖盘。</p></div></aside>}
+          {market === "US" ? <USSessionQuotes quote={snapshot} stale={quoteStale} />
+            : <OrderBook snapshot={snapshot} status={quoteStatus} />}
         </div>
       ) : (
-        <div className={`realtime-empty is-${load.phase}`}>
+        <div className={`realtime-empty is-${load.phase}`} role="status">
           <strong>{load.phase === "loading" ? "正在获取当前交易日实时行情" : load.phase === "error" ? "实时行情暂不可用" : "查询股票后显示实时行情"}</strong>
           <p>{load.detail}</p>
           {pauseNotice}
           {series?.count ? <p>{minutesStale ? "过期分时快照" : "已单独取得分钟 K"} · {series.source} · 截至 {series.date} {series.lastTime}
-            · {series.count} 根 · 末根收价 {series.candles.at(-1)?.close.toFixed(digits)}，独立报价待核验</p> : null}
-          {market === "US" ? <p>{coverage} · 已支持日 K · 最后一根有效日 K {lastDailyDate || "待取得"}</p> : null}
+            · {series.count} 根 · 末根收价 {quotePrice(lastMinute?.close ?? 0, market)}，独立报价待核验</p> : null}
+          {market === "US" ? <p>{!series?.count && coverage + " · "}最后一根有效日 K {lastDailyDate || "待取得"}</p> : null}
         </div>
       )}
+      {snapshot && market === "CN" && <LevelOneFlow
+        key={snapshotKey} metadata={exportMetadata} loading={exportLoading} stale={exportStale}
+        reload={reloadTrades}
+        message={sameExport && (download.phase === "error" || exportStale)
+          ? `${exportStale ? "过期快照 · " : ""}${download.detail}` : ""}
+      />}
+      {snapshot && market === "CN" && <StockFlowEvidence
+        key={`flow-${snapshotKey}`} code={snapshot.code} date={snapshot.date}
+        candles={series?.date === snapshot.date ? series.candles : []} stale={Boolean(minutesStale || issue)}
+        flow={exportMetadata?.flow} staleFlow={exportStale}
+      />}
     </section>
   );
 }
@@ -352,7 +337,7 @@ function MinuteCandlestickChart({
   } | null>(null);
   const previousTotalRef = useRef(candles.length);
   const [size, setSize] = useState({ width: 960, height: 360 });
-  const [hover, setHover] = useState<HoverPoint | null>(null);
+  const [selection, setHover] = useState<HoverPoint | null>(null);
   const [range, setRange] = useState(() => rangeForLatest(candles.length, 120));
   const [isDragging, setIsDragging] = useState(false);
   const fixedCnSession = market === "CN";
@@ -379,6 +364,19 @@ function MinuteCandlestickChart({
     () => calculatePlot(visibleCandles, previousClose, quote.price, size, sessionMinuteOffsets),
     [previousClose, quote.price, sessionMinuteOffsets, size, visibleCandles],
   );
+  // A missing minute can arrive on the next poll. Keep inspection on its timestamp.
+  // Keyboard inspection follows the latest close, while a pointer fixes the screen row.
+  const hover = useMemo(() => {
+    if (!selection) return null;
+    const localIndex = visibleEntries.findIndex(entry => entry.candle.time === selection.time);
+    if (localIndex < 0) return null;
+    const { index, candle } = visibleEntries[localIndex];
+    const y = selection.pointerY == null ? plot.y(candle.close)
+      : Math.max(plot.top, Math.min(plot.priceBottom, selection.pointerY));
+    const price = selection.pointerY == null ? candle.close
+      : plot.max - ((y - plot.top) / Math.max(plot.priceBottom - plot.top, 1)) * (plot.max - plot.min);
+    return { index, localIndex, x: plot.x(localIndex), y, price };
+  }, [plot, selection, visibleEntries]);
   const hoveredCandle = hover ? candles[hover.index] : null;
   const hoveredGuide = hover ? guidePoints[hover.index] : null;
   const closingAuction = useMemo(
@@ -520,7 +518,7 @@ function MinuteCandlestickChart({
     context.font = "600 9px system-ui";
     context.fillText(referenceLabel + " · 0.00%", plotRight - 8, previousY - 6);
 
-    const quoteColor = quote.change >= 0 ? up : down;
+    const quoteColor = quote.change === 0 ? text : quote.change > 0 ? up : down;
     const quoteY = Math.max(top + 10, Math.min(priceBottom - 10, y(quote.price)));
     context.strokeStyle = quoteColor;
     context.globalAlpha = 0.5;
@@ -575,7 +573,8 @@ function MinuteCandlestickChart({
       context.lineWidth = size.width <= 520 ? 1.15 : 0.9;
       context.beginPath();
       visibleCandles.forEach((item, index) => {
-        if (index) context.lineTo(x(index), y(item.close));
+        // Keep missing minute intervals blank even when the remaining data is displayed.
+        if (index && sessionMinuteOffsets && sessionMinuteOffsets[index] === sessionMinuteOffsets[index - 1] + 1) context.lineTo(x(index), y(item.close));
         else context.moveTo(x(index), y(item.close));
       });
       context.stroke();
@@ -620,18 +619,19 @@ function MinuteCandlestickChart({
         { ratio: 0.75, label: "14:00", align: "center" as CanvasTextAlign },
         { ratio: 1, label: "15:00", align: "right" as CanvasTextAlign },
       ].forEach(({ ratio, label, align }) => {
+        if (plotWidth < 230 && (ratio === 0.25 || ratio === 0.75)) return;
         context.textAlign = align;
         context.fillText(label, left + plotWidth * ratio, size.height - 6);
       });
     } else {
-      [0, 0.25, 0.5, 0.75, 1].forEach((ratio) => {
-        const index = Math.min(visibleCandles.length - 1, Math.round((visibleCandles.length - 1) * ratio));
+      const labelCount = Math.min(5, visibleCandles.length, Math.max(1, Math.floor(plotWidth / 45)));
+      for (let tick = 0; tick < labelCount; tick++) {
+        const index = Math.round(tick * (visibleCandles.length - 1) / Math.max(1, labelCount - 1));
         context.fillText(visibleCandles[index].time, x(index), size.height - 6);
-      });
+      }
     }
 
-    const hoverLocalIndex = hover ? visibleEntries.findIndex((entry) => entry.index === hover.index) : -1;
-    if (hover && candles[hover.index] && hoverLocalIndex >= 0) {
+    if (hover) {
       context.strokeStyle = accent;
       context.lineWidth = 1;
       context.setLineDash([3, 4]);
@@ -658,16 +658,14 @@ function MinuteCandlestickChart({
       context.fillStyle = accent;
       context.textAlign = "right";
       context.font = "700 10px ui-monospace, Menlo, monospace";
-      context.fillText(hover.price.toFixed(priceDigits), leftBadgeX + leftBadgeWidth - 7, hover.y + 4);
+      context.fillText(quotePrice(hover.price, market), leftBadgeX + leftBadgeWidth - 7, hover.y + 4);
       context.textAlign = "left";
       context.fillText(`${hoverChangePct > 0 ? "+" : ""}${hoverChangePct.toFixed(2)}%`, rightBadgeX + 7, hover.y + 4);
     }
-  }, [candles, fixedCnSession, hover, plot, previousClose, priceDigits, quote.change, quote.changePct, quote.price, referenceLabel, size, visibleCandles, visibleEntries, visibleGuides]);
+  }, [fixedCnSession, hover, market, plot, previousClose, priceDigits, quote.change, quote.changePct, quote.price, referenceLabel, sessionMinuteOffsets, size, visibleCandles, visibleEntries, visibleGuides]);
 
   const pointFromIndex = (index: number): HoverPoint => {
-    const candle = candles[index];
-    const localIndex = Math.max(0, visibleEntries.findIndex((entry) => entry.index === index));
-    return { index, x: plot.x(localIndex), y: plot.y(candle.close), price: candle.close };
+    return { time: candles[index].time };
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
@@ -678,37 +676,38 @@ function MinuteCandlestickChart({
     const localIndex = fixedCnSession
       ? visibleEntries.reduce((closest, _entry, index) => Math.abs(plot.x(index) - pointerX) < Math.abs(plot.x(closest) - pointerX) ? index : closest, 0)
       : Math.max(0, Math.min(visibleCandles.length - 1, Math.floor(((pointerX - plot.left) / Math.max(plot.plotWidth, 1)) * visibleCandles.length)));
-    const index = visibleEntries[localIndex]?.index ?? 0;
-    const y = Math.max(plot.top, Math.min(plot.priceBottom, pointerY));
-    const price = plot.max - ((y - plot.top) / Math.max(plot.priceBottom - plot.top, 1)) * (plot.max - plot.min);
-    setHover({ index, x: plot.x(localIndex), y, price });
+    if (pointerX < plot.left || pointerX > plot.left + plot.plotWidth
+      || (fixedCnSession && Math.abs(plot.x(localIndex) - pointerX) > plot.plotWidth / CN_TRADING_MINUTES / 2 + 0.001)) {
+      setHover(null);
+      return;
+    }
+    setHover({ time: visibleEntries[localIndex].candle.time, pointerY });
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLCanvasElement>) => {
     if (!visibleEntries.length) return;
-    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    if (event.key === "Escape") {
+      setHover(null);
+    } else if (event.key === "Home" || event.key === "End") {
       event.preventDefault();
-      const currentLocal = hover ? visibleEntries.findIndex((entry) => entry.index === hover.index) : visibleEntries.length - 1;
+      setHover(pointFromIndex(visibleEntries[event.key === "Home" ? 0 : visibleEntries.length - 1].index));
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      event.preventDefault();
+      const currentLocal = hover?.localIndex ?? visibleEntries.length - 1;
       const localIndex = Math.max(0, Math.min(visibleEntries.length - 1, currentLocal + (event.key === "ArrowRight" ? 1 : -1)));
       setHover(pointFromIndex(visibleEntries[localIndex].index));
-    } else if (fixedCnSession) {
-      if (event.key === "Escape") setHover(null);
-    } else if (event.key === "+" || event.key === "=") {
+    } else if (!fixedCnSession && ["+", "=", "-", "0"].includes(event.key)) {
       event.preventDefault();
-      setRange(zoomKlineRange({ range, total: candles.length, deltaY: -120, anchorRatio: 1, minVisible: 12 }));
-    } else if (event.key === "-") {
-      event.preventDefault();
-      setRange(zoomKlineRange({ range, total: candles.length, deltaY: 120, anchorRatio: 1, minVisible: 12 }));
-    } else if (event.key === "0") {
-      event.preventDefault();
-      setRange(rangeForLatest(candles.length, 120));
+      setHover(null);
+      setRange(event.key === "0" ? rangeForLatest(candles.length, 120)
+        : zoomKlineRange({ range, total: candles.length, deltaY: event.key === "-" ? 120 : -120, anchorRatio: 1, minVisible: 12 }));
     }
   };
 
-  const previous = hover && hover.index > 0 ? candles[hover.index - 1].close : previousClose;
+  const previous = hover && hoveredCandle && hover.index > 0 ? candles[hover.index - 1].close : previousClose;
   const hoveredChange = hoveredCandle ? hoveredCandle.close - previous : 0;
   const hoveredChangePct = hoveredCandle && previous > 0 ? (hoveredChange / previous) * 100 : 0;
-  const quoteDirection = quote.change >= 0 ? "is-up" : "is-down";
+  const quoteDirection = quote.change === 0 ? "" : quote.change > 0 ? "is-up" : "is-down";
 
   return (
     <div className="realtime-chart-frame">
@@ -717,7 +716,7 @@ function MinuteCandlestickChart({
           className="realtime-chart-quote"
           aria-label={`最新价 ${quote.price.toFixed(priceDigits)}，涨跌 ${quote.change >= 0 ? "+" : ""}${quote.change.toFixed(priceDigits)}，涨跌幅 ${quote.changePct >= 0 ? "+" : ""}${quote.changePct.toFixed(2)}%`}
         >
-          <span>{quote.marketStatus} · {quote.time}{priceReview?.result ? " · 复权" : priceReview?.issue ? " · 原始" : ""}</span>
+          <span>{quote.marketStatus}{quote.time && ` · ${quote.time}`}{priceReview?.result ? " · 复权" : priceReview?.issue ? " · 原始" : ""}</span>
           <strong className={quoteDirection}>{quote.price.toFixed(priceDigits)}</strong>
           <em className={quoteDirection}>{quote.change >= 0 ? "+" : ""}{quote.change.toFixed(priceDigits)} · {quote.changePct >= 0 ? "+" : ""}{quote.changePct.toFixed(2)}%</em>
         </div>
@@ -797,15 +796,16 @@ function MinuteCandlestickChart({
             if (event.pointerType !== "touch" || gesture?.intent === "pending") handlePointerMove(event);
             return;
           }
-          const pointerType = dragRef.current?.pointerType;
+          const gesture = dragRef.current;
           dragRef.current = null;
           setIsDragging(false);
           if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-          if (pointerType !== "touch") handlePointerMove(event);
+          if (event.pointerType !== "touch" || gesture?.intent === "pending") handlePointerMove(event);
         }}
         onPointerCancel={() => { dragRef.current = null; setIsDragging(false); }}
         onLostPointerCapture={() => { dragRef.current = null; setIsDragging(false); }}
-        onPointerLeave={() => { if (!dragRef.current) setHover(null); }}
+        onPointerLeave={(event) => { if (event.pointerType !== "touch" && !dragRef.current) setHover(null); }}
+        onBlur={() => setHover(null)}
         onWheel={(event) => {
           if (fixedCnSession) return;
           const wheelIntent = getKlineWheelIntent(event);
@@ -841,13 +841,13 @@ function MinuteCandlestickChart({
             className="realtime-hover-card"
             role="status"
             style={{
-              ...(hover.x < size.width / 2 ? { right: 90 } : { left: 8 }),
-              top: Math.min(size.height - 176, Math.max(plot.top + 8, hover.y - 48)),
+              ...(hover.x < size.width / 2 ? { right: size.width < 368 ? 8 : 90 } : { left: 8 }),
+              top: Math.min(size.height - 230, Math.max(plot.top + 8, hover.y - 48)),
             }}
           >
-            <header><strong>{hoveredCandle.time}</strong><span className={hoveredChange >= 0 ? "is-up" : "is-down"}>{hoveredChange >= 0 ? "+" : ""}{hoveredChange.toFixed(priceDigits)} · {hoveredChangePct >= 0 ? "+" : ""}{hoveredChangePct.toFixed(2)}%</span></header>
+            <header><strong>{hoveredCandle.time}</strong><span className={hoveredChange ? hoveredChange > 0 ? "is-up" : "is-down" : ""}>较{hover.index > 0 ? "前根" : referenceLabel} {hoveredChange > 0 ? "+" : ""}{hoveredChange.toFixed(priceDigits)} · {hoveredChangePct > 0 ? "+" : ""}{hoveredChangePct.toFixed(2)}%</span></header>
             {fixedCnSession && <p>{describeCnMinuteBar(hoveredCandle, hover.index < candles.length - 1, cnReview)}</p>}
-            <div><span>开 <b>{hoveredCandle.open.toFixed(priceDigits)}</b></span><span>高 <b>{hoveredCandle.high.toFixed(priceDigits)}</b></span><span>低 <b>{hoveredCandle.low.toFixed(priceDigits)}</b></span><span>收 <b>{hoveredCandle.close.toFixed(priceDigits)}</b></span></div>
+            <div><span>开 <b>{quotePrice(hoveredCandle.open, market)}</b></span><span>高 <b>{quotePrice(hoveredCandle.high, market)}</b></span><span>低 <b>{quotePrice(hoveredCandle.low, market)}</b></span><span>收 <b>{quotePrice(hoveredCandle.close, market)}</b></span></div>
             <footer><span>量 {compact(hoveredCandle.volume)}</span><span>额 {market === "US" && !hoveredCandle.amount ? "未提供" : compact(hoveredCandle.amount)}</span></footer>
             {hoveredGuide ? <p className={hoveredGuide.confidence === "watch" ? "" : hoveredGuide.type === "buy" ? "is-up" : "is-down"} style={hoveredGuide.confidence === "watch" ? { color: "var(--apple-warning)" } : undefined}><b>{formatGuide(hoveredGuide)}</b> {hoveredGuide.reasons.join(" · ")}{hoveredGuide.provisional ? " · 形成中" : hoveredGuide.confidence === "watch" ? " · 观察" : " · 已确认"}</p> : null}
           </div>
@@ -940,19 +940,75 @@ function summarizeMinuteWindow(candles: RealtimeMinuteCandle[]) {
   };
 }
 
-function RealtimeMetric({ label, value }: { label: string; value: string }) {
-  return <div className="realtime-metric"><span>{label}</span><strong>{value}</strong></div>;
+function quotePrice(value: number, market: StockMarket) {
+  return Number.isFinite(value) && value > 0 ? value.toFixed(market === "US" && value < 1 ? 4 : 3) : "—";
 }
 
-function OrderLevel({ side, level, price, volume }: { side: "买" | "卖"; level: number; price: number; volume: number }) {
-  return <div><span className={side === "买" ? "is-up" : "is-down"}>{side}{level}</span><strong>{price ? price.toFixed(3) : "—"}</strong><em>{volume ? compact(volume) : "—"}</em></div>;
+function RealtimeMetric({ label, value, unit }: { label: string; value: string; unit?: string }) {
+  return <div className="realtime-metric"><span>{label}{unit && `（${unit}）`}</span><strong>{value}</strong></div>;
+}
+
+function orderTotal(levels: RealtimeSnapshot["bids"]) {
+  // A truncated side cannot establish a five-level total or imbalance.
+  return levels.length === 5 ? levels.reduce((sum, item) => sum + item.volume, 0) : null;
+}
+
+function OrderBook({ snapshot, status }: { snapshot: RealtimeSnapshot; status?: string }) {
+  const { bids, asks, price, previousClose, change } = snapshot;
+  const usable = [bids, asks].every(levels => Array.isArray(levels) && levels.length <= 5
+    && levels.every((item, index) => Number.isInteger(item?.level) && item.level > (levels[index - 1]?.level ?? 0)
+      && item.level <= 5 && Number.isFinite(item.price) && item.price >= 0 && Number.isSafeInteger(item.volume)
+      && item.volume >= 0 && (item.price > 0 || !item.volume)));
+  const peak = usable ? Math.max(0, ...[...bids, ...asks].map(item => item.volume)) : 0;
+  if (!peak) return <aside className="orderbook-card"><div className="realtime-empty">
+    <strong>五档盘口暂不可用</strong><p>{usable ? "本次快照未返回有效挂单量。" : "盘口档位或挂单量异常，等待刷新。"}</p>
+  </div></aside>;
+  const bid = orderTotal(bids);
+  const ask = orderTotal(asks);
+  const imbalance = bid != null && ask != null && bid + ask > 0 ? (bid - ask) / (bid + ask) * 100 : null;
+  return <aside className="orderbook-card" aria-label="五档买卖盘">
+    <div className="orderbook-heading">
+      <div><strong>五档买卖盘</strong><span>{status} · {snapshot.time || "时间未提供"}</span></div>
+      <span className={imbalance ? imbalance > 0 ? "is-up" : "is-down" : ""}>委比 {imbalance == null ? "—" : `${imbalance > 0 ? "+" : ""}${imbalance.toFixed(1)}%`}</span>
+    </div>
+    <div className="orderbook-columns"><span>档位</span><span>价格（元）</span><span>挂单量（股）</span></div>
+    <div className="orderbook-levels asks">
+      {[...asks].reverse().map(item => <OrderLevel key={item.level} side="卖" {...item} peak={peak} />)}
+    </div>
+    <div className="orderbook-mid">
+      <strong className={change ? change > 0 ? "is-up" : "is-down" : ""}>{price.toFixed(3)}</strong>
+      <span>昨收 {previousClose.toFixed(3)}</span>
+    </div>
+    <div className="orderbook-levels bids">
+      {bids.map(item => <OrderLevel key={item.level} side="买" {...item} peak={peak} />)}
+    </div>
+    <div className="orderbook-totals">
+      <div><span>买五合计</span><strong>{bid == null ? "—" : compact(bid)}</strong></div>
+      <div><span>卖五合计</span><strong>{ask == null ? "—" : compact(ask)}</strong></div>
+    </div>
+    <p className="orderbook-caption">{imbalance == null && "档位不完整，委比待核验。"}条长按买卖盘最大单档挂单量对比，挂单尚未成交。</p>
+  </aside>;
+}
+
+function OrderLevel({ side, level, price, volume, peak }: { side: "买" | "卖"; level: number; price: number; volume: number; peak: number }) {
+  const valid = price > 0 && Number.isFinite(volume) && volume > 0;
+  return <div>
+    <span className={side === "买" ? "is-up" : "is-down"}>{side}{level}</span>
+    <strong>{quotePrice(price, "CN")}</strong>
+    <em title={valid ? `${volume.toLocaleString("zh-CN")} 股` : undefined}>
+      {valid && <i aria-hidden="true" style={{ width: `${volume / peak * 100}%` }} />}
+      {valid ? compact(volume) : "—"}
+    </em>
+  </div>;
 }
 
 function compact(value: number) {
   return new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 2 }).format(value);
 }
 
-function formatFetchedAt(value: string) {
+function formatFetchedAt(value: string, market: StockMarket) {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleTimeString("zh-CN", { hour12: false });
+  if (!Number.isFinite(date.getTime())) return "时间未核验";
+  const { date: day, time } = exchangeClock(market, date);
+  return `${day} ${time} ${market === "US" ? "美东时间" : "北京时间"}`;
 }

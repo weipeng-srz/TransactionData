@@ -1,4 +1,4 @@
-.stockList { min-width: 0; }
+.stockList { min-width: 0; font-variant-numeric: tabular-nums; }
 .columnHeader,
 .primaryRow {
   display: grid;
@@ -329,7 +329,6 @@
 .holdingCell button:hover,
 .retryLink:hover { background: color-mix(in srgb, var(--portfolio-blue) 8%, transparent); }
 .retryLink { font-size: 13px; border: 1px solid var(--portfolio-border); }
-.feedStatus .retryLink { margin-inline-start: 8px; }
 .holdingCell small {
   overflow: hidden;
   color: var(--portfolio-tertiary);
@@ -404,7 +403,7 @@
   .stockRow:focus-within,
   .stockRow:hover { background: color-mix(in srgb, var(--portfolio-blue) 3%, transparent); }
   .stockIdentity strong,
-  .primaryRow :is(.holdingCell, .profitCell, .priceCell) > :is(strong, span) {
+  .primaryRow :is(.holdingCell, .profitCell, .priceCell, .capitalCell) > :is(strong, span, small) {
     overflow-wrap: anywhere;
     white-space: normal;
   }
@@ -517,19 +516,25 @@
   color: var(--portfolio-text);
   border-bottom: 1px dashed currentColor;
 }
+.feedDetails { border-top: 1px solid var(--portfolio-border); margin-inline: 20px; }
+.feedDetails summary { padding-block: 7px; font-size: 13px; cursor: pointer; line-height: 1.6; }
+.feedDetails summary:focus-visible { outline: 2px solid var(--portfolio-blue); outline-offset: 2px; }
+.feedDetails summary span { display: inline-block; max-width: 100%; padding-inline-start: 14px; color: var(--portfolio-secondary); overflow-wrap: anywhere; }
+.feedDetails :is([data-state="failed"], [data-state="unavailable"], [data-state="insufficient"]) {
+  color: var(--portfolio-amber);
+  font-weight: 600;
+}
 .feedStatus {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
   gap: .65rem 1rem;
   margin: 0;
-  padding: .7rem 1rem;
-  border-top: 1px solid var(--portfolio-border);
-  font-size: .875rem;
+  padding: .35rem 0 .7rem;
+  font-size: .8125rem;
 }
 
 .feedStatus dt { font-weight: 600; }
-.feedStatus dd { margin: .2rem 0 0; overflow-wrap: anywhere; }
-.feedStatus dd:nth-child(n + 3) { font-size: .8125rem; }
+.feedStatus dd { margin: .2rem 0 0; overflow-wrap: anywhere; color: var(--portfolio-secondary); }
 .holdingEvidence {
   display: grid;
   grid-template-columns: minmax(10rem, 0.65fr) minmax(0, 3fr);
@@ -555,6 +560,11 @@
 @media (max-width: 700px) {
   .holdingEvidence { grid-template-columns: minmax(0, 1fr); margin-inline: 12px; }
   .signalEvidence { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 820px) {
+  .feedDetails { margin-inline: 14px; }
+  .feedDetails summary { min-height: 44px; }
+  .feedDetails summary span { display: block; }
 }
 .dayProfitCell details, .reviewEvidence { font-size: .85rem; line-height: 1.5; overflow-wrap: anywhere; }
 .dayProfitCell summary, .reviewEvidence summary { color: var(--portfolio-blue); cursor: pointer; }

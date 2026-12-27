@@ -24,7 +24,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    return Response.json(await fetchFinancials(code), {
+    return Response.json(await fetchFinancials(code, request.signal), {
       headers: { "Cache-Control": "no-store" },
     });
   } catch (reason) {

@@ -1,3 +1,5 @@
+import { cnStockVenue, eastmoneyStockMarket, validMarketDay, validMarketTime } from "./cnMarketValidation.ts";
+
 const eastmoneyNewsEndpoint = "https://np-listapi.eastmoney.com/comm/web/getListInfo";
 const eastmoneyLookupEndpoint = "https://searchapi.eastmoney.com/api/suggest/get";
 const eastmoneyLookupToken = "D43BF722C8E33BDC906FB84D85E326E8";
@@ -11,13 +13,45 @@ export type StockNewsFallbackItem = {
   publishedAt: number | null;
 };
 
+/** Preserve the source precision so e.g. 15:00:00.123 does not enter the 15:00 close. */
+export function formatPublication(value: number | null, timeZone: "Asia/Shanghai" | "America/New_York"): string {
+  if (value == null) return "";
+  const date = new Date(value);
+  const local = date.toLocaleString("sv-SE", { timeZone, hour12: false }).replace("T", " ");
+  const ms = date.getUTCMilliseconds();
+  return ms === 0 ? local : local + "." + String(ms).padStart(3, "0");
+}
+
+// Keep a verified empty search distinct from a broken provider schema. A single
+// corrupt row should not discard the rest of a usable search page.
+export function parseSinaNewsList(payload: unknown): StockNewsFallbackItem[] {
+  const rows = (payload as { data?: { list?: unknown } } | null)?.data?.list;
+  if (!Array.isArray(rows)) throw new Error("新浪搜索未返回有效列表");
+  const items = rows.slice(0, 100).flatMap((item) => {
+    if (typeof item?.title !== "string" || !item.title.trim() || typeof item.url !== "string") return [];
+    try {
+      if (!["http:", "https:"].includes(new URL(item.url).protocol)) return [];
+    } catch { return []; }
+    const ctime = typeof item.ctime === "string" || typeof item.ctime === "number" ? Number(item.ctime) : NaN;
+    return [{
+      title: item.title,
+      summary: String(item.searchSummary ?? item.intro ?? ""),
+      url: item.url,
+      media: String(item.media_show ?? "新浪"),
+      publishedAt: Number.isSafeInteger(ctime) && ctime > 0 ? ctime * 1000 : null,
+    }];
+  });
+  if (rows.length && !items.length) throw new Error("新浪新闻记录格式异常");
+  return items;
+}
+
 export async function fetchEastmoneyStockNews(
   code: string,
   market: "CN" | "US",
   limit: number,
   signal?: AbortSignal,
 ): Promise<StockNewsFallbackItem[]> {
-  const quoteId = market === "CN" ? `${code.startsWith("6") ? "1" : "0"}.${code}` : await lookupUSQuoteId(code, signal);
+  const quoteId = market === "CN" ? `${eastmoneyStockMarket(code)}.${code}` : await lookupUSQuoteId(code, signal);
   const endpoint = new URL(eastmoneyNewsEndpoint);
   endpoint.searchParams.set("cfh", "1");
   endpoint.searchParams.set("client", "web");
@@ -26,7 +60,7 @@ export async function fetchEastmoneyStockNews(
   endpoint.searchParams.set("pageSize", String(Math.min(100, Math.max(20, limit * 3))));
 
   const body = await fetchJsonText(endpoint, market === "CN"
-    ? `https://quote.eastmoney.com/${code.startsWith("6") ? "sh" : "sz"}${code}.html`
+    ? `https://quote.eastmoney.com/${cnStockVenue(code)}${code}.html`
     : `https://quote.eastmoney.com/us/${encodeURIComponent(code)}.html`, signal);
   let payload: unknown;
   try {
@@ -35,14 +69,15 @@ export async function fetchEastmoneyStockNews(
     throw new Error("备用新闻源返回了异常内容");
   }
   const result = payload as { code?: unknown; data?: { list?: unknown } } | null;
-  if (Number(result?.code) !== 1 || !Array.isArray(result?.data?.list)) {
+  if ((result?.code !== 1 && result?.code !== "1") || !Array.isArray(result.data?.list)) {
     throw new Error("备用新闻源未返回有效列表");
   }
 
-  return result.data.list.flatMap((raw) => {
+  const items = result.data.list.flatMap((raw) => {
+    if (!raw || typeof raw !== "object") return [];
     const item = raw as Record<string, unknown>;
-    const title = String(item.Art_Title ?? "").trim();
-    const url = normalizeEastmoneyUrl(String(item.Art_Url ?? item.Art_OriginUrl ?? ""));
+    const title = typeof item.Art_Title === "string" ? item.Art_Title.trim() : "";
+    const url = normalizeEastmoneyUrl(String(item.Art_Url ?? "")) || normalizeEastmoneyUrl(String(item.Art_OriginUrl ?? ""));
     if (!title || !url) return [];
     return [{
       title,
@@ -52,6 +87,8 @@ export async function fetchEastmoneyStockNews(
       publishedAt: parseEastmoneyTime(item.Art_ShowTime),
     }];
   });
+  if (result.data.list.length && !items.length) throw new Error("备用新闻记录格式异常");
+  return items;
 }
 
 async function lookupUSQuoteId(code: string, signal?: AbortSignal): Promise<string> {
@@ -109,8 +146,11 @@ function normalizeEastmoneyUrl(value: string): string {
 }
 
 function parseEastmoneyTime(value: unknown): number | null {
-  const match = String(value ?? "").trim().match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/);
+  const match = String(value ?? "").trim().match(/^(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d:\d\d)(?:(\.\d{1,3})0*)?(Z|[+-]\d\d:?\d\d)?$/);
   if (!match) return null;
-  const parsed = Date.parse(`${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}+08:00`);
+  const [, date, clock, fraction = "", zone] = match;
+  // Date.parse normalizes e.g. 29 February in a non-leap year to 1 March.
+  if (!validMarketDay(date) || !validMarketTime(clock)) return null;
+  const parsed = Date.parse(date + "T" + clock + fraction + (zone || "+08:00"));
   return Number.isFinite(parsed) ? parsed : null;
 }

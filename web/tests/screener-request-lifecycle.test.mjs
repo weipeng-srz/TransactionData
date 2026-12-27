@@ -8,6 +8,7 @@ import { createRequestDeadline } from "../app/lib/requestDeadline.ts";
 import { readScanStream } from "../app/lib/screenerScan.ts";
 import { roundStatus } from "../app/lib/candidateValidation.ts";
 import * as ranking from "../app/lib/scanRanking.ts";
+import * as assessment from "../app/lib/screenerAssessment.ts";
 import * as scanRecovery from "../app/features/screener/scanRecovery.ts";
 import { GET } from "../app/api/screener/route.ts";
 import { fetchText } from "../app/lib/screenerData.ts";
@@ -25,7 +26,7 @@ function fixture(input, { failedPage = false, failedHistory = false } = {}) {
   const url = new URL(input);
   if (url.pathname.includes("US_CategoryService.getList")) {
     if (failedPage && url.searchParams.get("page") === "2") return new Response("unavailable", { status: 404 });
-    return new Response(`var x=(${JSON.stringify({ count: 280, data: [quote] })})`);
+    return new Response(`var x=(${JSON.stringify({ count: 1, data: url.searchParams.get("page") === "1" ? [quote] : [] })})`);
   }
   if (url.pathname.includes("US_MinKService.getDailyK")) {
     if (failedHistory && url.searchParams.get("symbol") === "AAPL") return new Response("unavailable", { status: 404 });
@@ -172,7 +173,7 @@ test("US history, SEC financials and global index requests honor caller cancella
   assert.ok(signals.length >= 5 && signals.every((signal) => signal.aborted));
 });
 
-function pageHarness({ cache, view = "candidates", browser } = {}) {
+function pageHarness({ cache, view = "candidates", browser, storage } = {}) {
   const source = readFileSync(new URL("../app/screener/page.tsx", import.meta.url), "utf8");
   const names = [...source.matchAll(/const \[(\w+), \w+\] = useState/g)].map((match) => match[1]);
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
@@ -183,7 +184,7 @@ function pageHarness({ cache, view = "candidates", browser } = {}) {
   let effects = [];
   const exports = {};
   vm.runInNewContext(code, {
-    exports, AbortController, DOMException, Error, Promise, Date, window: browser, document: browser,
+    exports, AbortController, DOMException, Error, Promise, Date, crypto: globalThis.crypto, window: browser, document: browser,
     fetch: (...args) => globalThis.fetch(...args),
     require(name) {
       if (name === "react") return {
@@ -203,6 +204,9 @@ function pageHarness({ cache, view = "candidates", browser } = {}) {
       if (name.endsWith("scanRecovery")) return scanRecovery;
       if (name.endsWith("screenerScan")) return { readScanStream };
       if (name.endsWith("scanRanking")) return ranking;
+      if (name.endsWith("screenerAssessment")) return assessment;
+      if (name.endsWith("ResearchPoolView")) return { default: "ResearchPoolView" };
+      if (name.endsWith("accountStorage") && storage) return { accountStorage: storage, flushAccountStorageKey: async () => {} };
       if (name.endsWith("candidateValidation")) return { roundStatus };
       if (name.endsWith("RoundScan")) return { default: "RoundScan" };
       if (name.endsWith("StrategyEvidenceView")) return { default: "StrategyEvidenceView" };
@@ -215,6 +219,7 @@ function pageHarness({ cache, view = "candidates", browser } = {}) {
   });
   return {
     render() { stateIndex = 0; refIndex = 0; effects = []; return exports.default(); },
+    initStorage() { return effects[0](); },
     startRequest() { return effects[1](); },
     readCache() { return effects[2](); },
     watchRound() { return effects[5](); },
@@ -258,6 +263,8 @@ test("first screen distinguishes quotes read, completed scores and the filtered 
   assert.equal(findElement(tree, item => item.props?.id === "candidate-results").props.tabIndex, -1);
   assert.match(elementText(coverage), /读取报价 5,579 → 实际日 K 评分 36 → 当前筛后候选 1/);
   assert.match(elementText(coverage), /涨幅榜.*分钟信号未覆盖.*样本限额.*快照采集.*页面刷新/);
+  const footer = findElement(tree, item => item.type === "footer" && elementText(item).includes("行情来自"));
+  assert.match(elementText(footer), /采集时间 .*美东时间/);
 });
 
 test("category badges use the same default 60-point filter as their lists", async (context) => {
@@ -277,6 +284,172 @@ test("category badges use the same default 60-point filter as their lists", asyn
   assert.ok(findElement(page.render(), item => item.type === "button" && elementText(item).includes("查看无结果原因")));
   page.set("minimumScore", 50);
   assert.equal(elementText(findTab(page.render())), "建仓观察1");
+});
+
+test("screener resets board scope and filters out unknown market caps only under an explicit cap range", async context => {
+  const { fetchScreenerFeed } = await import(`../app/lib/screenerData.ts?cap-page=${Date.now()}`);
+  context.mock.method(globalThis, "fetch", async input => fixture(input));
+  const feed = await fetchScreenerFeed("US");
+  const stock = { ...feed.opportunities[0], market: "CN", symbol: "600001", score: 75, strategies: ["今日精选"] };
+  const page = pageHarness();
+  page.set("loadingMarket", null);
+  page.set("feeds", { CN: { ...feed, market: "CN", opportunities: [
+    { ...stock, marketCap: 0 }, { ...stock, symbol: "600002", marketCap: 10_000_000_000 },
+  ] } });
+  const rows = () => findElement(page.render(), item => item.type === "CandidateValidation" && item.props.feed).props.stocks;
+  assert.equal(rows().length, 2);
+  page.set("marketCapFilter", "mid");
+  assert.deepEqual(Array.from(rows(), row => row.symbol), ["600002"]);
+  page.set("scope", "main");
+  const tree = page.render();
+  const filtering = findElement(tree, item => item.props?.["aria-label"] === "当前筛选条件");
+  assert.match(elementText(filtering), /仅沪深主板/);
+  assert.match(elementText(filtering), /中盘/);
+  assert.ok(!findElement(tree, item => item.type === "details" && findElement(item, child => child === filtering)));
+  findElement(tree, item => item.type === "button" && elementText(item) === "恢复默认").props.onClick();
+  assert.equal(page.get("scope"), "all");
+  assert.equal(page.get("marketCapFilter"), "all");
+  assert.equal(rows().length, 2);
+});
+
+test("Beijing quotes remain visible while unsupported watchlist and stock-detail actions stay unavailable", async context => {
+  const { fetchScreenerFeed } = await import(`../app/lib/screenerData.ts?beijing-page=${Date.now()}`);
+  context.mock.method(globalThis, "fetch", async input => fixture(input));
+  const feed = await fetchScreenerFeed("US");
+  const stock = { ...feed.opportunities[0], name: "京股", market: "CN", symbol: "920001", exchange: "北交所", score: 82, strategies: ["今日精选"] };
+  const page = pageHarness();
+  page.set("feeds", { CN: { ...feed, market: "CN", opportunities: [stock], diagnostics: { ...feed.diagnostics, beijingCount: 7 } } });
+  page.set("loadingMarket", null);
+  const tree = page.render();
+  const coverage = findElement(tree, item => item.props?.["aria-label"] === "选股覆盖");
+  assert.match(elementText(coverage), /北交所 · 已读取 7 只 · 已评分 1 只/);
+  assert.ok(findElement(tree, item => item.props?.["aria-label"] === "查看京股机会详情"));
+  assert.ok(!findElement(tree, item => item.props?.["aria-label"] === "加入京股自选"));
+  const component = (tree, name) => findElement(tree, item => item.type?.name === name);
+  for (const name of ["MobileOpportunityCard", "CompactCandidateCard"]) {
+    const card = component(tree, name);
+    assert.doesNotMatch(elementText(card.type(card.props)), /☆|★/);
+  }
+  component(tree, "CompactCandidateCard").props.onOpen();
+  const drawer = component(page.render(), "OpportunityDrawer");
+  const details = drawer.type(drawer.props);
+  assert.match(elementText(details), /北交所.*暂未覆盖.*加入研究观察池/);
+  assert.doesNotMatch(elementText(details), /加入自选|查看完整个股分析|核验中/);
+});
+
+test("named presets restore the full selection and new notifications never reuse a pool undo", async context => {
+  const { fetchScreenerFeed } = await import(`../app/lib/screenerData.ts?preset-page=${Date.now()}`);
+  context.mock.method(globalThis, "fetch", async input => fixture(input));
+  const feed = await fetchScreenerFeed("US");
+  const stored = new Map();
+  const page = pageHarness({ storage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) } });
+  const button = text => findElement(page.render(), item => item.type === "button" && elementText(item) === text);
+  page.set("feeds", { CN: { ...feed, market: "CN", opportunities: [] } });
+  page.set("loadingMarket", null);
+  page.set("scope", "main");
+  page.set("theme", "科技");
+  page.set("strategy", "全部评分");
+  page.set("sort", "rewardRisk");
+  page.set("presetName", "主板方案");
+  await button("保存方案").props.onClick();
+  const id = page.get("selectedPresetId");
+  assert.ok(id);
+  button("恢复默认").props.onClick();
+  findElement(page.render(), item => item.props?.["aria-label"] === "已保存筛选方案").props.onChange({ target: { value: id } });
+  assert.deepEqual(["scope", "theme", "strategy", "sort"].map(key => page.get(key)), ["main", "科技", "全部评分", "rewardRisk"]);
+  const entry = { symbol: "600001", market: "CN", name: "观察样本", addedAt: new Date().toISOString(), score: 50, risk: 60 };
+  page.set("researchPool", [entry]);
+  findElement(page.render(), item => item.type === "ResearchPoolView").props.onRemove(entry);
+  assert.ok(button("撤销"));
+  button("专业预设").props.onClick();
+  assert.equal(button("撤销"), null);
+  assert.equal(page.get("researchPool").length, 0);
+});
+
+test("a corrupted market preset key cannot hide other markets or be overwritten by a new save", async context => {
+  const key = "ticklens.screener-professional-preset.v1.named.";
+  const oldUS = { id: "US-1", market: "US", name: "旧方案", minimumScore: 60, maximumRisk: 100, minimumAmount: 0,
+    minimumRewardRisk: 0, marketCapFilter: "all", securityType: "全部", qualityGate: true };
+  const stored = new Map([[key + "CN", "{broken"], [key + "US", JSON.stringify([oldUS])]]);
+  const page = pageHarness({ browser: {}, storage: { getItem: k => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v) } });
+  page.set("feeds", { CN: await pagePayload(context, "CN"), US: await pagePayload(context, "US") });
+  page.set("loadingMarket", null);
+  page.render();
+  const cleanup = page.initStorage();
+  await setImmediate();
+  const button = text => findElement(page.render(), item => item.type === "button" && elementText(item) === text);
+  assert.match(elementText(page.render()), /方案.*异常/);
+  await button("保存方案").props.onClick();
+  assert.equal(stored.get(key + "CN"), "{broken");
+  button("美股").props.onClick();
+  assert.match(elementText(page.render()), /旧方案/);
+  page.set("presetName", "新方案");
+  await button("保存方案").props.onClick();
+  const us = JSON.parse(stored.get(key + "US"));
+  assert.deepEqual(us.map(item => item.name), ["旧方案", "新方案"]);
+  stored.set(key + "US", JSON.stringify([oldUS]));
+  await button("更新/重命名").props.onClick();
+  assert.deepEqual(JSON.parse(stored.get(key + "US")), [oldUS]);
+  cleanup();
+});
+
+test("the no-match action relaxes only one selected gate and leaves other gates intact", async context => {
+  const { fetchScreenerFeed } = await import(`../app/lib/screenerData.ts?relax-page=${Date.now()}`);
+  context.mock.method(globalThis, "fetch", async input => fixture(input));
+  const feed = await fetchScreenerFeed("US");
+  const first = { ...feed.opportunities[0], score: 80, risk: 65, strategies: ["强势股"] };
+  const page = pageHarness();
+  page.set("market", "US");
+  page.set("strategy", "强势股");
+  page.set("minimumScore", 70);
+  page.set("maximumRisk", 40);
+  page.set("feeds", { US: { ...feed, opportunities: [first, { ...first, symbol: "BOTH", score: 59 }] } });
+  const explanation = findElement(page.render(), item => item.type?.name === "FilterExplanation");
+  const body = explanation.type(explanation.props);
+  assert.match(elementText(body), /机会分 ≥70.*仅撤此项找回 0 只/);
+  const relax = findElement(body, item => item.type === "button");
+  assert.equal(relax.props["aria-label"], "仅撤销风险 ≤40，找回 1 只");
+  relax.props.onClick();
+  assert.equal(page.get("strategy"), "强势股");
+  assert.equal(page.get("minimumScore"), 70);
+  assert.equal(page.get("maximumRisk"), 100);
+  const ranked = findElement(page.render(), item => item.type === "CandidateValidation" && item.props.feed).props.stocks;
+  assert.deepEqual(Array.from(ranked, row => row.symbol), [first.symbol]);
+});
+
+test("relative-strength sorting puts unaligned and missing data after verified losses and keeps the comparison honest", async context => {
+  const { fetchScreenerFeed } = await import(`../app/lib/screenerData.ts?relative-page=${Date.now()}`);
+  context.mock.method(globalThis, "fetch", async input => fixture(input));
+  const feed = await fetchScreenerFeed("US");
+  const first = feed.opportunities[0];
+  const audit = { ...first.audit, benchmarkWindow: { from: first.chart.dates.at(-21), to: first.audit.lastBarDate } };
+  const stock = { ...first, score: 75, strategies: ["今日精选"], benchmarkReturn20: 0, relativeStrength20: -1.25, audit };
+  const page = pageHarness();
+  page.set("market", "US");
+  page.set("feeds", { US: { ...feed, fetchedAt: "invalid", opportunities: [
+    { ...stock, symbol: "MISS", relativeStrength20: null, benchmarkReturn20: null },
+    { ...stock, symbol: "OLD", relativeStrength20: 56, quoteEvidence: { ...stock.quoteEvidence, tradeDate: "" } },
+    { ...stock, symbol: "SHORT", return20: 23, relativeStrength20: 23, chart: { ...stock.chart, dates: stock.chart.dates.slice(-20) } },
+    { ...stock, symbol: "LOSS", price: 9.3412 },
+  ] } });
+  page.set("compareKeys", ["US:LOSS", "US:MISS"]);
+  page.set("compareVisible", true);
+  page.set("sort", "relativeStrength");
+  const tree = page.render();
+  assert.match(elementText(tree), /采集时间待核验/);
+  const ordered = findElement(tree, item => item.type === "CandidateValidation" && item.props.feed).props.stocks;
+  assert.deepEqual(Array.from(ordered, row => row.symbol), ["LOSS", "MISS", "OLD", "SHORT"]);
+  const table = elementText(findElement(tree, item => item.props?.["aria-label"] === "策略股票池桌面表格"));
+  assert.match(table, /\$9\.3412/);
+  assert.match(table, /-1\.25 个百分点/);
+  assert.match(table, /基准 0\.00%/);
+  assert.match(table, /基准 —/);
+  assert.doesNotMatch(table, /\+56\.00|\+23\.00|NaN|null|undefined/);
+  const compare = findElement(tree, item => item.type?.name === "ComparePanel");
+  const comparison = elementText(compare.type(compare.props));
+  assert.match(comparison, /\$9\.3412/);
+  assert.match(comparison, /未对齐/);
+  assert.doesNotMatch(comparison, /-1\.25 个百分点|NaN|null|undefined/);
 });
 
 test("failed, partial, and successful empty scans keep their own dates and previous results per market", async (context) => {
@@ -310,13 +483,56 @@ test("failed, partial, and successful empty scans keep their own dates and previ
   assert.match(elementText(page.render()), /当前快照筛选无候选/);
 });
 
+// Successful responses must carry a renderable snapshot, even in request-only tests.
+async function pagePayload(context, market) {
+  const { fetchScreenerFeed } = await import(`../app/lib/screenerData.ts?page-payload=${market}-${Date.now()}`);
+  const upstream = context.mock.method(globalThis, "fetch", async input => fixture(input));
+  try {
+    const feed = await fetchScreenerFeed("US");
+    return market === "US" ? feed : {
+      ...feed, market, opportunities: [], themes: [], strategyEvidence: [],
+      diagnostics: { ...feed.diagnostics, sampling: undefined, analyzedCount: 0, prefilterCount: 0 },
+    };
+  } finally { upstream.mock.restore(); }
+}
+
+test("bad result envelopes and mixed-market rows never replace a valid scan or enter cache", async context => {
+  const prior = await pagePayload(context, "US");
+  const stock = prior.opportunities[0];
+  const bad = [
+    { market: "US", opportunities: [] },
+    { ...prior, opportunities: [null] },
+    { ...prior, opportunities: [{ ...stock, market: "CN", symbol: "600001" }] },
+    { ...prior, opportunities: [{ ...stock, plan: undefined }] },
+  ];
+  const writes = [];
+  context.mock.method(globalThis, "fetch", async () => stream({ result: bad.shift() }));
+  const page = pageHarness({ cache: { writeCachedText: async (...args) => writes.push(args) } });
+  page.set("market", "US");
+  page.set("feeds", { US: prior });
+  page.set("loadingMarket", null);
+  while (bad.length) {
+    assert.equal(scanRecovery.cachedScan(JSON.stringify(bad[0]), "US", false), null);
+    findElement(page.render(), item => item.type === "button" && elementText(item) === "↻ 刷新").props.onClick();
+    page.render();
+    const cleanup = page.startRequest();
+    await setImmediate();
+    assert.equal(page.get("feeds").US, prior);
+    assert.match(page.get("errors").US, /结构|数据不完整/);
+    assert.equal(page.get("loadingMarket"), null);
+    cleanup();
+  }
+  assert.equal(writes.length, 0);
+});
+
 test("page timeout exits refreshing, offers retry, and retry accepts fresh data", async (context) => {
+  const recovered = await pagePayload(context, "CN");
   const originalTimer = globalThis.setTimeout;
   context.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => originalTimer(callback, ms === 30_000 ? 5 : ms, ...args));
   let calls = 0;
   context.mock.method(globalThis, "fetch", async () => {
     calls += 1;
-    return calls === 1 ? new Promise(() => {}) : Response.json({ market: "CN", opportunities: [], fetchedAt: "recovered" });
+    return calls === 1 ? new Promise(() => {}) : Response.json(recovered);
   });
   const page = pageHarness();
   page.render();
@@ -334,17 +550,19 @@ test("page timeout exits refreshing, offers retry, and retry accepts fresh data"
   await setImmediate();
   assert.equal(page.get("loadingMarket"), null);
   assert.equal(page.get("errors").CN, "");
-  assert.equal(page.get("feeds").CN.fetchedAt, "recovered");
+  assert.equal(page.get("feeds").CN.fetchedAt, recovered.fetchedAt);
   retryCleanup();
 });
 
 test("switching markets aborts the old page request and discards its late response", async (context) => {
+  const current = await pagePayload(context, "US");
+  const abandoned = await pagePayload(context, "CN");
   let release;
   const signals = [];
   context.mock.method(globalThis, "fetch", async (url, init) => {
     signals.push(init.signal);
     if (url.endsWith("CN")) return new Promise((resolve) => { release = resolve; });
-    return Response.json({ market: "US", opportunities: [], fetchedAt: "new-market" });
+    return Response.json(current);
   });
   const page = pageHarness();
   page.render();
@@ -355,11 +573,11 @@ test("switching markets aborts the old page request and discards its late respon
   page.render();
   const usCleanup = page.startRequest();
   await setImmediate();
-  release(Response.json({ market: "CN", opportunities: [], fetchedAt: "abandoned" }));
+  release(Response.json(abandoned));
   await setImmediate();
   assert.equal(signals[0].aborted, true);
   assert.equal(page.get("feeds").CN, undefined);
-  assert.equal(page.get("feeds").US.fetchedAt, "new-market");
+  assert.equal(page.get("feeds").US.fetchedAt, current.fetchedAt);
   assert.equal(page.get("loadingMarket"), null);
   usCleanup();
 });
@@ -373,13 +591,14 @@ function scanPoint() {
 }
 
 test("interrupted page 37 offers continuation with a header only, expired checkpoints allow a full refresh", async context => {
+  const fresh = await pagePayload(context, "CN");
   const checkpoint = scanPoint();
   const calls = [];
   context.mock.method(globalThis, "fetch", async (url, init) => {
     calls.push([url, init.headers]);
     if (calls.length === 1) return stream({ progress: { stage: "行情分页", completed: 37, total: 56, checkpoint } });
     if (calls.length === 2) return stream({ error: "断点不可用", code: "SCREENER_CHECKPOINT_EXPIRED" });
-    return Response.json({ market: "CN", opportunities: [], fetchedAt: "fresh" });
+    return Response.json(fresh);
   });
   const page = pageHarness();
   page.render();
@@ -407,7 +626,7 @@ test("interrupted page 37 offers continuation with a header only, expired checkp
   await setImmediate();
   assert.equal(calls[2][0], "/api/screener?market=CN&refresh=1");
   assert.equal(calls[2][1]["X-TrendSight-Resume"], undefined);
-  assert.equal(page.get("feeds").CN.fetchedAt, "fresh");
+  assert.equal(page.get("feeds").CN.fetchedAt, fresh.fetchedAt);
   restartCleanup();
 });
 
@@ -631,16 +850,17 @@ test("US page requests a round, keeps merged ranks on market switches and isolat
   cleanup();
 });
 
-test("US next-batch control submits eligible symbols and the same round, then ranks both batches", async () => {
+test("US next-batch control submits eligible symbols and the same round, then ranks both batches", async context => {
+  const sample = await pagePayload(context, "US");
   const code = ts.transpileModule(readFileSync(new URL("../app/features/screener/RoundScan.tsx", import.meta.url), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
   const round = { ...scanPoint(), completedPages: 14, totalPages: 14 };
-  const scored = { symbol: "AAPL", market: "US", strategies: [], score: 65, phaseAnalysis: { mainUptrend: {}, accumulation: {} } };
+  const scored = { ...sample.opportunities[0], symbol: "AAPL", market: "US", strategies: [], score: 65 };
   const sampling = { cap: 32, groups: [{ label: "首批", count: 3 }], shortHistory: ["SHORT"], failedHistory: ["FAIL"], basisExcluded: [],
     excluded: [{ symbols: ["MSFT"], eligible: true, count: 1 }, { symbols: ["WARRANT"], count: 1 }] };
-  const first = { market: "US", tradeDate: "2026-12-24", fetchedAt: round.startedAt, opportunities: [scored],
-    diagnostics: { round, modelVersion: "same", scannedCount: 5, expandedQualityCount: 4, warnings: [], sampling } };
+  const first = { ...sample, market: "US", tradeDate: "2026-12-24", fetchedAt: round.startedAt, opportunities: [scored],
+    diagnostics: { ...sample.diagnostics, round, modelVersion: "same", scannedCount: 5, expandedQualityCount: 4, warnings: [], sampling } };
   const next = { ...first, opportunities: [{ ...scored, symbol: "MSFT", score: 82 }],
     diagnostics: { ...first.diagnostics, sampling: { ...sampling, requested: ["MSFT"], shortHistory: [], failedHistory: [] } } };
   const requests = [], results = [];
@@ -648,7 +868,7 @@ test("US next-batch control submits eligible symbols and the same round, then ra
     react: { useEffect() {}, useRef: current => ({ current }), useEffectEvent: callback => callback, useState: value => [value, () => {}] },
     "react/jsx-runtime": await import("react/jsx-runtime"),
     "../../lib/requestDeadline": { createRequestDeadline }, "../../lib/scanRanking": ranking,
-    "../../lib/screenerScan": { readScanStream }, "../../screener/screener.module.css": { default: {} },
+    "../../lib/screenerScan": { readScanStream }, "./scanRecovery": scanRecovery, "../../screener/screener.module.css": { default: {} },
   };
   const exports = {};
   vm.runInNewContext(code, {

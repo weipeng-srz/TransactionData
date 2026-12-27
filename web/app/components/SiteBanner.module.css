@@ -403,7 +403,6 @@
     height: 48px;
     min-height: 48px;
     padding: 1px 2px 1px 8px;
-    grid-template-columns: minmax(0, 1fr) auto;
     gap: 0;
     border-radius: 11px;
   }
@@ -588,6 +587,9 @@
 
 .accountLink, .registerLink { flex-shrink: 0; min-height: 34px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; border-radius: 9px; color: var(--apple-accent); text-decoration: none; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .registerLink { background: var(--apple-accent); color: white; }
+:global(html[data-appearance="dark"]) .banner .registerLink,
+:global(html[data-appearance="dark"]) .banner .searchField > button[type="submit"]:enabled,
+:global(html[data-appearance="dark"]) .banner .suggestionActions button:first-child { color: var(--apple-page); }
 .accountLink:focus-visible, .registerLink:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 3px; }
 
 /* Keep account actions and the full navigation readable on narrow phones. */
@@ -696,6 +698,7 @@
   .banner[data-search-open="true"] .search {
     position: absolute;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 12px;
     top: calc(100% + 8px);
     left: 0;
@@ -735,9 +738,11 @@
   }
   .searchMessage { position: static; padding: 8px; box-shadow: none; overflow-wrap: anywhere; }
   .suggestionIdentity strong { white-space: normal; overflow-wrap: anywhere; }
-  .banner[data-search-open="true"] .searchField { align-items: start; }
-  .banner[data-search-open="true"] .searchField > button[type="submit"] { grid-column: 2; grid-row: 1; }
-  .banner[data-search-open="true"] .searchField input { grid-column: 1; grid-row: 1; }
+  .banner[data-search-open="true"] .searchField { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .banner[data-search-open="true"] .marketChoice { grid-column: 1; grid-row: 1; width: 54px; min-height: 44px; }
+  .banner[data-search-open="true"] .searchField input { grid-column: 2; grid-row: 1; }
+  .banner[data-search-open="true"] .searchField > button[type="submit"] { grid-column: 3; grid-row: 1; }
+  .keys { display: none; }
 }
 
 @media (max-width: 360px) {
@@ -751,11 +756,31 @@
 
 @media print { .banner, .mobileSpacer { display: none; } }
 .marketChoice { width: 56px; min-height: 36px; font-size: 13px; color: var(--apple-text); background: transparent; border: 0; }
-.search .suggestion { display: flex; flex-direction: column; align-items: stretch; gap: 8px; max-height: min(440px, 58dvh); }
-.candidates { display: grid; overflow-y: auto; overscroll-behavior: contain; min-height: 46px; }
-.candidates button { text-align: left; display: grid; gap: 3px; padding: 8px; color: var(--apple-text); background: transparent; border: 1px solid transparent; border-radius: 9px; cursor: pointer; }
-.candidates button[aria-pressed=true] { border-color: var(--apple-accent); background: var(--apple-fill); }
-.candidates small, .search .suggestion > span { font-size: 12px; color: var(--apple-secondary); }
+.search .suggestion { display: flex; flex-direction: column; align-items: stretch; gap: 8px; max-height: min(440px, 58dvh); min-width: 0; }
+.selection { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; padding: 3px 6px; }
+.partial { width: 100%; color: var(--apple-text); font-weight: 600; }
+.candidates { display: grid; grid-template-columns: minmax(0, 1fr); overflow-y: auto; overscroll-behavior: contain; min-height: 56px; }
+.candidates button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 3px 10px;
+  padding: 8px;
+  text-align: left;
+  color: var(--apple-text);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.candidates button[aria-pressed=true] { border-color: var(--apple-accent); background: color-mix(in srgb, var(--apple-accent) 8%, transparent); }
+.banner .candidates button:focus-visible { outline-offset: -3px; }
+.symbol { font-weight: 600; color: var(--apple-accent); font-variant-numeric: tabular-nums; }
+.candidates small { grid-column: 1 / -1; }
+.candidates small, .selection { font-size: 12px; color: var(--apple-secondary); line-height: 1.5; }
+.search .suggestionActions button { flex: 1; font-size: 13px; }
 @media (min-width: 821px) {
   /* Keep scrolled text out of the gaps above and below the floating banner. */
   .mobileSpacer::before {
@@ -777,12 +802,13 @@
   }
   .banner .searchField > button:disabled { opacity: 1; color: var(--apple-secondary); background: var(--apple-fill); box-shadow: none; border-color: transparent; }
   .banner .searchField > button[type="submit"]:disabled { background: color-mix(in srgb, var(--apple-accent) 10%, var(--apple-surface)); }
-  .banner .candidates button { font-size: 14px; padding: 10px 12px; overflow-wrap: anywhere; }
+  .banner .candidates button { padding: 10px 12px; }
   .banner .candidates button:hover { background: var(--apple-fill); }
   .banner .suggestionActions button:disabled { cursor: default; }
   .banner .accountLink[aria-current="page"] { color: var(--apple-text); background: var(--apple-fill); }
   .banner .dataState { color: var(--apple-secondary); font-size: 12px; min-width: 0; }
   .dataState > span { max-width: 18vw; overflow: hidden; text-overflow: ellipsis; }
+  .dataState:not([data-sync="ready"]) i { background: var(--apple-tertiary); }
   .dataState[data-sync="saving"] i { background: var(--apple-warning); }
   .dataState[data-sync="error"] { color: var(--apple-rise); }
   .dataState[data-sync="error"] i { background: currentColor; }
@@ -794,11 +820,8 @@
   .bannerActions, .searchField { gap: 6px; }
   .banner .searchField > button { padding-inline: 10px; }
   .dataState > span { max-width: 12vw; }
+  .search kbd { display: none; }
 }
 @media (min-width: 1024px) and (max-width: 1150px) {
-  .search kbd, .brand small { display: none; }
-}
-@media (max-width: 820px) {
-  .search .searchField { grid-template-columns: auto minmax(0,1fr) auto; }
-  .search .marketChoice { width: 51px; }
+  .brand small { display: none; }
 }

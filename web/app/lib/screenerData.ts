@@ -3,12 +3,15 @@ import { usIndexEvidence } from "./usMarketIndexes.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { dailySignalBars } from "./dailyFinality.ts";
 import { dailyReviewSession } from "./holdingDailyLevels.ts";
-import { equitySessionLabel } from "./equitySessions.ts";
+import { equitySessionLabel, previousEquitySessions } from "./equitySessions.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
+import { marketNumber, matchesCnSeries, validCnPrices, validMarketDay } from "./cnMarketValidation.ts";
+import { cnListVenue } from "./screenerAssessment.ts";
+import { fundObjectives } from "./usFundProfiles.ts";
 import { isUSStockSymbol } from "./security.ts";
 import { fetchGlobalIndexFeed, type GlobalIndexFeed } from "./globalIndexes.ts";
 import { emptyFinancialDataset, type FinancialDataset } from "./financials.ts";
-import { buildFinancialAnalysis } from "./financialAnalysis.ts";
+import { buildFinancialAnalysis, isDisclosedReport } from "./financialAnalysis.ts";
 import { calculateIndicators, type Candle, type IntentAnalysis } from "./market.ts";
 import { backtestGuideSignals, calculateRiskMetrics } from "./research.ts";
 import { buildStockScore, stockScoreModelVersion } from "./stockScore.ts";
@@ -77,6 +80,7 @@ type CNQuote = {
 type USQuote = {
   symbol: string;
   name: string;
+  englishName: string;
   exchange: string;
   category: string;
   price: number;
@@ -190,7 +194,7 @@ export async function fetchScreenerFeed(market: ScreenerMarket, signal?: AbortSi
     const basisExcluded = value.diagnostics.sampling?.basisExcluded;
     if (basisExcluded?.length) {
       value.diagnostics.incomplete = true;
-      value.diagnostics.warnings.push(`价格口径待核验 · 报价日期、权益事件或原始日 K 跳空异常，未评分 ${basisExcluded.join("、")}`);
+      value.diagnostics.warnings.push(`价格口径待核验 · 报价日期、权益事件或原始日 K 价量异常，未评分 ${basisExcluded.join("、")}`);
     }
     // A resumed universe spans snapshots. Re-score from fresh histories but
     // never publish it as the market-wide fresh result for another request.
@@ -280,33 +284,46 @@ export function parseCNListResponse(body: string): CNQuote[] {
   }
   if (!Array.isArray(payload)) return [];
   return payload.flatMap((raw) => {
+    if (!raw || typeof raw !== "object") return [];
     const item = raw as Record<string, unknown>;
     const code = String(item.code ?? "").trim();
     const symbol = String(item.symbol ?? "").trim().toLowerCase();
-    const price = positiveNumber(item.trade);
-    if (!/^\d{6}$/.test(code) || !/^(?:sh|sz|bj)\d{6}$/.test(symbol) || price <= 0) return [];
+    const venue = cnListVenue(code);
+    const price = marketNumber(item.trade);
+    const change = marketNumber(item.changepercent);
+    const previousClose = marketNumber(item.settlement);
+    const open = marketNumber(item.open);
+    const high = marketNumber(item.high);
+    const low = marketNumber(item.low);
+    const volume = marketNumber(item.volume);
+    const amount = marketNumber(item.amount);
+    const turnover = marketNumber(item.turnoverratio);
+    const rawDate = String(item.tradeDate ?? item.day ?? "").trim();
+    const tradeDate = normalizeTradeDate(rawDate);
+    // Quote lookup uses the numeric code, while the history request uses the
+    // exchange-prefixed symbol. Never join different securities across them.
+    if (!venue || symbol !== venue + code
+      || (rawDate && !tradeDate) || price == null || price <= 0 || change == null
+      || previousClose == null || previousClose <= 0 || volume == null || volume < 0
+      || amount == null || amount < 0 || turnover == null || turnover < 0
+      || open == null || high == null || low == null || !validCnPrices(open, high, low, price)) return [];
     return [{
       symbol,
       code,
       name: String(item.name ?? code).trim() || code,
       price,
-      change: finiteNumber(item.changepercent),
-      previousClose: positiveNumber(item.settlement) || price,
-      open: positiveNumber(item.open) || price,
-      high: positiveNumber(item.high) || price,
-      low: positiveNumber(item.low) || price,
-      volume: nonNegativeNumber(item.volume),
-      amount: nonNegativeNumber(item.amount),
+      change,
+      previousClose, open, high, low, volume, amount,
       marketCap: nonNegativeNumber(item.mktcap) * 10_000,
       floatMarketCap: nonNegativeNumber(item.nmc) * 10_000,
-      turnover: nonNegativeNumber(item.turnoverratio),
+      turnover,
       tickTime: String(item.ticktime ?? "").trim(),
-      tradeDate: normalizeTradeDate(item.tradeDate ?? item.day),
+      tradeDate,
     }];
   });
 }
 
-export function parseUSListResponse(body: string): { count: number; quotes: USQuote[] } {
+export function parseUSListResponse(body: string): { count: number; quotes: USQuote[]; invalidCount?: number } {
   const start = body.indexOf("({");
   const end = body.lastIndexOf("})");
   if (start < 0 || end <= start) throw new Error("美股行情列表无法解析");
@@ -316,22 +333,26 @@ export function parseUSListResponse(body: string): { count: number; quotes: USQu
   } catch {
     throw new Error("美股行情列表无法解析");
   }
-  const root = payload as { count?: unknown; data?: unknown };
-  if (!Array.isArray(root?.data)) throw new Error("美股行情列表缺少数据");
+  const root = payload as { count?: unknown; data?: unknown; error?: unknown };
+  if (!Array.isArray(root?.data) || (root.error && root.error !== "0")) throw new Error("美股行情列表缺少数据");
   const rows = root.data;
   const quotes = rows.flatMap((raw) => {
+    if (!raw || typeof raw !== "object") return [];
     const item = raw as Record<string, unknown>;
     const symbol = String(item.symbol ?? "").trim().toUpperCase();
-    const price = positiveNumber(item.price);
-    if (!/^[A-Z][A-Z0-9.-]{0,14}$/.test(symbol) || price <= 0) return [];
-    const volume = nonNegativeNumber(item.volume);
+    const price = marketNumber(item.price);
+    const change = marketNumber(item.chg);
+    const volume = marketNumber(item.volume);
+    if (!/^[A-Z][A-Z0-9.-]{0,14}$/.test(symbol) || price == null || price <= 0 || change == null
+      || volume == null || volume < 0 || !Number.isFinite(price * volume)) return [];
     return [{
       symbol,
-      name: String(item.cname ?? item.name ?? symbol).trim() || symbol,
+      name: String(item.cname ?? "").trim() || String(item.name ?? "").trim() || symbol,
+      englishName: String(item.name ?? "").trim(),
       exchange: normalizeUSExchange(item.market),
       category: String(item.category ?? "").trim(),
       price,
-      change: finiteNumber(item.chg),
+      change,
       previousClose: positiveNumber(item.preclose) || price,
       open: positiveNumber(item.open) || price,
       high: positiveNumber(item.high) || price,
@@ -341,10 +362,11 @@ export function parseUSListResponse(body: string): { count: number; quotes: USQu
       marketCap: nonNegativeNumber(item.mktcap),
     }];
   });
-  return { count: Math.max(0, Math.floor(finiteNumber(root.count))), quotes };
+  const invalidCount = rows.length - quotes.length;
+  return { count: Math.max(0, Math.floor(finiteNumber(root.count))), quotes, ...(invalidCount && { invalidCount }) };
 }
 
-export function parseCNDailyResponse(body: string): DailyRow[] {
+export function parseCNDailyResponse(body: string, expectedSymbol?: string): DailyRow[] {
   let payload: unknown;
   try {
     payload = JSON.parse(body);
@@ -352,20 +374,26 @@ export function parseCNDailyResponse(body: string): DailyRow[] {
     throw new Error("A股日线数据无法解析");
   }
   if (!Array.isArray(payload)) return [];
-  return payload.flatMap((raw) => {
-    const item = raw as Record<string, unknown>;
+  return payload.map((raw) => {
+    const item = (raw ?? {}) as Record<string, unknown>;
+    if (expectedSymbol && !matchesCnSeries(item, expectedSymbol)) throw new ScanPriceBasisError("日 K 与请求证券不一致");
     const date = String(item.day ?? item.date ?? "").slice(0, 10);
-    const open = positiveNumber(item.open);
-    const high = positiveNumber(item.high);
-    const low = positiveNumber(item.low);
-    const close = positiveNumber(item.close);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !open || !high || !low || !close) return [];
-    const volume = nonNegativeNumber(item.volume);
-    return [{ date, open, high, low, close, volume, amount: close * volume }];
+    const open = marketNumber(item.open);
+    const high = marketNumber(item.high);
+    const low = marketNumber(item.low);
+    const close = marketNumber(item.close);
+    const volume = marketNumber(item.volume);
+    // Dropping a bad bar silently shifts every rolling high and volume window.
+    if (!validMarketDay(date) || open == null || close == null || high == null || low == null
+      || !validCnPrices(open, high, low, close) || volume == null || volume < 0)
+      throw new ScanPriceBasisError("日 K 日期、价格区间或成交量异常");
+    return { date, open, high, low, close, volume, amount: close * volume };
   });
 }
 
-export function scoreScreenerOpportunity(seed: AnalysisSeed, rows: DailyRow[], benchmarkReturn20 = 0): ScreenerOpportunity {
+export function scoreScreenerOpportunity(
+  seed: AnalysisSeed, rows: DailyRow[], benchmarkReturn20: number | null = null, comparablePrice = true,
+): ScreenerOpportunity {
   if (rows.length < 20) throw new Error(`${seed.symbol} 日线样本不足`);
   const closes = rows.map((row) => row.close);
   const latest = rows.at(-1)!;
@@ -385,11 +413,16 @@ export function scoreScreenerOpportunity(seed: AnalysisSeed, rows: DailyRow[], b
     const { date, high } = highPoint(days);
     return { days, date, high, comparison: price > high ? "突破" : price === high ? "触及" : price >= high * .998 ? "接近" : "未突破" };
   });
-  const volumeBase = average(previousRows.map((row) => row.volume)) || latest.volume;
-  const volumeRatio = volumeBase > 0 ? seed.volume / volumeBase : 1;
+  const volumeBase = average(previousRows.map((row) => row.volume));
+  if (!Number.isFinite(volumeBase) || volumeBase <= 0 || !Number.isFinite(seed.volume) || seed.volume < 0)
+    throw new ScanPriceBasisError("量比缺少有效的成交量基数");
+  const volumeRatio = seed.volume / volumeBase;
   const closePosition = seed.high > seed.low ? ((price - seed.low) / (seed.high - seed.low)) * 100 : 100;
   const return5 = percentChange(price, history.at(-5)?.close ?? rows[0].close);
-  const return20 = percentChange(price, history.at(-20)?.close ?? rows[0].close);
+  const return20 = history.length >= 20 ? percentChange(price, history.at(-20)!.close) : null;
+  if (!Number.isFinite(benchmarkReturn20)) benchmarkReturn20 = null;
+  const relativeStrength20 = benchmarkReturn20 != null && comparablePrice && return20 != null && latest.date === evaluationDate
+    ? return20 - benchmarkReturn20 : null;
   const gap = percentChange(seed.open, seed.previousClose);
   const breakout20 = history.length >= 20 && price > previous20High;
   const breakout60 = history.length >= 60 && price > previous60High;
@@ -407,14 +440,15 @@ export function scoreScreenerOpportunity(seed: AnalysisSeed, rows: DailyRow[], b
     closePosition,
     return5,
     return20,
-    relativeStrength20: return20 - benchmarkReturn20,
+    benchmarkReturn20,
+    relativeStrength20,
     atrPct,
   });
 
   const strengthScore = clamp(48 + seed.change * 3 + (closePosition - 50) * .32 - Math.max(0, gap - seed.change) * 1.4, 0, 100);
-  const trendScore = clamp(42 + (price > ma5 ? 12 : -8) + (ma5 > ma10 ? 11 : -5) + (ma10 > ma20 ? 11 : -5) + return20 * 1.15 + (breakout20 ? 12 : 0), 0, 100);
+  const trendScore = clamp(42 + (price > ma5 ? 12 : -8) + (ma5 > ma10 ? 11 : -5) + (ma10 > ma20 ? 11 : -5) + (return20 ?? 0) * 1.15 + (breakout20 ? 12 : 0), 0, 100);
   const volumeScore = clamp(40 + Math.min(volumeRatio, 3) * 20 + (seed.change > 0 ? 8 : -8) - Math.max(0, volumeRatio - 4) * 8, 0, 100);
-  const momentumScore = clamp(46 + return5 * 2 + return20 * .65 + (breakout20 ? 11 : 0) + (breakout60 ? 7 : 0), 0, 100);
+  const momentumScore = clamp(46 + return5 * 2 + (return20 ?? 0) * .65 + (breakout20 ? 11 : 0) + (breakout60 ? 7 : 0), 0, 100);
   const contextScore = clamp(52 + Math.min(seed.streak, 3) * 6 + (seed.isCurrentLimit ? 10 : 0) + (seed.wasYesterdayLimit ? 4 : 0), 0, 100);
   const riskFactors = [
     { label: "14 日真实波幅", value: `${atrPct.toFixed(1)}%`, points: atrPct * 4 },
@@ -488,9 +522,9 @@ export function scoreScreenerOpportunity(seed: AnalysisSeed, rows: DailyRow[], b
     amountValue: seed.amount,
     marketCap: seed.marketCap,
     closePosition: round(clamp(closePosition, 0, 100), 1),
-    return20: round(return20, 2),
-    benchmarkReturn20: round(benchmarkReturn20, 2),
-    relativeStrength20: round(return20 - benchmarkReturn20, 2),
+    return20: return20 == null ? null : round(return20, 2),
+    benchmarkReturn20: benchmarkReturn20 == null ? null : round(benchmarkReturn20, 2),
+    relativeStrength20: relativeStrength20 == null ? null : round(relativeStrength20, 2),
     securityType: seed.securityType,
     qualityTier: seed.qualityTier,
     firstLimit: seed.firstLimit,
@@ -555,8 +589,9 @@ function assessMarketPhases(
     volumeRatio: number;
     closePosition: number;
     return5: number;
-    return20: number;
-    relativeStrength20: number;
+    return20: number | null;
+    benchmarkReturn20: number | null;
+    relativeStrength20: number | null;
     atrPct: number;
   },
 ): ScreenerOpportunity["phaseAnalysis"] {
@@ -586,12 +621,13 @@ function assessMarketPhases(
   const upVolumes: number[] = [];
   const downVolumes: number[] = [];
   for (let index = Math.max(1, rows.length - 20); index < rows.length; index += 1) {
-    const bucket = rows[index].close >= rows[index - 1].close ? upVolumes : downVolumes;
+    if (rows[index].volume <= 0 || rows[index].close === rows[index - 1].close) continue;
+    const bucket = rows[index].close > rows[index - 1].close ? upVolumes : downVolumes;
     bucket.push(rows[index].volume);
   }
   const upVolumeAverage = average(upVolumes);
   const downVolumeAverage = average(downVolumes);
-  const upDownVolumeRatio = downVolumeAverage > 0 ? upVolumeAverage / downVolumeAverage : upVolumeAverage > 0 ? 2 : 1;
+  const upDownVolumeRatio = upVolumeAverage > 0 && downVolumeAverage > 0 ? upVolumeAverage / downVolumeAverage : null;
 
   const mainFeatures: string[] = [];
   let mainScore = 0;
@@ -616,21 +652,21 @@ function assessMarketPhases(
     mainScore += 11;
     mainFeatures.push("价格突破近 20 日高位");
   }
-  if (state.relativeStrength20 >= 5) {
+  if (state.relativeStrength20 != null && state.relativeStrength20 >= 5) {
     mainScore += 12;
-    mainFeatures.push(`近 20 日跑赢基准 ${state.relativeStrength20.toFixed(1)}%`);
-  } else if (state.relativeStrength20 >= 0) mainScore += 7;
+    mainFeatures.push(`近 20 日跑赢基准 ${state.relativeStrength20.toFixed(1)} 个百分点`);
+  } else if (state.relativeStrength20 != null && state.relativeStrength20 >= 0) mainScore += 7;
   if (seed.change > 0 && state.volumeRatio >= 1.2 && state.volumeRatio <= 3.5) {
     mainScore += 10;
     mainFeatures.push(`上涨量能为前 5 日均量 ${state.volumeRatio.toFixed(2)} 倍`);
   } else if (seed.change > 0 && state.volumeRatio >= .9) mainScore += 5;
-  if (upDownVolumeRatio >= 1.25) {
+  if (upDownVolumeRatio != null && upDownVolumeRatio >= 1.25) {
     mainScore += 8;
     mainFeatures.push(`近 20 日涨日/跌日均量比 ${upDownVolumeRatio.toFixed(2)}`);
-  } else if (upDownVolumeRatio >= 1.05) mainScore += 4;
+  } else if (upDownVolumeRatio != null && upDownVolumeRatio >= 1.05) mainScore += 4;
   if (state.closePosition >= 70) mainScore += 6;
-  if (state.return20 >= 5 && state.return20 <= 35) mainScore += 8;
-  else if (state.return20 > 0 && state.return20 <= 45) mainScore += 4;
+  if (state.return20 != null && state.return20 >= 5 && state.return20 <= 35) mainScore += 8;
+  else if (state.return20 != null && state.return20 > 0 && state.return20 <= 45) mainScore += 4;
   const ma5Distance = percentChange(state.price, state.ma5);
   if (state.return5 > 18) mainScore -= 8;
   if (state.volumeRatio > 4) mainScore -= 8;
@@ -641,7 +677,8 @@ function assessMarketPhases(
     + Math.min(14, Math.max(0, ma5Distance - 7) * 2)
     + Math.min(12, Math.max(0, state.volumeRatio - 3) * 6);
   const mainOverheat = state.return5 > 12 || ma5Distance > 8 || state.volumeRatio > 3.2;
-  const mainMarketGate = seed.market !== "CN" || state.return20 - state.relativeStrength20 > 0;
+  const { benchmarkReturn20 } = state;
+  const mainMarketGate = seed.market !== "CN" || (benchmarkReturn20 != null && benchmarkReturn20 > 0);
   mainScore = Math.round(clamp(rawMainScore - chasePenalty, 0, 100));
   if (!mainMarketGate) mainScore = Math.min(mainScore, 54);
   if (mainOverheat) mainScore = Math.min(mainScore, 59);
@@ -661,7 +698,7 @@ function assessMarketPhases(
   if (drawdown60 <= -4 && drawdown60 >= -30) {
     accumulationScore += 12;
     accumulationFeatures.push(`距近 60 日高点 ${drawdown60.toFixed(1)}%，仍处整理区`);
-  } else if (drawdown60 < 2 && state.return20 <= 12) accumulationScore += 7;
+  } else if (drawdown60 < 2 && state.return20 != null && state.return20 <= 12) accumulationScore += 7;
   if (range10 <= 12 && rangeCompression <= .72) {
     accumulationScore += 16;
     accumulationFeatures.push(`近 10 日振幅收敛至 20 日的 ${(rangeCompression * 100).toFixed(0)}%`);
@@ -678,22 +715,22 @@ function assessMarketPhases(
     accumulationScore += 12;
     accumulationFeatures.push(`价格围绕 MA20 ${signed(ma20Distance)}% 运行`);
   } else if (ma20Distance > 0 && ma20Distance <= 8) accumulationScore += 6;
-  if (upDownVolumeRatio >= 1.15) {
+  if (upDownVolumeRatio != null && upDownVolumeRatio >= 1.15) {
     accumulationScore += 14;
     accumulationFeatures.push(`涨日均量为跌日的 ${upDownVolumeRatio.toFixed(2)} 倍`);
-  } else if (upDownVolumeRatio >= 1) accumulationScore += 8;
-  if (state.return20 >= -5 && state.return20 <= 12) accumulationScore += 10;
-  else if (state.return20 > -10 && state.return20 <= 18) accumulationScore += 5;
-  if (state.relativeStrength20 >= 0) accumulationScore += 8;
+  } else if (upDownVolumeRatio != null && upDownVolumeRatio >= 1) accumulationScore += 8;
+  if (state.return20 != null && state.return20 >= -5 && state.return20 <= 12) accumulationScore += 10;
+  else if (state.return20 != null && state.return20 > -10 && state.return20 <= 18) accumulationScore += 5;
+  if (state.relativeStrength20 != null && state.relativeStrength20 >= 0) accumulationScore += 8;
   if (state.volumeRatio >= .8 && state.volumeRatio <= 1.8) accumulationScore += 6;
   if (state.closePosition >= 55) accumulationScore += 4;
-  if (state.breakout60 && state.return20 > 15) accumulationScore -= 18;
+  if (state.breakout60 && state.return20 != null && state.return20 > 15) accumulationScore -= 18;
   if (state.return5 > 12) accumulationScore -= 12;
   if (state.volumeRatio > 3) accumulationScore -= 8;
   if (seed.turnover > 15) accumulationScore -= 6;
   if (ma20Distance < -8) accumulationScore -= 10;
   const rawAccumulationScore = Math.round(clamp(accumulationScore, 0, 100));
-  const accumulationMarketGate = seed.market !== "CN" || state.return20 - state.relativeStrength20 > -5;
+  const accumulationMarketGate = seed.market !== "CN" || (benchmarkReturn20 != null && benchmarkReturn20 > -5);
   const accumulationTurnoverGate = seed.market !== "CN" || (seed.turnover >= .3 && seed.turnover <= 10);
   accumulationScore = rawAccumulationScore;
   if (!accumulationMarketGate || !accumulationTurnoverGate) accumulationScore = Math.min(accumulationScore, 49);
@@ -705,7 +742,7 @@ function assessMarketPhases(
         ? "早期平台"
         : "结构观察";
   const accumulationActionable = accumulationScore >= 50 && accumulationMarketGate && accumulationTurnoverGate;
-  const benchmarkReturn20 = state.return20 - state.relativeStrength20;
+  const marketContext = benchmarkReturn20 == null ? "基准样本不足，无法核验市场环境" : `沪深300近20日 ${signed(benchmarkReturn20)}%`;
 
   return {
     mainUptrend: {
@@ -716,11 +753,11 @@ function assessMarketPhases(
       actionable: mainActionable,
       overheat: mainOverheat,
       gateReason: !mainMarketGate
-        ? `沪深300近20日 ${signed(benchmarkReturn20)}%，未通过主升环境门槛`
+        ? `${marketContext}，未通过主升环境门槛`
         : mainOverheat
           ? "短线涨幅、均线乖离或量能进入过热区"
           : seed.market === "CN"
-            ? `沪深300近20日 ${signed(benchmarkReturn20)}%，环境门槛已通过`
+            ? `${marketContext}，环境门槛已通过`
             : "基准环境仅作提示，不对美股候选做硬过滤",
       rankPercentile: 0,
       rankLabel: "等待候选池横向排名",
@@ -736,7 +773,7 @@ function assessMarketPhases(
       actionable: accumulationActionable,
       overheat: state.return5 > 12 || state.volumeRatio > 3,
       gateReason: !accumulationMarketGate
-        ? `沪深300近20日 ${signed(benchmarkReturn20)}%，弱市中暂缓建仓观察`
+        ? `${marketContext}，暂缓建仓观察`
         : !accumulationTurnoverGate
           ? `换手率 ${seed.turnover.toFixed(2)}%，不在 0.3%–10% 有效区间`
           : accumulationStage === "突破准备"
@@ -759,7 +796,8 @@ async function enrichResearchScores(
   market: ScreenerMarket,
   signal: AbortSignal,
 ): Promise<void> {
-  const candidates = [...items]
+  const candidates = items.filter(({ opportunity }) => market !== "US"
+    || (opportunity.securityType !== "ETF" && opportunity.securityType !== "杠杆ETF"))
     .sort((left, right) => right.opportunity.score - left.opportunity.score)
     .slice(0, market === "CN" ? items.length : 16);
   const benchmark = researchCandles(benchmarkRows);
@@ -815,7 +853,9 @@ async function fetchCNResearchFinancials(code: string, price: number, signal: Ab
   const cached = researchFinancialCache.get(cacheKey);
   let rows = cached && cached.expiresAt > Date.now() ? cached.rows : null;
   if (!rows) {
-    const secuCode = `${code}.${/^[569]/.test(code) ? "SH" : /^[48]/.test(code) ? "BJ" : "SZ"}`;
+    const venue = cnListVenue(code);
+    if (!venue) throw new Error("选股财务证券代码无法核验");
+    const secuCode = `${code}.${venue.toUpperCase()}`;
     const url = new URL(eastmoneyFinancialEndpoint);
     const columns = [
       "SECUCODE", "SECURITY_CODE", "SECURITY_NAME_ABBR", "ORG_TYPE", "REPORT_DATE", "REPORT_TYPE", "REPORT_DATE_NAME", "NOTICE_DATE",
@@ -834,9 +874,17 @@ async function fetchCNResearchFinancials(code: string, price: number, signal: Ab
       client: "WEB",
     })) url.searchParams.set(key, value);
     const payload = JSON.parse(await fetchText(url.toString(), 768 * 1024, signal)) as { result?: { data?: unknown } };
-    rows = Array.isArray(payload.result?.data)
-      ? payload.result.data.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
-      : [];
+    const today = exchangeClock("CN", new Date(Date.now())).date;
+    // Retain a complete revision together across all derived statements.
+    const periods = new Map<string, Record<string, unknown>>();
+    for (const item of Array.isArray(payload.result?.data) ? payload.result.data : []) {
+      if (!item || typeof item !== "object" || String(item.SECURITY_CODE) !== code || item.SECUCODE !== secuCode
+        || !item.NOTICE_DATE || !isDisclosedReport(item, today)) continue;
+      const reported = researchDate(item.REPORT_DATE);
+      const prior = periods.get(reported);
+      if (!prior || researchDate(item.NOTICE_DATE) > researchDate(prior.NOTICE_DATE)) periods.set(reported, item);
+    }
+    rows = [...periods.values()].sort((a, b) => researchDate(b.REPORT_DATE).localeCompare(researchDate(a.REPORT_DATE)));
     if (!rows.length) throw new Error(`${code} 财务主指标为空`);
     researchFinancialCache.set(cacheKey, { rows, expiresAt: Date.now() + researchFinancialTtlMs });
   }
@@ -848,19 +896,20 @@ async function fetchCNResearchFinancials(code: string, price: number, signal: Ab
     REPORT_TYPE: row.REPORT_TYPE,
     ORG_TYPE: row.ORG_TYPE,
     TOTAL_OPERATE_INCOME: row.TOTALOPERATEREVE,
-    OPERATE_COST: nullableNumber(row.TOTALOPERATEREVE) != null && nullableNumber(row.MLR) != null
-      ? nullableNumber(row.TOTALOPERATEREVE)! - nullableNumber(row.MLR)!
+    OPERATE_COST: marketNumber(row.TOTALOPERATEREVE) != null && marketNumber(row.MLR) != null
+      ? marketNumber(row.TOTALOPERATEREVE)! - marketNumber(row.MLR)!
       : null,
     PARENT_NETPROFIT: row.PARENTNETPROFIT,
     DEDUCT_PARENT_NETPROFIT: row.KCFJCXSYJLR,
   }));
   const balanceRows = rows.map((row) => ({
     REPORT_DATE: row.REPORT_DATE,
+    NOTICE_DATE: row.NOTICE_DATE,
     TOTAL_ASSETS: row.TOTAL_ASSETS_PK,
     TOTAL_LIABILITIES: row.LIABILITY,
     TOTAL_PARENT_EQUITY: row.TOTAL_EQUITY_PK,
   }));
-  const cashflowRows = rows.map((row) => ({ REPORT_DATE: row.REPORT_DATE, NETCASH_OPERATE: row.NETCASH_OPERATE_PK }));
+  const cashflowRows = rows.map((row) => ({ REPORT_DATE: row.REPORT_DATE, NOTICE_DATE: row.NOTICE_DATE, NETCASH_OPERATE: row.NETCASH_OPERATE_PK }));
   const wrapped = (data: Array<Record<string, unknown>>) => ({ result: { data } });
   const analysis = buildFinancialAnalysis({
     income: wrapped(incomeRows),
@@ -868,16 +917,14 @@ async function fetchCNResearchFinancials(code: string, price: number, signal: Ab
     cashflow: wrapped(cashflowRows),
     indicators: wrapped(rows),
   });
-  const latest = rows
-    .filter((row) => researchDate(row.NOTICE_DATE) <= new Date().toISOString().slice(0, 10))
-    .sort((left, right) => researchDate(right.REPORT_DATE).localeCompare(researchDate(left.REPORT_DATE)))[0];
+  const latest = rows[0];
   const dataset = emptyFinancialDataset();
   dataset.code = code;
   dataset.name = String(latest?.SECURITY_NAME_ABBR ?? code);
   dataset.analysis = analysis;
   const period = analysis.periods[0];
   const shares = positiveNumber(latest?.TOTAL_SHARE) || null;
-  const bookValuePerShare = nullableNumber(latest?.BPS);
+  const bookValuePerShare = marketNumber(latest?.BPS);
   const ttmProfit = period?.ttm.parentNetProfit ?? null;
   const ttmRevenue = period?.ttm.revenue ?? null;
   const eps = ttmProfit != null && shares ? ttmProfit / shares : null;
@@ -970,11 +1017,6 @@ function researchDailyIntent(candles: Candle[]): IntentAnalysis | null {
   };
 }
 
-function nullableNumber(value: unknown): number | null {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
 function researchDate(value: unknown): string {
   return String(value ?? "").slice(0, 10);
 }
@@ -990,9 +1032,10 @@ function priceRangePercent(rows: DailyRow[]): number {
 }
 
 function alignedBenchmarkWindow(rows: DailyRow[], benchmark: DailyRow[]) {
-  const from = benchmark.at(-21)?.date;
-  const to = benchmark.at(-1)?.date;
-  return from && to && rows.at(-21)?.date === from && rows.at(-1)?.date === to ? { from, to } : undefined;
+  if (rows.length < 21 || benchmark.length < 21) return;
+  const sample = benchmark.slice(-21);
+  if (!rows.slice(-21).every((row, index) => row.date === sample[index].date)) return;
+  return { from: sample[0].date, to: sample[20].date };
 }
 
 // Optional financial enrichment must leave time for a usable price-based result.
@@ -1073,15 +1116,19 @@ function cnSnapshotKind(start: string, quotes: CNQuote[], dates: (string | undef
 
 async function buildCNFeed(signal: AbortSignal, report: ScanReporter, batch?: string[], scan?: QuoteScan): Promise<ScreenerFeed> {
   const startedAt = performance.now();
-  const now = new Date(Date.now());
-  const dateKey = zonedDate(now, "Asia/Shanghai").replaceAll("-", "");
   type RoundContext = {
     limitPool: LimitPool; yesterdayPool: LimitPool; downPool: LimitPool;
     indexes: GlobalIndexFeed | null; benchmarkRows: DailyRow[]; fetchedAt: string;
   };
   const context = scan?.frozen ? scan.readContext<RoundContext>() : undefined;
   if (scan?.frozen && !context) throw new ExpiredScan();
-  const [marketList, limitPool, yesterdayPool, downPool, indexes, rawBenchmark] = context
+  const now = context ? new Date(context.fetchedAt) : new Date(Date.now());
+  const session = dailyReviewSession("CN", now);
+  const sessionDate = session?.date;
+  const prior = sessionDate ? previousEquitySessions("CN", sessionDate, 1)[0] : undefined;
+  const intraday = session && session.localDate === session.date && session.localTime <= session.closeTime;
+  const dateKey = (sessionDate ?? zonedDate(now, "Asia/Shanghai")).replaceAll("-", "");
+  const [marketList, current, yesterday, down, indexes, rawBenchmark] = context
     ? [await fetchCNUniverse(signal, signal, report, scan), context.limitPool, context.yesterdayPool,
       context.downPool, context.indexes, context.benchmarkRows] as const
     : await withinScanStage(signal, 12_000, stage => Promise.all([
@@ -1089,15 +1136,34 @@ async function buildCNFeed(signal: AbortSignal, report: ScanReporter, batch?: st
     fetchLimitPool("getTopicZTPool", dateKey, stage).catch(() => emptyPool()),
     fetchLimitPool("getYesterdayZTPool", dateKey, stage).catch(() => emptyPool()),
     fetchLimitPool("getTopicDTPool", dateKey, stage).catch(() => emptyPool()),
-    fetchGlobalIndexFeed(now, stage).catch(() => null),
+    fetchGlobalIndexFeed(now, stage, { includeHistory: false }).catch(() => null),
     fetchCNDailyRows("sh000300", stage).catch(() => [] as DailyRow[]),
   ]));
   signal.throwIfAborted();
   const quotes = marketList.quotes;
   if (!quotes.length) throw new Error("未能读取有效的 A 股报价");
+  const comparable = quotes.filter(quote => {
+    if ((quote.tradeDate && quote.tradeDate !== sessionDate) || (quote.price - quote.previousClose) * quote.change < 0
+      || quote.volume <= 0 || quote.amount <= 0) return false;
+    const averagePrice = quote.amount / quote.volume;
+    return averagePrice >= quote.low - .01 && averagePrice <= quote.high + .01;
+  });
+  const usable = new Set(comparable.map(quote => quote.code));
+  if (comparable.length < quotes.length) {
+    const warning = `${quotes.length - comparable.length} 只报价日期、涨跌方向或成交量额待核验，已从广度和评分排除`;
+    marketList.coverageWarning = [marketList.coverageWarning, warning].filter(Boolean).join("；");
+  }
 
+  // All three pools use the requested session as qdate, including the list
+  // of yesterday's limit-ups. An older response must not drive today's ranks.
+  const limitPool = current.tradeDate === sessionDate ? current : emptyPool();
+  const yesterdayPool = yesterday.tradeDate === sessionDate ? yesterday : emptyPool();
+  const downPool = down.tradeDate === sessionDate ? down : emptyPool();
   const asOf = roundHistory("CN", scan);
-  const benchmarkRows = asOf(rawBenchmark);
+  const benchmark = asOf(rawBenchmark);
+  const latestIndexDay = benchmark.at(-1)?.date;
+  const benchmarkRows = latestIndexDay && (latestIndexDay === sessionDate || (intraday && latestIndexDay === prior))
+    ? benchmark : [];
   if (!context && scan) {
     const point = scan.describe();
     const kind = point && !marketList.failedPageCount && quotes.length >= Math.min(6_000, marketList.count) * .8
@@ -1107,12 +1173,12 @@ async function buildCNFeed(signal: AbortSignal, report: ScanReporter, batch?: st
   const quoteByCode = new Map(quotes.map((quote) => [quote.code, quote]));
   const currentByCode = new Map(limitPool.items.map((item) => [item.code, item]));
   const yesterdayByCode = new Map(yesterdayPool.items.map((item) => [item.code, item]));
-  const qualityQuotes = quotes.filter(isCNAnalysisQuote);
+  const qualityQuotes = comparable.filter(isCNAnalysisQuote);
   const momentum = qualityQuotes.filter(isCNQualityQuote).sort((left, right) => cnPreScore(right) - cnPreScore(left)).map((quote) => quote.code);
   const bases = qualityQuotes.filter(isCNAccumulationQuote).sort((left, right) => cnAccumulationPreScore(right) - cnAccumulationPreScore(left)).map((quote) => quote.code);
   const { selected: selectedCodes, sampling } = sampleQuotes([...quoteByCode.keys()], [
-    { label: "昨日涨停 · 涨幅前 7", ranked: yesterdayPool.items.sort((a, b) => b.change - a.change).map((item) => item.code), limit: 7 },
-    { label: "涨停 · 连板及封单前 7", ranked: limitPool.items.sort((a, b) => (b.streak - a.streak) || (b.sealFund - a.sealFund)).map((item) => item.code), limit: 7 },
+    { label: "昨日涨停 · 涨幅前 7", ranked: yesterdayPool.items.filter(item => usable.has(item.code)).sort((a, b) => b.change - a.change).map((item) => item.code), limit: 7 },
+    { label: "涨停 · 连板及封单前 7", ranked: limitPool.items.filter(item => usable.has(item.code)).sort((a, b) => (b.streak - a.streak) || (b.sealFund - a.sealFund)).map((item) => item.code), limit: 7 },
     { label: "趋势前 14", ranked: momentum, limit: 14 },
     { label: "平台前 12", ranked: bases, limit: 12 },
     { label: "趋势、平台依次补位", ranked: [...momentum, ...bases], limit: momentum.length + bases.length },
@@ -1122,6 +1188,7 @@ async function buildCNFeed(signal: AbortSignal, report: ScanReporter, batch?: st
     const quote = quoteByCode.get(code)!;
     if (quote.price <= 2) return "价格不高于 2 元";
     if (quote.amount < 50_000_000) return "成交额不足 5000 万元";
+    if (!usable.has(code)) return "报价日期、方向或量额待核验";
     if (quote.change <= -9.5) return "涨跌幅不高于 −9.5%";
     if (!isCNAnalysisQuote(quote)) return "常规池排除 ST、退市或新股标识";
     if (!isCNQualityQuote(quote) && !isCNAccumulationQuote(quote)) return "不符合趋势或平台条件";
@@ -1138,23 +1205,24 @@ async function buildCNFeed(signal: AbortSignal, report: ScanReporter, batch?: st
   }
   const benchmarkReturn20 = historicalReturn(benchmarkRows, 20);
   const analyzed = await scoreWithinBudget(selectedCodes, startedAt, signal, report, async (code, stage) => {
+    if (!usable.has(code)) throw new ScanPriceBasisError("报价日期、方向或量额待核验");
     const quote = quoteByCode.get(code)!;
     const currentLimit = currentByCode.get(code);
     const yesterdayLimit = yesterdayByCode.get(code);
     const rows = asOf(await fetchCNDailyRows(quote.symbol, stage));
     const sessionDate = dailyReviewSession("CN", quote.capturedAt ? new Date(quote.capturedAt) : now)?.date;
     const poolDate = limitPool.tradeDate;
-    const isRelevantPool = Boolean(poolDate && (poolDate === zonedDate(now, "Asia/Shanghai") || poolDate === rows.at(-1)?.date));
-    const seed = cnSeed(quote, isRelevantPool ? currentLimit : undefined, yesterdayLimit,
-      isRelevantPool ? poolDate : "", limitPool.items.length >= limitPool.total);
+    const seed = cnSeed(quote, currentLimit, yesterdayLimit, poolDate, completePool(limitPool));
     if (sessionDate && quote.tradeDate && quote.tradeDate !== sessionDate) throw new ScanPriceBasisError("报价交易日与评分日不一致");
     const quoteDate = quote.tradeDate && quote.tradeDate === sessionDate ? quote.tradeDate : "";
+    if (quoteDate && prior && (rows.at(-1)?.date ?? "") < prior) throw new ScanPriceBasisError("日 K 未覆盖上个交易日");
     seed.evaluationDate = sessionDate || rows.at(-1)?.date;
-    const opportunity = scoreScreenerOpportunity(seed, rows, benchmarkReturn20);
+    const window = alignedBenchmarkWindow(rows, benchmarkRows);
+    const opportunity = scoreScreenerOpportunity(seed, rows, benchmarkReturn20, !!window && quoteDate === window.to);
     opportunity.audit.triggerDate = seed.wasYesterdayLimit && !seed.isCurrentLimit ? yesterdayPool.tradeDate
       : seed.isCurrentLimit ? poolDate : quoteDate;
     if (!quoteDate && opportunity.signal.includes("新高")) opportunity.signal += "（报价日待核验）";
-    opportunity.audit.benchmarkWindow = alignedBenchmarkWindow(rows, benchmarkRows);
+    opportunity.audit.benchmarkWindow = window;
     opportunity.quoteEvidence = {
       source: "新浪财经沪深京报价列表", tradeDate: quoteDate, time: quote.tickTime, capturedAt: quote.capturedAt,
       session: "待核验", finality: "收盘报价待核验",
@@ -1167,15 +1235,17 @@ async function buildCNFeed(signal: AbortSignal, report: ScanReporter, batch?: st
   const analyzedItems = analyzed.flatMap((result) => result.ok ? [result.value] : []);
   sampling.researchTimedOut = await enrichWithinBudget(analyzedItems, benchmarkRows, "CN", signal, startedAt, report);
   report({ stage: "汇总候选" });
-  const opportunities = rankPhaseOpportunities(analyzedItems.map((item) => item.opportunity)).sort((left, right) => right.score - left.score);
+  const opportunities = rankPhaseOpportunities(analyzedItems.map(item => item.opportunity)
+    .sort((left, right) => right.score - left.score || left.symbol.localeCompare(right.symbol)));
   opportunities.slice(0, 12).forEach((item) => item.strategies.unshift("今日精选"));
   const failedHistoryCount = analyzed.filter((result) => !result.ok).length;
-  const tradeDate = limitPool.tradeDate || latestOpportunityDate(opportunities) || yesterdayPool.tradeDate;
+  const explicitDay = opportunities.find(item => item.quoteEvidence?.tradeDate)?.quoteEvidence?.tradeDate;
+  const tradeDate = explicitDay || limitPool.tradeDate || yesterdayPool.tradeDate || latestOpportunityDate(opportunities);
   const themes = buildThemes([
-    ...limitPool.items.map((item) => ({ name: item.sector, change: item.change })),
-    ...yesterdayPool.items.map((item) => ({ name: item.sector, change: item.change })),
+    ...limitPool.items.map(item => ({ symbol: item.code, name: item.sector, change: item.change })),
+    ...yesterdayPool.items.map(item => ({ symbol: item.code, name: item.sector, change: item.change })),
   ], opportunities);
-  const snapshot = buildCNSnapshot(quotes, limitPool.total, downPool.total, indexes);
+  const snapshot = buildCNSnapshot(comparable, limitPool, downPool, indexes, comparable.length === marketList.count);
 
   return {
     market: "CN",
@@ -1197,6 +1267,7 @@ async function buildCNFeed(signal: AbortSignal, report: ScanReporter, batch?: st
     diagnostics: {
       universeCount: marketList.count,
       scannedCount: quotes.length,
+      beijingCount: quotes.filter(quote => quote.symbol.startsWith("bj")).length,
       qualityCount: qualityQuotes.length,
       expandedQualityCount: qualityQuotes.length,
       prefilterCount: selectedCodes.length,
@@ -1222,7 +1293,7 @@ async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: st
     ? [await fetchUSTopMovers(14, signal, signal, report, scan), context.indexes, context.benchmarkRows] as const
     : await withinScanStage(signal, 12_000, stage => Promise.all([
     fetchUSTopMovers(14, signal, stage, report, scan),
-    fetchGlobalIndexFeed(now, stage).catch(() => null),
+    fetchGlobalIndexFeed(now, stage, { includeHistory: false }).catch(() => null),
     fetchUSDailyRows("SPY", historyWindowDays, stage).catch(() => [] as DailyRow[]),
   ]));
   signal.throwIfAborted();
@@ -1252,9 +1323,10 @@ async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: st
   const benchmarkReturn20 = historicalReturn(benchmarkRows, 20);
   const observedDates: string[] = [];
   const analyzed = await scoreWithinBudget(selected, startedAt, signal, report, async (quote, stage) => {
-    const rows = asOf(await fetchUSDailyRows(quote.symbol, 100, stage));
+    const rows = asOf(await fetchUSDailyRows(quote.symbol, historyWindowDays, stage));
     const capturedAt = new Date(Date.now()).toISOString();
     const latest = rows.at(-1);
+    if (latest && latest.volume <= 0) throw new ScanPriceBasisError("最新日 K 无成交");
     if (latest) observedDates.push(latest.date);
     // Batch history is raw. Keep a discontinuity out of scoring, ranking, and strategy evidence.
     const adjustments = adjustUSDailyRows(rows, quote.symbol, null);
@@ -1271,8 +1343,10 @@ async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: st
       volume: latest.volume,
       amount: latest.amount || latest.close * latest.volume,
     } : quote;
-    const opportunity = scoreScreenerOpportunity(usSeed(effective, standardSymbols.has(quote.symbol) ? "standard" : "expanded"), rows, benchmarkReturn20);
-    opportunity.audit.benchmarkWindow = alignedBenchmarkWindow(rows, benchmarkRows);
+    const window = alignedBenchmarkWindow(rows, benchmarkRows);
+    const seed = usSeed(effective, standardSymbols.has(quote.symbol) ? "standard" : "expanded");
+    const opportunity = scoreScreenerOpportunity(seed, rows, benchmarkReturn20, !!window);
+    opportunity.audit.benchmarkWindow = window;
     opportunity.quoteEvidence = {
       capturedAt, source: "新浪美股日 K（评分参考价）", tradeDate: latest?.date || "", time: "",
       session: "常规会话（日 K）", finality: "日 K 定稿待核验",
@@ -1296,7 +1370,8 @@ async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: st
   const analyzedItems = analyzed.flatMap((result) => result.ok ? [result.value] : []);
   sampling.researchTimedOut = await enrichWithinBudget(analyzedItems, benchmarkRows, "US", signal, startedAt, report);
   report({ stage: "汇总候选" });
-  const opportunities = rankPhaseOpportunities(analyzedItems.map((item) => item.opportunity)).sort((left, right) => right.score - left.score);
+  const opportunities = rankPhaseOpportunities(analyzedItems.map(item => item.opportunity)
+    .sort((left, right) => right.score - left.score || left.symbol.localeCompare(right.symbol)));
   opportunities.slice(0, 12).forEach((item) => item.strategies.unshift("今日精选"));
   const tradeDate = scan?.round ? reference : latestOpportunityDate(opportunities) || observedDates.sort().at(-1) || "";
   const snapshot = buildUSSnapshot(marketList.quotes, qualityQuotes.length, opportunities, indexes);
@@ -1317,7 +1392,7 @@ async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: st
     opportunities,
     themes: buildThemes(marketList.quotes.flatMap((quote) => {
       const industry = industryForUSQuote(quote);
-      return industry === "其他行业" ? [] : [{ name: industry, change: quote.change }];
+      return industry === "其他行业" ? [] : [{ symbol: quote.symbol, name: industry, change: quote.change }];
     }), opportunities),
     structure: buildUSStructure(marketList.quotes.length, qualityQuotes, expandedQuotes, opportunities),
     strategyEvidence: buildStrategyEvidence("US", analyzedItems.map((item) => item.rows)),
@@ -1341,9 +1416,9 @@ async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: st
 
 async function collectQuotePages<T>(
   total: number, concurrency: number, signal: AbortSignal, stage: AbortSignal, report: ScanReporter,
-  scan: QuoteScan | undefined, load: (page: number, readSignal: AbortSignal) => Promise<{ count: number; quotes: T[] }>,
+  scan: QuoteScan | undefined, load: (page: number, readSignal: AbortSignal) => Promise<{ count: number; quotes: T[]; invalidCount?: number }>,
 ) {
-  type Page = { count: number; quotes: T[]; revision?: number };
+  type Page = { count: number; quotes: T[]; invalidCount?: number; revision?: number };
   const saved: Page[] = [];
   const missing: number[] = [];
   for (let page = 1; page <= total; page++) {
@@ -1379,6 +1454,7 @@ async function collectQuotePages<T>(
   return {
     count: Math.max(0, ...pages.map(page => page.count)),
     quotes: pages.flatMap(page => page.quotes),
+    invalidCount: pages.reduce((total, page) => total + (page.invalidCount ?? 0), 0),
     requestedPageCount: total,
     failedPageCount: total - pages.length,
     pagesTimedOut: stage.aborted,
@@ -1419,11 +1495,17 @@ async function fetchUSTopMovers(pageCount: number, signal: AbortSignal, stage: A
     url.searchParams.set("id", "");
     const parsed = parseUSListResponse(await fetchText(url.toString(), 512 * 1024, readSignal));
     // Only a positive source count can establish a legitimate empty tail.
-    if (!parsed.quotes.length && (!parsed.count || parsed.count > (page - 1) * 20)) throw new Error("该页未返回有效报价");
+    if (!parsed.quotes.length && (parsed.invalidCount || !parsed.count || parsed.count > (page - 1) * 20)) throw new Error("该页未返回有效报价");
     return parsed;
   });
   if (!result.quotes.length) throw new Error("美股涨幅榜没有可用报价，请重试");
-  return { ...result, quotes: [...new Map(result.quotes.map(quote => [quote.symbol, quote])).values()] };
+  const quotes = [...new Map(result.quotes.map(quote => [quote.symbol, quote])).values()];
+  const target = Math.min(pageCount * 20, result.count);
+  const coverageWarning = [
+    result.invalidCount ? `美股涨幅榜 ${result.invalidCount} 条报价无效` : "",
+    quotes.length < target ? `美股涨幅榜有效报价仅 ${quotes.length}/${target} 只，按已读去重样本评分` : "",
+  ].filter(Boolean).join("，") || undefined;
+  return { ...result, coverageWarning, quotes };
 }
 
 async function fetchCNDailyRows(symbol: string, signal: AbortSignal): Promise<DailyRow[]> {
@@ -1432,7 +1514,7 @@ async function fetchCNDailyRows(symbol: string, signal: AbortSignal): Promise<Da
   url.searchParams.set("scale", "240");
   url.searchParams.set("ma", "no");
   url.searchParams.set("datalen", "90");
-  const rows = parseCNDailyResponse(await fetchText(url.toString(), 512 * 1024, signal));
+  const rows = parseCNDailyResponse(await fetchText(url.toString(), 512 * 1024, signal), symbol);
   if (rows.length < 20) throw new Error(`${symbol} 日线数据不足`);
   return rows;
 }
@@ -1453,37 +1535,51 @@ async function fetchLimitPool(method: string, dateKey: string, signal: AbortSign
   if (start < 0 || end <= start) throw new Error("涨跌停池无法解析");
   const payload = JSON.parse(body.slice(start, end + 1)) as { data?: Record<string, unknown> };
   const data = payload.data ?? {};
-  const rawItems = Array.isArray(data.pool) ? data.pool : [];
+  const tradeDate = normalizeTradeDate(data.qdate);
+  const total = marketNumber(data.tc);
+  if (!tradeDate || total == null || !Number.isSafeInteger(total) || total < 0
+    || !Array.isArray(data.pool) || data.pool.length > total) throw new Error("涨跌停池日期、总数或列表不可用");
+  const seen = new Set<string>();
   return {
-    tradeDate: normalizeTradeDate(data.qdate),
-    total: Math.max(0, Math.floor(finiteNumber(data.tc))),
-    items: rawItems.flatMap((raw) => {
-      const item = raw as Record<string, unknown>;
+    tradeDate,
+    total,
+    items: data.pool.map((raw) => {
+      const item = (raw ?? {}) as Record<string, unknown>;
       const code = String(item.c ?? "").trim();
-      if (!/^\d{6}$/.test(code)) return [];
-      return [{
+      const price = marketNumber(item.p);
+      const change = marketNumber(item.zdp);
+      const streak = marketNumber(item.lbc ?? item.ylbc ?? (item.zttj as Record<string, unknown> | undefined)?.ct);
+      const bursts = marketNumber(item.zbc);
+      if (!cnListVenue(code) || seen.has(code) || price == null || price <= 0 || change == null
+        || (method !== "getTopicDTPool" && (streak == null || !Number.isSafeInteger(streak) || streak < 1))
+        || (method === "getTopicZTPool" && (bursts == null || !Number.isSafeInteger(bursts) || bursts < 0)))
+        throw new Error("涨跌停池代码、价格或事件数据异常");
+      seen.add(code);
+      return {
         code,
         name: String(item.n ?? code).trim(),
-        price: finiteNumber(item.p) / 1_000,
-        change: finiteNumber(item.zdp),
+        price: price / 1_000,
+        change,
         amount: nonNegativeNumber(item.amount),
         floatMarketCap: nonNegativeNumber(item.ltsz),
         turnover: nonNegativeNumber(item.hs),
-        streak: Math.max(0, Math.floor(finiteNumber(item.lbc ?? item.ylbc ?? (item.zttj as Record<string, unknown> | undefined)?.ct))),
+        streak: streak ?? 0,
         firstLimit: Math.max(0, Math.floor(finiteNumber(item.fbt ?? item.yfbt))),
         lastLimit: Math.max(0, Math.floor(finiteNumber(item.lbt))),
         sealFund: nonNegativeNumber(item.fund),
-        burstCount: Math.max(0, Math.floor(finiteNumber(item.zbc))),
+        burstCount: bursts ?? 0,
         sector: String(item.hybk ?? "沪深A股").trim() || "沪深A股",
         limitPrice: finiteNumber(item.ztp) / 1_000,
-      }];
+      };
     }),
   };
 }
 
 function cnSeed(quote: CNQuote, current: LimitPoolItem | undefined, yesterday: LimitPoolItem | undefined, date: string, poolComplete: boolean): AnalysisSeed {
   const pool = current ?? yesterday;
-  const strength = pool ? sealStrength(pool) : undefined;
+  // The yesterday pool lacks seal fund, burst count and final seal time.
+  const strength = current && current.firstLimit && current.floatMarketCap > 0 && current.sealFund > 0
+    ? sealStrength(current) : undefined;
   const limitPrice = current?.limitPrice || current?.price || 0;
   const isSealed = limitPrice > 0 && Math.abs(quote.price - limitPrice) <= 0.005;
   const limitState = !date ? "unknown" : isSealed ? "sealed" : current ? "below-limit" : poolComplete ? "not-listed" : "unknown";
@@ -1507,14 +1603,14 @@ function cnSeed(quote: CNQuote, current: LimitPoolItem | undefined, yesterday: L
     streak: current?.streak ?? yesterday?.streak ?? 0,
     firstLimit: pool?.firstLimit ? formatLimitTime(pool.firstLimit) : undefined,
     sealStrength: strength,
-    limitDetail: pool ? {
+    limitDetail: pool && strength != null ? {
       first: pool.firstLimit ? formatLimitTime(pool.firstLimit) : "—",
       last: pool.lastLimit ? formatLimitTime(pool.lastLimit) : "—",
       burstCount: pool.burstCount,
       sealFund: formatAmount(pool.sealFund, "CN"),
       sealFundRatio: round(pool.floatMarketCap > 0 ? pool.sealFund / pool.floatMarketCap * 100 : 0, 2),
       shape: limitShape(quote, pool, Boolean(current)),
-      strength: strength ?? 0,
+      strength,
     } : undefined,
     securityType: "股票",
     qualityTier: "standard",
@@ -1560,11 +1656,15 @@ function limitShape(quote: CNQuote, item: LimitPoolItem, isCurrent: boolean): st
   return item.burstCount > 0 ? "换手回封" : "换手板";
 }
 
-function buildCNSnapshot(quotes: CNQuote[], limitUp: number, limitDown: number, indexes: GlobalIndexFeed | null): ScreenerSnapshot {
+function completePool(pool: LimitPool) {
+  return Boolean(pool.tradeDate) && pool.items.length === pool.total;
+}
+
+function buildCNSnapshot(quotes: CNQuote[], limitUp: LimitPool, limitDown: LimitPool, indexes: GlobalIndexFeed | null, complete: boolean): ScreenerSnapshot {
   const up = quotes.filter((quote) => quote.change > 0).length;
   const down = quotes.filter((quote) => quote.change < 0).length;
   const averageChange = average(quotes.map((quote) => quote.change));
-  const moodScore = Math.round(clamp(50 + (up - down) / quotes.length * 40 + averageChange * 8, 4, 96));
+  const moodScore = Math.round(clamp(50 + (up - down) / Math.max(1, quotes.length) * 40 + averageChange * 8, 4, 96));
   const shanghai = indexes?.quotes.find((quote) => quote.id === "shanghai");
   const chinext = indexes?.quotes.find((quote) => quote.id === "chinext");
   return {
@@ -1572,13 +1672,13 @@ function buildCNSnapshot(quotes: CNQuote[], limitUp: number, limitDown: number, 
     moodScore,
     primary: indexLabel(shanghai?.name ?? "上证指数", shanghai?.changePct),
     secondary: indexLabel(chinext?.name ?? "创业板指", chinext?.changePct),
-    breadthLabel: "全市场广度",
-    breadthValue: `${formatInteger(up)} / ${formatInteger(down)}`,
+    breadthLabel: complete ? "全市场广度" : "已读样本广度",
+    breadthValue: quotes.length ? `${formatInteger(up)} / ${formatInteger(down)}` : "—",
     breadthCaption: "上涨 / 下跌",
-    event: `涨停 ${formatInteger(limitUp)} · 跌停 ${formatInteger(limitDown)}`,
-    liquidity: `全市场成交额 ${formatAmount(quotes.reduce((sum, quote) => sum + quote.amount, 0), "CN")}`,
+    event: `涨停 ${limitUp.tradeDate ? formatInteger(limitUp.total) : "—"} · 跌停 ${limitDown.tradeDate ? formatInteger(limitDown.total) : "—"}`,
+    liquidity: quotes.length ? `${complete ? "全市场" : "已读样本"}成交额 ${formatAmount(quotes.reduce((sum, quote) => sum + quote.amount, 0), "CN")}` : "成交额 —",
     riskBudget: moodScore >= 76 ? "高" : moodScore >= 58 ? "中高" : moodScore >= 38 ? "中" : "低",
-    riskNote: moodScore >= 58 ? "可参与 · 避免高位追涨" : "控制仓位 · 等待趋势确认",
+    riskNote: !quotes.length ? "无有效报价，市场情绪待核验" : moodScore >= 58 ? "可参与 · 避免高位追涨" : "控制仓位 · 等待趋势确认",
   };
 }
 
@@ -1609,6 +1709,8 @@ function buildUSSnapshot(scanned: USQuote[], qualityCount: number, opportunities
 }
 
 function buildCNStructure(current: LimitPool, yesterday: LimitPool): ScreenerStructure {
+  const complete = completePool(current);
+  const comparable = complete && completePool(yesterday);
   const groups = new Map<number, string[]>();
   for (const item of current.items) {
     const streak = Math.max(1, item.streak);
@@ -1623,14 +1725,16 @@ function buildCNStructure(current: LimitPool, yesterday: LimitPool): ScreenerStr
   const highest = Math.max(0, ...current.items.map((item) => item.streak));
   return {
     title: "连板梯队",
-    badge: highest ? `最高 ${highest}板` : "等待行情",
+    badge: !current.tradeDate ? "涨停池未取得" : !complete ? "部分样本" : highest ? `最高 ${highest}板` : "暂无涨停",
     rows,
     stats: [
-      { label: "晋级率", value: yesterday.items.length ? `${Math.round(promotions / yesterday.items.length * 100)}%` : "—" },
-      { label: "炸板次数", value: String(bursts) },
-      { label: "首板", value: String(current.items.filter((item) => item.streak <= 1).length) },
+      { label: "晋级率", value: comparable && yesterday.items.length ? `${Math.round(promotions / yesterday.items.length * 100)}%` : "—" },
+      { label: "炸板次数", value: complete ? String(bursts) : "—" },
+      { label: "首板", value: complete ? String(current.items.filter((item) => item.streak <= 1).length) : "—" },
     ],
-    note: "梯队、首次封板、炸板次数与晋级率均来自当前涨停池及昨日涨停池，盘中会随行情变化。",
+    note: !complete ? "未取得同一交易日的完整涨停池，无法判断未列入的证券是否涨停。"
+      : !comparable ? "昨日涨停池缺失或不完整，暂停计算晋级率。"
+      : "梯队、首次封板、炸板次数与晋级率均来自当前涨停池及昨日涨停池，盘中会随行情变化。",
   };
 }
 
@@ -1654,19 +1758,18 @@ function buildUSStructure(scannedCount: number, qualityQuotes: USQuote[], expand
   };
 }
 
-function buildThemes(raw: Array<{ name: string; change: number }>, opportunities: ScreenerOpportunity[]): ScreenerTheme[] {
+function buildThemes(raw: Array<{ symbol: string; name: string; change: number }>, opportunities: ScreenerOpportunity[]): ScreenerTheme[] {
   const groups = new Map<string, { total: number; count: number }>();
-  for (const item of raw) {
+  const seen = new Set<string>();
+  const fallback = opportunities.map(item => ({ symbol: item.symbol, name: item.sector, change: item.change }));
+  for (const item of [...raw, ...fallback]) {
     const name = item.name.trim();
-    if (!name) continue;
+    if (!name || seen.has(item.symbol)) continue;
+    seen.add(item.symbol);
     const existing = groups.get(name) ?? { total: 0, count: 0 };
     existing.total += item.change;
     existing.count += 1;
     groups.set(name, existing);
-  }
-  for (const item of opportunities) {
-    if (groups.has(item.sector)) continue;
-    groups.set(item.sector, { total: item.change, count: 1 });
   }
   return [...groups.entries()]
     .map(([name, value]) => ({
@@ -1708,28 +1811,28 @@ function cnStrategies(seed: AnalysisSeed, state: { breakout20: boolean; volumeRa
   return values;
 }
 
-function usStrategies(seed: AnalysisSeed, state: { breakout60: boolean; volumeRatio: number; gap: number; return20: number; ma20: number }): string[] {
+function usStrategies(seed: AnalysisSeed, state: { breakout60: boolean; volumeRatio: number; gap: number; return20: number | null; ma20: number }): string[] {
   const values: string[] = [];
   if (seed.change >= 3) values.push("强势股");
   if (state.gap >= 3) values.push("Gap Up");
   if (state.breakout60) values.push("突破新高");
   if (state.volumeRatio >= 1.3 && seed.change > 0) values.push("放量上涨");
-  if (state.return20 > 4 && seed.price > state.ma20) values.push("Momentum");
+  if (state.return20 != null && state.return20 > 4 && seed.price > state.ma20) values.push("Momentum");
   return values;
 }
 
-function signalFor(seed: AnalysisSeed, state: { breakout20: boolean; breakout60: boolean; volumeRatio: number; gap: number; return20: number }): string {
+function signalFor(seed: AnalysisSeed, state: { breakout20: boolean; breakout60: boolean; volumeRatio: number; gap: number; return20: number | null }): string {
   if (seed.isCurrentLimit) return seed.streak >= 2 ? `${seed.streak}连板` : "涨停";
   if (seed.wasYesterdayLimit) return seed.streak >= 2 ? `昨日${seed.streak}板` : "昨日涨停";
   if (state.breakout60) return seed.market === "US" ? "阶段新高" : "60日新高";
   if (state.breakout20) return "20日新高";
   if (state.gap >= 3) return "Gap Up";
-  if (state.volumeRatio >= 1.5) return "放量上涨";
-  if (state.return20 > 5) return "Momentum";
-  return "趋势转强";
+  if (state.volumeRatio >= 1.5) return seed.change > 0 ? "放量上涨" : seed.change < 0 ? "放量下跌" : "放量持平";
+  if (state.return20 != null && state.return20 > 5) return "Momentum";
+  return "结构观察";
 }
 
-function buildReasons(seed: AnalysisSeed, state: { ma5: number; ma10: number; ma20: number; closePosition: number; volumeRatio: number; return5: number; return20: number; breakout20: boolean; breakout60: boolean; gap: number }): string[] {
+function buildReasons(seed: AnalysisSeed, state: { ma5: number; ma10: number; ma20: number; closePosition: number; volumeRatio: number; return5: number; return20: number | null; breakout20: boolean; breakout60: boolean; gap: number }): string[] {
   const values: string[] = [];
   if (seed.isCurrentLimit) values.push(`${seed.streak >= 2 ? `${seed.streak}连板` : "当日涨停"}${seed.firstLimit ? `，首次封板 ${seed.firstLimit}` : ""}`);
   else if (seed.wasYesterdayLimit) values.push(`上个交易日涨停，当前交易日涨幅 ${signed(seed.change)}%`);
@@ -1743,7 +1846,7 @@ function buildReasons(seed: AnalysisSeed, state: { ma5: number; ma10: number; ma
   else if (state.breakout20) values.push("价格突破近 20 个交易日高位");
   if (state.gap >= 3) values.push(`相对前收跳空 ${state.gap.toFixed(1)}%`);
   if (state.return5 > 3) values.push(`近 5 日累计涨幅 ${state.return5.toFixed(1)}%`);
-  if (values.length < 3) values.push(`近 20 日动量 ${signed(state.return20)}%`);
+  if (values.length < 3 && state.return20 != null) values.push(`近 20 日动量 ${signed(state.return20)}%`);
   return values.slice(0, 5);
 }
 
@@ -1780,11 +1883,12 @@ export function buildStrategyEvidence(market: ScreenerMarket, histories: DailyRo
       const previous20 = rows.slice(index - 20, index);
       const previous60 = rows.slice(Math.max(0, index - 60), index);
       const volumeBase = average(previous5.map((row) => row.volume));
-      const volumeRatio = volumeBase > 0 ? current.volume / volumeBase : 1;
+      if (!(volumeBase > 0 && current.volume > 0)) continue;
+      const volumeRatio = current.volume / volumeBase;
       const change = percentChange(current.close, previous.close);
       const gap = percentChange(current.open, previous.close);
       const return20 = percentChange(current.close, rows[index - 20].close);
-      const ma20 = average(previous20.map((row) => row.close));
+      const ma20 = average(rows.slice(index - 19, index + 1).map(row => row.close));
       const breakout20 = current.close > Math.max(...previous20.map((row) => row.high));
       const breakout60 = previous60.length === 60 && current.close > Math.max(...previous60.map((row) => row.high));
       const strategies = market === "CN"
@@ -1823,11 +1927,12 @@ export function buildStrategyEvidence(market: ScreenerMarket, histories: DailyRo
 }
 
 function isCNQualityQuote(quote: CNQuote): boolean {
-  return quote.price > 2 && quote.amount >= 50_000_000 && quote.change > 0 && !/(?:^|\*)ST|退$|^N/.test(quote.name);
+  return quote.change > 0 && isCNAnalysisQuote(quote);
 }
 
 function isCNAnalysisQuote(quote: CNQuote): boolean {
-  return quote.price > 2 && quote.amount >= 50_000_000 && quote.change > -9.5 && !/(?:^|\*)ST|退$|^N/.test(quote.name);
+  return quote.price > 2 && quote.amount >= 50_000_000 && quote.change > -9.5
+    && !/^(?:XD|XR|DR)?S?\*?ST|退$|^N/i.test(quote.name);
 }
 
 function isCNAccumulationQuote(quote: CNQuote): boolean {
@@ -1837,7 +1942,7 @@ function isCNAccumulationQuote(quote: CNQuote): boolean {
 function isUSQualityQuote(quote: USQuote, tier: "standard" | "expanded" = "standard"): boolean {
   // A trailing letter is also part of many ordinary tickers (UBER, PLTR, MU).
   // Use explicit instrument labels or delimited suffixes instead.
-  const suspicious = /\b(?:WARRANTS?|RIGHTS?|UNITS?)\b|权证|认股权|配股权|单位证券/i.test(`${quote.name} ${quote.category}`)
+  const suspicious = /\b(?:WARRANTS?|RIGHTS?|UNITS?)\b|权证|认股权|配股权|单位证券/i.test(`${quote.name} ${quote.englishName} ${quote.category}`)
     || /[.-](?:W|WS|WT|R|RT|U|UN)$/.test(quote.symbol);
   if (suspicious || quote.change <= 0) return false;
   if (tier === "expanded") return quote.price >= 2 && quote.marketCap >= 100_000_000 && quote.amount >= 3_000_000;
@@ -1848,10 +1953,12 @@ function isUSQualityQuote(quote: USQuote, tier: "standard" | "expanded" = "stand
 }
 
 function classifyUSSecurity(quote: USQuote): ScreenerSecurityType {
-  const label = `${quote.name} ${quote.category}`.toUpperCase();
-  if (/(?:2X|3X|ULTRA|DAILY TARGET|LEVERAGED)/.test(label) && /ETF|FUND/.test(label)) return "杠杆ETF";
-  if (/ETF|EXCHANGE.TRADED FUND|FUND/.test(label)) return "ETF";
-  if (/TRUST/.test(label)) return "信托";
+  const fund = fundObjectives.get(quote.symbol);
+  if (fund) return fund.dailyMultiple == null ? "ETF" : "杠杆ETF";
+  const label = `${quote.name} ${quote.englishName} ${quote.category}`.toUpperCase();
+  if (/\b(?:ETF|FUND)\b|交易型开放式指数基金/.test(label))
+    return /\b(?:2X|3X|ULTRA|DAILY TARGET|LEVERAGED|INVERSE)\b|[二两三23]倍|反向|杠杆/.test(label) ? "杠杆ETF" : "ETF";
+  if (/\bTRUST\b/.test(label)) return "信托";
   return "股票";
 }
 
@@ -1927,15 +2034,18 @@ function formatLimitTime(value: number): string {
 }
 
 function normalizeTradeDate(value: unknown): string {
-  const digits = String(value ?? "").replace(/\D/g, "");
-  return /^\d{8}$/.test(digits) ? `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6, 8)}` : "";
+  const parts = /^(\d{4})[-/]?(\d{2})[-/]?(\d{2})$/.exec(String(value ?? "").trim());
+  if (!parts) return "";
+  const date = parts.slice(1).join("-");
+  return validMarketDay(date) ? date : "";
 }
 
 function normalizeUSExchange(value: unknown): string {
-  const market = String(value ?? "").toUpperCase();
+  const market = String(value ?? "").trim().toUpperCase();
   if (market.includes("NYSE") || market === "N") return "NYSE";
   if (market.includes("AMEX") || market === "A") return "AMEX";
-  return "NASDAQ";
+  if (market.includes("NASDAQ") || market === "Q") return "NASDAQ";
+  return "交易所待核验";
 }
 
 function emptyPool(): LimitPool { return { tradeDate: "", total: 0, items: [] }; }
@@ -2048,7 +2158,12 @@ function zonedTime(now: Date, timeZone: string): string {
 function signed(value: number): string { return `${value >= 0 ? "+" : ""}${round(value, 2)}`; }
 function formatInteger(value: number): string { return new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 0 }).format(value); }
 function percentChange(value: number, anchor: number): number { return anchor > 0 ? (value / anchor - 1) * 100 : 0; }
-function historicalReturn(rows: DailyRow[], days: number): number { return rows.length > days ? percentChange(rows.at(-1)!.close, rows.at(-(days + 1))!.close) : 0; }
+function historicalReturn(rows: DailyRow[], days: number): number | null {
+  if (rows.length <= days) return null;
+  const sample = rows.slice(-days - 1);
+  if (sample.some((row, i) => !(row.close > 0) || !Number.isFinite(row.close) || (i > 0 && row.date <= sample[i - 1].date))) return null;
+  return percentChange(sample.at(-1)!.close, sample[0].close);
+}
 function average(values: number[]): number { return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0; }
 function median(values: number[]): number {
   if (!values.length) return 0;

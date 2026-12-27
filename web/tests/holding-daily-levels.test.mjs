@@ -12,7 +12,7 @@ import { buildHoldingDailyLevels, getHoldingDailySession, isNearHoldingLevel,
 import { formatNumber, parseMarketCsv } from "../app/lib/market.ts";
 import { writeCachedText } from "../app/lib/browserCache.ts";
 import { readCachedPortfolioDailyHistory } from "../app/features/portfolio/cachedDailyHistory.ts";
-import { signedPercent } from "../app/features/portfolio/formatting.ts";
+import { formatUnitPrice, signedPercent } from "../app/features/portfolio/formatting.ts";
 import { describePortfolioFeeds } from "../app/features/portfolio/portfolioFeedStatus.ts";
 
 const target = "2026-12-07";
@@ -151,7 +151,7 @@ test("holding page renders the verified detail-cache levels during a cold load a
   vm.runInNewContext(transpiled, { exports, require(name) {
     if (name === "react/jsx-runtime") return jsxRuntime;
     if (name.endsWith("/market")) return { formatNumber };
-    if (name.endsWith("formatting")) return { signedPercent };
+    if (name.endsWith("formatting")) return { formatUnitPrice, signedPercent };
     return { default: {} };
   } });
   const render = (status) => {

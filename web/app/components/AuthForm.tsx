@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
-import { authDestination, authRequest, passwordValidationMessage, safeAuthReturnPath } from "../lib/authClient";
+import { authDestination, authRequest, passwordValidationMessage, safeAuthReturnPath, type AuthUser } from "../lib/authClient";
 import { useAuth } from "./AuthProvider";
 import styles from "./Auth.module.css";
 
@@ -18,26 +18,33 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
   const [confirmation, setConfirmation] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{ field?: string; message: string } | null>(null);
 
   useEffect(() => { if (user) router.replace(next); }, [user, next, router]);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy) return;
-    setError("");
+    setError(null);
     if (isRegister) {
-      if (!displayName.trim()) { setError("请填写你的昵称。"); return; }
+      const invalid = (field: string, message: string) => {
+        setError({ field, message });
+        event.currentTarget.querySelector<HTMLInputElement>(`[name="${field}"]`)?.focus();
+      };
+      if (!displayName.trim()) return invalid("displayName", "请填写你的昵称。");
       const passwordError = passwordValidationMessage(password);
-      if (passwordError) { setError(passwordError); return; }
-      if (password !== confirmation) { setError("两次输入的密码不一致。"); return; }
+      if (passwordError) return invalid("password", passwordError);
+      if (password !== confirmation) return invalid("passwordConfirmation", "两次输入的密码不一致。");
     }
     setBusy(true);
     try {
-      await authRequest(`/api/auth/${mode}`, { method: "POST", body: JSON.stringify({ email: email.trim(), password, ...(isRegister ? { displayName: displayName.trim() } : {}) }) });
+      const { user: signedIn } = await authRequest<{ user: AuthUser }>(`/api/auth/${mode}`, { method: "POST", body: JSON.stringify({ email: email.trim(), password, ...(isRegister ? { displayName: displayName.trim() } : {}) }) });
       setPassword("");
       setConfirmation("");
-      await refresh(true);
+      const confirmed = await refresh(true);
+      if (!confirmed || confirmed.id !== signedIn.id) {
+        throw new Error(isRegister ? "账号已创建，但未能确认登录状态，请前往登录。" : "未能确认登录状态，请检查浏览器是否允许 Cookie 后重试。");
+      }
       if (typeof BroadcastChannel !== "undefined") {
         const channel = new BroadcastChannel("trendsight-auth");
         channel.postMessage("session-changed");
@@ -45,34 +52,64 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
       }
       router.replace(next);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "操作未完成，请重试。");
+      setError({ message: reason instanceof Error ? reason.message : "操作未完成，请重试。" });
     } finally {
       setBusy(false);
     }
   };
 
+  const feedback = (field: string) => error?.field === field
+    ? <small className={styles.fieldError} role="alert" id="auth-error">{error.message}</small> : null;
+
   return <main className={styles.authPage}>
     <header className={styles.authHeader}><Link className={styles.brand} href="/"><span className={styles.brandMark} aria-hidden="true" /><span>TrendSight<small>市场研究工作台</small></span></Link><Link className={styles.backLink} href="/">继续查询股票 <span aria-hidden="true">↗</span></Link></header>
     <div className={styles.authLayout}>
-      <section className={styles.introduction}>
+      <div className={styles.introduction}>
         <span className={styles.eyebrow}>你的个人研究空间</span>
-        <h1>跟踪自选和持仓，<br />回看每次交易。</h1>
+        <p>跟踪自选和持仓，<br />回看每次交易。</p>
         <div className={styles.featureList}>
           <div><span aria-hidden="true">01</span><div><strong>自选与持仓</strong><p>集中查看关注的股票，按市场核对持仓和收益。</p></div></div>
           <div><span aria-hidden="true">02</span><div><strong>选股与全球市场</strong><p>按条件筛选股票，对照全球指数的表现。</p></div></div>
           <div><span aria-hidden="true">03</span><div><strong>交易复盘</strong><p>记录交易理由与执行结果，换设备也能继续编辑。</p></div></div>
         </div>
-      </section>
+      </div>
       <section className={styles.formCard} aria-labelledby="auth-title">
-        <span className={styles.eyebrow}>{isRegister ? "开始积累" : "欢迎回来"}</span>
-        <h2 id="auth-title">{isRegister ? "创建你的账号" : "登录 TrendSight"}</h2>
+        <span className={styles.eyebrow}>{isRegister ? "注册" : "欢迎回来"}</span>
+        <h1 id="auth-title">{isRegister ? "创建你的账号" : "登录 TrendSight"}</h1>
         <p className={styles.formIntro}>{isRegister ? "注册并登录" : "登录"}后继续{authDestination(next)}</p>
-        <form onSubmit={submit} className={styles.form} aria-busy={busy}>
-          {isRegister && <label className={styles.field}>昵称<input name="displayName" autoComplete="nickname" placeholder="如何称呼你" required maxLength={40} value={displayName} onChange={(event) => setDisplayName(event.target.value)} disabled={busy} /></label>}
+        <form onSubmit={submit} className={styles.form} aria-busy={busy} onChange={(event) => {
+          const name = event.target.name;
+          if (name === error?.field || (name === "password" && error?.field === "passwordConfirmation")) setError(null);
+        }}>
+          {isRegister && <div className={styles.field}>
+            <label htmlFor="auth-name">昵称</label>
+            <input id="auth-name" name="displayName" autoComplete="nickname" placeholder="如何称呼你" required maxLength={40}
+              value={displayName} onChange={(event) => setDisplayName(event.target.value)} disabled={busy}
+              aria-invalid={error?.field === "displayName"} aria-describedby={error?.field === "displayName" ? "auth-error" : undefined} />
+            {feedback("displayName")}
+          </div>}
           <label className={styles.field}>邮箱<input type="email" name="email" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="name@example.com" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} disabled={busy} /></label>
-          <label className={styles.field}>密码<div className={styles.passwordInput}><input type={showPassword ? "text" : "password"} name="password" autoComplete={isRegister ? "new-password" : "current-password"} placeholder={isRegister ? "至少 8 位，包含字母和数字" : "输入你的密码"} required minLength={isRegister ? 8 : undefined} maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} disabled={busy} aria-describedby={isRegister ? "password-help" : undefined} /><button type="button" aria-label={showPassword ? "隐藏密码" : "显示密码"} aria-pressed={showPassword} onClick={() => setShowPassword(!showPassword)}>{showPassword ? "隐藏" : "显示"}</button></div>{isRegister && <small id="password-help">8–128 个字符，同时包含英文字母和数字。</small>}</label>
-          {isRegister && <label className={styles.field}>确认密码<input type={showPassword ? "text" : "password"} name="passwordConfirmation" autoComplete="new-password" placeholder="再次输入密码" required minLength={8} maxLength={128} value={confirmation} onChange={(event) => setConfirmation(event.target.value)} disabled={busy} /></label>}
-          {error && <p className={styles.error} role="alert">{error}</p>}
+          <div className={styles.field}>
+            <label htmlFor="auth-password">密码</label>
+            <div className={styles.passwordInput}>
+              <input id="auth-password" type={showPassword ? "text" : "password"} name="password" autoComplete={isRegister ? "new-password" : "current-password"}
+                autoCapitalize="none" spellCheck={false} placeholder={isRegister ? "设置密码" : "输入你的密码"} required minLength={isRegister ? 8 : undefined}
+                maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} disabled={busy}
+                aria-invalid={error?.field === "password"} aria-describedby={error?.field === "password" ? "auth-error" : isRegister ? "password-help" : undefined} />
+              <button type="button" aria-label={showPassword ? "隐藏密码" : "显示密码"} aria-controls={isRegister ? "auth-password auth-confirmation" : "auth-password"}
+                onClick={() => setShowPassword(!showPassword)}>{showPassword ? "隐藏" : "显示"}</button>
+            </div>
+            {isRegister && (feedback("password") ?? <small id="password-help">8–128 个字符，同时包含英文字母和数字。</small>)}
+          </div>
+          {isRegister && <div className={styles.field}>
+            <label htmlFor="auth-confirmation">确认密码</label>
+            <input id="auth-confirmation" type={showPassword ? "text" : "password"} name="passwordConfirmation" autoComplete="new-password"
+              autoCapitalize="none" spellCheck={false} placeholder="再次输入密码" required minLength={8} maxLength={128}
+              value={confirmation} onChange={(event) => setConfirmation(event.target.value)} disabled={busy}
+              aria-invalid={error?.field === "passwordConfirmation"} aria-describedby={error?.field === "passwordConfirmation" ? "auth-error" : undefined} />
+            {feedback("passwordConfirmation")}
+          </div>}
+          {error && !error.field && <p className={styles.error} role="alert">{error.message}</p>}
           <button className={styles.primaryButton} type="submit" disabled={busy}>{busy ? (isRegister ? "正在创建账号…" : "正在登录…") : (isRegister ? "创建账号并登录" : "登录")}</button>
         </form>
         <p className={styles.switchMode}>{isRegister ? "已经有账号？" : "还没有账号？"}<Link href={`/${isRegister ? "login" : "register"}${next !== "/" ? `?next=${encodeURIComponent(next)}` : ""}`}>{isRegister ? "去登录" : "创建账号"} <span aria-hidden="true">→</span></Link></p>

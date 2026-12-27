@@ -49,11 +49,12 @@ export function MarketSamples({ entries, market, onShow, onEdit }: {
     if (group !== "closed" && rows.length === 1) { onEdit(rows[0]); return; }
     onShow({ label: `${label} · ${tradeGroupLabels[group]}`, matches: (item) => item.market === market && tradeGroup(item) === group });
   }
+  const trades = [...groups.values()].reduce((count, rows) => count + rows.length, 0);
   const net = stats.netPnl?.toLocaleString("zh-CN", { style: "currency", currency: market === "CN" ? "CNY" : "USD", currencyDisplay: "narrowSymbol" });
   return <section className={styles.ruleCard}>
     <h3>{label}</h3>
     <div className={styles.insightNumbers}>
-      <div><span>已实现净盈亏</span><strong>{net ?? "—"}</strong></div>
+      <div><span>已实现净盈亏</span><strong data-direction={stats.netPnl == null ? "" : stats.netPnl > 0 ? "up" : stats.netPnl < 0 ? "down" : ""}>{net ?? "—"}</strong></div>
       <div><span>盈利比例</span>
         <button type="button" disabled={!stats.closedTrades} onClick={() => show("closed")}>
           {stats.closedTrades ? `${stats.wins}/${stats.closedTrades} · ${rate(stats.winRate)}` : "暂无样本"}
@@ -61,13 +62,17 @@ export function MarketSamples({ entries, market, onShow, onEdit }: {
       </div>
       <div><span>完整平仓样本</span><button type="button" disabled={!stats.closedTrades} onClick={() => show("closed")}>{stats.closedTrades} 笔</button></div>
     </div>
-    <p className={styles.scope}>以下交易每笔只列一项首要原因，观察记录不参与统计。</p>
-    <div className={styles.actions}>
+    {trades > 0 && <div className={styles.tradeCoverage}>
+      <span>计入净盈亏 {stats.closedTrades} / {trades} 笔</span>
+      <progress aria-label={`${label} 净盈亏样本覆盖`} value={stats.closedTrades} max={trades} />
+    </div>}
+    {trades > stats.closedTrades && <p className={styles.scope}>未计入的 {trades - stats.closedTrades} 笔交易按首要原因归类，点击可补充记录。</p>}
+    {trades > stats.closedTrades && <div className={styles.actions}>
       {(Object.keys(tradeGroupLabels) as TradeGroup[]).filter((key) => key !== "closed").map((key) =>
         <button type="button" key={key} disabled={!groups.has(key)} onClick={() => show(key)}>
           {tradeGroupLabels[key]} {groups.get(key)?.length ?? 0}
         </button>)}
-    </div>
-    <p className={styles.scope}>仅统计手动录入的已完成交易。样本量较小时，盈利比例容易受单笔交易影响。</p>
+    </div>}
+    <p className={styles.scope}>{trades ? "观察记录不参与统计。样本较少时，单笔交易对盈利比例影响较大。" : "尚无交易记录。观察记录不参与统计。"}</p>
   </section>;
 }

@@ -30,7 +30,10 @@ test("keeps the shared stock banner and search touch-friendly on mobile", () => 
   assert.match(bannerSource, /aria-label="搜索股票" aria-expanded=\{mobile && searchOpen\}/);
   assert.match(bannerSource, /aria-label="关闭股票搜索"/);
   assert.match(bannerStyles, /@media \(max-width: 820px\)[\s\S]*?\.banner \.search input \{ min-height: 44px;[\s\S]*?font-size: 16px;/);
-  assert.match(bannerStyles, /@media \(max-width: 820px\)[\s\S]*?grid-template-columns: minmax\(0, 1fr\) auto;/);
+  assert.match(mobileChrome, /\.banner\[data-search-open="true"\] \.searchField \{[^}]*grid-template-columns: auto minmax\(0, 1fr\) auto;/);
+  assert.match(mobileChrome, /\.banner\[data-search-open="true"\] \.marketChoice \{[^}]*grid-column: 1;[^}]*min-height: 44px;/);
+  assert.match(mobileChrome, /\.banner\[data-search-open="true"\] \.searchField input \{[^}]*grid-column: 2;/);
+  assert.match(mobileChrome, /\.banner\[data-search-open="true"\] \.searchField > button\[type="submit"\] \{[^}]*grid-column: 3;/);
   assert.match(bannerStyles, /@media \(max-width: 820px\)[\s\S]*?\.addButton \{ display: none; \}/);
   assert.match(bannerStyles, /@media \(max-width: 820px\)[\s\S]*?\.searchField > button\[type="submit"\] \{[^}]*display: inline-flex;/);
   assert.match(bannerSource, /className=\{styles\.mobileButtonLabel\}/);

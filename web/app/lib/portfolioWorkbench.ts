@@ -3,9 +3,10 @@ import type { NewsItem } from "./news.ts";
 import { groupNewsEvents } from "./newsEvents.ts";
 import type { NextDayPredictionReport } from "./nextDayPrediction.ts";
 import { buildPortfolioPredictionConclusion } from "./portfolioPrediction.ts";
-import { provisionalProfitReason, type ProfitEvidence } from "./quoteEvidence.ts";
+import { publicationTime } from "./predictionNews.ts";
+import { exchangeClock, provisionalProfitReason, type ProfitEvidence } from "./quoteEvidence.ts";
 import { currencyOf, marketOf, stockStorageKey, type StockCurrency, type StockMarket } from "./security.ts";
-import { candidateQuoteIssue, candidateSnapshotIssue, hasTradingBarrier, isSpecialTreatment } from "./screenerAssessment.ts";
+import { candidateQuoteIssue, candidateSnapshotIssue, hasTradingBarrier, isBeijingListing, isSpecialTreatment } from "./screenerAssessment.ts";
 import type { ScreenerFeed, ScreenerOpportunity } from "./screenerTypes.ts";
 import type { StockScoreReport } from "./stockScore.ts";
 import { calculatePortfolioTotals, convertPortfolioTotalsToCny, type PortfolioTotals, type WatchlistStock } from "./watchlist.ts";
@@ -237,10 +238,10 @@ export function buildPortfolioWorkbenchDigest(
   })).sort((left, right) => right.action.priority - left.action.priority || (left.profitPct ?? 0) - (right.profitPct ?? 0));
 
   const bsSignals = buildBsSignals(watchlist, holdings, quotes);
-  const attentionNews = selectAttentionNews(watchlist, quotes);
+  const { attentionNews, latestUpdate } = selectAttentionNews(watchlist, quotes, latestMarketDates);
   const conflicts = buildSignalConflicts(watchlist, holdings, quotes);
   const quoteCoverage = buildQuoteCoverage(watchlist, quotes);
-  const newsCoverage = buildNewsCoverage(watchlist, quotes);
+  const newsCoverage = buildNewsCoverage(watchlist, quotes, latestUpdate);
 
   return {
     totals,
@@ -266,7 +267,7 @@ export function buildPortfolioWorkbenchDigest(
 export function discoveryReviewPool(feed: ScreenerFeed, watchlist: WatchlistStock[]) {
   const watched = new Set(watchlist.map(stockStorageKey));
   return feed.opportunities
-    .filter((idea) => idea.market === feed.market && !hasTradingBarrier(idea) && !isSpecialTreatment(idea))
+    .filter((idea) => idea.market === feed.market && !isBeijingListing(idea) && !hasTradingBarrier(idea) && !isSpecialTreatment(idea))
     .filter((idea) => idea.market !== "CN" || (idea.limitStatus?.state === "not-listed" && idea.limitStatus.date === feed.tradeDate))
     .filter((idea) => !watched.has(stockStorageKey({ code: idea.symbol, market: idea.market })))
     .filter((idea) => ["强烈关注", "值得关注"].includes(idea.recommendation))
@@ -528,7 +529,11 @@ function quoteStaleReason(
   return null;
 }
 
-function buildNewsCoverage(watchlist: WatchlistStock[], quotes: Record<string, PortfolioWorkbenchQuote | undefined>): PortfolioNewsCoverage {
+function buildNewsCoverage(
+  watchlist: WatchlistStock[],
+  quotes: Record<string, PortfolioWorkbenchQuote | undefined>,
+  latestUpdate: string,
+): PortfolioNewsCoverage {
   const states = watchlist.map((stock) => ({ key: stockStorageKey(stock), quote: quotes[stockStorageKey(stock)] }));
   const newsStatus = (quote: PortfolioWorkbenchQuote | undefined) => quote?.newsStatus ?? (quote?.newsItems ? "ready" : quote?.status === "error" ? "error" : quote?.status === "loading" ? "loading" : "idle");
   const failedStates = states.filter(({ quote }) => newsStatus(quote) === "error");
@@ -539,34 +544,83 @@ function buildNewsCoverage(watchlist: WatchlistStock[], quotes: Record<string, P
     loading: states.filter(({ quote }) => ["idle", "loading"].includes(newsStatus(quote))).length,
     failed: failedStates.length,
     lagging: 0,
-    latestUpdate: states.flatMap(({ quote }) => quote?.newsItems?.map((item) => item.publishedAt) ?? []).filter(Boolean).sort().at(-1) ?? "",
+    latestUpdate,
     failedKeys: failedStates.map(({ key }) => key),
     totalItems: states.reduce((sum, { quote }) => sum + (quote?.newsItems?.length ?? 0), 0),
   };
 }
 
-function selectAttentionNews(watchlist: WatchlistStock[], quotes: Record<string, PortfolioWorkbenchQuote | undefined>): PortfolioAttentionNews[] {
-  const quoteAnchor = Math.max(0, ...watchlist.map((stock) => newsTimestamp(quotes[stockStorageKey(stock)]?.date ?? "")));
-  const cutoff = (quoteAnchor || Date.now()) - newsRecencyDays * 86_400_000;
+function portfolioPublication(value: string, market: StockMarket) {
+  const publishedAt = publicationTime(value, market);
+  if (!publishedAt) return null;
+  // An explicit offset distinguishes the two occurrences of a New York fall-back clock.
+  const raw = value.trim().replace(" ", "T");
+  if (/(?:Z|[+-]\d\d:?\d\d)$/.test(raw)) {
+    const instant = Date.parse(raw);
+    return Number.isFinite(instant) ? { publishedAt, instant } : null;
+  }
+  // For date-only reports use the start of the day for ordering only. Never display a made-up time.
+  const [date, time = "00:00:00"] = publishedAt.split(" ");
+  for (const offset of market === "CN" ? ["+08:00"] : ["-04:00", "-05:00"]) {
+    const instant = Date.parse(`${date}T${time}${offset}`);
+    if (!Number.isFinite(instant)) continue;
+    if (market === "US") {
+      const local = exchangeClock(market, new Date(instant));
+      if (local.date !== date || local.time !== time.slice(0, 8)) continue;
+    }
+    return { publishedAt, instant };
+  }
+  return null;
+}
+
+function selectAttentionNews(
+  watchlist: WatchlistStock[],
+  quotes: Record<string, PortfolioWorkbenchQuote | undefined>,
+  latestMarketDates: Partial<Record<StockMarket, string>>,
+) {
+  const now = Date.now();
+  const cutoff = (market: StockMarket) => {
+    const today = exchangeClock(market, new Date(now)).date;
+    const date = latestMarketDates[market];
+    const anchor = date && date <= today && publicationTime(date, market) === date ? date : today;
+    return Date.parse(anchor) - newsRecencyDays * 86_400_000;
+  };
+  const cutoffs = { CN: cutoff("CN"), US: cutoff("US") };
+  let latestUpdate = "";
+  let latestInstant = -Infinity;
   const candidates = watchlist.flatMap((stock) => {
     const stockKey = stockStorageKey(stock);
-    const recent = (quotes[stockKey]?.newsItems ?? []).filter((item) => newsTimestamp(item.publishedAt) >= cutoff);
-    return groupNewsEvents(recent).map(({ item, key, stage, disclosure, sources }): PortfolioAttentionNews => {
+    const market = marketOf(stock);
+    const recent = new Map<NewsItem, number>();
+    for (const item of quotes[stockKey]?.newsItems ?? []) {
+      const stamp = portfolioPublication(item.publishedAt, market);
+      if (!stamp || stamp.instant > now) continue;
+      const { publishedAt, instant } = stamp;
+      if (instant > latestInstant) {
+        latestInstant = instant;
+        latestUpdate = publishedAt;
+      }
+      // The lower bound is a local calendar day. Reports after the last close still belong here.
+      if (Date.parse(publishedAt.slice(0, 10)) < cutoffs[market]) continue;
+      recent.set(item.publishedAt === publishedAt ? item : { ...item, publishedAt }, instant);
+    }
+    return groupNewsEvents([...recent.keys()]).map(({ item, key, stage, disclosure, sources }) => {
       const eventSummary = [
         stage, sources.length > 1 ? `同一事件 ${sources.length} 份来源` : "",
         disclosure ? `原始披露 ${disclosure.publishedAt.slice(0, 10) || "日期待核验"}` : "",
       ].filter(Boolean).join(" · ");
-      return {
-        key: `${stockKey}:${key}`, stockKey, code: stock.code, stockName: stock.name, market: marketOf(stock), title: item.title,
+      const news: PortfolioAttentionNews = {
+        key: `${stockKey}:${key}`, stockKey, code: stock.code, stockName: stock.name, market, title: item.title,
         summary: item.summary, url: item.url, media: item.media || item.portal || "来源待核验", publishedAt: item.publishedAt,
         sentiment: item.sentiment, eventType: item.eventType ?? "其他事件", sourceQuality: item.sourceQuality ?? "低",
         eventSummary,
         attention: item.sentiment === "负面" ? "风险" : item.sentiment === "正面" ? "利好" : "事件",
       };
+      return { news, instant: recent.get(item)! };
     });
   });
-  return candidates
-    .sort((left, right) => newsRank(right) - newsRank(left) || right.publishedAt.localeCompare(left.publishedAt));
+  candidates.sort((left, right) => newsRank(right.news) - newsRank(left.news) || right.instant - left.instant);
+  return { attentionNews: candidates.map(({ news }) => news), latestUpdate };
 }
 
 function newsRank(item: PortfolioAttentionNews): number {

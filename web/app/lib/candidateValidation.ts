@@ -1,5 +1,7 @@
 import { equitySessionClose, previousEquitySessions } from "./equitySessions.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
+import { isBeijingListing } from "./screenerAssessment.ts";
+import { validMarketTime } from "./cnMarketValidation.ts";
 import { nextTradingDate } from "./researchWindows.ts";
 import type { HoldingAnnouncement, HoldingAnnouncementFeed } from "./holdingAnnouncements.ts";
 import type { HoldingTurnoverReport } from "./holdingTurnover.ts";
@@ -46,7 +48,8 @@ export function catalystEvidence(feed: HoldingAnnouncementFeed | null, cutoff: D
     item.disclosureDate >= feed.from && item.disclosureDate <= today && item.disclosureDate <= feed.to
     && (item.publishedAt ? Date.parse(item.publishedAt) <= cutoff.valueOf() : item.disclosureDate < today)
   ).map((item) => {
-    const risk = /终止|撤回|取消|不予|未获|未通过|延期|风险提示|立案调查|行政处罚/.test(item.title);
+    const title = item.title.replace(/(?:不予|免予)(?:作出|给予)?行政处罚/g, "");
+    const risk = /终止|撤回|取消|不予|未获|未通过|延期|风险提示|立案调查|行政处罚/.test(title);
     const milestone = /中标|合同|订单|注册证|获批|批复|核准/.test(item.title)
       && (item.stage === "approved" || item.stage === "implemented");
     return { item, points: risk ? -3 : milestone ? 3 : 0 };
@@ -71,8 +74,18 @@ export function rankCandidates(feed: ScreenerFeed, stocks: ScreenerOpportunity[]
     const evidence = extra.get(stock.symbol);
     const report = evidence?.turnover;
     const t = report?.turnover;
-    const aligned = stock.market === feed.market && stock.chart.dates.at(-1) === feed.tradeDate
-      && stock.audit.lastBarDate === feed.tradeDate && stock.chart.volumes.at(-1)! > 0 && !!previousDay;
+    const quote = stock.quoteEvidence;
+    const lastBar = stock.chart.dates.at(-1);
+    // An immutable intraday scan deliberately ends its daily bars at the
+    // previous session. Only a dated quote can bridge that gap for base scores.
+    const intraday = feed.market === "CN" && feed.diagnostics.round?.snapshotKind === "versioned"
+      && clock?.date === feed.tradeDate && stock.audit.evaluationDate === feed.tradeDate
+      && lastBar === previousDay && quote?.tradeDate === feed.tradeDate
+      && validMarketTime(quote.time) && quote.time <= clock.time;
+    const aligned = stock.market === feed.market && !!previousDay && stock.chart.volumes.at(-1)! > 0
+      && stock.audit.lastBarDate === lastBar && (!quote?.tradeDate || quote.tradeDate === feed.tradeDate)
+      && (!stock.audit.evaluationDate || stock.audit.evaluationDate === feed.tradeDate)
+      && (lastBar === feed.tradeDate || intraday);
     const comparable = aligned && clock && clock.date === feed.tradeDate && feed.market === "CN"
       && report && !report.turnoverFailed && t && !t.delayed && t.date === feed.tradeDate
       && t.time && t.time === cutoffTime(clock.time) ? report : null;
@@ -89,8 +102,8 @@ export function rankCandidates(feed: ScreenerFeed, stocks: ScreenerOpportunity[]
       : peers.length ? peers.reduce((sum, value) => sum + value, 0) / peers.length : null;
     const window = stock.audit.benchmarkWindow;
     const { prices, dates } = stock.chart;
-    const relative = aligned && window?.to === feed.tradeDate && window.from === dates.at(-21)
-      && prices.at(-21)! > 0 && prices.at(-1)! > 0 && Number.isFinite(stock.benchmarkReturn20)
+    const relative = aligned && lastBar === feed.tradeDate && window?.to === feed.tradeDate && window.from === dates.at(-21)
+      && prices.at(-21)! > 0 && prices.at(-1)! > 0 && stock.benchmarkReturn20 != null && Number.isFinite(stock.benchmarkReturn20)
       ? (prices.at(-1)! / prices.at(-21)! - 1) * 100 - stock.benchmarkReturn20 : null;
     const catalyst: Catalyst = feed.market === "CN" && clock?.date === feed.tradeDate && evidence
       ? catalystEvidence(evidence.announcements, cutoff)
@@ -183,6 +196,8 @@ export function freezeCandidates(feed: ScreenerFeed, previous: boolean, strategy
     || roundStatus(feed.diagnostics.round, now.valueOf()).stale || !target
     || !equitySessionClose(feed.market, feed.tradeDate) || exchangeClock(feed.market, now).date !== feed.tradeDate
     || !ranked.length) throw new Error("仅可留存当日扫描的候选");
+  if (!ranked.some(row => Number.isFinite(row.score) && !isBeijingListing(row.stock)))
+    throw new Error("暂无已评分且可核验的候选，未占用当日留存名额");
   if (batches.some((batch) => batch.date === feed.tradeDate)) throw new Error("当日已有记录，保留首次排名");
   const rows = ranked.map(({ stock, score, coverage }) => ({ symbol: stock.symbol, name: stock.name, score, coverage }));
   const batch = {

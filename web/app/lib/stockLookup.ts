@@ -1,3 +1,6 @@
+import { cnStockVenue, eastmoneyStockMarket, parseCnStockCode } from "./cnMarketValidation.ts";
+import { createRequestDeadline } from "./requestDeadline.ts";
+
 const stockSearchEndpoint = "https://searchapi.eastmoney.com/api/suggest/get";
 const stockSearchToken = "D43BF722C8E33BDC906FB84D85E326E8";
 const maxLookupResponseBytes = 1024 * 1024;
@@ -14,6 +17,11 @@ export function normalizeStockLookupRequest(value: unknown): { query: string } {
   if (query.length > 40 || /[\u0000-\u001f\u007f]/.test(query)) {
     throw new Error("股票名称或代码格式无效");
   }
+  if (/^(?:sh|sz|bj)?\d{6}(?:\.(?:sh|sz|bj))?$/i.test(query)) {
+    const code = parseCnStockCode(query);
+    if (!code) throw new Error("沪深证券代码或交易所不匹配");
+    return { query: code };
+  }
   return { query };
 }
 
@@ -29,11 +37,14 @@ export function stockCandidates(value: unknown, query: string): StockLookupResul
     };
   } | null)?.QuotationCodeTable;
   const items = Array.isArray(table?.Data) ? table.Data : [];
+  const exactCode = /^\d{6}$/.test(query);
   const candidates = items.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
     const code = String(item.Code ?? "").trim();
     const name = String(item.Name ?? "").trim();
     const quoteID = String(item.QuoteID ?? "").trim();
-    if (!/^\d{6}$/.test(code) || !name || item.Classify !== "AStock" || !/^[01]\./.test(quoteID)) return [];
+    if (!/^[036]\d{5}$/.test(code) || !parseCnStockCode(code) || !name || item.Classify !== "AStock" || (exactCode && code !== query)
+      || quoteID !== `${eastmoneyStockMarket(code)}.${code}`) return [];
     return [{ code, name }];
   });
   const normalizedQuery = normalizeStockName(query);
@@ -55,7 +66,13 @@ function parseLookupPayload(body: string): unknown {
   const jsonp = value.match(/^[\w$.]+\(([\s\S]*)\)\s*;?$/);
   if (jsonp) payloadText = jsonp[1];
   try {
-    return JSON.parse(payloadText);
+    const payload = JSON.parse(payloadText);
+    const table = payload?.QuotationCodeTable;
+    if (payload?.success === false || !table || (table.Status !== undefined && table.Status !== 0)
+      || (!Array.isArray(table.Data) && !(table.Data === null && table.TotalCount === 0))) {
+      throw new Error("股票名称服务返回了异常数据，请稍后重试");
+    }
+    return payload;
   } catch (reason) {
     if (reason instanceof SyntaxError) throw new Error("股票名称服务返回了异常页面，请稍后重试");
     throw reason;
@@ -66,14 +83,15 @@ export function parseStockLookupResponse(body: string, query: string): StockLook
   return pickStockLookupResult(parseLookupPayload(body), query);
 }
 
-export async function lookupStock(query: string): Promise<StockLookupResult> {
-  return parseStockLookupResponse(await requestLookup(query), query);
+export async function lookupStock(query: string, signal?: AbortSignal): Promise<StockLookupResult> {
+  return parseStockLookupResponse(await requestLookup(query, signal), query);
 }
 
-export async function lookupStockCandidates(query: string) {
-  const feeds = [requestLookup(query).then((body) => stockCandidates(parseLookupPayload(body), query))];
-  if (!/^\d{6}$/.test(query)) feeds.push(sinaStockMatches(query));
+export async function lookupStockCandidates(query: string, signal?: AbortSignal) {
+  const feeds = [requestLookup(query, signal).then((body) => stockCandidates(parseLookupPayload(body), query))];
+  if (!/^\d{6}$/.test(query)) feeds.push(sinaStockMatches(query, signal));
   const results = await Promise.allSettled(feeds);
+  signal?.throwIfAborted();
   const candidates = results.flatMap((result) => result.status === "fulfilled" ? result.value : []);
   if (!candidates.length) {
     const error = results.find((result) => result.status === "rejected");
@@ -82,49 +100,58 @@ export async function lookupStockCandidates(query: string) {
   return [...new Map(candidates.map((item) => [item.code, item])).values()].slice(0, 10);
 }
 
-async function sinaStockMatches(query: string): Promise<StockLookupResult[]> {
+async function sinaStockMatches(query: string, signal?: AbortSignal): Promise<StockLookupResult[]> {
   const url = new URL("https://suggest3.sinajs.cn/suggest/type=11");
   url.searchParams.set("key", query);
   url.searchParams.set("name", "trendsight");
-  const response = await fetch(url, {
-    headers: { Referer: "https://finance.sina.com.cn/" },
-    signal: AbortSignal.timeout(3000),
-  });
-  if (!response.ok) throw new Error(`股票检索服务请求失败 HTTP ${response.status}`);
-  const bytes = await response.arrayBuffer();
+  const deadline = createRequestDeadline(signal, 3_000);
+  const bytes = await deadline.run(async () => {
+    const response = await fetch(url, {
+      headers: { Referer: "https://finance.sina.com.cn/" },
+      signal: deadline.signal,
+    });
+    if (!response.ok) throw new Error(`股票检索服务请求失败 HTTP ${response.status}`);
+    return response.arrayBuffer();
+  }).finally(deadline.dispose);
   if (bytes.byteLength > maxLookupResponseBytes) throw new Error("股票名称查询响应过大");
   const body = new TextDecoder("gbk").decode(bytes);
-  const records = body.match(/="([^"]*)";?\s*$/)?.[1] ?? "";
+  const records = body.match(/^\s*(?:var\s+)?trendsight\s*=\s*"([^"]*)";?\s*$/)?.[1];
+  if (records === undefined) throw new Error("新浪检索服务返回了异常数据");
   return records.split(";").flatMap((row) => {
     const [, type, code, identifier, name] = row.split(",");
-    if (type !== "11" || !name || !/^\d{6}$/.test(code) || !["sh" + code, "sz" + code].includes(identifier)) return [];
+    if (type !== "11" || !name || !/^[036]\d{5}$/.test(code) || !parseCnStockCode(code) || identifier !== cnStockVenue(code) + code) return [];
     return [{ code, name }];
   });
 }
 
-async function requestLookup(query: string) {
+async function requestLookup(query: string, signal?: AbortSignal) {
   const endpoint = new URL(stockSearchEndpoint);
   endpoint.searchParams.set("input", query);
   endpoint.searchParams.set("type", "14");
   endpoint.searchParams.set("token", stockSearchToken);
   endpoint.searchParams.set("cb", "ticklensLookup");
-  let response: Response;
+  const deadline = createRequestDeadline(signal, 10_000);
   try {
-    response = await fetch(endpoint, {
-      headers: {
-        Accept: "application/json",
-        Referer: "https://quote.eastmoney.com/",
-        "User-Agent": "Mozilla/5.0 (compatible; TickLens/1.0)",
-      },
-      signal: AbortSignal.timeout(10_000),
+    return await deadline.run(async () => {
+      const response = await fetch(endpoint, {
+        headers: {
+          Accept: "application/json",
+          Referer: "https://quote.eastmoney.com/",
+          "User-Agent": "Mozilla/5.0 (compatible; TickLens/1.0)",
+        },
+        signal: deadline.signal,
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const body = await response.text();
+      if (body.length > maxLookupResponseBytes) throw new Error("股票名称查询响应过大");
+      return body;
     });
   } catch (reason) {
+    if (deadline.signal.aborted) throw deadline.signal.reason;
     throw new Error(`股票名称查询失败：${reason instanceof Error ? reason.message : "网络连接异常"}`);
+  } finally {
+    deadline.dispose();
   }
-  if (!response.ok) throw new Error(`股票名称查询失败：HTTP ${response.status}`);
-  const body = await response.text();
-  if (body.length > maxLookupResponseBytes) throw new Error("股票名称查询响应过大");
-  return body;
 }
 
 function normalizeStockName(value: string): string {

@@ -247,12 +247,11 @@ export function backtestGuideSignals(
         const path = candles.slice(signal.index + 1, exit.index + (exit.execution === "close" ? 1 : 0));
         // For an opening exit, the rest of that day's high/low was never held.
         if (exit.execution === "open") path.push({ ...target, high: exit.price, low: exit.price });
-        const worstAdverseMove = signal.direction === "buy"
-          ? Math.min(0, ...path.map((candle) => ((candle.low / entry.open) - 1) * 100))
-          : Math.min(0, ...path.map((candle) => ((entry.open / candle.high) - 1) * 100));
-        const bestFavorableMove = signal.direction === "buy"
-          ? Math.max(0, ...path.map((candle) => ((candle.high / entry.open) - 1) * 100))
-          : Math.max(0, ...path.map((candle) => ((entry.open / candle.low) - 1) * 100));
+        // Measure both directions against the same entry price as grossReturn.
+        const low = Math.min(0, ...path.map(row => (row.low / entry.open - 1) * 100));
+        const high = Math.max(0, ...path.map(row => (row.high / entry.open - 1) * 100));
+        const worstAdverseMove = signal.direction === "buy" ? low : -high;
+        const bestFavorableMove = signal.direction === "buy" ? high : -low;
         const benchmarkEntry = benchmarkByDate.get(entry.date);
         const benchmarkTarget = benchmarkByDate.get(target.date);
         const benchmarkReturn = benchmarkEntry && benchmarkTarget && benchmarkEntry.open > 0
@@ -262,8 +261,7 @@ export function backtestGuideSignals(
         const study = setup ? {
           setup, direction: signal.direction,
           move: signal.direction === "buy" ? strategyReturn : -grossReturn,
-          low: Math.min(0, ...path.map(row => (row.low / entry.open - 1) * 100)),
-          high: Math.max(0, ...path.map(row => (row.high / entry.open - 1) * 100)),
+          low, high,
         } : null;
         return [{ study, strategyReturn, tradeCostPct, worstAdverseMove, bestFavorableMove, excessReturn: benchmarkReturn == null ? null : strategyReturn - benchmarkReturn }];
       });
@@ -352,7 +350,7 @@ export function backtestGuideSignals(
 export function resolveCnPriceLimitPct(code: string, date: string, name = ""): number | null {
   const normalizedCode = code.trim().replace(/^(?:sh|sz|bj)/i, "").replace(/\.(?:sh|sz|bj)$/i, "");
   if (!/^\d{6}$/.test(normalizedCode)) return 9.8;
-  if (/^[48]/.test(normalizedCode)) return 29.8;
+  if (/^(?:[48]|920)/.test(normalizedCode)) return 29.8;
   if (/^(?:688|689)/.test(normalizedCode)) return 19.8;
   if (/^(?:300|301)/.test(normalizedCode) && date >= "2020-08-24") return 19.8;
   if (/(?:\*?ST|退)/i.test(name) && date < "2026-07-06") return 4.8;
@@ -364,11 +362,13 @@ export function estimateLiquidityRoundTripCostPct(
   positionValue = 80_000,
   baseRoundTripCostPct = 0.25,
 ): number {
-  const dailyAmount = Math.max(candle.amount, candle.adjustedAmount, candle.close * candle.volume, 0);
+  // The position is denominated in cash, not adjusted historical prices.
+  const dailyAmount = [candle.amount, candle.adjustedAmount, candle.close * candle.volume]
+    .find(value => Number.isFinite(value) && value > 0) ?? 0;
   if (!(dailyAmount > 0) || !(positionValue > 0)) return Math.max(baseRoundTripCostPct, 1);
   const participation = Math.max(0, positionValue / dailyAmount);
   const liquidityPremiumPct = Math.min(0.75, Math.sqrt(participation) * 1.5);
-  return Math.min(2, Math.max(0, baseRoundTripCostPct) + liquidityPremiumPct);
+  return Math.max(0, baseRoundTripCostPct) + liquidityPremiumPct;
 }
 
 function resolveBacktestPriceLimitPct(options: SignalBacktestOptions, entryDate: string): number | null {
@@ -386,8 +386,10 @@ function assessRecentBuyStatus(primary: BacktestHorizon | undefined): { status: 
 }
 
 export function calculateRiskMetrics(candles: Candle[], benchmark: Candle[] = [], periodsPerYear = 252): RiskMetrics {
+  const boundary = candles.findIndex(candle => candle.provisional);
+  if (boundary >= 0) candles = candles.slice(0, boundary);
   const returns = simpleReturns(candles);
-  const benchmarkByDate = new Map(benchmark.map((candle) => [candle.date, candle]));
+  const benchmarkByDate = new Map(benchmark.filter(candle => !candle.provisional).map((candle) => [candle.date, candle]));
   const comparableCandles = candles.flatMap((candle) => {
     const matchingBenchmark = benchmarkByDate.get(candle.date);
     return matchingBenchmark && [candle.close, matchingBenchmark.close].every((value) => Number.isFinite(value) && value > 0)
@@ -407,7 +409,8 @@ export function calculateRiskMetrics(candles: Candle[], benchmark: Candle[] = []
   const annualizedReturn = totalReturn != null && years > 0 ? ((1 + totalReturn / 100) ** (1 / years) - 1) * 100 : null;
   const dailyMean = returns.length ? average(returns) : null;
   const dailyStd = standardDeviation(returns);
-  const downside = standardDeviation(returns.filter((value) => value < 0));
+  // Sortino uses deviations below a zero target over the full return series.
+  const downside = returns.length ? Math.sqrt(average(returns.map(value => Math.min(value, 0) ** 2))) : null;
   const drawdowns = drawdownSeries(candles.map((candle) => candle.close));
   const sorted = [...returns].sort((left, right) => left - right);
   const tailCount = Math.max(1, Math.ceil(sorted.length * 0.05));
@@ -463,7 +466,8 @@ export function buildChartEvents(
     });
   if (financialDataset.code === code) {
     financialDataset.reports.forEach((report) => {
-      const date = extractDate(report.noticeDate || report.reportDate);
+      // A period end is not evidence that the report had been published.
+      const date = extractDate(report.noticeDate || "");
       if (!date) return;
       events.push({
         date,
@@ -485,17 +489,73 @@ export function buildChartEvents(
   return events.sort((left, right) => left.date.localeCompare(right.date));
 }
 
+type ReportLoad = { phase: "idle" | "loading" | "success" | "error"; cachedAt?: string };
+
+function reportLoadIssue(label: string, load?: ReportLoad): string {
+  if (!load || load.phase === "success") return "";
+  return label + ({ idle: "未加载", loading: "加载中", error: "加载失败" })[load.phase];
+}
+
+function reportFinancialLines(code: string, data: FinancialDataset, load?: ReportLoad, isFund?: boolean): string[] {
+  if (isFund) return ["- 当前证券为基金，公司财报不适用。"];
+  const issue = reportLoadIssue("基本面", load);
+  if (issue) return [`- ${issue}。`];
+  if (!data.code) return ["- 暂无可用的基本面数据。"];
+  if (data.code !== code) return ["- 基本面数据与当前证券不匹配，已排除。"];
+  const { snapshot, analysis } = data;
+  return [
+    `- 估值截至：${snapshot?.asOfDate || "—"}`,
+    `- PE TTM：${formatMultiple(snapshot?.peTtm ?? null)}`,
+    `- PB：${formatMultiple(snapshot?.pb ?? null)}`,
+    `- 股息率 TTM：${formatPercent(snapshot?.dividendYieldTtm ?? null)}`,
+    `- 财报截至：${analysis?.latestReportDate || "—"}`,
+  ];
+}
+
+function reportNewsLines(code: string, data: ParsedNewsDataset, load?: ReportLoad): string[] {
+  const issue = reportLoadIssue("新闻", load);
+  if (issue) return [`- ${issue}，无法判断舆情。`];
+  const { codes, items, summary, skipped } = data;
+  // The summary covers the entire response. Filtering just the links would still mix stocks.
+  if (codes?.some(symbol => symbol !== code) || items.some(item => item.code !== code)) {
+    return ["- 新闻与当前证券不匹配，已排除整份舆情汇总。"];
+  }
+  const cache = load?.cachedAt ? [`- 只读缓存，保存时间：${load.cachedAt}`] : [];
+  if (!items.length) {
+    if (skipped) return [...cache, "- 未取得可核验的报道，无法判断舆情。"];
+    return [...cache, load ? "- 新闻数量：0，暂无相关报道，无法判断舆情。" : "- 暂无新闻数据，无法判断舆情。"];
+  }
+  if (summary.total !== items.length || !Number.isFinite(summary.averageScore)) {
+    return [...cache, "- 新闻汇总数据异常，无法判断舆情。"];
+  }
+  return [
+    ...cache,
+    `- 新闻数量：${summary.total}${skipped ? `（另跳过 ${skipped} 条无效记录）` : ""}`,
+    `- 综合倾向：${summary.tone}`,
+    `- 综合得分：${summary.averageScore.toFixed(3)}`,
+    ...items.slice(0, 5).map((item) => `- ${item.publishedAt || "时间未知"}｜${item.sentiment}｜[${item.title}](${item.url})`),
+  ];
+}
+
 export function buildResearchReport({
   benchmarkName,
   priceBasis,
+  pricePending,
+  pricePendingReason,
+  market,
+  marketLoad,
+  marketObservedAt,
   code,
   name,
   timeframe,
   candles,
   conclusion,
   backtest,
+  isFund,
   financialDataset,
+  financialLoad,
   newsDataset,
+  newsLoad,
   generatedAt,
 }: {
   code: string;
@@ -509,30 +569,57 @@ export function buildResearchReport({
   generatedAt: string;
   benchmarkName?: string;
   priceBasis?: string;
+  pricePending?: boolean;
+  pricePendingReason?: string;
+  market?: StockMarket;
+  marketLoad?: ReportLoad;
+  marketObservedAt?: string;
+  isFund?: boolean;
+  financialLoad?: ReportLoad;
+  newsLoad?: ReportLoad;
 }): string {
   const latest = candles.at(-1);
-  const snapshot = financialDataset.code === code ? financialDataset.snapshot : null;
+  const previous = candles.at(-2);
+  const close = latest && Number.isFinite(latest.close) && latest.close > 0 ? latest.close : null;
+  // The chart uses the first bar's open when no previous close is available.
+  const changePct = close != null && previous && !previous.provisional && Number.isFinite(previous.close) && previous.close > 0
+    ? latest?.changePct ?? null : null;
+  const marketIssue = reportLoadIssue("行情", marketLoad);
+  const pause = pricePending || priceBasis?.includes("待核验")
+    ? pricePendingReason || "价格口径待核验"
+    : marketIssue;
+  const excluded = backtest.excludedDate ? `，未计入 ${backtest.excludedDate} 未定稿 K 线` : "";
+  const rule = backtest.ruleVersion || "未指定";
+  const method = pause || !backtest.throughDate ? "" :
+    `信号回测采用${backtest.costModel === "liquidity" ? "流动性分层" : "固定"}交易摩擦${market === "CN" ? "，并校验可识别的涨跌停成交约束" : ""}。S 点不代表可直接建立空头仓位。`;
   const lines = [
-    `# TrendSight 研究报告：${name || code} ${code}`,
+    `# TrendSight 研究报告：${name && name !== code ? name + " " : ""}${code}`,
     "",
     `- 生成时间：${generatedAt}`,
+    ...(market ? [`- 市场与币种：${market === "US" ? "美股 · USD" : "A 股 · CNY"}`] : []),
+    ...(marketObservedAt && !marketIssue ? [`- 日 K 采集时间${market ? market === "US" ? "（美东）" : "（北京）" : ""}：${marketObservedAt}`] : []),
+    ...(marketLoad?.cachedAt ? [`- 行情来自只读缓存，保存时间：${marketLoad.cachedAt}`] : []),
     `- K线周期：${timeframe}`,
-    `- 日 K 计算基准 ${benchmarkName || "未提供"} · 规则 ${backtest.ruleVersion || "stable"} · 往返摩擦基础值 ${backtest.roundTripCostPct}%`,
+    `- 日 K 计算基准 ${benchmarkName || "未提供"} · 规则 ${rule} · 往返摩擦基础值 ${backtest.roundTripCostPct}%`,
     `- 数据区间：${candles.at(0)?.key ?? "—"} 至 ${latest?.key ?? "—"}`,
-    `- ${latest?.provisional ? "未定稿价格" : "最新收盘"}：${latest ? latest.close.toFixed(3) : "—"}`,
-    `- 最新涨跌幅：${latest ? `${latest.changePct >= 0 ? "+" : ""}${latest.changePct.toFixed(2)}%` : "—"}`,
+    ...(pause ? [`- ${pause}`, "- 最新价格与涨跌幅未确认。"] : [
+      `- ${latest?.provisional ? "未定稿价格" : "最新收盘"}：${close?.toFixed(market === "US" ? 4 : 3) ?? "—"}`,
+      `- ${latest?.provisional ? "未定稿涨跌幅" : "最新涨跌幅"}：${formatPercent(changePct)}`,
+    ]),
     "",
     "## K线研判",
     "",
-    conclusion ? `**${conclusion.label}**：${conclusion.summary}` : "样本不足，暂无法生成研判。",
-    ...(conclusion?.points.map((point) => `- ${point}`) ?? []),
+    ...(pause ? ["暂不评价趋势。"] : conclusion ? [
+      `**${conclusion.label}**：${conclusion.summary}`,
+      ...conclusion.points.map((point) => `- ${point}`),
+    ] : ["样本不足，暂无法生成研判。"]),
     "",
     "## B/S 信号历史验证（日 K）",
     "",
     `- 价格口径 ${priceBasis || "未明确复权，需核对分红送转影响"}`,
     ...(timeframe === "1d" ? [] : ["- 图表为分钟周期。此处只验证日 K，分钟成交请用持仓信号时间线与历史盘口回放。"]),
-    ...(priceBasis?.includes("待核验") ? ["- 价格口径待核验，暂停日 K 回测。"] : [
-      `- 规则 ${backtest.ruleVersion ?? "未指定"}，回测截至 ${backtest.throughDate ?? "暂无定稿数据"}${backtest.excludedDate ? `，未计入 ${backtest.excludedDate} 未定稿 K 线` : ""}`,
+    ...(pause ? ["- 暂停日 K 回测。"] : !backtest.throughDate ? [`- 暂无定稿数据${excluded}，无法开展日 K 回测。`] : [
+      `- 规则 ${rule}，回测截至 ${backtest.throughDate}${excluded}`,
       `共识别 ${backtest.totalSignals} 个去重信号（B ${backtest.buySignals} / S ${backtest.sellSignals}）。`,
       `- 近期状态：${backtest.recent?.label ?? "样本不足"}${backtest.recent?.fromDate ? `（${backtest.recent.fromDate} 起）` : ""}`,
       "- B 点（可交易方向验证）：",
@@ -543,19 +630,13 @@ export function buildResearchReport({
     "",
     "## 估值与基本面",
     "",
-    `- PE TTM：${formatMultiple(snapshot?.peTtm ?? null)}`,
-    `- PB：${formatMultiple(snapshot?.pb ?? null)}`,
-    `- 股息率 TTM：${formatPercent(snapshot?.dividendYieldTtm ?? null)}`,
-    `- 财报截至：${financialDataset.analysis.latestReportDate || "—"}`,
+    ...reportFinancialLines(code, financialDataset, financialLoad, isFund),
     "",
     "## 舆情",
     "",
-    `- 新闻数量：${newsDataset.summary.total}`,
-    `- 综合倾向：${newsDataset.summary.tone}`,
-    `- 综合得分：${newsDataset.summary.averageScore.toFixed(3)}`,
-    ...newsDataset.items.slice(0, 5).map((item) => `- ${item.publishedAt || "时间未知"}｜${item.sentiment}｜[${item.title}](${item.url})`),
+    ...reportNewsLines(code, newsDataset, newsLoad),
     "",
-    `> 本报告由公开数据和规则模型生成，仅供研究参考，不构成投资建议。信号回测采用${backtest.costModel === "liquidity" ? "流动性分层" : "固定"}交易摩擦，并校验可识别的涨跌停成交约束；S 点不代表可直接建立空头仓位。`,
+    `> 本报告由公开数据和规则模型生成，仅供研究参考，不构成投资建议。${method}`,
     "",
   ];
   return lines.join("\n");

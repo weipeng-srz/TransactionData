@@ -96,7 +96,7 @@ test("54/56 quote pages survive two supplements; retries fetch only missing page
       return Response.json(Array.from({ length: page === 54 ? 97 : 100 }, (_, i) => {
         const code = String(600000 + (page - 1) * 100 + i);
         return { symbol: "sh" + code, code, name: "测试", trade: 12, settlement: 11.9, changepercent: 1,
-          open: 11.9, high: 12.2, low: 11.7, amount: 1e8, volume: 1e7, turnoverratio: 1 };
+          open: 11.9, high: 12.2, low: 11.7, amount: 1.2e8, volume: 1e7, turnoverratio: 1 };
       }));
     }
     if (url.pathname.endsWith("getKLineData")) { histories++; return Response.json(history); }
@@ -263,7 +263,10 @@ test("main board auto-scoring needs a complete live round, limits concurrency an
   const complete = { token: "test", totalPages: 56, completedPages: 56, expiresAt: new Date(clock + 60000).toISOString() };
   const base = {
     market: "CN", fetchedAt: new Date(clock).toISOString(), opportunities: [],
-    diagnostics: { round: complete, modelVersion: "same", scannedCount: symbols.length, warnings: [],
+    tradeDate: date, source: "测试行情", snapshot: { moodScore: 50 }, brief: {}, themes: [],
+    structure: { rows: [], stats: [] }, sourceLinks: [], strategyEvidence: [],
+    diagnostics: { round: complete, modelVersion: "same", scannedCount: symbols.length, warnings: [], incomplete: false,
+      universeCount: symbols.length, qualityCount: symbols.length, analyzedCount: 0, prefilterCount: 0,
       sampling: { cap: 2, groups: [], excluded: [{ eligible: true, symbols }], shortHistory: [], basisExcluded: [], failedHistory: [] } },
   };
   const network = [], results = [], cleanup = [];
@@ -277,6 +280,7 @@ test("main board auto-scoring needs a complete live round, limits concurrency an
     "../../lib/requestDeadline": await import("../app/lib/requestDeadline.ts"),
     "../../lib/scanRanking": await import("../app/lib/scanRanking.ts"),
     "../../lib/screenerScan": { readScanStream: async response => response.value },
+    "./scanRecovery": await import("../app/features/screener/scanRecovery.ts"),
     "../../screener/screener.module.css": { default: {} },
   };
   const exports = {};
@@ -286,9 +290,12 @@ test("main board auto-scoring needs a complete live round, limits concurrency an
     fetch: async (_, { headers, signal }) => new Promise(resolve => {
       const requested = headers["X-TrendSight-Sample"].split(",");
       network.push({ requested, signal, complete: () => resolve({ ok: true, value: {
-        ...base, diagnostics: { ...base.diagnostics, sampling: { ...base.diagnostics.sampling, requested } },
-        opportunities: requested.map(symbol => ({ symbol, strategies: [], score: 5,
-          phaseAnalysis: { mainUptrend: {}, accumulation: {} } })),
+        ...base, diagnostics: { ...base.diagnostics, analyzedCount: requested.length, prefilterCount: requested.length,
+          sampling: { ...base.diagnostics.sampling, requested } },
+        opportunities: requested.map(symbol => ({ symbol, name: symbol, market: "CN", currency: "CNY",
+          strategies: [], themes: [], reasons: [], risks: [], score: 5, risk: 25, price: 10, change: 1, volumeRatio: 1, turnover: 2,
+          plan: { stopPrice: 9, watchLow: 9.8, watchHigh: 10.2, rewardRisk: 2 }, audit: { lastBarDate: date },
+          chart: { dates: [date], prices: [10], volumes: [100] }, phaseAnalysis: { mainUptrend: { score: 5 }, accumulation: { score: 5 } } })),
       } }) });
     }),
   });

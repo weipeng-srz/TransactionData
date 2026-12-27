@@ -11,6 +11,29 @@ function navDate(value: string) {
   return [year, String(index < 0 ? month : index + 1).padStart(2, "0"), day.padStart(2, "0")].join("-");
 }
 
+// Some layouts put the ticker far from the price. If a page contains multiple
+// product identities and no scoped NAV label, keep the dated snapshot instead.
+function identifiesOnly(text: string, pattern: RegExp, code: string) {
+  const symbols = new Set(Array.from(text.matchAll(pattern), (match) => match[1]));
+  return symbols.size === 1 && symbols.has(code);
+}
+
+function latestDatedNav(text: string, pattern: RegExp, now: Date, valueFirst = false) {
+  let latest: FundNav | null = null;
+  let conflict = false;
+  for (const match of text.matchAll(pattern)) {
+    const nav = valueFirst ? verifiedNav(match[2], match[1], now) : verifiedNav(match[1], match[2], now);
+    if (!nav) continue;
+    if (!latest || nav.date > latest.date) {
+      latest = nav;
+      conflict = false;
+    } else if (nav.date === latest.date && nav.usd !== latest.usd) {
+      conflict = true;
+    }
+  }
+  return conflict ? null : latest;
+}
+
 // Only dated NAV labels in the matching product section. An issuer page may list both
 // long and inverse funds and separate market prices, spreads and NAV changes.
 export function parseIssuerNav(code: string, html: string, now = new Date()): FundNav | null {
@@ -18,35 +41,29 @@ export function parseIssuerNav(code: string, html: string, now = new Date()): Fu
   if (!profile) return null;
   const text = html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
     .replace(/<[^>]*>|&nbsp;|&#160;/gi, " ").replace(/\s+/g, " ").trim();
-  let fields: RegExpMatchArray | null;
   switch (profile.issuer) {
     case "Corgi Asset Management":
-      if (!text.includes("Ticker " + code + " ")) return null;
-      fields = text.match(/\bNAV as of ([A-Z][a-z]{2} \d{1,2}, \d{4})\s*\$\s*([\d.]+)(?: |$)/);
-      break;
-    case "Direxion": {
-      const section = text.match(new RegExp("\\b" + code + " NAV \\(Net Asset Value\\)\\s*\\$\\s*([\\d.]+) As of ([A-Z][a-z]{2} \\d{1,2}, \\d{4})(?: |$)"));
-      return section ? verifiedNav(section[2], section[1], now) : null;
-    }
+      if (!identifiesOnly(text, /\bTicker ([A-Z]{1,6})\b/g, code)) return null;
+      return latestDatedNav(text, /\bNAV as of ([A-Z][a-z]{2} \d{1,2}, \d{4})\s*\$\s*([\d.]+)(?: |$)/g, now);
+    case "Direxion":
+      return latestDatedNav(text, new RegExp("\\b" + code + " NAV \\(Net Asset Value\\)\\s*\\$\\s*([\\d.]+) As of ([A-Z][a-z]{2} \\d{1,2}, \\d{4})(?: |$)", "g"), now, true);
     case "ProShares":
-      if (!text.includes("Ticker " + code + " Intraday Ticker")) return null;
-      fields = text.match(/\bPrice as of (\d{1,2}\/\d{1,2}\/\d{4}) NAV \$\s*([\d.]+)(?: |$)/);
-      break;
+      if (!identifiesOnly(text, /\bTicker ([A-Z]{1,6}) Intraday Ticker\b/g, code)) return null;
+      return latestDatedNav(text, /\bPrice as of (\d{1,2}\/\d{1,2}\/\d{4}) NAV \$\s*([\d.]+)(?: |$)/g, now);
     case "Defiance ETFs":
-      fields = text.match(new RegExp("Fund Details Data as of (\\d{1,2}/\\d{1,2}/\\d{4}) .{0,170}? NAV \\$\\s*([\\d.]+) .{0,180}?Ticker " + code + "\\b"));
-      break;
+      if (!identifiesOnly(text, /\bTicker ([A-Z]{1,6})\b/g, code)) return null;
+      return latestDatedNav(text, new RegExp("Fund Details Data as of (\\d{1,2}/\\d{1,2}/\\d{4}) .{0,170}? NAV \\$\\s*([\\d.]+) .{0,180}?Ticker " + code + "\\b", "g"), now);
     case "AdvisorShares":
-      if (!text.includes(code + ".NAV")) return null;
-      fields = text.match(/\bNAV as of (\d{1,2}\/\d{1,2}\/\d{4}) \$\s*([\d.]+)(?: |$)/);
-      break;
+      if (!identifiesOnly(text, /\b([A-Z]{1,6})\.NAV\b/g, code)) return null;
+      return latestDatedNav(text, /\bNAV as of (\d{1,2}\/\d{1,2}\/\d{4}) \$\s*([\d.]+)(?: |$)/g, now);
     case "State Street SPDR":
-      if (!text.includes("USD " + code + " ")) return null;
-      fields = text.match(/Fund Net Asset Value as of ([A-Z][a-z]{2} \d{1,2} \d{4}) NAV [^$]{0,170}\$\s*([\d.]+)(?: |$)/);
-      break;
+      if (!identifiesOnly(text, /\bUSD ([A-Z]{1,6}) [A-Z\d]{3,}\b/g, code)) return null;
+      // SPDR inserts a definition tooltip into the NAV cell. A following
+      // market price or NAV change belongs to another field.
+      return latestDatedNav(text, /Fund Net Asset Value as of ([A-Z][a-z]{2} \d{1,2} \d{4}) NAV (?:NAV (?:per share|The market value [^$]{0,140}shares outstanding\.) )?\$\s*([\d.]+)(?: |$)/gi, now);
     default:
       return null;
   }
-  return fields ? verifiedNav(fields[1], fields[2], now) : null;
 }
 
 function verifiedNav(day: string, value: string, now: Date) {

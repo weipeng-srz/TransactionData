@@ -16,7 +16,7 @@ const csv = "股票代码,交易日期,成交时间,成交价格(元),成交量(
 const jsonResponse = (body) => ({ ok: true, text: async () => JSON.stringify(body), json: async () => body });
 const textResponse = (body) => ({ ok: true, text: async () => body });
 
-function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead = async () => null, realtimeFeed, timers, account, user = { id: "user-a" } } = {}) {
+function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead = async () => null, cacheWrite = never, realtimeFeed, timers, account, user = { id: "user-a" } } = {}) {
   const slots = [];
   const queuedEffects = [];
   const writes = [];
@@ -61,7 +61,7 @@ function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead =
     "./hooks/useResearchPrint": { useResearchPrint: () => [false, () => {}] },
     "./hooks/useHoldingsSync": { useHoldingsSync: () => ({ holdings: {}, commit() {} }) },
     "./lib/accountStorage": { accountStorage: account ?? { getItem: () => null, removeItem() {}, setItem(key, value) { assert.equal(rendering, false, "account writes must happen after render, including React updater evaluation"); writes.push({ key, value }); } } },
-    "./lib/browserCache": { readCachedText: cacheRead, writeCachedText: never },
+    "./lib/browserCache": { readCachedText: cacheRead, writeCachedText: cacheWrite },
     ...(realtimeFeed ? { "./lib/realtimeFeed": { realtimeFeed } } : {}),
     "./lib/telemetry": { reportTelemetry() {} },
   };
@@ -85,7 +85,7 @@ function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead =
   });
   const render = () => {
     dirty = false; index = 0; rendering = true;
-    try { output = exports.StockAnalysisPage({ initialStockCode: "US:AAPL", layers: null, setLayers() {}, onBackHome() {}, onOpenStock() {} }); }
+    try { output = exports.StockAnalysisPage({ initialStockCode: url.searchParams.get("stock"), layers: null, setLayers() {}, onBackHome() {}, onOpenStock() {} }); }
     finally { rendering = false; }
     while (queuedEffects.length) { const effect = queuedEffects.shift(); effect.cleanup?.(); effect.cleanup = effect.callback(); }
   };
@@ -283,7 +283,7 @@ test("an open US chart rechecks its pre-close day feed on early close without re
 });
 
 test("a known leveraged ETF shows its objective and omits the corporate financials request", async context => {
-  const page = harness({ fetchImpl(endpoint) {
+  const page = harness({ query: "?stock=US:LNOK", fetchImpl(endpoint) {
     if (endpoint.includes("lookup")) return jsonResponse({ code: "LNOK", name: "LNOK", market: "US" });
     if (endpoint.includes("news")) return textResponse("code,title,publishedAt\nLNOK,News,2026-10-20");
     return textResponse(csv.replaceAll("AAPL", "LNOK"));
@@ -313,7 +313,7 @@ test("a post-close price conflict blocks the stock workbench and a failed refres
     ...["09:30:00", "11:00:00", "14:00:00", "16:00:00"].map((stamp, i) =>
       ["2026-12-22", stamp, ticker, [.59, .48, .61, .48][i], 2500, 1250, "日K聚合"].join(",")),
   ].join("\n");
-  const page = harness({ realtimeFeed, fetchImpl(endpoint) {
+  const page = harness({ query: "?stock=US:MSOX", realtimeFeed, fetchImpl(endpoint) {
     if (endpoint.includes("lookup")) return jsonResponse({ code: ticker, name: ticker, market: "US" });
     if (endpoint.includes("news")) return textResponse("code,title,publishedAt\nMSOX,News,2026-12-22");
     if (endpoint.includes("financials")) return textResponse("{}");
@@ -362,7 +362,7 @@ test("a rounded MSOX day remains priced while a historical gap pauses minute sig
     }),
   ].join("\n");
   const intervals = new Map();
-  const page = harness({ realtimeFeed, timers: {
+  const page = harness({ query: "?stock=US:MSOX", realtimeFeed, timers: {
     setInterval(callback, ms) { intervals.set(callback, ms); return callback; },
     clearInterval(callback) { intervals.delete(callback); },
   }, fetchImpl(endpoint) {
@@ -497,4 +497,69 @@ test("AXTC and a named ETF without a registered profile both skip company facts 
       assert.match(page.text(), /ETF 资料待核验/);
     }
   }
+});
+
+const articlesFor = (code) => [
+  "股票代码,股票名称,检索入口,频道,媒体来源,发布时间,相关性得分,情绪倾向,情绪得分,正向词,负向词,新闻标题,新闻摘要,原文链接,采集时间",
+  code + ",Test,入口,财经,来源,2026-10-20 14:00:00,1,中性,0,,,产品公告,报道,https://example.test/news,2026-10-20",
+].join("\n");
+
+test("a routed US ticker cannot be reassigned by search suggestions or a contradictory market", async context => {
+  for (const lookup of [{ code: "MSFT", market: "US" }, { code: "AAPL", market: "CN" }, { code: "AAPL", currency: "CNY" }]) {
+    const page = harness({ fetchImpl(endpoint) {
+      if (endpoint.includes("lookup")) return jsonResponse({ ...lookup, name: "Incorrect" });
+      return textResponse(csv);
+    } });
+    context.after(page.unmount);
+    await page.settle();
+    assert.equal(page.find("StockInitialLoading")?.props.phase, "error");
+    assert.equal(page.writes.length, 0);
+    assert.equal(page.requests.some(row => row.endpoint.includes("news")), false);
+  }
+});
+
+test("bad and mixed HTTP 200 responses never replace the valid history cache or visit history", async context => {
+  for (const history of [csv + "\nMSFT,2026-10-20,15:00:00,88,100,8800,Microsoft", "<html>busy</html>"]) {
+    const cached = [];
+    const page = harness({ cacheWrite: async (...args) => cached.push(args), fetchImpl(endpoint) {
+      if (endpoint.includes("lookup")) return jsonResponse({ code: "AAPL", name: "Apple", market: "US" });
+      if (endpoint.includes("news")) return textResponse(articlesFor("MSFT"));
+      if (endpoint.includes("financials")) return jsonResponse({ code: "MSFT", name: "Microsoft", reports: [{}] });
+      return textResponse(history);
+    } });
+    context.after(page.unmount);
+    await page.settle();
+    assert.equal(cached.length, 0);
+    assert.equal(page.find("StockInitialLoading")?.props.phase, "error");
+    assert.equal(page.writes.length, 0);
+  }
+});
+
+test("cache recovery marks each source, preserves its own timestamp, and clears on an online refresh", async context => {
+  let offline = true;
+  const cached = [];
+  const page = harness({
+    cacheRead: async endpoint => endpoint.includes("news")
+      ? { text: articlesFor("AAPL"), cachedAt: "2026-10-20T20:11:22.000Z" }
+      : { text: csv, cachedAt: "2026-10-20T19:33:44.000Z" },
+    cacheWrite: async (...args) => cached.push(args),
+    fetchImpl(endpoint) {
+      if (endpoint.includes("lookup")) return jsonResponse({ code: "AAPL", name: "Apple", market: "US" });
+      if (endpoint.includes("financials")) return jsonResponse({ code: "MSFT", name: "Microsoft", reports: [{}] });
+      if (offline) throw new Error("offline");
+      return textResponse(endpoint.includes("news") ? articlesFor("AAPL") : csv);
+    },
+  });
+  context.after(page.unmount);
+  await page.settle();
+  assert.equal(cached.length, 0);
+  assert.match(page.text(), /日 K 只读缓存.*15:33:44/);
+  assert.match(page.text(), /新闻只读缓存.*16:11:22/);
+  assert.match(page.text(), /基本面证券与请求不匹配/);
+  assert.doesNotMatch(page.text(), /Microsoft/);
+  offline = false;
+  await page.find("./components/StockWorkspaceHeader").props.onRefresh();
+  await page.settle();
+  assert.doesNotMatch(page.text(), /只读缓存/);
+  assert.deepEqual(cached.map(row => row[0]).sort(), ["/api/us-stock-data", "/api/us-stock-news"]);
 });

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { checkCandidate, type CandidateCheck } from "../../lib/candidateQuote";
 import { realtimeFeed } from "../../lib/realtimeFeed";
+import { isBeijingListing } from "../../lib/screenerAssessment";
 import type { ScreenerFeed, ScreenerOpportunity } from "../../lib/screenerTypes";
 
 export function useCandidateQuotes(feed: ScreenerFeed | undefined, selected: ScreenerOpportunity | null, historical: boolean) {
@@ -8,10 +9,12 @@ export function useCandidateQuotes(feed: ScreenerFeed | undefined, selected: Scr
   useEffect(() => {
     if (historical || feed?.market !== "CN") return;
     const controller = new AbortController();
-    const targets = new Set(feed.opportunities.slice(0, 3));
-    for (const stock of feed.opportunities.filter(item => item.strategies.includes("建仓观察")).slice(0, 3)) targets.add(stock);
-    const opened = selected && feed.opportunities.find(item => item.plan === selected.plan);
+    const covered = feed.opportunities.filter(item => !isBeijingListing(item));
+    const targets = new Set(covered.slice(0, 3));
+    for (const stock of covered.filter(item => item.strategies.includes("建仓观察")).slice(0, 3)) targets.add(stock);
+    const opened = selected && covered.find(item => item.plan === selected.plan);
     if (opened) targets.add(opened);
+    if (!targets.size) return;
     let busy = false;
     async function verify() {
       if (!feed) return;

@@ -75,9 +75,51 @@
 }
 
 .directionHero > span,
-.directionHero small { color: var(--apple-secondary); }
-.directionHero strong { font: 760 24px var(--apple-mono); }
-.directionHero small { line-height: 1.45; }
+.directionHero small,
+.directionHero dt { color: var(--apple-secondary); font-size: 12px; line-height: 1.5; }
+.directionHero > span { font-size: 13px; font-weight: 650; color: var(--apple-text); }
+.directionHero dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(90px, 100%), 1fr));
+  gap: 8px 12px;
+  margin: 6px 0;
+}
+.directionHero dd {
+  margin: 3px 0 0;
+  font: 680 clamp(16px, 1.6vw, 22px)/1.25 var(--apple-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.03em;
+  overflow-wrap: anywhere;
+}
+
+.basis {
+  margin: 0 0 10px;
+  color: var(--apple-secondary);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.horizons:focus-visible {
+  outline: 2px solid var(--apple-accent);
+  outline-offset: -2px;
+}
+
+.horizons table {
+  min-width: 100%;
+  width: max-content;
+  table-layout: auto;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.horizons table th:first-child {
+  position: sticky;
+  left: 0;
+  width: auto;
+  background: var(--apple-surface);
+  color: var(--apple-text);
+  border-right: 1px solid var(--apple-border);
+}
 
 .warningHero {
   border-color: color-mix(in srgb, var(--apple-warning) 28%, var(--apple-border));

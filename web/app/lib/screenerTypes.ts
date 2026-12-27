@@ -107,9 +107,9 @@ export type ScreenerOpportunity = {
   amountValue: number;
   marketCap: number;
   closePosition: number;
-  return20: number;
-  benchmarkReturn20: number;
-  relativeStrength20: number;
+  return20: number | null;
+  benchmarkReturn20: number | null;
+  relativeStrength20: number | null;
   securityType: ScreenerSecurityType;
   qualityTier: "standard" | "expanded";
   firstLimit?: string;
@@ -225,6 +225,7 @@ export type ScreenerFeed = {
   diagnostics: {
     universeCount: number;
     scannedCount: number;
+    beijingCount?: number;
     qualityCount: number;
     expandedQualityCount: number;
     prefilterCount: number;

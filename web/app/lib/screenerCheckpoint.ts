@@ -24,9 +24,12 @@ export class ExpiredScan extends Error {
 }
 
 function expires(state: SavedPages) {
-  if (!state.snapshotKind || state.market !== "CN") return state.started + lifetime;
-  const { date } = exchangeClock("CN", new Date(state.started));
-  return Math.min(state.started + scoringLifetime, Date.parse(date + "T00:00:00+08:00") + 86_400_000);
+  const duration = state.snapshotKind && state.market === "CN" ? scoringLifetime : lifetime;
+  const start = new Date(state.started);
+  const { time } = exchangeClock(state.market, start);
+  const [hour, minute, second] = time.split(":").map(Number);
+  const elapsed = ((hour * 60 + minute) * 60 + second) * 1000 + start.getUTCMilliseconds();
+  return state.started + Math.min(duration, 86_400_000 - elapsed);
 }
 
 function valid(state: SavedPages, market: ScreenerMarket, now: number) {

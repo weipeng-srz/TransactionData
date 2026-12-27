@@ -1,0 +1,268 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import test from "node:test";
+import vm from "node:vm";
+import ts from "typescript";
+import * as comparison from "../app/lib/financialComparison.ts";
+import { validMarketDay } from "../app/lib/cnMarketValidation.ts";
+import { buildFinancialAnalysis } from "../app/lib/financialAnalysis.ts";
+import { createRequestDeadline } from "../app/lib/requestDeadline.ts";
+import { emptyFinancialDataset } from "../app/lib/financials.ts";
+
+const require = createRequire(import.meta.url);
+const dashboard = readFileSync(new URL("../app/components/FinancialDashboard.tsx", import.meta.url), "utf8");
+const chart = readFileSync(new URL("../app/components/FinancialChart.tsx", import.meta.url), "utf8");
+const transpile = source => ts.transpileModule(source, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+}).outputText;
+const compiled = transpile(dashboard + "\nexport { PeerComparisonPanel, tableRows, expandedSeries, formatTableValue, metricUnit };");
+const chartCompiled = transpile(chart);
+const nodes = node => Array.isArray(node) ? node.flatMap(nodes)
+  : node?.props ? [node, ...nodes(node.props.children)] : [];
+const text = node => Array.isArray(node) ? node.map(text).join("")
+  : node?.props ? text(node.props.children) : typeof node === "number" || typeof node === "string" ? String(node) : "";
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const dataset = code => {
+  const income = { result: { data: [{
+    REPORT_DATE: "2026-09-30", TOTAL_OPERATE_INCOME: 120, PARENT_NETPROFIT: 24,
+    NOTICE_DATE: "2026-10-22",
+  }] } };
+  const analysis = buildFinancialAnalysis({ income });
+  return { ...emptyFinancialDataset(), code, name: code, analysis };
+};
+
+function harness({ fetch, timeout, range } = {}) {
+  let cursor;
+  const state = [];
+  const effects = [];
+  const react = {
+    memo: value => value,
+    useMemo: fn => fn(),
+    useState(initial) {
+      const key = cursor++;
+      if (!(key in state)) state[key] = initial === "8q" && range ? range : initial;
+      return [state[key], value => { state[key] = typeof value === "function" ? value(state[key]) : value; }];
+    },
+    useRef(initial) {
+      const key = cursor++;
+      return state[key] ??= { current: initial };
+    },
+    useEffect(effect) { effects[cursor++] ??= effect; },
+  };
+  const imports = {
+    react,
+    "../hooks/useWorkspaceView": { useWorkspaceView: () => ["summary", () => {}] },
+    "../lib/financialComparison": comparison,
+    "../lib/cnMarketValidation": { validMarketDay },
+    "../lib/financialNavigation": {},
+    "../lib/workspaceNavigation": {},
+    "../lib/requestDeadline": { createRequestDeadline(parent, ms) {
+      assert.equal(ms, 15_000);
+      return createRequestDeadline(parent, timeout ?? ms);
+    } },
+    "./WorkspaceTabs": { WorkspacePanel: "section", WorkspaceTabs: "nav" },
+    "./AppearanceProvider": { useAppearance: () => ({ appearance: "light" }) },
+  };
+  const load = code => {
+    const exports = {};
+    vm.runInNewContext(code, { exports, Error, fetch, require(name) {
+      if (name.endsWith(".module.css")) return { default: {} };
+      return imports[name] ?? require(name);
+    } });
+    return exports;
+  };
+  const chartModule = load(chartCompiled);
+  imports["./FinancialChart"] = chartModule;
+  const helpers = load(compiled);
+  return {
+    ...helpers, chart: chartModule.default, effects,
+    render(component, props) {
+      cursor = 0;
+      return component(props);
+    },
+  };
+}
+
+test("a missing annual report cannot be replaced with a quarterly report", () => {
+  const ui = harness({ range: "5y" });
+  const view = ui.render(ui.default, { dataset: dataset("000001"), load: { phase: "success" } });
+  assert.match(text(view), /未覆盖完整年报/);
+  assert.doesNotMatch(text(view), /估值快照/);
+  assert.ok(!nodes(view).some(element => element.type === ui.PeerComparisonPanel));
+});
+
+test("changing a peer aborts the old request, hides stale results and rejects mismatched securities", async () => {
+  const requests = [];
+  const ui = harness({ fetch: (_, options) => new Promise(resolve => {
+    requests.push({ signal: options.signal, resolve: code => resolve({ ok: true, json: async () => dataset(code) }) });
+  }) });
+  const current = dataset("000001");
+  const render = () => ui.render(ui.PeerComparisonPanel, { dataset: current, currency: "CNY" });
+  const change = value => nodes(render()).find(item => item.type === "input").props.onChange({ target: { value } });
+  const submit = () => nodes(render()).find(item => item.type === "form").props.onSubmit({ preventDefault() {} });
+  change("600001");
+  submit();
+  submit();
+  await flush();
+  assert.equal(requests.length, 1);
+  change("600002");
+  assert.equal(requests[0].signal.aborted, true);
+  submit();
+  await flush();
+  requests[1].resolve("600002");
+  await flush();
+  requests[0].resolve("600001");
+  await flush();
+  assert.match(text(render()), /600002 已就绪/);
+  assert.doesNotMatch(text(render()), /600001/);
+  change("600003");
+  assert.doesNotMatch(text(render()), /600002/);
+  submit();
+  await flush();
+  requests[2].resolve("600002");
+  await flush();
+  assert.match(text(render()), /代码不匹配/);
+  assert.ok(!nodes(render()).some(element => element.type === "table"));
+});
+
+test("an unresponsive peer response body releases the form at the deadline", async () => {
+  const ui = harness({ timeout: 10, fetch: async () => ({ ok: true, json: () => new Promise(() => {}) }) });
+  const render = () => ui.render(ui.PeerComparisonPanel, { dataset: dataset("AAPL"), currency: "USD" });
+  nodes(render()).find(item => item.type === "input").props.onChange({ target: { value: "msft" } });
+  nodes(render()).find(item => item.type === "form").props.onSubmit({ preventDefault() {} });
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.match(text(render()), /请求超时/);
+  assert.equal(nodes(render()).find(item => item.type === "button").props.disabled, false);
+});
+
+test("matrix, visible CSV cells and expanded charts agree on the selected basis and unit", () => {
+  const ui = harness();
+  const period = dataset("000001").analysis.periods[0];
+  Object.assign(period.single, { revenue: 200, operatingCashFlow: -12, cashCoverage: 1.2, grossMargin: 14 });
+  Object.assign(period.singleYoY, { revenue: -32, grossMargin: 2.25, cashCoverage: -0.2 });
+  Object.assign(period.balance, { inventory: 18, totalAssets: 300, inventoryDays: 45 });
+  Object.assign(period.balanceQoQ, { inventoryDays: -3, debtAssetRatio: 1.5, currentRatio: -1.4 });
+  const compare = (key, mode, value, unit, formatted) => {
+    const row = ui.tableRows.find(row => row.key === key);
+    assert.equal(ui.expandedSeries(row, [period], "single", mode).values[0], value);
+    assert.equal(ui.metricUnit(row, mode, "CNY"), unit);
+    assert.equal(ui.formatTableValue(row, period, "single", mode, "CNY"), formatted);
+  };
+  compare("revenue", "yoy", -32, "%", "-32.00%");
+  compare("grossMargin", "yoy", 2.25, "个百分点", "+2.25 个百分点");
+  compare("cashCoverage", "yoy", -0.2, "倍", "-0.20 倍");
+  compare("currentRatio", "qoq", -1.4, "倍", "-1.40 倍");
+  compare("inventoryDays", "qoq", -3, "天", "-3.00 天");
+  compare("debtAssetRatio", "qoq", 1.5, "个百分点", "+1.50 个百分点");
+  compare("inventory", "ratio", 6, "%", "6.00%");
+  compare("inventoryDays", "ratio", 45, "天", "45.0 天");
+  compare("operatingCashFlow", "ratio", -6, "%", "-6.00%");
+  compare("revenue", "ratio", 100, "%", "100.00%");
+  for (const missing of [null, 0]) {
+    period.single.revenue = missing;
+    period.balance.totalAssets = missing;
+    compare("revenue", "ratio", null, "%", "—");
+    compare("operatingCashFlow", "ratio", null, "%", "—");
+    compare("inventory", "ratio", null, "%", "—");
+  }
+});
+
+test("financial chart follows the selected period, distinguishes zero from missing and uses each axis unit", () => {
+  const ui = harness();
+  const props = {
+    labels: ["FY25 Q1", "FY25 Q2", "FY25 Q3"],
+    series: [
+      { label: "营业收入", key: "revenue", kind: "bar", values: [0, 1_200_000, null] },
+      { label: "同比", key: "yoy", kind: "line", values: [null, -6.8, 0], axis: "right" },
+    ],
+    leftUnit: "USD", rightUnit: "%", ariaLabel: "收入",
+  };
+  const render = () => ui.render(ui.chart, props);
+  const readout = () => text(nodes(render()).find(item => item.type === "dl"));
+  assert.equal(readout(), "营业收入—同比0.00%");
+  nodes(render()).find(item => item.type === "select").props.onChange({ target: { value: "FY25 Q2" } });
+  assert.equal(readout(), "营业收入$1,200,000.00同比-6.80%");
+  nodes(render()).find(item => item.type === "canvas").props.onPointerDown({
+    currentTarget: { getBoundingClientRect: () => ({ left: 10, width: 480 }) }, clientX: 80,
+  });
+  assert.equal(readout(), "营业收入$0.00同比—");
+  props.series.forEach(item => item.values.fill(null));
+  assert.match(text(render()), /没有可绘制/);
+  assert.ok(!nodes(render()).some(item => item.type === "canvas"));
+});
+
+test("DuPont TTM uses the same fiscal quarter last year, never the last displayed quarter or a one-sided average", () => {
+  const dates = ["2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31", "2026-03-31"];
+  const wrap = data => ({ result: { data } });
+  const income = wrap(dates.map((REPORT_DATE, i) => ({
+    REPORT_DATE, TOTAL_OPERATE_INCOME: (i % 4 + 1) * 100, PARENT_NETPROFIT: (i % 4 + 1) * 10,
+  })));
+  const balanceRows = dates.map((REPORT_DATE, i) => ({
+    REPORT_DATE, TOTAL_PARENT_EQUITY: [100, 110, 120, 150, 300][i], TOTAL_ASSETS: [400, 410, 420, 450, 800][i],
+  }));
+  for (const [rows, expected] of [[balanceRows, "20.00%"], [balanceRows.slice(1), "—"]]) {
+    const ui = harness();
+    const analysis = buildFinancialAnalysis({ income, balance: wrap(rows) });
+    const view = ui.render(ui.default, { dataset: { ...dataset("000001"), analysis }, load: { phase: "success" } });
+    const duPont = nodes(view).find(node => node.props.label === "杜邦ROE");
+    assert.equal(duPont.props.value, expected);
+  }
+});
+
+test("a single sparse period does not imply healthy results, zero historical growth or a need to repair profit", () => {
+  const ui = harness();
+  const current = dataset("000001");
+  current.snapshot.peTtm = 20;
+  const view = ui.render(ui.default, { dataset: current, load: { phase: "success" } });
+  assert.doesNotMatch(text(view), /暂无高置信度异常|盈利修复|已连续 0\/0/);
+  assert.match(text(view), /可比数据不足/);
+});
+
+test("annual view anchors quality, comparisons and conclusions to Q4, ignoring later quarters and gaps", () => {
+  const ui = harness({ range: "5y" });
+  const current = dataset("000001");
+  const reportDates = ["2026-03-31", "2025-12-31", "2025-06-30", "2025-03-31"];
+  current.analysis.periods = reportDates.map((reportDate, index) => {
+    const period = structuredClone(current.analysis.periods[0]);
+    period.fiscalYear = Number(reportDate.slice(0, 4));
+    period.quarter = Number(reportDate.slice(5, 7)) / 3;
+    period.reportDate = reportDate;
+    period.periodLabel = String(period.fiscalYear) + "Q" + period.quarter;
+    period.single.grossMargin = 20 + index;
+    period.singleYoY.revenue = index ? 15 : 80;
+    period.singleYoY.parentNetProfit = index ? 8 : -5;
+    period.singleYoY.operatingCashFlow = 45;
+    return period;
+  });
+  current.analysis.latestReportDate = reportDates[0];
+  const view = ui.render(ui.default, { dataset: current, load: { phase: "success" } });
+  const signals = text(nodes(view).find(item => item.props.id === "finance-signals"));
+  const conclusions = text(nodes(view).find(item => item.props.id === "finance-conclusion"));
+  assert.match(signals, /2025-12-31/);
+  assert.doesNotMatch(signals, /2026-03-31|毛利率连续回落/);
+  assert.match(conclusions, /2025Q4 单季度营收同比 \+15\.00%/);
+  assert.doesNotMatch(conclusions, /2026-03-31|连续 [234] 个季度/);
+  assert.equal(nodes(view).find(item => item.props.label === "现金含量（净利>0）").props.deltaUnit, "倍");
+});
+
+test("peer responses with invalid comparison dates, reversed periods or non-numeric metrics fail closed", async () => {
+  for (const mutate of [
+    item => { item.analysis.periods[0].reportDate = "2026-02-30"; },
+    item => { item.analysis.periods[0].noticeDate = "2026-07-01"; },
+    item => { item.analysis.periods[0].ttm.roe = "9.7"; },
+    item => { item.snapshot.peTtm = "unknown"; },
+    item => { item.analysis.periods.push(structuredClone(item.analysis.periods[0])); },
+    item => { item.analysis.periods.push({ ...item.analysis.periods[0], reportDate: "2026-12-31", noticeDate: "" }); },
+  ]) {
+    const peer = dataset("600001");
+    mutate(peer);
+    const ui = harness({ fetch: async () => ({ ok: true, json: async () => peer }) });
+    const render = () => ui.render(ui.PeerComparisonPanel, { dataset: dataset("000001"), currency: "CNY" });
+    nodes(render()).find(item => item.type === "input").props.onChange({ target: { value: "600001" } });
+    nodes(render()).find(item => item.type === "form").props.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.match(text(render()), /同业财报结构不完整/);
+    assert.ok(!nodes(render()).some(item => item.type === "table"));
+  }
+});
