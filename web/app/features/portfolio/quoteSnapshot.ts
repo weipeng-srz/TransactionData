@@ -1,14 +1,25 @@
 import type { SharedRealtimeSnapshot } from "../../lib/realtimeFeed.ts";
-import { describeUSMinuteCoverage } from "../../lib/minuteQuality.ts";
+import { describeUSMinuteCoverage, missingUSSession } from "../../lib/minuteQuality.ts";
 import { preferIncomingQuote, staleTradingQuote } from "../../lib/quoteEvidence.ts";
 import { isUSStockSymbol, type StockMarket } from "../../lib/security.ts";
 import { inspectMinuteSignals, minuteObservedAt } from "../../lib/signalEvidence.ts";
 import type { PortfolioQuote } from "./types.ts";
 
+function observedBook(snapshot: Exclude<SharedRealtimeSnapshot, { quoteUnavailable: true }>) {
+  const bid = snapshot.bids?.[0], ask = snapshot.asks?.[0];
+  const { code: stockKey, date, time, source } = snapshot;
+  const at = Date.parse(date + "T" + time + "+08:00");
+  const receivedAt = Date.parse(snapshot.fetchedAt);
+  if (snapshot.marketStatus !== "交易中" || bid?.level !== 1 || ask?.level !== 1 || ![at, receivedAt, bid.price, ask.price, bid.volume, ask.volume].every(Number.isFinite) || receivedAt < at || receivedAt - at > 10_000
+    || !(bid.price > 0 && bid.price < ask.price && bid.volume > 0 && ask.volume > 0)) return;
+  return { stockKey, date, time, source, at, receivedAt, status: "trading" as const,
+    bid: bid.price, ask: ask.price, bidSize: bid.volume, askSize: ask.volume };
+}
+
 // The retained series is evidence for display, never a new observation.
 export function currentMinuteSignals(quote?: PortfolioQuote) {
   if (quote?.minuteFetch?.status !== "ready" || quote.quoteRefreshFailed || quote.priceReview?.issue
-    || quote.dailyFetch === "error" || quote.dailyFetch === "delayed" || quote.dailyHistoryRetained
+    || quote.retainedClose || quote.dailyFetch === "error" || quote.dailyFetch === "delayed" || quote.dailyHistoryRetained
     || quote.quoteKind === "daily-bar" || quote.quoteKind === "daily-close" || !quote.minuteSignals
     || quote.minuteSignals.minuteIssue || quote.minuteSignals.date !== quote.date) return;
   const observed = new Date(quote.minuteSignals.observedAt ?? "");
@@ -49,6 +60,7 @@ export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: SharedRe
     source: snapshot.source,
     fetchedAt: snapshot.fetchedAt,
     lastQuoteSuccess: snapshot.fetchedAt,
+    book: market === "CN" ? observedBook(snapshot) : undefined,
     quoteKind: snapshot.quoteKind,
     // These belong to this quote response only. Never use retained chart data to verify a newer close.
     minuteCandles: snapshot.minuteCandles,
@@ -81,13 +93,13 @@ export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: SharedRe
     ?? (preserveClose ? "regressed" : incoming?.count ? "ready" : "empty");
   return {
     ...next,
-    lastMinuteSuccess: status === "ready" ? minuteAt : quote.lastMinuteSuccess,
+    lastMinuteSuccess: status === "ready" ? minuteAt : retained ? quote.lastMinuteSuccess : undefined,
     minuteSignals: status === "ready" || (retained?.minuteIssue && incoming?.count) ? incoming : retained ?? incoming,
     minuteFetch: {
       status,
       updatedAt: minuteAt,
       source,
-      coverage: market === "US" && status !== "ready" ? describeUSMinuteCoverage(snapshot) : undefined,
+      coverage: market === "US" && status !== "ready" ? describeUSMinuteCoverage(snapshot) ?? missingUSSession(snapshot) : undefined,
     },
   };
 }

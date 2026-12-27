@@ -7,6 +7,7 @@ import ts from "typescript";
 import { createHoldingSignalHandlers } from "../app/api/holding-signals/route.ts";
 import { buildSignalObservation, groupRepeatedSignals, selectTimelineCategory } from "../app/lib/holdingSignalTimeline.ts";
 import { confirmationDelivery, summarizeMinuteLatency } from "../app/lib/holdingSignalLatency.ts";
+import { minuteSignalSamples } from "../app/lib/minuteSignalPerformance.ts";
 import { replayEvents } from "../app/lib/minuteReplay.ts";
 import { exportHoldingSignalCsv } from "../app/features/portfolio/holdingSignalCsv.ts";
 import { readSignalPages } from "../app/features/portfolio/useHoldingSignalTimeline.ts";
@@ -550,7 +551,7 @@ test("one minute event survives data recovery, price invalidation and rule withd
   assert.equal(initial.unreadByKind.fresh, 1);
   assert.equal(first.ruleVersion, "minute-bs/2026-12-25.1");
   assert.equal(first.changes[0].barEndAt, utc("06:12"));
-  const recovered = await send("06:18", sell, true);
+  const recovered = await send("06:18", { ...sell, price: 42.01 }, true);
   assert.equal(recovered.unreadByKind.recovery, 1);
   assert.equal(selectTimelineCategory(recovered.records, "recovery").selected.length, 1);
   assert.equal(recovered.unreadByKind.fresh, 0);
@@ -653,4 +654,147 @@ test("late classification uses the first confirmation, with a strict two-minute 
   assert.equal(page.unreadByKind.fresh, 0);
   assert.equal(page.unreadByKind.other, 1);
   assert.deepEqual(selectTimelineCategory(page.records, "").historical.map(row => row.record.time), ["14:11"]);
+});
+
+test("minute replay freezes the change prefix through new rows, later confirmation, withdrawal and read markers", async t => {
+  const api = service();
+  t.after(() => api.sqlite.close());
+  api.at(utc("01:30"));
+  await api.write([]);
+  api.at(utc("06:00"));
+  const times = Array.from({ length: 152 }, (_, i) => {
+    const end = 571 + i + (i >= 120 ? 90 : 0);
+    return String(Math.floor(end / 60)).padStart(2, "0") + ":" + String(end % 60).padStart(2, "0");
+  });
+  const initial = times.map((time, i) => [time, signal("S", 2, i ? "confirmed" : "forming"), !i]);
+  await api.write([snapshot(utc("06:00"), initial)]);
+  const options = { replay: "1", period: "1m" };
+  const head = await api.read(options);
+  assert.equal(head.total, 152);
+  assert.equal(head.records.length, 150);
+  assert.equal(head.next, head.records.at(-1).timelineKey);
+  api.at(utc("06:01"));
+  await api.write([snapshot(utc("06:01"), [[times[0], signal("S", 3)], [times[1], null]]),
+    snapshot(utc("06:01"), [[times[0], signal("B", 4)]], "1m", "600000")]);
+  await api.post({ readThrough: 2 });
+  const cursor = { ...options, version: head.version, before: head.next };
+  const tail = await api.read(cursor);
+  assert.equal(tail.total, 152);
+  assert.equal(tail.next, null);
+  assert.deepEqual(tail.records.map(row => row.record.state), ["confirmed", "forming"]);
+  assert.equal(tail.records[1].record.firstConfirmedAt, null);
+  assert.equal(tail.records[0].record.changes.length, 1);
+  assert.equal(replayEvents(tail.records).events.length, 1);
+  const latest = await api.read(options);
+  assert.notEqual(latest.version, head.version);
+  assert.equal(latest.total, 153);
+  const rest = await api.read({ ...options, before: latest.next, version: latest.version });
+  assert.ok(rest.records.some(row => row.record.state === "withdrawn"));
+  assert.equal((await api.query({ ...options, before: head.next })).status, 400);
+  assert.equal((await api.query({ ...cursor, version: "invalid" })).status, 409);
+  api.identify("bob");
+  assert.equal((await api.query({ ...cursor, userId: "alice" })).status, 401);
+  assert.equal((await api.read(options)).total, 0);
+});
+
+test("calculation, enqueue, server receipt and viewport are independent and cannot be repaired by a later review", async t => {
+  const api = service();
+  t.after(() => api.sqlite.close());
+  api.at(utc("01:30"));
+  await api.write([]);
+  api.at(utc("06:53"));
+  const evaluatedAt = date + "T06:51:00.120Z";
+  const availableAt = date + "T06:51:00.420Z";
+  await api.write([{ ...snapshot(utc("06:51"), [["14:50", signal("S", 2)]]), evaluatedAt, availableAt }]);
+  await api.write([{ ...snapshot(utc("06:52"), [["14:50", signal("S", 3)], ["14:51", signal("B", 4)]]),
+    evaluatedAt: utc("06:53"), availableAt: utc("06:52") }]);
+  const page = await api.read(todayFilters);
+  const [skewed, first] = page.records;
+  assert.equal(confirmationDelivery(skewed).evaluatedAt, null);
+  assert.equal(confirmationDelivery(first).evaluatedAt, evaluatedAt);
+  assert.equal(confirmationDelivery(first).availableAt, availableAt);
+  assert.equal(confirmationDelivery(first).receivedAt, utc("06:53"));
+  const visible = new Map([[first.timelineKey + "|" + first.record.firstConfirmedAt, utc("06:54")]]);
+  const csv = exportHoldingSignalCsv(page, todayFilters, "", new Date(utc("06:55")), visible);
+  assert.match(csv, /分钟首次确认计算完成.*本页时间线首次可见.*通知送达/);
+  assert.ok(csv.includes('"' + evaluatedAt + '","' + utc("06:54") + '","未知"'));
+  assert.ok(!exportHoldingSignalCsv(page, todayFilters, "", new Date(utc("06:55"))).includes(utc("06:54")));
+});
+
+test("a legacy empty change log remains present in an older replay snapshot after a withdrawal", async t => {
+  const api = service();
+  t.after(() => api.sqlite.close());
+  api.at(utc("01:30"));
+  await api.write([]);
+  api.at(utc("06:00"));
+  await api.write([snapshot(utc("06:00"), [["13:15", signal("S", 2)]])]);
+  api.sqlite.exec("UPDATE holding_signal_records SET changes='[]', first_confirmed_at=NULL");
+  const options = { replay: "1", period: "1m" };
+  const first = await api.read(options);
+  api.at(utc("06:02"));
+  await api.write([{ ...snapshot(utc("06:02"), [["13:15", null]]), ruleVersion: "minute-bs/2026-12-25.1" }]);
+  const legacy = await api.read();
+  assert.equal(legacy.records[0].record.ruleVersion, undefined);
+  assert.equal(legacy.records[0].record.changes[0].ruleVersion, "minute-bs/2026-12-25.1");
+  const prior = await api.read({ ...options, version: first.version, before: "~" });
+  assert.deepEqual(prior.records, first.records);
+  assert.equal(replayEvents(prior.records).unknown, 1);
+  assert.equal((await api.read(options)).records[0].record.state, "withdrawn");
+});
+
+test("eleven repeated recoveries are reviews, never changes, even after an invalidation", async t => {
+  const api = service(); t.after(() => api.sqlite.close());
+  await api.write([]);
+  const send = async (at, failed = false) => {
+    api.at(at);
+    const evidence = { ...signal("S", 2), ...(failed && { invalidatedTime: "14:55" }) };
+    const series = snapshot(at, [["14:41", evidence], ["14:48", evidence], ["14:55", null]]);
+    await api.write([{ ...series, availableAt: at, ruleVersion: "minute-bs/2026-12-25.1", recovered: true }]);
+    return api.read();
+  };
+  const first = await send(utc("07:01"));
+  await api.post({ readThrough: first.revision });
+  for (let i = 2; i <= 12; i++) {
+    const page = await send(utc("07:" + String(i).padStart(2, "0")));
+    assert.equal(page.unread, 0);
+    for (const entry of page.records) assert.equal(entry.record.changes.length, 1);
+  }
+  await send(utc("07:13"), true);
+  const later = await send(utc("07:14"));
+  assert.equal(later.records.length, 2);
+  for (const { record } of later.records) {
+    assert.equal(record.changes.length, 2);
+    assert.equal(record.invalidatedTime, "14:55");
+    assert.equal(record.lastReviewedAt, utc("07:14"));
+    assert.equal(record.firstConfirmedAt, utc("07:01"));
+  }
+});
+
+test("账户分钟回放按版本读取实际双边盘口，仅在连续后续路径到齐后成熟", async t => {
+  const api = service(); t.after(() => api.sqlite.close());
+  await api.write([]);
+  const params = { scope: "all", period: "1m", replay: "1" };
+  const submit = async (minute, askSize = 500) => {
+    const at = utc("06:" + minute);
+    api.at(at);
+    const book = { stockKey, date, time: "14:" + minute + ":00", at: Date.parse(at), receivedAt: Date.parse(at),
+      source: "fixture", status: "trading", bid: 42, ask: 42.01, bidSize: 900, askSize };
+    await api.write([{ ...snapshot(at, [["14:12", signal("B", 4)]]), ruleVersion: "minute-bs/2026-12-25.1", availableAt: at, book }]);
+  };
+  await submit(13);
+  const start = await api.read(params);
+  assert.equal(start.books?.length, 1);
+  const { events } = replayEvents(start.records);
+  assert.equal(events[0].exclusion, undefined);
+  assert.equal(minuteSignalSamples(events, start.books, 5).samples[0].outcome, null);
+  for (let m = 14; m <= 19; m++) await submit(m);
+  await submit(20, 0);
+  const fresh = await api.read(params);
+  assert.equal(fresh.books.length, 7);
+  assert.equal(fresh.records[0].record.changes.length, 1);
+  assert.ok(minuteSignalSamples(events, fresh.books, 5).samples[0].outcome);
+  assert.equal(minuteSignalSamples(events, fresh.books, 15).samples[0].outcome, null);
+  assert.deepEqual((await api.read({ ...params, version: start.version, before: "~" })).books, start.books);
+  api.identify("bob");
+  assert.equal((await api.read(params)).books, undefined);
 });

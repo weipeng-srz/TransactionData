@@ -8,7 +8,7 @@ import { parseSignalObservations } from "../app/lib/holdingSignalStore.ts";
 import { buildSignalObservation } from "../app/lib/holdingSignalTimeline.ts";
 import { inspectMinuteSignals } from "../app/lib/signalEvidence.ts";
 import { createRealtimeFeed } from "../app/lib/realtimeFeed.ts";
-import { describeUSMinuteCoverage, realtimePollDelay } from "../app/lib/minuteQuality.ts";
+import { missingUSSession, describeUSMinuteCoverage, realtimePollDelay } from "../app/lib/minuteQuality.ts";
 import { combineUSMinutes, loadUSMinutes, parseEastmoneyUSMinutes, parseSinaUSMinutes } from "../app/lib/usMinuteMarket.ts";
 import { extendedQuote, usDataAge, usMinuteSources } from "../app/lib/usMinuteSession.ts";
 import { parseUSQuoteResponse, usMarketStatus } from "../app/lib/usStockRealtime.ts";
@@ -36,6 +36,7 @@ test("Sina filters prior sessions, duplicate timestamps, nil volume, extended ho
   assert.equal(combineUSMinutes(snap, data).minuteStatus, "ready");
   assert.equal(combineUSMinutes({ ...snap, date: "2026-12-22" }, data).minuteCandles.length, 0);
   assert.equal(combineUSMinutes(snap).minuteStatus, "error");
+  assert.match(missingUSSession(combineUSMinutes(snap)), /09:31–16:00.*390 分钟/);
 });
 
 test("Eastmoney converts Beijing timestamps across midnight and US DST, preserving ticker identity", () => {
@@ -251,7 +252,8 @@ test("sparse US sessions count missing leading, middle and trailing minutes with
     const partial = { ...snap, code, minuteCandles: snap.minuteCandles.slice(2, count + 3).filter(bar => bar.time !== "09:40") };
     const holding = applyPortfolioSnapshot({}, partial, "US");
     const summary = describeUSMinuteCoverage(partial);
-    assert.equal(summary, `本次截至美东 16:00 共 390 分钟 · 有量 ${count} 根 · 明确零成交 0 分钟 · 未知缺失 ${390 - count} 分钟`);
+    assert.ok(summary.startsWith(`本次截至美东 16:00 共 390 分钟 · 有量 ${count} 根 · 明确零成交 0 分钟 · 未知缺失 ${390 - count} 分钟`));
+    assert.match(summary, /缺口 09:31–09:32、09:40、/);
     const { minute } = describePortfolioFeeds(holding, "US", now);
     assert.ok(minute.label.includes(summary));
     assert.match(minute.finality, /暂停分钟 B\/S/);
@@ -293,14 +295,14 @@ test("the latest sparse sample has its own coverage even when the chart retains 
     minuteCandles: [bar("09:31"), bar("16:00")], noTradeMinutes: ["09:32"] }, "US");
   assert.equal(partial.minuteSignals, current.minuteSignals);
   assert.equal(partial.minuteFetch.status, "gap");
-  assert.match(describePortfolioFeeds(partial, "US", now).minute.label, /有量 2 根 · 明确零成交 1 分钟 · 未知缺失 387 分钟 · 保留旧值/);
+  assert.match(describePortfolioFeeds(partial, "US", now).minute.label, /有量 2 根 · 明确零成交 1 分钟 · 未知缺失 387 分钟.* · 保留旧值/);
   const restored = applyPortfolioSnapshot(partial, { ...snap, fetchedAt: date + "T21:02:00Z" }, "US");
   assert.equal(restored.minuteFetch.status, "ready");
   assert.equal(restored.minuteFetch.coverage, undefined);
 });
 
 test("sparse half-day ETF coverage accounts for all 210 slots and never generates a minute confirmation", () => {
-  for (const [code, count] of [["AXTC", 9], ["LNOK", 25], ["MSOX", 150], ["SKHU", 146], ["SPCF", 165]]) {
+  for (const [code, count] of [["AXTC", 9], ["LNOK", 25], ["MSOX", 150], ["SKHU", 146], ["SPCF", 165], ["INTW", 208]]) {
     const snapshot = { ...snap, code, date: "2026-12-24", time: "13:00:00", fetchedAt: "2026-12-24T18:02:00Z",
       minuteCandles: session(count) };
     assert.ok(describeUSMinuteCoverage(snapshot).includes("共 210 分钟 · 有量 " + count + " 根 · 明确零成交 0 分钟 · 未知缺失 " + (210 - count)));

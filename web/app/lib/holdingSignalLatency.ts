@@ -35,6 +35,10 @@ export function confirmationDelivery(entry: TimelineRecord) {
   const syncMs = elapsed(available, received);
   const arrivalMs = snapshotMs != null && confirmed <= received ? elapsed(trigger, received) : null;
   return {
+    deliveryStatus: !change || confirmed > received || !Number.isFinite(received) ? "投递未知"
+      : change.retried ? "重传后账户已接收" : "账户已接收",
+    evaluatedAt: record.confirmationSource === "recorded" && confirmed <= epoch(change?.evaluatedAt)
+      && epoch(change?.evaluatedAt) <= available ? change?.evaluatedAt : null,
     availableAt: clientMs != null ? change?.availableAt : null,
     receivedAt: confirmed <= received ? change?.receivedAt : null,
     snapshotMs, clientMs, syncMs, arrivalMs,

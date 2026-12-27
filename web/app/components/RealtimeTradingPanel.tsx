@@ -28,7 +28,7 @@ import LevelOneFlow from "./LevelOneFlow";
 import StockFlowEvidence from "./StockFlowEvidence";
 import { useArchivedSignals } from "../features/portfolio/useArchivedSignals";
 import SignalInspection from "./SignalInspection";
-import { minuteDecision, reviewMinuteSignal, type MinuteDailyInput } from "../lib/minuteSignalContext";
+import { latestMinuteEvidence, minuteDecision, reviewMinuteSignal, type MinuteDailyInput } from "../lib/minuteSignalContext";
 import type { StockMarket } from "../lib/security";
 import {
   CN_CLOSING_AUCTION_START_MINUTE,
@@ -97,11 +97,11 @@ export default function RealtimeTradingPanel({
   const quoteStale = load.phase === "error";
   const sourcePaused = Boolean(quoteStale || minutesStale || issue || signalPauseReason);
   const dailyFallback = snapshot?.quoteKind === "daily-bar" || snapshot?.quoteKind === "daily-close";
-  const paused = sourcePaused || !quote || !["close", "available", "delayed"].includes(quote.kind) || dailyFallback;
+  const unavailable = sourcePaused || !quote || !["close", "available", "delayed"].includes(quote.kind) || dailyFallback;
   const history = series?.retainedRecords ?? series?.records ?? [];
-  const archived = useArchivedSignals(userId, market, snapshot?.code, series?.date, Boolean(series?.records?.length && !paused));
+  const archived = useArchivedSignals(userId, market, snapshot?.code, series?.date, Boolean(series?.count));
   const recent = series?.records?.find(row => row.state === "confirmed" || row.state === "withdrawn");
-  const candidate = recent && archived(recent);
+  const { candidate, paused } = latestMinuteEvidence(recent, archived.latest, series?.date, unavailable);
   const decision = minuteDecision(candidate, series ?? undefined, market,
     candidate && series && !paused ? reviewMinuteSignal(candidate, series, market, minuteDaily) : null, paused);
   const minuteCoverage = useMemo(() => market === "US" && snapshot && !quoteStale && issue
@@ -250,7 +250,7 @@ export default function RealtimeTradingPanel({
                 {candidate?.recoveredAt && !paused && " · 数据恢复，沿用原事件"}</p>
               {history.length ? <details>
                 <summary>信号历史与形成中记录（{history.length}）{paused && " · 暂停复核"}</summary>
-                {history.map((signal) => <SignalInspection key={signal.key} signal={archived(signal)} source={series.source} currency={market === "US" ? "USD" : "CNY"}
+                {history.map((signal) => <SignalInspection key={signal.key} signal={archived.resolve(signal)} source={series.source} currency={market === "US" ? "USD" : "CNY"}
                   minuteSeries={paused ? undefined : series} minuteReview={paused ? null : reviewMinuteSignal(signal, series, market, minuteDaily)} />)}
               </details> : paused ? null : <p>{(series.evaluatedBars?.length ?? 0) > 1 ? "已覆盖的分钟 K 线尚无规则触发" : "分钟 K 线不足，等待后续数据"}</p>}
               <MinuteCandlestickChart

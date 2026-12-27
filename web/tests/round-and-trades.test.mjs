@@ -251,7 +251,7 @@ test("slow stock does not block the next five-second tick of a healthy sibling",
   } finally { poller.abort(); await first; }
 });
 
-test("main board auto-scoring needs a complete live round, limits concurrency and drops late batches", async () => {
+test("main board and US auto-scoring require complete pages, limit concurrency and drop late batches", async () => {
   const { readFileSync } = await import("node:fs");
   const { runInNewContext } = await import("node:vm");
   const ts = (await import("typescript")).default;
@@ -286,13 +286,13 @@ test("main board auto-scoring needs a complete live round, limits concurrency an
   const exports = {};
   runInNewContext(code, {
     exports, require: name => modules[name], AbortController, performance,
-    window: { setTimeout: callback => { start = callback; }, clearTimeout() {} },
+    window: { setTimeout: callback => { start = callback; }, clearTimeout() {}, setInterval() {}, clearInterval() {} },
     fetch: async (_, { headers, signal }) => new Promise(resolve => {
       const requested = headers["X-TrendSight-Sample"].split(",");
       network.push({ requested, signal, complete: () => resolve({ ok: true, value: {
         ...base, diagnostics: { ...base.diagnostics, analyzedCount: requested.length, prefilterCount: requested.length,
           sampling: { ...base.diagnostics.sampling, requested } },
-        opportunities: requested.map(symbol => ({ symbol, name: symbol, market: "CN", currency: "CNY",
+        opportunities: requested.map(symbol => ({ symbol, name: symbol, market: base.market, currency: base.market === "US" ? "USD" : "CNY",
           strategies: [], themes: [], reasons: [], risks: [], score: 5, risk: 25, price: 10, change: 1, volumeRatio: 1, turnover: 2,
           plan: { stopPrice: 9, watchLow: 9.8, watchHigh: 10.2, rewardRisk: 2 }, audit: { lastBarDate: date },
           chart: { dates: [date], prices: [10], volumes: [100] }, phaseAnalysis: { mainUptrend: { score: 5 }, accumulation: { score: 5 } } })),
@@ -323,4 +323,43 @@ test("main board auto-scoring needs a complete live round, limits concurrency an
   network[2].complete();
   await tick();
   assert.equal(results.length, 2);
+
+  // The US eligible pool is smaller than the full set of quotes.
+  const eligible = ["AAA", "BBB", "CCC", "DDD", "EEE"];
+  base.market = "US";
+  base.diagnostics.expandedQualityCount = eligible.length;
+  base.diagnostics.sampling.excluded = [{ eligible: true, symbols: eligible }, { eligible: false, symbols: ["ZZZ"] }];
+  await mount({ ...complete, completedPages: 12 }, false);
+  assert.equal(network.length, 3);
+  await mount(complete, false);
+  assert.equal(network.length, 5);
+  network[4].complete();
+  await tick();
+  network[3].complete();
+  network[5].complete();
+  await tick();
+  assert.deepEqual(network.slice(3).flatMap(item => item.requested), eligible);
+  assert.deepEqual(results.at(-1).opportunities.map(item => item.symbol), eligible);
+  assert.equal(modules["../../lib/scanRanking"].scoringCoverage(results.at(-1), false).coverage, "100.0%");
+});
+
+test("Friday acquisition resets daily P&L to prior close on Monday and preserves cost and snapshot provenance", () => {
+  const friday = "2026-12-25", monday = "2026-12-28";
+  const clock = new Date(friday + "T07:05:00Z");
+  const code = "600018";
+  const position = { code, ...recordTrade(null, { mode: "open", date: friday }, 500, 6.19, "CN", clock), updatedAt: clock.toISOString() };
+  const holdings = { [code]: position };
+  const quotes = { [code]: { ...quote, code, date: monday, previousClose: 6.23, price: 6.30, change: 0.07,
+    fetchedAt: monday + "T06:56:05Z", source: "模拟源" } };
+  assert.equal(attributeDay(position, friday, 6.23, 6.20, .03).profit, 20);
+  assert.equal(Math.round(sessionHoldingProfit(position, quotes[code])), 35);
+  const total = calculatePortfolioTotals([], holdings, quotes).byCurrency.CNY;
+  assert.equal(Math.round(total.profit), 55);
+  const saved = recordPortfolioEarnings({ version: 1, days: [] }, holdings, quotes, new Date(quotes[code].fetchedAt), 7);
+  const day = parseEarningsHistory(saved).days[0];
+  assert.equal(day.holdingsRevision, 7);
+  assert.equal(day.openingValue, 3115);
+  assert.deepEqual(day.quoteSources, [{ name: "模拟源", count: 1 }]);
+  const invalid = { ...day, quoteSources: [{ name: "错误", count: 2 }] };
+  assert.equal(parseEarningsHistory({ version: 1, days: [invalid] }).days[0].quoteSources, undefined);
 });

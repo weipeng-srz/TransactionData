@@ -26,6 +26,24 @@ type Pending = {
 };
 
 async function fetchSnapshot(stock: Security, signal: AbortSignal, fetchImpl: typeof fetch) {
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    try {
+      return await fetchOnce(stock, signal, fetchImpl);
+    } catch (error) {
+      if (attempt >= 2 || signal.aborted || !(error instanceof TransientQuoteError || error instanceof TypeError)) throw error;
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => { signal.removeEventListener("abort", abort); resolve(); }, 250 * 2 ** attempt);
+        function abort() { clearTimeout(timer); reject(signal.reason); }
+        signal.addEventListener("abort", abort, { once: true });
+      });
+    }
+  }
+}
+
+class TransientQuoteError extends Error {}
+
+async function fetchOnce(stock: Security, signal: AbortSignal, fetchImpl: typeof fetch) {
   const market = marketOf(stock);
   const cn = market === "CN";
   const response = await fetchImpl(cn ? "/api/realtime-market" : "/api/us-stock-realtime", {
@@ -35,6 +53,10 @@ async function fetchSnapshot(stock: Security, signal: AbortSignal, fetchImpl: ty
     cache: "no-store",
     signal,
   });
+  if ([408, 429, 500, 502, 503, 504].includes(response.status)) {
+    void response.body?.cancel().catch(() => {});
+    throw new TransientQuoteError("行情暂不可用 HTTP " + response.status);
+  }
   const body = await response.json() as PortfolioRealtimeSnapshot | { error?: string };
   if (!body || typeof body !== "object") throw new Error("行情响应无效");
   if (!response.ok || !("code" in body)) throw new Error(("error" in body && body.error) || "实时行情获取失败");

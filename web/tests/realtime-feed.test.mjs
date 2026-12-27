@@ -328,3 +328,13 @@ test("US minute source errors and empty sessions are distinct from a clean quote
     assert.match(status.minute.finality, /暂停分钟 B\/S/);
   }
 });
+
+test("单只股票连续两次 502 仅重试该代码，第三次返回有效行情", async () => {
+  let calls = 0;
+  const feed = createRealtimeFeed(async (_, options) => {
+    assert.equal(JSON.parse(options.body).code, stock.code);
+    return ++calls < 3 ? new Response("网关故障", { status: 502 }) : ok(first);
+  });
+  assert.equal(await request(feed), first);
+  assert.equal(calls, 3);
+});

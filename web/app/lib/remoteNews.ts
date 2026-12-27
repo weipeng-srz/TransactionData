@@ -16,27 +16,32 @@ const negative: WeightedTerm[] = [
   ["处罚", 1.6], ["违规", 1.5], ["违约", 1.6], ["跌停", 1.6], ["下跌", 1.2], ["亏损", 1.3], ["减持", 1.2], ["终止", 1], ["诉讼", 1.2], ["风险", 0.7],
 ].map(([term, weight]) => ({ term: String(term), weight: Number(weight) }));
 
-export function normalizeRemoteNewsRequest(value: unknown): { code: string; limit: number } {
+export function normalizeRemoteNewsRequest(value: unknown): { code: string; limit: number; through?: string } {
   if (!value || typeof value !== "object") throw new Error("请求内容无效");
-  const input = value as { code?: unknown; limit?: unknown };
+  const input = value as { code?: unknown; limit?: unknown; name?: unknown; through?: unknown };
   const code = parseCnStockCode(input.code);
   const limit = input.limit == null ? 30 : Number(input.limit);
   if (!code) throw new Error("请输入有效的 6 位沪深股票代码并核对交易所");
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("新闻数量必须在 1 到 100 之间");
-  return { code, limit };
+  if (input.through === undefined) return { code, limit };
+  const through = input.through;
+  if (typeof through !== "string" || !/^20\d\d-\d\d-\d\d$/.test(through)
+    || !Number.isFinite(Date.parse(through)) || !new Date(through).toISOString().startsWith(through)
+    || through > formatChinaTime(Date.now()).slice(0, 10)) throw new Error("请指定有效的历史截止日期");
+  return { code, limit, through };
 }
 
 export async function fetchRemoteNewsCsv(code: string, limit: number, signal?: AbortSignal): Promise<string> {
   return (await fetchRemoteNews(code, limit, signal)).csv;
 }
 
-export async function fetchRemoteNews(rawCode: string, requestedLimit: number, signal?: AbortSignal) {
+export async function fetchRemoteNews(rawCode: string, requestedLimit: number, signal?: AbortSignal, through?: string) {
   const { code, limit } = normalizeRemoteNewsRequest({ code: rawCode, limit: requestedLimit });
   const lookup = createRequestDeadline(signal, 1_800);
   const identity = await lookupStock(code, lookup.signal).catch(() => null).finally(lookup.dispose);
   signal?.throwIfAborted();
   const name = identity?.code === code ? identity.name : code;
-  const { items, portal, source } = await fetchNewsItems(code, name, limit, signal);
+  const { items, portal, source } = await fetchNewsItems(code, name, limit, signal, through);
   const fetchedAt = formatChinaTime(Date.now());
   const rows = items.map(({ title, summary, url, media, publishedAt, inTitle, mentions }) => {
     const sentiment = analyzeSentiment(title, summary, mentions);
@@ -50,17 +55,30 @@ export async function fetchRemoteNews(rawCode: string, requestedLimit: number, s
   return { csv, source };
 }
 
-async function fetchSinaNews(name: string, signal: AbortSignal) {
+async function fetchSinaNews(name: string, signal: AbortSignal, start?: string, through?: string) {
   const endpoint = new URL(endpointBase);
   endpoint.searchParams.set("q", name);
-  const response = await fetch(endpoint, {
-    headers: { Accept: "application/json", Referer: "https://search.sina.com.cn/", "User-Agent": "Mozilla/5.0 (compatible; TickLens/2.0)" },
-    signal,
-  });
-  if (!response.ok) throw new Error("新浪搜索请求失败");
-  const body = await response.text();
-  if (new TextEncoder().encode(body).byteLength > maxResponseBytes) throw new Error("响应超过安全上限");
-  return parseSinaNewsList(JSON.parse(body));
+  if (start && through) {
+    endpoint.searchParams.set("stime", String(Date.parse(start + "T00:00:00+08:00") / 1000));
+    endpoint.searchParams.set("etime", String(Date.parse(through + "T23:59:59+08:00") / 1000));
+    endpoint.searchParams.set("size", "20");
+  }
+  const items: StockNewsFallbackItem[] = [];
+  for (let page = 1; page <= (through ? 5 : 1); page++) {
+    if (through) endpoint.searchParams.set("page", String(page));
+    const response = await fetch(endpoint, {
+      headers: { Accept: "application/json", Referer: "https://search.sina.com.cn/", "User-Agent": "Mozilla/5.0 (compatible; TickLens/2.0)" },
+      signal,
+    });
+    if (!response.ok) throw new Error("新浪搜索请求失败");
+    const body = await response.text();
+    if (new TextEncoder().encode(body).byteLength > maxResponseBytes) throw new Error("响应超过安全上限");
+    const payload = JSON.parse(body);
+    if (through && payload?.code === 0 && payload.data?.total === 0 && payload.data.list === null) break;
+    items.push(...parseSinaNewsList(payload));
+    if (!through || payload.data.list.length < 20 || !(payload.data.total > page * 20)) break;
+  }
+  return items;
 }
 
 function matchingArticles(items: StockNewsFallbackItem[], code: string, name: string) {
@@ -96,18 +114,23 @@ function matchingArticles(items: StockNewsFallbackItem[], code: string, name: st
   }).sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0));
 }
 
-async function fetchNewsItems(code: string, name: string, limit: number, signal?: AbortSignal) {
+async function fetchNewsItems(code: string, name: string, limit: number, signal?: AbortSignal, through?: string) {
+  const start = through && new Date(Date.parse(through) - 14 * 86400000).toISOString().slice(0, 10);
   const sources = [
-    { portal: "新浪搜索", source: "sina-news-search", load: (signal: AbortSignal) => fetchSinaNews(name, signal) },
+    { portal: "新浪搜索", source: "sina-news-search", load: (signal: AbortSignal) => fetchSinaNews(name, signal, start, through) },
     { portal: "东方财富个股资讯", source: "eastmoney-stock-news", load: (signal: AbortSignal) => fetchEastmoneyStockNews(code, "CN", limit, signal) },
   ];
   // Leave room in the page's 15 s budget for a second source and body reads.
   let empty;
-  for (const { portal, source, load } of sources) {
-    const deadline = createRequestDeadline(signal, 4_500);
+  for (const { portal, source, load } of through ? sources.slice(0, 1) : sources) {
+    const deadline = createRequestDeadline(signal, through ? 14_000 : 4_500);
     try {
       const articles = await deadline.run(() => load(deadline.signal));
-      const items = matchingArticles(articles, code, name).slice(0, limit);
+      const items = matchingArticles(articles, code, name).filter(item => {
+        if (!through || !start) return true;
+        const day = formatPublication(item.publishedAt, "Asia/Shanghai").slice(0, 10);
+        return day >= start && day <= through;
+      }).slice(0, limit);
       if (items.length) return { portal, source, items };
       empty ??= { portal, source, items };
     } catch {
@@ -117,6 +140,7 @@ async function fetchNewsItems(code: string, name: string, limit: number, signal?
     }
   }
   if (empty) return empty;
+  if (through) throw new Error("历史窗口查询失败，未使用最新资讯代替");
   throw new Error("新闻服务暂不可用，新浪和东方财富均未能返回有效数据");
 }
 

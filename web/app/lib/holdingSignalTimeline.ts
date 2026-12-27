@@ -4,6 +4,7 @@ import type { StockMarket } from "./security.ts";
 import { signalRules, type SignalPeriod, type SignalRecord, type SignalSeries, type SignalState } from "./signalEvidence.ts";
 
 type SignalDelivery = {
+  evaluatedAt?: string | null;
   ruleVersion?: string;
   recovered?: boolean;
   barEndAt?: string;
@@ -18,10 +19,19 @@ type SignalDelivery = {
 export type TimelineSignal = Omit<SignalRecord, "price" | "changes"> & {
   price: number | null;
   confirmedAt: string | null;
-  changes: Array<SignalRecord["changes"][number] & SignalDelivery & { backfill?: "initial" | "gap" | null }>;
+  changes: Array<SignalRecord["changes"][number] & SignalDelivery & { revision?: number; backfill?: "initial" | "gap" | null }>;
 };
 
+// Replay consumes the change log, never the mutable current payload or unread state.
+export type MinuteReplayRecord = {
+  stockKey: string;
+  timelineKey: string;
+  record: Pick<TimelineSignal, "period" | "date" | "time" | "changes" | "state" | "firstConfirmedAt" | "confirmedAt" | "confirmationSource">;
+};
+export type MinuteReplayPage = { books?: import("./minuteReplay.ts").ObservedBook[]; version: string; total: number; next: string | null; records: MinuteReplayRecord[] };
+
 export type SignalObservation = SignalDelivery & {
+  book?: import("./minuteReplay.ts").ObservedBook;
   stockKey: string;
   period: SignalPeriod;
   observedAt: string;
@@ -108,6 +118,7 @@ export function buildSignalObservation(stockKey: string, period: SignalPeriod, s
     stockKey,
     period,
     observedAt: series.observedAt,
+    ...(series.evaluatedAt ? { evaluatedAt: series.evaluatedAt } : {}),
     ruleVersion: signalRules[period],
     source: series.source,
     audit: true,
@@ -179,6 +190,7 @@ export function selectTimelineCategory(records: TimelineRecord[], category: Time
     const arrival = signalArrival(entry);
     const withdrawn = entry.record.state === "withdrawn";
     const matches = {
+      // "新增" classifies arrival only. Executability requires separate delivery and version checks.
       new: arrival.historical === false && !withdrawn && !entry.record.invalidatedTime
         && !entry.record.recoveredAt && !entry.record.withdrawnAt && entry.record.state === "confirmed",
       recovery: !withdrawn && Boolean(entry.record.recoveredAt || entry.record.withdrawnAt),

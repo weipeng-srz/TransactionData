@@ -1,3 +1,5 @@
+import { summarizeStrategySamples, type StrategySample, type StrategySamples } from "./strategyEvidence.ts";
+import { readScan, writeScan } from "./scanPersistence.ts";
 import { rankPhaseOpportunities } from "./scanRanking.ts";
 import { usIndexEvidence } from "./usMarketIndexes.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
@@ -44,7 +46,7 @@ const maxResponseBytes = 2 * 1024 * 1024;
 const cacheTtlMs: Record<ScreenerMarket, number> = { CN: 90_000, US: 120_000 };
 const maxStaleFeedMs = 15 * 60_000;
 const staleRetryTtlMs = 20_000;
-const screenerModelVersion = "rules-2026.12.2";
+export const screenerModelVersion = "rules-2026.12.2";
 const historyWindowDays = 90;
 const defaultRiskPerTradePercent = .5;
 const cache = new Map<ScreenerMarket, { value: ScreenerFeed; expiresAt: number; owner?: string }>();
@@ -159,11 +161,32 @@ export async function fetchScreenerFeed(market: ScreenerMarket, signal?: AbortSi
   signal?.throwIfAborted();
   const now = Date.now();
   const frozen = scan?.frozen && batch ? scan.describe() : undefined;
-  const batchKey = frozen && [screenerModelVersion, frozen.token, batch!.join(",")].join(":");
+  const prefix = scan && !scan.owner.endsWith("/local") ? [scan.owner, market, screenerModelVersion].join("/") : undefined;
+  const root = prefix && prefix + "/latest";
+  if (root && round && !batch && !force && !scan?.resumedFrom && request?.headers.get("X-TrendSight-Recover") === "1") {
+    const saved = await readScan<ScreenerFeed>(root);
+    const point = saved?.diagnostics.round;
+    if (saved && point && Date.now() < Date.parse(point.expiresAt) && point.completedPages === point.totalPages) {
+      // An evicted or incomplete quote snapshot cannot back a recovered ranking.
+      const headers = new Headers(request.headers);
+      headers.set("X-TrendSight-Round", point.token);
+      try {
+        const previous = await openQuoteScan(market, new Request(request.url, { headers }), signal ?? request.signal);
+        if (previous.describe()?.expiresAt === point.expiresAt) return saved;
+      } catch (error) { if (!(error instanceof ExpiredScan)) throw error; }
+    }
+  }
+  const batchKey = frozen && [prefix ?? "local", frozen.token, batch!.join(",")].join(":");
   if (batchKey) {
     for (const [key, entry] of scoredBatches) if (entry.expires <= now) scoredBatches.delete(key);
     const completed = scoredBatches.get(batchKey);
     if (completed) return structuredClone(completed.value);
+    if (prefix && frozen) {
+      const stored = await readScan<ScreenerFeed>(batchKey);
+      signal?.throwIfAborted();
+      if (stored?.diagnostics.round?.token === frozen.token && Date.now() < Date.parse(frozen.expiresAt)
+        && (!stored.diagnostics.sampling?.failedHistory.length || request?.headers.get("X-TrendSight-Recover") === "1")) return stored;
+    }
   }
   const activeCache = () => {
     const entry = cache.get(market);
@@ -207,6 +230,10 @@ export async function fetchScreenerFeed(market: ScreenerMarket, signal?: AbortSi
         if (scoredBatches.size >= 24) scoredBatches.delete(scoredBatches.keys().next().value!);
         scoredBatches.set(batchKey, { expires: Date.parse(frozen.expiresAt), value: structuredClone(value) });
       }
+      // Interrupted automatic scans can also recover the successful portion of
+      // a mixed batch. A deliberate retry bypasses incomplete results.
+      if (prefix && frozen && batchKey && value.opportunities.length && !value.diagnostics.sampling?.researchTimedOut)
+        await writeScan(batchKey, value, Date.parse(frozen.expiresAt), deadline.signal);
       return value;
     }
     if (scan?.resumedFrom) {
@@ -221,6 +248,8 @@ export async function fetchScreenerFeed(market: ScreenerMarket, signal?: AbortSi
       // absent from the saved set. Never award a token for a different pool.
       if (point?.completedPages === value.diagnostics.requestedPageCount - value.diagnostics.failedPageCount) {
         value.diagnostics.round = point;
+        if (root && point.completedPages === point.totalPages)
+          await writeScan(root, value, Date.parse(point.expiresAt), deadline.signal);
       } else {
         value.diagnostics.roundUnavailable = true;
         value.diagnostics.incomplete = true;
@@ -1374,6 +1403,9 @@ async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: st
     .sort((left, right) => right.score - left.score || left.symbol.localeCompare(right.symbol)));
   opportunities.slice(0, 12).forEach((item) => item.strategies.unshift("今日精选"));
   const tradeDate = scan?.round ? reference : latestOpportunityDate(opportunities) || observedDates.sort().at(-1) || "";
+  const strategySamples: StrategySamples = {};
+  const strategyEvidence = buildStrategyEvidence("US", analyzedItems.map(item => item.rows),
+    analyzedItems.map(item => item.opportunity.symbol), strategySamples);
   const snapshot = buildUSSnapshot(marketList.quotes, qualityQuotes.length, opportunities, indexes);
   const usClock = exchangeClock("US", now);
   return {
@@ -1395,7 +1427,7 @@ async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: st
       return industry === "其他行业" ? [] : [{ symbol: quote.symbol, name: industry, change: quote.change }];
     }), opportunities),
     structure: buildUSStructure(marketList.quotes.length, qualityQuotes, expandedQuotes, opportunities),
-    strategyEvidence: buildStrategyEvidence("US", analyzedItems.map((item) => item.rows)),
+    strategyEvidence, strategySamples,
     diagnostics: {
       universeCount: marketList.count,
       scannedCount: marketList.quotes.length,
@@ -1430,6 +1462,8 @@ async function collectQuotePages<T>(
   }
   const revision = 1 + Math.max(0, ...saved.map(page => page.revision ?? 0));
   let completed = saved.length;
+  let checkpointWrite: Promise<unknown> | undefined;
+  let lastWrite = completed;
   const announce = () => report({ stage: "行情分页", completed, total, checkpoint: scan?.describe() });
   announce();
   const results = await mapLimited(missing, concurrency, async page => {
@@ -1438,6 +1472,13 @@ async function collectQuotePages<T>(
       const result = { ...await withinScanStage(stage, 4_000, readSignal => load(page, readSignal)), revision };
       stage.throwIfAborted();
       scan?.save(page, total, result.count, result);
+      // Persist early and periodically, even if scoring or a later page times out.
+      // Serialize writes so a slower checkpoint cannot replace a newer one.
+      const count = scan?.describe()?.completedPages ?? 0;
+      if (scan && !checkpointWrite && (count === 1 || count >= lastWrite + 12)) {
+        lastWrite = count;
+        checkpointWrite = scan.persist().catch(() => undefined).finally(() => { checkpointWrite = undefined; });
+      }
       return result;
     } finally {
       if (!stage.aborted) {
@@ -1446,6 +1487,8 @@ async function collectQuotePages<T>(
       }
     }
   }, signal);
+  await checkpointWrite;
+  if (scan && !scan.frozen && !signal.aborted) await scan.persist();
   report({ stage: "基准与市场数据", checkpoint: scan?.describe() });
   // On both resume and a frozen reread, a later request wins even if
   // the mover shifted to a page with a smaller number.
@@ -1863,10 +1906,9 @@ function buildRisks(seed: AnalysisSeed, state: { ma5Distance: number; return5: n
   return values.slice(0, 4);
 }
 
-export function buildStrategyEvidence(market: ScreenerMarket, histories: DailyRow[][]): ScreenerStrategyEvidence[] {
-  type Sample = { security: number; date: string; return1: number; return3: number; mfe3: number; mae3: number };
-  const samples = new Map<string, Sample[]>();
-  const push = (strategy: string, sample: Sample) => {
+export function buildStrategyEvidence(market: ScreenerMarket, histories: DailyRow[][], symbols?: string[], output?: StrategySamples): ScreenerStrategyEvidence[] {
+  const samples = new Map<string, StrategySample[]>();
+  const push = (strategy: string, sample: StrategySample) => {
     const group = samples.get(strategy);
     if (group) group.push(sample);
     else samples.set(strategy, [sample]);
@@ -1895,7 +1937,7 @@ export function buildStrategyEvidence(market: ScreenerMarket, histories: DailyRo
         ? [breakout20 ? "趋势突破" : "", volumeRatio >= 1.3 && change > 0 ? "放量上涨" : ""]
         : [change >= 3 ? "强势股" : "", gap >= 3 ? "Gap Up" : "", breakout60 ? "突破新高" : "", volumeRatio >= 1.3 && change > 0 ? "放量上涨" : "", return20 > 4 && current.close > ma20 ? "Momentum" : ""];
       const sample = {
-        security, date: current.date,
+        security: symbols?.[security] ?? String(security), date: current.date,
         return1: clamp(percentChange(next.close, current.close), -50, 50),
         return3: clamp(percentChange(forward.at(-1)?.close ?? next.close, current.close), -50, 50),
         mfe3: clamp(Math.max(0, percentChange(Math.max(...forward.map((row) => row.high)), current.close)), 0, 50),
@@ -1905,25 +1947,9 @@ export function buildStrategyEvidence(market: ScreenerMarket, histories: DailyRo
     }
   }
 
-  const order = market === "CN" ? ["趋势突破", "放量上涨"] : ["Momentum", "突破新高", "Gap Up", "放量上涨", "强势股"];
-  return order.flatMap((strategy) => {
-    const values = samples.get(strategy) ?? [];
-    if (!values.length) return [];
-    return [{
-      strategy,
-      sampleSize: values.length,
-      securityCount: new Set(values.map((item) => item.security)).size,
-      firstEvent: values.reduce((earliest, item) => item.date < earliest ? item.date : earliest, values[0].date),
-      lastEvent: values.reduce((latest, item) => item.date > latest ? item.date : latest, values[0].date),
-      winRate1D: round(values.filter((item) => item.return1 > 0).length / values.length * 100, 1),
-      medianReturn1D: round(median(values.map((item) => item.return1)), 2),
-      averageReturn3D: round(average(values.map((item) => item.return3)), 2),
-      averageMfe3D: round(average(values.map((item) => item.mfe3)), 2),
-      averageMae3D: round(average(values.map((item) => item.mae3)), 2),
-      window: `本次候选证券近 ${historyWindowDays} 个交易日`,
-      methodology: "滚动识别同一规则信号，统计触发后的未扣费收益，单样本按正负50%缩尾；属于当前候选样本验证，不等同全市场回测。",
-    }];
-  });
+  const grouped = Object.fromEntries(samples);
+  if (output) Object.assign(output, grouped);
+  return summarizeStrategySamples(market, grouped, historyWindowDays);
 }
 
 function isCNQualityQuote(quote: CNQuote): boolean {
@@ -2165,12 +2191,6 @@ function historicalReturn(rows: DailyRow[], days: number): number | null {
   return percentChange(sample.at(-1)!.close, sample[0].close);
 }
 function average(values: number[]): number { return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0; }
-function median(values: number[]): number {
-  if (!values.length) return 0;
-  const sorted = [...values].sort((left, right) => left - right);
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[middle] : average([sorted[middle - 1], sorted[middle]]);
-}
 function round(value: number, digits: number): number { const factor = 10 ** digits; return Math.round(value * factor) / factor; }
 function clamp(value: number, minimum: number, maximum: number): number { return Math.min(maximum, Math.max(minimum, value)); }
 function finiteNumber(value: unknown): number { const parsed = Number(value); return Number.isFinite(parsed) ? parsed : 0; }

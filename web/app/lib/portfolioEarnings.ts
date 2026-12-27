@@ -6,6 +6,8 @@ import { provisionalProfitReason, type ProfitEvidence } from "./quoteEvidence.ts
 import { currencyOf, stockStorageKey, type StockCurrency } from "./security.ts";
 
 export type EarningsQuote = ProfitEvidence & {
+  fetchedAt?: string;
+  source?: string;
   verifiedCloseDate?: string;
   retainedClose?: { at: string; reason: string };
   realtimeFetch?: string;
@@ -31,6 +33,9 @@ export type EarningsDay = {
   priced: number;
   provisional?: number;
   closeVerified?: true;
+  closeVersion?: number;
+  closeTimes?: number[];
+  corrections?: { version: number; profit: number; observedAt: string }[];
   unrecordedExit?: true;
   holdingsRevision?: number;
   priceIssue?: true;
@@ -39,6 +44,7 @@ export type EarningsDay = {
   status: "estimated" | "holdings_changed" | "incomplete_quotes";
   observedAt: string;
   quoteTime: string;
+  quoteSources?: { name: string; count: number }[];
 };
 
 export type EarningsHistory = { version: 1; days: EarningsDay[] };
@@ -74,9 +80,25 @@ export function parseEarningsHistory(value: unknown): EarningsHistory {
       || typeof row.observedAt !== "string" || Number.isNaN(Date.parse(row.observedAt))
       || typeof row.quoteTime !== "string" || !/^$|^\d{2}:\d{2}(?::\d{2})?$/.test(row.quoteTime)) continue;
     const complete = row.status === "estimated";
+    const sources = row.quoteSources;
+    const validSources = Array.isArray(sources) && sources.length > 0 && sources.length <= row.priced
+      && sources.every(item => item && typeof item.name === "string" && item.name.trim() && item.name.length <= 120
+        && Number.isInteger(item.count) && item.count > 0)
+      && sources.reduce((sum, item) => sum + item.count, 0) === row.priced;
     if (complete && (!isFiniteNumber(row.profit) || !isPositive(row.openingValue)
       || row.priced !== row.positions || row.positions === 0)) continue;
+    const version = Number.isSafeInteger(row.closeVersion) && row.closeVersion! > 0 ? row.closeVersion : undefined;
+    const times = Array.isArray(row.closeTimes) && row.closeTimes.length === row.positions
+      && row.closeTimes.every(n => Number.isSafeInteger(n) && n >= 0 && n <= Date.parse(row.observedAt)) ? row.closeTimes : undefined;
+    const corrections = Array.isArray(row.corrections) ? row.corrections.slice(-10)
+      .filter(c => c && Number.isSafeInteger(c.version) && c.version > 0 && c.version <= (version ?? 0)
+        && isFiniteNumber(c.profit) && typeof c.observedAt === "string" && Number.isFinite(Date.parse(c.observedAt)))
+      .map(({ version, profit, observedAt }) => ({ version, profit, observedAt })) : [];
+    const saved = records.get(`${row.currency}:${row.date}`);
+    if (saved && saved.signature === row.signature && (saved.closeVersion ?? 0) > (version ?? 0)) continue;
     records.set(`${row.currency}:${row.date}`, {
+      ...(version ? { closeVersion: version, ...(times ? { closeTimes: times } : {}),
+        ...(corrections.length ? { corrections } : {}) } : {}),
       date: row.date, currency: row.currency, status: row.status,
       profit: complete ? row.profit : null,
       openingValue: complete ? row.openingValue : null,
@@ -87,6 +109,7 @@ export function parseEarningsHistory(value: unknown): EarningsHistory {
       ...(row.holdingsRevision ? { holdingsRevision: row.holdingsRevision } : {}),
       ...(row.priceIssue ? { priceIssue: true } : {}),
       ...(row.retainedCloses ? { retainedCloses: row.retainedCloses } : {}),
+      ...(validSources ? { quoteSources: sources.map(({ name, count }) => ({ name, count })) } : {}),
       observedAt: row.observedAt, quoteTime: row.quoteTime,
     });
   }
@@ -117,12 +140,17 @@ export function observePortfolioEarnings(
   const current: Partial<Record<StockCurrency, EarningsDay>> = {};
   let days = history.days;
   for (const currency of currencies) {
-    const date = earningsMarketDate(currency, now);
+    const today = earningsMarketDate(currency, now);
     const positions = Object.values(holdings).filter((holding) => currencyOf(holding) === currency)
       .sort((a, b) => stockStorageKey(a).localeCompare(stockStorageKey(b)));
     const signature = positions.map((holding) => `${stockStorageKey(holding)}:${holding.shares}:${holding.cost}:${holding.updatedAt}`).join("|");
-    const existing = days.find((row) => row.currency === currency && row.date === date);
     const currentQuotes = positions.map((holding) => quotes[stockStorageKey(holding)]);
+    // On weekends only repair an existing day with the exact same positions.
+    const priorDate = currentQuotes.find(q => q?.verifiedCloseDate && q.date === q.verifiedCloseDate)?.date;
+    const repair = priorDate && priorDate < today && currentQuotes.every(q => !q?.date || q.date === priorDate)
+      && days.some(row => row.currency === currency && row.date === priorDate && row.signature === signature);
+    const date = repair ? priorDate : today;
+    const existing = days.find((row) => row.currency === currency && row.date === date);
     // Yesterday's close shown on a holiday/weekend must not become a new day's return.
     if (!existing && !currentQuotes.some((quote) => isQuoteForDay(quote, currency, date))) continue;
     const priorRows = existing?.signature.split("|").filter(Boolean) ?? [];
@@ -151,6 +179,7 @@ export function observePortfolioEarnings(
     let provisional = 0;
     let retainedCloses = 0;
     const quoteTimes: string[] = [];
+    const sources = new Map<string, number>();
     positions.forEach((holding, index) => {
       const quote = currentQuotes[index];
       if (!quote || quote.status !== "ready" || !isQuoteForDay(quote, currency, date)
@@ -172,6 +201,8 @@ export function observePortfolioEarnings(
       const attribution = attributeDay(holding, date, quote.price, quote.previousClose, change);
       if (!attribution) return;
       priced += 1;
+      const source = quote.source?.trim().slice(0, 120) || "来源未知";
+      sources.set(source, (sources.get(source) ?? 0) + 1);
       if (quote.verifiedCloseDate === date && quote.retainedClose) retainedCloses++;
       profit += attribution.profit;
       openingValue += attribution.basis;
@@ -194,8 +225,28 @@ export function observePortfolioEarnings(
       openingValue: !changed && complete ? openingValue : null,
       observedAt: now.toISOString(),
       quoteTime: quoteTimes.sort()[0] ?? "",
+      ...(sources.size ? { quoteSources: Array.from(sources, ([name, count]) => ({ name, count })) } : {}),
     };
-    current[currency] = next;
+    if (repair && !next.closeVerified && (next.status !== "incomplete_quotes" || !existing
+      || existing.status !== "incomplete_quotes" || next.priced <= existing.priced)) continue;
+    if (!repair) current[currency] = next;
+    const prior = existing?.signature === signature ? existing : undefined;
+    if (next.closeVerified || prior?.closeVersion || prior?.closeVerified) {
+      const times = currentQuotes.map(q => Date.parse(q?.retainedClose?.at || q?.fetchedAt || "") || 0);
+      if (times.some(t => t > now.getTime() || t < 0)) continue;
+      // The same exchange close clock can arrive in multiple vendor corrections.
+      // Compare each constituent using the stable, sorted holding signature.
+      if (prior?.closeTimes && times.some((t, i) => (next.closeVerified || !!currentQuotes[i]?.priceReview?.issue) && t < prior.closeTimes![i])) continue;
+      const before = prior?.closeVersion ?? (prior?.closeVerified ? 1 : 0);
+      const corrected = prior?.closeVerified && prior.profit != null
+        && (prior.profit !== next.profit || prior.openingValue !== next.openingValue);
+      if (corrected && next.closeVerified && !times.some((t, i) => t > (prior?.closeTimes?.[i] ?? 0))) continue;
+      next.closeVersion = before + Number(!!next.closeVerified && (!prior?.closeVerified || corrected));
+      next.closeTimes = next.closeVerified ? times : prior?.closeTimes;
+      const changes = [...(prior?.corrections ?? [])];
+      if (corrected) changes.push({ version: before, profit: prior!.profit!, observedAt: prior!.observedAt });
+      if (changes.length) next.corrections = changes.slice(-10);
+    }
     // Keep the last complete observation during a transient refresh, with its original timestamp.
     if (!changed && !complete && existing?.status === "estimated" && existing.signature === signature && !invalidated) continue;
     // A slower tab may have less coverage, or an earlier quote than the one already saved.

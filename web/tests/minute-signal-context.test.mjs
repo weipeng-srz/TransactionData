@@ -196,3 +196,16 @@ test("the collapsed signal retains four USD decimals and distinguishes missing a
   assert.match(render("withdrawn", 0.4372), /撤销前触发价.*0\.4372/);
   assert.match(render("forming", null), /暂态触发价 未取得/);
 });
+
+test("14:48 触发的 S2 在 15:01 确认只能复盘，120 秒边界按账户接收判定", () => {
+  const at = "2026-12-25T06:49:00.000Z";
+  const decision = receivedAt => minuteContext.minuteDecision({
+    period: "1m", side: "S", score: 2, state: "confirmed", date: "2026-12-25", time: "14:48",
+    firstConfirmedAt: at, confirmationSource: "recorded", ruleVersion: "minute-bs/2026-12-25.1", evidenceScope: "account",
+    changes: [{ at, availableAt: at, receivedAt }],
+  }, undefined, "CN", { reference: true }, false);
+  assert.equal(decision("2026-12-25T06:50:00.000Z").active.score, 2);
+  assert.match(decision("2026-12-25T06:50:00.001Z").reason, /120 秒/);
+  assert.equal(decision("2026-12-25T07:01:00.000Z").active, undefined);
+  assert.match(decision(null).reason, /证据不足/);
+});

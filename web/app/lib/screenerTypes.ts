@@ -9,6 +9,7 @@ export type ScanCheckpoint = {
   snapshotKind?: "post-close" | "versioned";
   freshUntil?: string;
   expiresAt: string;
+  volatile?: boolean;
   completedPages: number;
   totalPages: number;
 };
@@ -222,6 +223,7 @@ export type ScreenerFeed = {
   themes: ScreenerTheme[];
   structure: ScreenerStructure;
   strategyEvidence: ScreenerStrategyEvidence[];
+  strategySamples?: import("./strategyEvidence.ts").StrategySamples;
   diagnostics: {
     universeCount: number;
     scannedCount: number;

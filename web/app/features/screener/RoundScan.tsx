@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { createRequestDeadline } from "../../lib/requestDeadline";
 import { readScanStream } from "../../lib/screenerScan";
-import { mainBoard, mergeRound, scoreQueue } from "../../lib/scanRanking";
+import { mergeRound, scoringCoverage, scoringEstimate } from "../../lib/scanRanking";
 import type { ScreenerFeed } from "../../lib/screenerTypes";
 import { isValidScreenerFeed } from "./scanRecovery";
 import styles from "../../screener/screener.module.css";
@@ -18,32 +18,34 @@ export default function RoundScan({ first, current, page, mainOnly, closed, onRe
   useEffect(() => () => { active.current?.abort(); active.current = null; }, [mainOnly, first]);
   const [rate, setRate] = useState<number>();
   const { round, sampling } = current.diagnostics;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!round || closed) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [round, closed]);
+  const us = current.market === "US";
+  const { pending, scored, total, skipped, retries, balanced } = scoringCoverage(current, mainOnly);
   const startMainBoard = useEffectEvent(() => {
-    if (mainOnly && round && sampling && round.completedPages === round.totalPages
-      && Date.parse(round.expiresAt) > Date.now() && scoreQueue(current, true).length) void run(true);
+    if ((mainOnly || us) && round && sampling && balanced && round.completedPages === round.totalPages
+      && Date.parse(round.expiresAt) > Date.now() && pending.length) void run(true);
   });
   useEffect(() => {
-    if (!mainOnly) return;
+    if (!mainOnly && !us) return;
     autoStart.current = window.setTimeout(startMainBoard, 400);
     return () => {
       if (autoStart.current != null) window.clearTimeout(autoStart.current);
       autoStart.current = null;
     };
-  }, [first, mainOnly]);
+  }, [first, mainOnly, us]);
   if (!round || !sampling) return <p>暂无可用的本轮报价，请重新扫描。</p>;
-  const pending = scoreQueue(current, mainOnly);
-  const fits = (code: string) => !mainOnly || mainBoard(code);
-  const scored = current.opportunities.filter(item => fits(item.symbol)).length;
-  const retries = sampling.failedHistory.filter(fits);
-  const skipped = [...sampling.basisExcluded, ...sampling.shortHistory].filter(fits).length;
-  const us = current.market === "US";
-  const total = us ? current.diagnostics.expandedQualityCount : pending.length + scored + skipped + retries.length;
+
   const clock = (time: string) => new Date(time).toLocaleTimeString("zh-CN", {
     timeZone: us ? "America/New_York" : "Asia/Shanghai", hour12: false,
   });
 
   async function run(continuous: boolean, retry = false) {
-    if (active.current || !round || !sampling || closed) return;
+    if (active.current || !round || !sampling || closed || !balanced) return;
     if (autoStart.current != null) {
       window.clearTimeout(autoStart.current);
       autoStart.current = null;
@@ -57,7 +59,7 @@ export default function RoundScan({ first, current, page, mainOnly, closed, onRe
     const started = performance.now();
     let processed = 0;
     try {
-      const queue = retry ? retries : scoreQueue(current, mainOnly);
+      const queue = retry ? [...retries] : [...pending];
       const nextBatch = async () => {
         const slice = queue.splice(0, sampling!.cap);
         if (!slice.length) return;
@@ -69,7 +71,8 @@ export default function RoundScan({ first, current, page, mainOnly, closed, onRe
         try {
           const result = await deadline.run(async () => {
             const response = await fetch(`/api/screener?market=${current.market}&refresh=1`, {
-              headers: { Accept: "application/x-ndjson", "X-TrendSight-Sample": symbols, "X-TrendSight-Round": round!.token },
+              headers: { Accept: "application/x-ndjson", "X-TrendSight-Job": "background",
+                ...(continuous && !retry ? { "X-TrendSight-Recover": "1" } : {}), "X-TrendSight-Sample": symbols, "X-TrendSight-Round": round!.token },
               signal: deadline.signal, cache: "no-store",
             });
             if (!response.ok) throw new Error(response.status === 401 ? "登录已过期" : "补充扫描服务暂不可用");
@@ -103,17 +106,18 @@ export default function RoundScan({ first, current, page, mainOnly, closed, onRe
       if (active.current === controller) { active.current = null; setProgress(""); }
     }
   }
-  const canScore = !closed && (pending.length > 0 || retries.length > 0);
+  const canScore = balanced && !closed && (pending.length > 0 || retries.length > 0);
   const incomplete = pending.length > 0 || retries.length > 0 || skipped > 0 || round.completedPages < round.totalPages;
   const estimate = closed ? "本轮评分已截止" : !pending.length ? "待评队列已清空"
-    : rate && progress ? `按本轮速度预计剩余 ${Math.ceil(pending.length / rate)} 秒（不含失败重试，可能超出有效期）` : "剩余时间待测";
+    : (progress && scoringEstimate(current, pending.length, rate, now)) || "剩余时间待测";
   return <div className={styles.batchScan}>
+    {!balanced && <span role="alert">本轮证券数量无法对账，已停止补评，请刷新。</span>}
     <div className={styles.roundStatus}>
       <div>
-        <strong>{us ? `涨幅榜去重 ${current.diagnostics.scannedCount} · 门槛排除 ${current.diagnostics.scannedCount - total} · 有效证券 ${total} · ` : mainOnly ? "沪深主板去重有效报价 · " : "去重有效报价 · "}已评分 {scored}/{total} · 待评 {pending.length} · 失败 {retries.length} · 样本或口径不足 {skipped}</strong>
+        <strong>{us ? `涨幅榜去重 ${current.diagnostics.scannedCount} · 门槛排除 ${current.diagnostics.scannedCount - total} · 有效证券 ${total} · ` : mainOnly ? "本轮收到的沪深主板去重有效报价 · " : "去重有效报价 · "}已评分 {scored}/{total} · 待评 {pending.length} · 失败 {retries.length} · 样本或口径不足 {skipped}</strong>
         <div className={styles.roundCoverage}>
           <progress max={total || 1} value={scored} aria-label="实际评分覆盖" />
-          <span>覆盖 {total ? (scored / total * 100).toFixed(1) + "%" : "待核验"} · {estimate}
+          <span>覆盖 {balanced && total ? (scored / total * 100).toFixed(1) + "%" : "待核验"} · {estimate}
             {incomplete && " · 尚未完整覆盖，空结果仅适用于已评分样本"}</span>
         </div>
       </div>
@@ -131,8 +135,8 @@ export default function RoundScan({ first, current, page, mainOnly, closed, onRe
     </div>
     {current.diagnostics.incomplete && <span>数据不完整 · {current.diagnostics.warnings.slice(0, 3).join(" · ")}</span>}
     <small>{round.snapshotKind === "post-close" ? "固定盘后快照（不代表个股收盘已定稿）" : round.snapshotKind === "versioned" ? "盘中报价版本" : "报价版本"} · {us ? "美东" : "北京"}时间 {clock(round.startedAt)} · 已取得 {round.completedPages}/{round.totalPages} 页 · 已完成补评 {page} 批。按本轮已评分样本统一排名。
-      {us ? "只补评通过扩展门槛的证券。" : "主板模式在报价页齐全后自动连续评分，可暂停。"}
-      {!closed && <>请保持页面打开。报价有效至 {clock(round.freshUntil ?? round.expiresAt)}，本轮评分截止 {clock(round.expiresAt)}。</>}
+      {us ? "报价页齐全后自动补评扩展门槛内的证券，可暂停。" : "主板模式在报价页齐全后自动连续评分，可暂停。"}
+      {!closed && <>{round.volatile ? "断点仅临时缓存，服务切换后可能需要刷新。" : "已提交批次可在服务端继续，后续批次需保持页面打开。"}{round.snapshotKind === "post-close" || current.diagnostics.resumedFrom ? "仅供回看，" : `报价有效至 ${clock(round.freshUntil ?? round.expiresAt)}，`}本轮评分截止 {clock(round.expiresAt)}，剩余 {Math.max(0, Math.ceil((Date.parse(round.expiresAt) - now) / 1000))} 秒。</>}
       {round.completedPages < round.totalPages && "补缺页将开启新的排名。"}</small>
     {failure && <span role="alert">{failure} · 已保留完成批次</span>}
   </div>;

@@ -1,11 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { parseReplayQuotes, replayDefaults, replayEvents, replayQueueHeader, replayMinutes, type ReplayQuote } from "../../lib/minuteReplay";
+import { parseReplayQuotes, replayDefaults, replayEvents, replayQueueHeader, replayMinutes, type ObservedBook, type ReplayQuote } from "../../lib/minuteReplay";
 import { exchangeClock } from "../../lib/quoteEvidence";
 import { createRequestDeadline } from "../../lib/requestDeadline";
 import MinuteReplayStats from "./MinuteReplayStats";
-import { readSignalPages } from "./useHoldingSignalTimeline";
+import { readReplayPages, type ReplayCheckpoint } from "./useHoldingSignalTimeline";
 import styles from "./MinuteReplay.module.css";
 
 const settings = [
@@ -13,7 +13,7 @@ const settings = [
   ["sellBps", "卖出附加费 bp"], ["slipBps", "单边滑点 bp"],
 ] as const;
 type Result = ReturnType<typeof replayMinutes> & ReturnType<typeof replayEvents> & {
-  quotes: ReplayQuote[]; version: string; recordCount: number; estimated: number; allowEstimated: boolean; file: string;
+  backfilled: number; books: ObservedBook[]; quotes: ReplayQuote[]; version: string; recordCount: number; estimated: number; file: string;
 };
 type ReplayState = { phase: "idle" } | { phase: "loading" | "error"; message: string } | { phase: "ready"; result: Result };
 
@@ -28,6 +28,8 @@ export default function MinuteReplay({ userId }: { userId: string }) {
   const loading = state.phase === "loading";
   const [page, setPage] = useState(0);
   const request = useRef<AbortController | null>(null);
+  const checkpoint = useRef<ReplayCheckpoint | null>(null);
+  const [canResume, setCanResume] = useState(false);
   const submit = useRef<HTMLButtonElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
   useEffect(() => () => request.current?.abort(), []);
@@ -46,7 +48,6 @@ export default function MinuteReplay({ userId }: { userId: string }) {
     if (request.current) return;
     const form = new FormData(event.currentTarget);
     const file = form.get("book") as File;
-    const allowEstimated = form.has("estimated");
     const controller = new AbortController();
     request.current = controller;
     const deadline = createRequestDeadline(controller.signal, 45_000);
@@ -56,29 +57,34 @@ export default function MinuteReplay({ userId }: { userId: string }) {
       if (file.size > 8 * 1024 * 1024) throw new Error("盘口文件超过 8 MiB，请缩短回放区间。");
       const quotes = file.name ? parseReplayQuotes(await deadline.run(() => file.text())) : [];
       if (file.name) setState({ phase: "loading", message: "正在读取全部分钟记录…" });
-      const { page: selection } = await deadline.run(() => readSignalPages(userId, {
-        scope: "all", market: "", stockKey: "", period: "1m", side: "", state: "", view: "all",
-      }, deadline.signal, Infinity, undefined, (loaded, total, restarts) => {
+      const selection = await deadline.run(() => readReplayPages(userId, deadline.signal, checkpoint, (loaded, total, restarts) => {
         deadline.signal.throwIfAborted();
         setState({ phase: "loading", message: `${restarts ? "记录有更新，重新读取 · " : ""}已读取 ${loaded} / ${total} 条分钟记录` });
       }));
       deadline.signal.throwIfAborted();
-      const { events: all, unknown } = replayEvents(selection.records);
-      const estimated = all.filter((item) => item.estimated && item.kind === "confirm").length;
-      const events = all.filter((item) => allowEstimated || !item.estimated || item.kind !== "confirm");
+      setCanResume(false);
+      // Imported history is separate from observed order opportunities.
+      const eligible = selection.records.filter(row => !row.record.changes[0]?.backfill);
+      const backfilled = selection.records.length - eligible.length;
+      const { events, unknown } = replayEvents(eligible);
+      const estimated = events.filter(item => item.estimated && item.kind === "confirm").length;
       const config = { ...replayDefaults };
       for (const [key] of settings) config[key] = Number(form.get(key));
       const replay = replayMinutes(events, quotes, config);
       setState({ phase: "ready", result: {
-        ...replay, events: all, unknown, quotes, version: selection.version, recordCount: selection.records.length,
-        estimated, allowEstimated, file: file.name,
+        ...replay, events, unknown, backfilled, books: selection.books ?? [], quotes, version: selection.version, recordCount: selection.records.length,
+        estimated, file: file.name,
       } });
     } catch (error) {
       if (!controller.signal.aborted) {
         const detail = error instanceof Error ? error.message.trim() : "";
-        setState({ phase: "error", message: deadline.signal.aborted
+        const saved = checkpoint.current?.page;
+        setCanResume(Boolean(saved));
+        const failure = deadline.signal.aborted
           ? "读取分钟记录超时。本次未生成回放结果，请重试。"
-          : detail || "未能读取完整的分钟记录，请重试。" });
+          : detail || "未能读取完整的分钟记录，请重试。";
+        setState({ phase: "error", message: failure + (saved
+          ? ` 已保留 ${saved.records.length} / ${saved.total} 条，快照 ${saved.version}。可在本页续读。` : "") });
       }
     } finally {
       deadline.dispose();
@@ -88,7 +94,7 @@ export default function MinuteReplay({ userId }: { userId: string }) {
 
   return <details className={styles.replay}>
     <summary>分钟 B/S 回放与样本验证</summary>
-    <p>从空仓开始，读取本账户留存的所有分钟信号和撤回，独立于上方筛选。可先检查时序，无历史盘口时不推算成交。文件仅在本页处理。</p>
+    <p>从空仓开始，读取本账户留存的所有分钟信号和撤回，独立于上方筛选。可先检查时序，无历史盘口时不推算成交。缺少真实盘口、首次确认或不可变策略版本时，无法验证实际成交收益与胜率。文件仅在本页处理。</p>
     <form onSubmit={run} onChange={() => setState({ phase: "idle" })}>
       <fieldset disabled={loading}>
         <label>历史盘口 CSV（可选）<input type="file" name="book" accept=".csv,text/csv" /></label>
@@ -105,8 +111,13 @@ export default function MinuteReplay({ userId }: { userId: string }) {
           <input type="number" required name={key} defaultValue={replayDefaults[key]} min={key === "shares" ? 200 : 0}
             max={key === "shares" ? 100000 : 1000} step={key === "shares" ? 100 : "any"} />
         </label>)}</div>
-        <label><input type="checkbox" name="estimated" /> 纳入缺送达证据的旧确认，按已知最晚时刻估算</label>
-        <button type="submit" ref={submit}>{loading ? "回放中…" : state.phase === "error" ? "重新读取并回放" : "读取并回放"}</button>
+        <p>迟到超过 120 秒、策略版本未知或时钟证据不足的确认仅供审计，不生成委托。</p>
+        <button type="submit" ref={submit}>{loading ? "回放中…" : canResume ? "从断点续读并回放" : state.phase === "error" ? "重新读取并回放" : "读取并回放"}</button>
+        {!loading && canResume && <button type="button" onClick={() => {
+          checkpoint.current = null;
+          setCanResume(false);
+          setState({ phase: "idle" });
+        }}>放弃断点，改读最新快照</button>}
       </fieldset>
     </form>
     {state.phase !== "idle" && <div className={styles.feedback} data-phase={state.phase} ref={feedback}>
@@ -117,22 +128,27 @@ export default function MinuteReplay({ userId }: { userId: string }) {
           <strong>回放完成</strong> · 读取 {result.recordCount} 条分钟记录 · 可回放事件 {result.rows.length} 条 · 模拟成交 {result.rows.filter((row) => row.fill).length} 笔
           {!result.recordCount ? <div>账户尚未留存分钟信号。日 K 记录不参与分钟回放。</div>
             : !result.rows.length ? <div>当前口径下没有可回放的事件，请核对首次确认与送达证据。</div>
-              : !result.quotes.length ? <div>未载入盘口，仅核查时序。导入历史盘口 CSV 后可模拟成交与验证样本。</div> : null}
+              : !result.quotes.length ? <div>{result.books.length ? "未载入外部盘口。" : "未载入盘口，仅核查时序。"}导入历史盘口 CSV 后可模拟成交与验证样本。</div> : null}
         </div>
-        <MinuteReplayStats events={result.events} quotes={result.quotes} />
+        {!result.rows.some(row => row.fill?.profit != null) && <p role="status">没有证据完整的已平仓交易，不统计策略胜率或收益。</p>}
+        {!result.quotes.length && result.books.length > 0 && <p>账户采集到 {result.books.length} 条沪深双边盘口，仅用于后续价格路径。缺涨跌停价或权益证据，不模拟成交。</p>}
+        <MinuteReplayStats events={result.events} quotes={result.quotes.length ? result.quotes : result.books} />
       </>}
     </div>}
     {result ? <>
-      <p>账户快照 {result.version} · {result.quotes.length ? `${result.file} · ${result.quotes.length} 条盘口` : "未载入盘口"} · 证据不全 {result.unknown} 条 · 送达缺失 {result.estimated} 次确认（{result.allowEstimated ? "已纳入估算" : "已排除"}）</p>
+      <p>账户快照 {result.version} · {result.quotes.length ? `${result.file} · ${result.quotes.length} 条盘口` : result.books.length ? `账户双边盘口 ${result.books.length} 条` : "未载入盘口"} · 排除补录 {result.backfilled} 条 · 证据不全 {result.unknown} 条 · 投递证据不足 {result.estimated} 次 · 仅供审计 {result.events.filter(event => event.kind === "confirm" && event.exclusion).length} 次确认</p>
       {result.rows.length ? <>
         <p>未平仓 {result.positions.size} 只 · 撤回 {result.rows.filter(({ event }) => event.kind === "withdraw").length} 条。时间为当地时刻，净额为单次平仓扣费及派现后盈亏，A 股用人民币，美股用美元。</p>
         {Array.from(result.positions, ([key, position]) => <p key={key}>{key} · {position.incomplete ? "交易日或换股证据不完整，无法结算" : `未平 ${position.shares} 股 · 累计派现 ${position.cash.toFixed(2)}`}</p>)}
         <div className={styles.scroll}>
           <table>
-            <thead><tr><th>证券 · 原信号</th><th>最早可用</th><th>触发价</th><th>接收盘口 · 模拟成交</th><th>费用 / 滑点 / 派现</th><th>平仓净额</th><th>处理记录</th></tr></thead>
-            <tbody>{result.rows.slice(page * 50, page * 50 + 50).map(({ event, fill, notes }, index) => <tr key={index}>
+            <thead><tr><th>证券 · 原信号</th><th>策略版本与投递</th><th>确认后本机可用 / 账户接收 / 最早可用（回放）</th><th>触发价</th><th>接收盘口 · 模拟成交</th><th>费用 / 滑点 / 派现</th><th>平仓净额</th><th>处理记录</th></tr></thead>
+            <tbody>{result.rows.slice(page * 50, page * 50 + 50).map(({ event, fill, notes }) => <tr key={event.transitionId}>
               <td>{event.stockKey} · {event.side}{event.score}{event.kind === "withdraw" ? " 撤回" : event.kind === "gap" ? " 证据中断" : ""}<br />{event.date} {event.time}</td>
-              <td>{stamp(event.stockKey, event.at)}{event.estimated ? "（估）" : ""}</td>
+              <td>{event.ruleVersion || "未知"}<br />{event.receivedAt ? "账户已接收" : "投递未知"} · 通知未知</td>
+              <td>{event.availableAt ? stamp(event.stockKey, Date.parse(event.availableAt)) : "未知"}<br />
+                {event.receivedAt ? stamp(event.stockKey, Date.parse(event.receivedAt)) : "未知"}<br />
+                {event.estimated ? "未知" : stamp(event.stockKey, event.at)}</td>
               <td>{event.trigger ?? "—"}</td>
               <td>{fill ? <>{stamp(event.stockKey, fill.quote.receivedAt)}<br />{fill.price} × {fill.shares} 股</> : "—"}</td>
               <td>{fill ? [fill.fee, fill.slippage, fill.cash].map((n) => n.toFixed(2)).join(" / ") : "—"}</td>

@@ -5,7 +5,7 @@ import { readCachedText, writeCachedText } from "../lib/browserCache";
 
 import Link from "next/link";
 import { useCandidateQuotes } from "../features/screener/useCandidateQuotes";
-import { mainBoard, closeCandidate } from "../lib/scanRanking";
+import { mainBoard, closeCandidate, scoringCoverage } from "../lib/scanRanking";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAppearance } from "../components/AppearanceProvider";
 import SiteBanner from "../components/SiteBanner";
@@ -14,7 +14,7 @@ import { useWorkspaceView } from "../hooks/useWorkspaceView";
 import ResearchPoolView, { type ResearchPoolEntry } from "../features/screener/ResearchPoolView";
 import CandidateValidation from "../features/screener/CandidateValidation";
 import { roundStatus } from "../lib/candidateValidation";
-import { candidateCondition, candidateStage, filterImpact, hasTradingBarrier, isBeijingListing, isSpecialTreatment, isStarBoard, type CandidateRule, type CandidateStage } from "../lib/screenerAssessment";
+import { candidateCondition, candidateDecision, candidateStage, filterImpact, hasTradingBarrier, isBeijingListing, isSpecialTreatment, isStarBoard, type CandidateRule, type CandidateStage } from "../lib/screenerAssessment";
 import { readScanStream } from "../lib/screenerScan";
 import ScanDetails from "../features/screener/ScanDetails";
 import RoundScan from "../features/screener/RoundScan";
@@ -235,6 +235,7 @@ export default function ScreenerPage() {
     deadline.run(async () => {
       const headers: Record<string, string> = { Accept: "application/x-ndjson", "X-TrendSight-Round": "new" };
       if (resume) headers["X-TrendSight-Resume"] = resume.token;
+      else if (!forceRefresh) headers["X-TrendSight-Recover"] = "1";
       const response = await fetch(`/api/screener?market=${market}${forceRefresh ? "&refresh=1" : ""}`,
         { signal: deadline.signal, headers, cache: "no-store" });
       const payload = response.headers.get("Content-Type")?.includes("application/x-ndjson")
@@ -359,7 +360,9 @@ export default function ScreenerPage() {
   const localDate = new Intl.DateTimeFormat("en-CA", { timeZone: market === "CN" ? "Asia/Shanghai" : "America/New_York", dateStyle: "short" }).format(new Date());
   const mixedTimes = Boolean(feed?.diagnostics.resumedFrom);
   const isRefreshing = loadingMarket === market;
-  const historicalQuotes = showingPrevious || mixedTimes || isRefreshing || stale || Boolean(feed?.diagnostics.roundUnavailable);
+  const postClose = round?.snapshotKind === "post-close";
+  const coverage = feed && scoringCoverage(feed, market === "CN" && scope !== "all");
+  const historicalQuotes = showingPrevious || mixedTimes || isRefreshing || stale || postClose || Boolean(feed?.diagnostics.roundUnavailable);
   const quoteScope = mixedTimes ? "断点续扫 · 报价跨时点，仅供回看" : isRefreshing ? "刷新中 · 保留上次快照"
     : stale ? "历史版本 · 报价已过期" : showingPrevious ? "历史快照"
     : feed?.diagnostics.roundUnavailable ? "本轮报价保存不完整，仅供回看" : undefined;
@@ -412,13 +415,13 @@ export default function ScreenerPage() {
   })).filter((item) => item.count > 0) : [];
   const industryThemes = market === "US" ? (feed?.themes.filter((item) => !["股票", "ETF", "信托", "杠杆ETF"].includes(item.name)) ?? []) : (feed?.themes ?? []);
   const isLoading = loadingMarket === market && !feed;
-  const currentEvidence = evidenceSnapshot(primaryFeed);
-  const evidence = currentEvidence ?? (activeBatch ? null : lastEvidence[market]);
+  const currentEvidence = evidenceSnapshot(market === "US" ? feed : primaryFeed);
+  const evidence = currentEvidence ?? (activeBatch || (market === "US" && feed?.diagnostics.round) ? null : lastEvidence[market]);
   const historicalEvidence = Boolean(evidence && (!currentEvidence || historicalQuotes));
   const evidenceSource = evidence ? [
     market === "CN" ? "A 股" : "美股", `交易日 ${evidence.tradeDate || "未知"}`, formatScreenerTime(evidence.fetchedAt, market),
     evidence.source, evidence.resumedFrom && "续扫跨时点报价", evidence.incomplete && "部分扫描",
-    activeBatch && "首批策略样本", `${evidence.analyzedCount} 只已评分`, evidence.modelVersion,
+    activeBatch && (market === "US" ? "同轮累计策略样本" : "首批策略样本"), `${evidence.analyzedCount} 只已评分`, evidence.modelVersion,
   ].filter(Boolean).join(" · ") : undefined;
   const detailedResults = professionalMode || showDetailedResults;
 
@@ -721,7 +724,8 @@ export default function ScreenerPage() {
         {!isRefreshing && checkpoint && screenerView !== "pool" ? <div className={styles.refreshError} role="status">
           <div>
             <strong>已保留 {checkpoint.completedPages} / {checkpoint.totalPages} 页报价</strong>
-            <span>始于 {formatScreenerTime(checkpoint.startedAt, market)} · 有效至 {formatScreenerTime(checkpoint.expiresAt, market)}</span>
+            <span>始于 {formatScreenerTime(checkpoint.startedAt, market)} · 有效至 {formatScreenerTime(checkpoint.expiresAt, market)} · <CheckpointCountdown expiresAt={checkpoint.expiresAt} />
+              {checkpoint.volatile && " · 临时缓存可能提前失效"}</span>
             <span>续扫只补缺页并重新核验日 K，报价采集时点可能不同。顶部刷新会从头扫描。</span>
             {!feed && error && <span>{error}</span>}
           </div>
@@ -760,10 +764,12 @@ export default function ScreenerPage() {
                 <span>已评分 <b>{coverageCount(feed.diagnostics.analyzedCount)}</b></span>
                 <span>未评分 <b>{coverageCount(feed.diagnostics.scannedCount - feed.diagnostics.analyzedCount)}</b></span>
               </span>
+              {coverage && <span>已读报价评分率 {coverage.global}</span>}
+              {coverage?.balanced && (market === "US" || scope !== "all") && <span>{market === "US" ? "有效候选" : "沪深主板"} {coverage.scored}/{coverage.total}（{coverage.coverage}）</span>}
               <span className={styles.scanMore}>采集说明与未入选原因</span>
             </summary>
             <strong>读取报价 {coverageCount(feed.diagnostics.scannedCount)} → 实际日 K 评分 {coverageCount(feed.diagnostics.analyzedCount)} → 当前筛后候选 {visibleStocks.length}</strong>
-            <span>{activeBatch ? "按本轮已评分证券统一排名，未评分证券不参与排名。策略历史样本、市场情绪和结构概览仍以首批为准。" : market === "CN" ? "A 股从涨停池、趋势和建仓观察预筛后择样。排名范围为评分样本。" : "美股从新浪涨幅榜按质量档和预评分择样。评分使用常规盘日 K，分钟信号未覆盖。"}</span>
+            <span>{activeBatch ? "按本轮已评分证券统一排名，未评分证券不参与排名。美股策略证据按同轮累计，A 股策略证据与两市概览保留首批口径。" : market === "CN" ? "A 股从涨停池、趋势和建仓观察预筛后择样。排名范围为评分样本。" : "美股从新浪涨幅榜按质量档和预评分择样。评分使用常规盘日 K，分钟信号未覆盖。"}</span>
             <span>{activeBatch ? "累计送评 " : "预筛入样 "}{coverageCount(feed.diagnostics.prefilterCount)} · 其余已读报价因预筛条件或样本限额未入样 · 入样后因日 K 不足、口径待核验或拉取失败 {coverageCount(feed.diagnostics.failedHistoryCount)}</span>
             {market === "CN" && <span>北交所 · 已读取 {coverageCount(feed.diagnostics.beijingCount)} 只 · 已评分 {coverageCount(beijingScored)} 只。可加入研究观察池，暂未覆盖实时核验、自选和完整个股分析。</span>}
             <ScanDetails key={market} feed={feed} visible={visibleStocks} />
@@ -780,6 +786,11 @@ export default function ScreenerPage() {
             mainOnly={market === "CN" && scope !== "all"} closed={closed} first={primaryFeed} current={feed}
             page={activeBatch?.page ?? 0} onResult={(result, page) => {
               setBatches(current => ({ ...current, [market]: { first: primaryFeed, result, page } }));
+              const evidence = market === "US" && evidenceSnapshot(result);
+              if (evidence) {
+                setLastEvidence(rememberLatest(evidence));
+                void writeCachedText(evidenceCache, { market }, JSON.stringify(evidence));
+              }
               setPageRefreshAt((current) => ({ ...current, [market]: new Date().toISOString() }));
             }} /> : null}
               <section className={styles.stockPool} aria-labelledby="stock-pool-title">
@@ -805,7 +816,7 @@ export default function ScreenerPage() {
                   </select></label>
                   <label>跟踪状态 <select value={followUp} onChange={(event) => setFollowUp(event.target.value as typeof followUp)}>
                     <option value="全部">全部状态</option>
-                    <option>待分时核验</option><option>关注</option><option>等待回踩</option><option>待突破确认</option>
+                    <option>待分时核验</option><option>关注</option><option>等待回踩</option><option>待突破确认</option><option>突破触发</option><option>计划失效</option>
                     {market === "CN" ? <option>涨停不可追</option> : null}<option>停牌或无成交</option>
                   </select></label>
                   {market === "CN" ? <>
@@ -1032,7 +1043,7 @@ export default function ScreenerPage() {
             <button type="button" onClick={retry} disabled={isRefreshing}>重新获取</button>
           </div>}
           <StrategyEvidenceView market={market} items={evidence?.strategyEvidence ?? []} source={evidenceSource}
-            historical={historicalEvidence} emptyMessage={!feed ? isRefreshing ? "正在获取候选日 K，尚无可用的历史证据快照。" : "本市场没有可用的证据快照。取得有效日 K 样本后再展示历史表现。" : undefined}
+            historical={historicalEvidence} emptyMessage={feed?.diagnostics.round && market === "US" && !currentEvidence ? "本轮缺少可核验的历史样本或没有成熟事件，不沿用首批结果。" : !feed ? isRefreshing ? "正在获取候选日 K，尚无可用的历史证据快照。" : "本市场没有可用的证据快照。取得有效日 K 样本后再展示历史表现。" : undefined}
             onMethod={setEvidenceMethod} formatReturn={signedPercent} returnClass={(value) => changeClass(value, styles)} />
           {screenerView === "evidence" && <CandidateValidation key={market} market={market} />}
           {feed && <details className={styles.informationDisclosure}>
@@ -1123,6 +1134,15 @@ function FilterExplanation({ strategy, stocks, total, rules }: { strategy: strin
   </div>;
 }
 
+function CheckpointCountdown({ expiresAt }: { expiresAt: string }) {
+  const [time, setTime] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setTime(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <>剩余 {Math.max(0, Math.ceil((Date.parse(expiresAt) - time) / 1000))} 秒</>;
+}
+
 function CandidateEvidence({ stock, previous, compact }: { stock: ScreenerOpportunity; previous: boolean; compact?: boolean }) {
   const risk = stock.riskEvidence;
   const leadingRisk = risk?.factors[0];
@@ -1160,7 +1180,7 @@ function CompactCandidateCard({ stock, rank, watched, observed, compared, showin
       <span><small>20 日超额</small><strong className={changeClass(excessFor(stock), styles)}>{excessLabel(excessFor(stock))}</strong></span>
       <span><small>研究分</small><button className={styles.scoreButton} type="button" onClick={onScore}>{stock.researchScore?.score ?? "—"}/100</button></span>
     </div>
-    <p>{recommendationIcon(stock.recommendation)} {stock.recommendation} · {stock.confidence}% 一致性；{recommendationReason(stock)}</p>
+    <p>{recommendationIcon(stock.recommendation)} {stock.recommendation} · {stock.confidence}% 一致性；{recommendationReason(stock, showingPrevious)}</p>
     <div className={styles.compactCandidateActions}><button type="button" onClick={onOpen}>查看计划</button><button type="button" aria-pressed={compared} onClick={onCompare}>{compared ? "已对比" : "+ 对比"}</button><button type="button" aria-pressed={observed} onClick={onObserve}>{observed ? "✓ 已观察" : "+ 观察"}</button>{!isBeijingListing(stock) && <button type="button" onClick={onWatch} aria-label={`${watched ? "置顶" : "加入"}${stock.name}自选`}>{watched ? "★" : "☆"}</button>}</div>
   </article>;
 }
@@ -1183,7 +1203,7 @@ function MobileOpportunityCard({ stock, detailed, watched, observed, compared, s
       </> : null}
     </dl>
     <CandidateEvidence stock={stock} previous={showingPrevious} compact />
-    <p><strong>{recommendationIcon(stock.recommendation)} {stock.recommendation}</strong><span>{stock.confidence}% 一致性 · {recommendationReason(stock)}</span></p>
+    <p><strong>{recommendationIcon(stock.recommendation)} {stock.recommendation}</strong><span>{stock.confidence}% 一致性 · {recommendationReason(stock, showingPrevious)}</span></p>
   </article>;
 }
 
@@ -1376,7 +1396,7 @@ function OpportunityDrawer({ stock, snapshot, previous, quoteScope, inspectScore
         {activeSection === "structure" ? <>
           <MiniOpportunityChart stock={stock} />
           {stock.risk >= 60 || stock.phaseAnalysis.mainUptrend.overheat ? <div className={styles.chaseWarning}><strong>⚠ 强势，但不建议当前位置追高</strong><span>{stock.phaseAnalysis.mainUptrend.overheat ? stock.phaseAnalysis.mainUptrend.gateReason : `风险评分 ${stock.risk}`}，等待价格回落或突破确认后再评估风险收益比。</span></div> : null}
-          <section className={styles.drawerSection}><header><h3>因子拆解</h3><span>信号一致性 <strong>{stock.confidence}%</strong> · 风险 <strong className={riskClass(stock.risk, styles)}>{stock.risk}</strong></span></header><div className={styles.factorGrid}>{stock.factorScores.map((factor) => <div key={factor.label}><span>{factor.label}<strong>{factor.value}</strong></span><i><b style={{ width: `${factor.value}%` }} /></i></div>)}</div><p className={styles.recommendationExplanation}>{recommendationReason(stock)}</p></section>
+          <section className={styles.drawerSection}><header><h3>因子拆解</h3><span>信号一致性 <strong>{stock.confidence}%</strong> · 风险 <strong className={riskClass(stock.risk, styles)}>{stock.risk}</strong></span></header><div className={styles.factorGrid}>{stock.factorScores.map((factor) => <div key={factor.label}><span>{factor.label}<strong>{factor.value}</strong></span><i><b style={{ width: `${factor.value}%` }} /></i></div>)}</div><p className={styles.recommendationExplanation}>{recommendationReason(stock, previous)}</p></section>
           <section className={styles.drawerSection}>
             <header><h3>相对强弱与交易参数</h3><span>基准 {stock.market === "CN" ? "沪深 300" : "SPY"}</span></header>
             <dl className={styles.professionalMetrics}>
@@ -1524,11 +1544,8 @@ function shortStockName(stock: ScreenerOpportunity) {
   return stock.name.length > maximum ? `${stock.name.slice(0, maximum)}…` : stock.name;
 }
 
-function recommendationReason(stock: ScreenerOpportunity) {
-  if (stock.risk >= 70) return "评分较高，但风险或乖离触发降级";
-  if (stock.confidence < 68) return "部分因子尚未形成闭环";
-  if (stock.plan.rewardRisk < 1.5) return "计划盈亏比不足，等待更好位置";
-  return "趋势、量价与风险收益比共同支持当前建议";
+function recommendationReason(stock: ScreenerOpportunity, previous: boolean) {
+  return candidateDecision(stock, previous);
 }
 
 function coverageStageLabel(stage: CoverageStage) {

@@ -8,15 +8,15 @@ const ticker = "600410";
 const day = "2026-12-21";
 const tomorrow = "2026-12-22";
 const cn = (time, date = day) => new Date(`${date}T${time}+08:00`).toISOString();
-const change = (at, from, to, price = 10, delivery = {}) => ({ at, from, to, price, availableAt: at, receivedAt: at, ...delivery });
+const change = (at, from, to, price = 10, delivery = {}) => ({ at, from, to, price, ruleVersion: "test-v1", availableAt: at, receivedAt: at, ...delivery });
 const record = (time, changes, stockKey = ticker, date = day) => ({
   stockKey, timelineKey: [stockKey, date, time].join("|"),
   record: { period: "1m", date, time, changes, firstConfirmedAt: changes.find((c) => c.to.endsWith(" 已确认"))?.at,
     state: changes.at(-1).to.endsWith(" 已撤销") ? "withdrawn" : changes.at(-1).to.endsWith(" 观察") ? "watch" : "confirmed",
     price: changes.at(-1).price },
 });
-const buy = record("14:24", [change(cn("14:51:00"), "", "B4 已确认")]);
-const sell = record("14:32", [change(cn("14:53:00"), "", "S3 已确认")]);
+const buy = record("14:50", [change(cn("14:51:00"), "", "B4 已确认")]);
+const sell = record("14:52", [change(cn("14:53:00"), "", "S3 已确认")]);
 const row = (time, options = {}) => Object.values({
   stockKey: ticker, date: day, time, received: time, bid: 10, bidSize: 500, ask: 10.01, askSize: 500,
   status: "交易", upper: 11, lower: 9, split: 1, cash: 0, industry: "软件", volatility: "高",
@@ -27,9 +27,9 @@ const play = (records, lines) => replayMinutes(replayEvents(records).events, quo
 
 test("14:24 B and 14:32 S first seen together at 14:51 reject both directions without a 14:25 fill", () => {
   const reverse = record("14:32", [change(cn("14:51:00"), "", "S3 已确认")]);
-  const result = play([reverse, buy], [row("14:25:00"), row("14:51:01")]);
+  const result = play([reverse, record("14:24", buy.record.changes)], [row("14:25:00"), row("14:51:01")]);
   assert.equal(result.positions.size, 0);
-  assert.deepEqual(result.rows.map((r) => [r.fill, r.notes]), Array(2).fill([undefined, ["同批反向，不成交"]]));
+  assert.deepEqual(result.rows.map((r) => [r.fill, r.notes]), Array(2).fill([undefined, ["迟到超过 120 秒，仅供复盘"]]));
   assert.equal(result.rows[0].event.at, Date.parse(cn("14:51:00")));
 });
 
@@ -38,7 +38,7 @@ test("confirmation, review, receipt and executable exchange quote are distinct; 
   const confirmed = change(cn("14:51:00"), forming.to, "B4 已确认", 10.2,
     { availableAt: cn("14:51:01"), receivedAt: cn("14:51:02") });
   const revision = change(cn("14:52:00"), confirmed.to, "B5 已确认", 10.5);
-  const { rows } = play([record("14:24", [forming, confirmed, revision])], [
+  const { rows } = play([record("14:50", [forming, confirmed, revision])], [
     row("14:25:00"), row("14:51:00", { received: "14:51:03" }), row("14:51:02"),
     row("14:51:04", { received: "14:51:20" }), row("14:51:21"),
   ]);
@@ -53,7 +53,7 @@ test("confirmation, review, receipt and executable exchange quote are distinct; 
 
 test("pre-fill withdrawal cancels, equal-time cancellation wins, post-fill withdrawal preserves the original trade", () => {
   const revocation = change(cn("14:51:10"), "B4 已确认", "B4 已撤销");
-  const later = record("14:24", [...buy.record.changes, revocation]);
+  const later = record("14:50", [...buy.record.changes, revocation]);
   const before = play([later], [row("14:51:09", { received: "14:51:10" }), row("14:51:11")]);
   assert.equal(before.rows.length, 2);
   assert.deepEqual(before.rows[0].notes, ["成交前撤回"]);
@@ -61,7 +61,7 @@ test("pre-fill withdrawal cancels, equal-time cancellation wins, post-fill withd
   const after = play([later], [row("14:51:01")]);
   assert.deepEqual(after.rows[0], play([buy], [row("14:51:01")]).rows[0]);
   assert.equal(after.positions.size, 1);
-  const restored = record("14:24", [...later.record.changes, change(cn("14:51:15"), revocation.to, "B5 已确认")]);
+  const restored = record("14:50", [...later.record.changes, change(cn("14:51:15"), revocation.to, "B5 已确认")]);
   const again = play([restored], [row("14:51:11"), row("14:51:16")]);
   assert.equal(again.rows[2].event.score, 5);
   assert.equal(again.rows[2].fill.quote.time, "14:51:16");
@@ -120,7 +120,7 @@ test("reader rejects transaction slices, duplicates, inconsistent terms, malform
 });
 
 test("unknown first confirmation stays excluded; missing delivery is marked estimated; only minute state transitions participate", () => {
-  const legacy = record("14:24", [change(cn("14:51:00"), "", "B4 已确认", null, { receivedAt: null })]);
+  const legacy = record("14:50", [change(cn("14:51:00"), "", "B4 已确认", null, { receivedAt: null })]);
   const result = replayEvents([
     legacy, { ...buy, record: { ...buy.record, firstConfirmedAt: null } },
     { ...buy, record: { ...buy.record, period: "1d" } },
@@ -174,7 +174,7 @@ test("an unfilled order expires without a book and cannot suppress a later valid
 });
 
 test("a chain gap blocks pending orders from its own timestamp, preserving prior fills; undated or backward chains are unusable", () => {
-  const broken = record("14:24", [...buy.record.changes, change(cn("14:51:02"), "B3 已确认", "B3 已撤销")]);
+  const broken = record("14:50", [...buy.record.changes, change(cn("14:51:02"), "B3 已确认", "B3 已撤销")]);
   const { events, unknown } = replayEvents([broken]);
   assert.equal(unknown, 1);
   assert.deepEqual(events.map((e) => e.kind), ["confirm", "gap"]);
@@ -185,25 +185,42 @@ test("a chain gap blocks pending orders from its own timestamp, preserving prior
     assert.ok(replay.rows[0].notes.includes("变更证据中断"));
   }
   for (const at of ["", cn("14:50:59")]) {
-    const invalid = record("14:24", [...buy.record.changes, change(at, "B4 已确认", "B4 已撤销")]);
+    const invalid = record("14:50", [...buy.record.changes, change(at, "B4 已确认", "B4 已撤销")]);
     assert.deepEqual(replayEvents([invalid]), { events: [], unknown: 1 });
   }
 });
 
 test("same-batch withdrawal precedes another bar's replacement irrespective of label order; intra-bar transitions remain ordered", () => {
   const when = cn("14:51:02");
-  const withdrawn = record("14:24", [...buy.record.changes, change(when, "B4 已确认", "B4 已撤销")]);
-  for (const time of ["14:22", "14:26"]) {
+  const withdrawn = record("14:50", [...buy.record.changes, change(when, "B4 已确认", "B4 已撤销")]);
+  for (const time of ["14:50", "14:51"]) {
     const replacement = record(time, [change(when, "", "B5 已确认")]);
     const { rows } = play([withdrawn, replacement], [row("14:51:04")]);
     assert.deepEqual(rows.map((r) => r.event.kind), ["confirm", "withdraw", "confirm"]);
     assert.equal(rows[2].event.time, time);
     assert.equal(rows[2].fill.quote.time, "14:51:04");
   }
-  const sameBar = record("14:24", [change(when, "", "B4 已确认"), change(when, "B4 已确认", "B4 已撤销")]);
+  const sameBar = record("14:50", [change(when, "", "B4 已确认"), change(when, "B4 已确认", "B4 已撤销")]);
   assert.equal(play([sameBar], [row("14:51:04")]).positions.size, 0);
 });
 
 test("an actual opposing quote at the price limit is distinguishable from an empty locked book", () => {
   assert.equal(play([buy], [row("14:51:04", { bid: 10.99, ask: 11 })]).rows[0].fill.price, 11);
+});
+
+test("late, backfilled, unversioned and undelivered confirmations remain auditable without orders", () => {
+  for (const overrides of [{ ruleVersion: undefined }, { ruleVersion: "unknown" }, { backfill: "gap" }, { receivedAt: cn("14:52:00.001") },
+    { availableAt: null }, { receivedAt: cn("14:50:59") }]) {
+    const result = play([record("14:50", [{ ...buy.record.changes[0], ...overrides }])], [row("14:52:01")]);
+    assert.ok(result.rows[0].event.exclusion);
+    assert.equal(result.positions.size, 0);
+  }
+});
+
+test("replay transition IDs remain unique across reversal and stable across later revisions", () => {
+  const first = { ...buy.record.changes[0], revision: 15 };
+  const reverse = { ...change(cn("14:51:30"), first.to, "S3 已确认"), revision: 16 };
+  const events = replayEvents([record("14:50", [first, reverse])]).events;
+  assert.equal(events[0].transitionId, replayEvents([record("14:50", [first])]).events[0].transitionId);
+  assert.equal(new Set(events.map(event => event.transitionId)).size, 3);
 });

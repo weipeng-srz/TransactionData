@@ -11,7 +11,7 @@ import * as metrics from "../app/lib/minuteSignalPerformance.ts";
 import * as performance from "../app/lib/signalPerformance.ts";
 import * as clock from "../app/lib/quoteEvidence.ts";
 import { createRequestDeadline } from "../app/lib/requestDeadline.ts";
-import { readSignalPages } from "../app/features/portfolio/useHoldingSignalTimeline.ts";
+import { readReplayPages } from "../app/features/portfolio/useHoldingSignalTimeline.ts";
 
 const source = file => ts.transpileModule(readFileSync(new URL(`../app/${file}.tsx`, import.meta.url), "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
@@ -48,7 +48,7 @@ function panel(timeoutMs) {
   const { default: MinuteReplay } = component(code, {
     react: hooks, "../../lib/minuteReplay": replay, "../../lib/quoteEvidence": clock,
     "../../lib/requestDeadline": { createRequestDeadline: (parent, ms) => createRequestDeadline(parent, timeoutMs ?? ms) },
-    "./MinuteReplayStats": stats, "./useHoldingSignalTimeline": { readSignalPages },
+    "./MinuteReplayStats": stats, "./useHoldingSignalTimeline": { readReplayPages },
   });
   const render = () => { index = 0; return MinuteReplay({ userId: "fixture" }); };
   const form = () => render().props.children.find(node => node?.type === "form");
@@ -68,8 +68,8 @@ const at = "2026-12-21T06:51:00.000Z";
 const entry = {
   stockKey: "600410", timelineKey: "600410|14:24",
   record: {
-    period: "1m", date: "2026-12-21", time: "14:24", firstConfirmedAt: at, state: "confirmed",
-    changes: [{ at, availableAt: at, receivedAt: at, from: "", to: "B4 已确认", price: 10 }],
+    period: "1m", date: "2026-12-21", time: "14:50", firstConfirmedAt: at, state: "confirmed",
+    changes: [{ at, ruleVersion: "test-v1", availableAt: at, receivedAt: at, from: "", to: "B4 已确认", price: 10 }],
   },
 };
 const page = (records, next = null, total = records.length) => Response.json({ records, total, next, version: "snapshot" });
@@ -81,7 +81,8 @@ test("repeated 409 during minute replay ends with a non-empty error, no partial 
     assert.equal(query.get("scope"), "all");
     assert.equal(query.get("period"), "1m");
     count++;
-    if (!query.has("before")) return page([entry], "cursor", 2);
+    assert.equal(query.get("replay"), "1");
+    if (!query.has("before")) return page([entry], entry.timelineKey, 2);
     assert.equal(query.get("version"), "snapshot");
     return new Response(null, { status: 409 });
   });
@@ -100,8 +101,8 @@ test("repeated 409 during minute replay ends with a non-empty error, no partial 
 test("page progress, no-book replay and verified midpoint samples are visible before the transaction list", async t => {
   let release;
   const fetch = t.mock.method(globalThis, "fetch", async url => url.includes("before=")
-    ? new Promise(resolve => { release = () => resolve(page([{ ...entry, timelineKey: "other", record: { ...entry.record, state: "watch", changes: [], firstConfirmedAt: null } }], null, 2)); })
-    : page([entry], "cursor", 2));
+    ? new Promise(resolve => { release = () => resolve(page([{ ...entry, timelineKey: "000001", record: { ...entry.record, state: "watch", changes: [], firstConfirmedAt: null } }], null, 2)); })
+    : page([entry], entry.timelineKey, 2));
   const ui = panel();
   const task = ui.submit();
   await new Promise(resolve => setImmediate(resolve));
@@ -138,4 +139,39 @@ test("empty errors, incomplete snapshots and stalled requests cannot disappear o
   await stalled.submit();
   assert.match(stalled.html(), /role="alert".*超时/);
   assert.doesNotMatch(stalled.html(), /fieldset disabled|回放完成|已完成 0/);
+});
+
+test("502 after 450 of 3749 resumes the exact server cursor without exposing a partial replay", async t => {
+  const rows = Array.from({ length: 3749 }, (_, i) => ({
+    ...entry, timelineKey: String(9000 - i), record: { ...entry.record, state: "watch", changes: [], firstConfirmedAt: null },
+  }));
+  const offsets = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    const params = new URL(url, "https://example.test").searchParams;
+    const offset = params.has("before") ? 9001 - Number(params.get("before")) : 0;
+    offsets.push(offset);
+    if (offset) assert.equal(params.get("version"), "snapshot");
+    if (offsets.length === 4) return new Response(null, { status: 502 });
+    const batch = rows.slice(offset, offset + 150);
+    return page(batch, offset + 150 < rows.length ? batch.at(-1).timelineKey : null, rows.length);
+  });
+  const ui = panel();
+  await ui.submit();
+  assert.match(ui.html(), /从断点续读并回放.*已保留 450 \/ 3749/);
+  assert.doesNotMatch(ui.html(), /回放完成|模拟成交 0 笔/);
+  await ui.submit();
+  assert.deepEqual(offsets.slice(0, 5), [0, 150, 300, 450, 450]);
+  assert.equal(offsets.length, 26);
+  assert.match(ui.html(), /回放完成.*读取 3749 条/);
+  assert.doesNotMatch(ui.html(), /从断点续读/);
+});
+
+test("historical backfill cannot count as a minute replay sample or trigger a fill", async t => {
+  const copies = ["initial", "gap"].map((backfill, i) => ({ ...entry, timelineKey: String(2 - i),
+    record: { ...entry.record, changes: [{ ...entry.record.changes[0], backfill }] } }));
+  t.mock.method(globalThis, "fetch", async () => page(copies));
+  const ui = panel();
+  await ui.submit();
+  assert.match(ui.html(), /读取 2 条分钟记录.*可回放事件 0 条.*模拟成交 0 笔/);
+  assert.match(ui.html(), /排除补录 2 条/);
 });

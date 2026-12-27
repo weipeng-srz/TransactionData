@@ -3,6 +3,7 @@ import { isSameOriginRequest } from "../../lib/authServer.ts";
 import {
   markSignalTimelineRead,
   parseSignalObservations,
+  readMinuteReplayPage,
   readSignalHighlights,
   readSignalTimeline,
   saveSignalObservations,
@@ -49,6 +50,14 @@ export function createHoldingSignalHandlers({
       const filters = readFilters(params);
       if (!filters || before.length > 100 || version.length > 80) return error("时间线筛选或游标无效", 400);
       const db = await getDatabase();
+      if (params.get("replay") === "1") {
+        if (filters.period !== "1m" || filters.scope !== "all" || filters.view !== "all" || filters.market
+          || filters.side || filters.stockKey || filters.state || !!before !== !!version || params.has("overview")) {
+          return error("回放范围或快照游标无效", 400);
+        }
+        const page = await readMinuteReplayPage(db, user, before, version);
+        return page ? Response.json(page, { headers }) : error("回放快照已失效", 409);
+      }
       const clock = new Date(now());
       if (params.get("overview") === "1") return Response.json(await readSignalHighlights(db, user, clock), { headers });
       const page = await readSignalTimeline(db, user, filters, before, clock);

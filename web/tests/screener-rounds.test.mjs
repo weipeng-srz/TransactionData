@@ -170,6 +170,20 @@ test("US mains, supplements and retries use one deduplicated eligible pool and o
   const joined = mergeRound(mergeRound(first, a), b);
   assert.deepEqual(mergeRound(mergeRound(first, b), a).opportunities, joined.opportunities);
   assert.equal(joined.opportunities.length, 58);
+  const withEvents = (feed, values) => ({ ...feed, strategySamples: { Momentum: values.map((return1, i) => ({
+    security: feed.opportunities[i].symbol, date: feed.tradeDate, return1, return3: 1, mfe3: 1, mae3: -1,
+  })) } });
+  const later = withEvents(b, [-3, 5, 7]);
+  const cumulative = mergeRound(withEvents(first, [1]), later);
+  const [stats] = cumulative.strategyEvidence;
+  assert.deepEqual([stats.securityCount, stats.sampleSize, stats.medianReturn1D], [4, 4, 3]);
+  assert.deepEqual(mergeRound(cumulative, later).strategyEvidence, cumulative.strategyEvidence);
+  const sample = later.strategySamples.Momentum[0];
+  for (const events of [[sample, sample], [{ ...sample, security: unavailable }], [{ ...sample, return1: null }],
+    [{ ...sample, date: "2026-02-30" }], [{ ...sample, mae3: Infinity }]]) {
+    assert.deepEqual(mergeRound(first, { ...later, strategySamples: { Momentum: events } }).strategyEvidence, []);
+  }
+  assert.deepEqual(mergeRound(cumulative, { ...later, strategySamples: undefined }).strategyEvidence, []);
   assert.equal(joined.opportunities.filter(row => row.strategies.includes("今日精选")).length, 12);
   assert.deepEqual(scoreQueue(joined, false), []);
   assert.deepEqual(joined.diagnostics.sampling.failedHistory, [unavailable]);
@@ -265,4 +279,26 @@ test("US quote versions exclude forming and future bars, even on supplements aft
   assert.equal(refreshed.tradeDate, "2026-12-24");
   assert.equal(refreshed.opportunities[0].price, 13.9);
   assert.throws(() => mergeRound(refreshed, batch), /不一致/);
+});
+
+test("target and quote denominators remain distinct across a long CN scan and an incomplete US sample", async () => {
+  const { scoringCoverage, scoringEstimate } = await import("../app/lib/scanRanking.ts");
+  const symbols = Array.from({ length: 3191 }, (_, i) => ["600", "601", "603", "605"][Math.floor(i / 1000)] + String(i % 1000).padStart(3, "0"));
+  const start = Date.parse("2026-12-25T05:10:00Z");
+  const feed = { market: "CN", opportunities: symbols.slice(0, 71).map(symbol => ({ symbol })),
+    diagnostics: { scannedCount: 5582, round: { freshUntil: new Date(start + 300000).toISOString(),
+      expiresAt: new Date(start + 7200000).toISOString(), snapshotKind: "versioned" },
+      sampling: { failedHistory: symbols.slice(71, 97), shortHistory: [], basisExcluded: [],
+        excluded: [{ symbols: symbols.slice(97), eligible: true }] } } };
+  const main = scoringCoverage(feed, true);
+  assert.deepEqual([main.scored, main.total, main.retries.length, main.coverage, main.global], [71, 3191, 26, "2.2%", "1.3%"]);
+  assert.match(scoringEstimate(feed, 3056, 2, start), /1528 秒.*超出报价时效/);
+  assert.match(scoringEstimate(feed, 3056, 2, start + 300000), /已过期.*仅供回看/);
+  const us = { market: "US", opportunities: Array.from({ length: 16 }, (_, i) => ({ symbol: "T" + i })),
+    diagnostics: { scannedCount: 280, expandedQualityCount: 29, sampling: { failedHistory: ["FAIL"], shortHistory: ["SHORT"],
+      basisExcluded: [], excluded: [{ eligible: true, symbols: Array.from({ length: 11 }, (_, i) => "Q" + i) }] } } };
+  const pool = scoringCoverage(us, false);
+  assert.deepEqual([pool.total, pool.coverage, pool.global, pool.balanced], [29, "55.2%", "5.7%", true]);
+  us.diagnostics.sampling.failedHistory.push("T0");
+  assert.equal(scoringCoverage(us, false).balanced, false);
 });

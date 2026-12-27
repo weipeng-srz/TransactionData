@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createRequestDeadline } from "../../lib/requestDeadline.ts";
 import type {
-  SignalObservation, SignalTimelineFilters, SignalTimelineOverview, SignalTimelinePage,
+  MinuteReplayPage, SignalObservation, SignalTimelineFilters, SignalTimelineOverview, SignalTimelinePage,
 } from "../../lib/holdingSignalTimeline";
 
 type TimelineSync = {
@@ -49,13 +49,15 @@ export function useHoldingSignalTimeline(userId: string | undefined, observation
   useEffect(() => {
     if (!userId) return;
     const abort = new AbortController();
-    const request = <T,>(query = "", payload?: object) => signalRequest<T>(userId, abort.signal, query, payload);
+    const request = <T,>(query = "", payload?: object) =>
+      signalRequest<T>(userId, abort.signal, query, payload);
     const pending: SignalObservation[] = [];
     const enqueued = new Map<string, { observedAt: string; signature: string }>();
     let present = new Set<string>();
     const encoder = new TextEncoder();
     let running: Promise<void> | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let failures = 0;
 
     function reportError(failed: boolean) {
       if (!abort.signal.aborted) setSyncError(failed);
@@ -93,10 +95,14 @@ export function useHoldingSignalTimeline(userId: string | undefined, observation
             pending.splice(0, batch.length);
           }
           await refresh();
+          failures = 0;
           reportError(false);
           scheduleFlush();
         } catch {
           reportError(true);
+          if (!abort.signal.aborted && pending.length && !timer && failures < 3) {
+            timer = setTimeout(() => { timer = undefined; void flush(); }, 1000 * 2 ** failures++);
+          }
         } finally {
           running = null;
         }
@@ -106,7 +112,7 @@ export function useHoldingSignalTimeline(userId: string | undefined, observation
 
     function scheduleFlush() {
       if (!abort.signal.aborted && pending.length && !timer) {
-        timer = setTimeout(() => { timer = undefined; void flush(); }, 750);
+        timer = setTimeout(() => { timer = undefined; void flush(); }, 100);
       }
     }
 
@@ -123,7 +129,7 @@ export function useHoldingSignalTimeline(userId: string | undefined, observation
           const key = `${entry.stockKey}:${entry.period}`;
           const previous = enqueued.get(key);
           if (previous && previous.observedAt >= entry.observedAt) continue;
-          const signature = JSON.stringify([entry.source, entry.bars]);
+          const signature = JSON.stringify([entry.source, entry.bars, entry.book && Math.floor(entry.book.at / 30_000)]);
           const recovered = !!previous && entry.period === "1m" && !priorKeys.has(key);
           if (!recovered && previous?.signature === signature && Date.parse(entry.observedAt) - Date.parse(previous.observedAt) < 60_000) continue;
           enqueued.set(key, { observedAt: entry.observedAt, signature });
@@ -174,6 +180,48 @@ export function useHoldingSignalTimeline(userId: string | undefined, observation
 }
 
 type TimelineWindow = { page: SignalTimelinePage; depth: number };
+
+export type ReplayCheckpoint = { userId: string; page: MinuteReplayPage };
+
+// Keep complete, validated pages in the mounted panel only. Ordinary timeline
+// reads and CSV exports intentionally follow the latest account version.
+export async function readReplayPages(
+  userId: string, signal: AbortSignal, checkpoint: { current: ReplayCheckpoint | null },
+  progress: (loaded: number, total: number, restarts: number) => void,
+) {
+  if (checkpoint.current?.userId !== userId) checkpoint.current = null;
+  for (let attempt = 0; ; attempt++) {
+    let page = checkpoint.current?.page;
+    const seen = new Set(page?.records.map(row => row.timelineKey));
+    try {
+      do {
+        const cursor = page?.next ? "&" + new URLSearchParams({ before: page.next, version: page.version }) : "";
+        const part = await signalRequest<MinuteReplayPage>(userId, signal, "&scope=all&period=1m&replay=1" + cursor);
+        signal.throwIfAborted();
+        if (page && (part.version !== page.version || part.total !== page.total)) throw new TimelineChanged();
+        if (!part.version || !Number.isSafeInteger(part.total) || part.total < 0 || !Array.isArray(part.records)
+          || (part.next !== null && (!part.next || part.next !== part.records.at(-1)?.timelineKey))
+          || (!part.records.length && part.total)) throw new Error("回放分页或游标无效，请重试。");
+        let prior = page?.next;
+        for (const row of part.records) {
+          if (!row.timelineKey || row.record?.period !== "1m" || seen.has(row.timelineKey)
+            || (prior && row.timelineKey >= prior)) throw new Error("回放记录重复或乱序，请重试。");
+          seen.add(row.timelineKey);
+          prior = row.timelineKey;
+        }
+        if (part.next ? seen.size >= part.total : seen.size !== part.total) throw new Error("信号记录未读全，请重试。");
+        page = { ...part, books: [...(page?.books ?? []), ...(part.books ?? [])], records: page ? page.records.concat(part.records) : part.records };
+        checkpoint.current = page.next ? { userId, page } : null;
+        progress(page.records.length, page.total, attempt);
+      } while (page.next);
+      return page;
+    } catch (reason) {
+      if (!(reason instanceof TimelineChanged)) throw reason;
+      checkpoint.current = null;
+      if (attempt >= 2) throw new Error("信号记录多次更新，未取得同一版本的全部记录。请稍后重试。");
+    }
+  }
+}
 
 export async function readSignalPages(
   userId: string, filters: SignalTimelineFilters, signal: AbortSignal, depth: number, previous?: TimelineWindow,

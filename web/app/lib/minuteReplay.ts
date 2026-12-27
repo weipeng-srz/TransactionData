@@ -1,6 +1,6 @@
 import { parseCsvRecords } from "./csv.ts";
 import { equitySessionClose, previousEquitySessions } from "./equitySessions.ts";
-import type { TimelineRecord } from "./holdingSignalTimeline.ts";
+import type { MinuteReplayRecord } from "./holdingSignalTimeline.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import { parseStockRoute } from "./security.ts";
 
@@ -11,9 +11,17 @@ export type ReplayQuote = {
   split: number; cash: number; industry: string; volatility: string;
   priorAt?: number; opposingShares?: number;
 };
+// Captured books do not assert daily limits or corporate actions. Use only for price paths.
+export type ObservedBook = Pick<ReplayQuote, "stockKey" | "date" | "time" | "at" | "receivedAt"
+  | "bid" | "ask" | "bidSize" | "askSize" | "status"> & { source: string; industry?: string; volatility?: string };
 export type ReplayEvent = {
+  transitionId: string;
   stockKey: string; timelineKey: string; date: string; time: string;
   side: "B" | "S"; score: number; at: number; trigger: number | null;
+  ruleVersion?: string;
+  availableAt?: string | null;
+  receivedAt?: string | null;
+  exclusion?: string;
   estimated: boolean; kind: "confirm" | "withdraw" | "gap";
 };
 export const replayHeader = "证券,日期,盘口时刻,接收时刻,买一,买量,卖一,卖量,状态,涨停价,跌停价,每旧股换股数,每旧股派现,行业,波动状态";
@@ -88,7 +96,7 @@ export function parseReplayQuotes(csv: string): ReplayQuote[] {
   return quotes;
 }
 
-export function isReplaySession(quote: ReplayQuote): boolean {
+export function isReplaySession(quote: ReplayQuote | ObservedBook): boolean {
   const { stockKey, date, at, receivedAt } = quote;
   const market = marketFor(stockKey);
   const close = equitySessionClose(market, date);
@@ -103,7 +111,7 @@ export function isReplaySession(quote: ReplayQuote): boolean {
 
 // The latest row can have a new score, price, side, or even a withdrawal.
 // Only the transitions expose what could have been known at each instant.
-export function replayEvents(entries: readonly TimelineRecord[]) {
+export function replayEvents(entries: readonly MinuteReplayRecord[]) {
   const events: ReplayEvent[] = [];
   let unknown = 0;
   for (const { stockKey, timelineKey, record } of entries) {
@@ -115,12 +123,16 @@ export function replayEvents(entries: readonly TimelineRecord[]) {
       if (first || record.state === "confirmed" || changes.some((c) => confirmed.test(c.to) || confirmed.test(c.from))) unknown++;
       continue;
     }
+    const version = changes[0].ruleVersion?.trim();
+    const triggerAt = exchangeMidnight(stockKey, date) + Date.parse(date + "T" + time + ":00Z") - Date.parse(date + "T00:00:00Z");
     const history: ReplayEvent[] = [];
     let active: ReplayEvent | undefined;
     let last = "";
     let prior = -Infinity;
     let started = false;
-    for (const change of changes) {
+    for (const [index, change] of changes.entries()) {
+      // Legacy audit logs have no revision. Their append-only index is stable across pages.
+      const transitionId = timelineKey + "|" + (change.revision == null ? "legacy-" + index : "r" + change.revision);
       const { availableAt, receivedAt } = change;
       const at = Math.max(Date.parse(change.at), Date.parse(availableAt || change.at), Date.parse(receivedAt || change.at));
       if (!Number.isFinite(at) || at < prior) {
@@ -129,10 +141,11 @@ export function replayEvents(entries: readonly TimelineRecord[]) {
         unknown++;
         break;
       }
-      const estimated = !availableAt || !receivedAt;
+      const estimated = !availableAt || !receivedAt || Date.parse(availableAt) < Date.parse(change.at)
+        || Date.parse(receivedAt) < Date.parse(availableAt);
       if (change.from !== last || !/^[BSb]\d+ (?:形成中|观察|已确认|已撤销)$/.test(change.to)) {
         // Preserve earlier fills, but stop pending orders at the first known gap.
-        if (active) history.push({ ...active, at, estimated, kind: "gap" });
+        if (active) history.push({ ...active, transitionId: transitionId + "|end", at, availableAt, receivedAt, estimated, kind: "gap" });
         unknown++;
         break;
       }
@@ -142,7 +155,7 @@ export function replayEvents(entries: readonly TimelineRecord[]) {
       const match = change.invalidatedTime ? null : confirmed.exec(change.to);
       if (active && match?.[1] === active.side) continue;
       if (active) {
-        history.push({ ...active, at, estimated, kind: "withdraw" });
+        history.push({ ...active, transitionId: transitionId + "|end", at, availableAt, receivedAt, estimated, kind: "withdraw" });
         active = undefined;
       }
       if (!match) continue;
@@ -150,7 +163,13 @@ export function replayEvents(entries: readonly TimelineRecord[]) {
       if ((!started && Date.parse(change.at) !== Date.parse(first)) || clock.date < date
         || (clock.date === date && clock.time.slice(0, 5) < time)) { unknown++; break; }
       started = true;
-      active = { stockKey, timelineKey, date, time, at, kind: "confirm", estimated,
+      const exclusion = changes[0].backfill ? "历史补录"
+        : !version || /^(?:未知|unknown)$/i.test(version) || version !== change.ruleVersion ? "策略版本未知或不一致"
+        : estimated ? "首次可用或账户投递无法核验"
+        : !Number.isFinite(triggerAt) || at < triggerAt ? "触发时间无法核验"
+        : at - triggerAt > 120_000 ? "迟到超过 120 秒，仅供复盘" : undefined;
+      active = { stockKey, timelineKey, transitionId, date, time, at, kind: "confirm", estimated,
+        ruleVersion: version, availableAt, receivedAt, exclusion,
         trigger: change.price ?? null, side: match[1] as "B" | "S", score: Number(match[2]) };
       history.push(active);
     }
@@ -270,7 +289,7 @@ export function replayMinutes(events: readonly ReplayEvent[], quotes: readonly R
       if (event.kind !== "confirm" && event.timelineKey !== priorKey) cancellations.push(event);
       else changes.push(event);
       priorKey = event.timelineKey;
-      if (event.kind !== "confirm") continue;
+      if (event.kind !== "confirm" || event.exclusion || event.estimated) continue;
       const batch = sides.get(event.stockKey) ?? new Set<string>();
       batch.add(event.side);
       sides.set(event.stockKey, batch);
@@ -291,6 +310,10 @@ export function replayMinutes(events: readonly ReplayEvent[], quotes: readonly R
           pending.delete(key);
           note(row, "取消待成交委托");
         } else note(row, "无待成交委托，保留原成交");
+        continue;
+      }
+      if (event.exclusion || event.estimated || !event.ruleVersion) {
+        note(row, event.exclusion ?? "时钟或策略版本证据不足");
         continue;
       }
       const conflict = sides.get(key)?.size === 2;

@@ -87,6 +87,11 @@
 | F12/F13 复盘与账户核对 | [到期动作](../web/app/features/review/ReviewFollowUp.tsx)、[洞察](../web/app/features/review/ReviewInsights.tsx)、[焦点核对](../web/app/features/review/useJournalCheck.ts)、[差异](../web/app/lib/accountComparison.ts)、[同步控件](../web/app/components/AccountSync.tsx) | [记录与筛选](../web/tests/review-workspace.test.mjs)、[数据库与复盘](../web/tests/review-account-database.test.mjs) |
 | F01/F13 多窗口 | [最近浏览合并](../web/app/lib/recentStocks.ts) / [收益重算](../web/app/hooks/usePortfolioEarningsRecorder.ts) → [版本核对和写入队列](../web/app/lib/accountStorage.ts) | [独立客户端](../web/tests/account-data.test.mjs)、[收益](../web/tests/portfolio-earnings-recorder.test.mjs)、[查询恢复](../web/tests/stock-page-lifecycle.test.mjs) |
 
+### 证据留存与复核
+
+- [0007](../web/drizzle/0007_market_evidence.sql) 和 [Drizzle 表定义](../web/db/marketEvidenceSchema.ts) 对应美股[同日分钟归档](../web/app/lib/usMinuteArchive.ts)、[选股断点](../web/app/lib/scanPersistence.ts)及[持仓盘口与回放](../web/app/lib/holdingSignalStore.ts)。见[跨实例和迁移回归](../web/tests/market-evidence.test.mjs)。
+- 美股分批结果经 [mergeRound](../web/app/lib/scanRanking.ts) 合并，再按[策略事件](../web/app/lib/strategyEvidence.ts)重算统计。沪深个股新闻页的[历史查询](../web/app/features/portfolio/HistoricalNews.tsx)独立于评分。
+
 ## 五条关键调用链
 
 ### 个股查询与数据隔离（F01–F05）

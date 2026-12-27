@@ -21,7 +21,8 @@ const compiled = ts.transpileModule(readFileSync(new URL("../app/components/Auth
 // hook scheduling, the window, router, broadcast channel and transport are fake.
 async function openWorkspace(t, transport, hydrate) {
   account.clearAccountStorage();
-  let cursor = 0, channel, interval;
+  let cursor = 0, interval;
+  const channel = { postMessage() {}, close() {} };
   const hooks = [], effects = [];
   const changed = (previous, deps) => !previous || deps.some((value, i) => !Object.is(value, previous.deps[i]));
   const react = {
@@ -74,7 +75,7 @@ async function openWorkspace(t, transport, hydrate) {
   const exports = {};
   vm.runInNewContext(compiled, {
     exports, require: (name) => imports[name], window, document, Error, Event, AbortController,
-    BroadcastChannel: class { constructor() { channel = this; } postMessage() {} close() {} },
+    BroadcastChannel: class { constructor() { return channel; } },
   });
   const render = () => {
     cursor = 0;

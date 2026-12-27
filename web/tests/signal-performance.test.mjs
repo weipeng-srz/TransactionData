@@ -11,10 +11,10 @@ const stamp = time => new Date(date + "T" + time + "+08:00").toISOString();
 const confirm = {
   stockKey, timelineKey: date + "|14:24|" + stockKey,
   record: {
-    period: "1m", time: "14:24", date, side: "B", score: 5, state: "withdrawn",
+    period: "1m", time: "14:50", date, side: "B", score: 5, state: "withdrawn",
     firstConfirmedAt: stamp("14:50:58"),
     changes: [
-      { from: "", to: "B4 已确认", at: stamp("14:50:58"), availableAt: stamp("14:50:59"), receivedAt: stamp("14:51:00"), price: 95 },
+      { from: "", ruleVersion: "test-v1", to: "B4 已确认", at: stamp("14:50:58"), availableAt: stamp("14:50:59"), receivedAt: stamp("14:51:00"), price: 95 },
       { from: "B4 已确认", to: "B5 已确认", at: stamp("14:51:05") },
       { from: "B5 已确认", to: "B5 已撤销", at: stamp("14:52:01") },
     ],

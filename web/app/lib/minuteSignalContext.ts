@@ -1,3 +1,4 @@
+import { exchangeClock } from "./quoteEvidence.ts";
 import { clockMinuteOfDay, cnTradingMinuteOffset } from "./cnTradingSession.ts";
 import { equitySessionClose, previousEquitySessions } from "./equitySessions.ts";
 import type { Candle } from "./market.ts";
@@ -164,16 +165,65 @@ export function minuteFollowUp(signal: Signal, series: MinuteSeries | undefined,
   return minuteOutcome(signal, series, market, review)?.text ?? null;
 }
 
+// Only join evidence from the same event. Never substitute the archive's
+// price, score or observation time for the current evaluation.
+export function withMinuteArchive(live: SignalRecord, row?: SignalRecord): SignalRecord {
+  if (!row || row.key !== live.key || row.side !== live.side
+    || (row.eventId && live.eventId && row.eventId !== live.eventId)
+    || (row.ruleVersion && live.ruleVersion && row.ruleVersion !== live.ruleVersion)) return live;
+  if (row.invalidatedTime) return row;
+  if (row.state === "withdrawn" && row.observedAt >= (live.lastReviewedAt ?? live.observedAt)) return row;
+  if (row.state !== live.state || row.score !== live.score) return live;
+  return { ...live, changes: row.changes, eventId: row.eventId ?? live.eventId, ruleVersion: row.ruleVersion,
+    confirmationSource: row.confirmationSource, quality: row.quality ?? live.quality,
+    recoveredAt: row.recoveredAt ?? live.recoveredAt, invalidatedTime: row.invalidatedTime ?? live.invalidatedTime,
+    firstSeenAt: row.firstSeenAt, firstConfirmedAt: row.firstConfirmedAt, firstAvailableAt: row.firstAvailableAt,
+    firstReceivedAt: row.firstReceivedAt, withdrawnAt: row.withdrawnAt, evidenceScope: "account" };
+}
+
+// A newer event in the ledger can retire a stale local decision. The ledger
+// alone cannot activate a signal without the corresponding market snapshot.
+export function latestMinuteEvidence(live: SignalRecord | undefined, archived: SignalRecord | undefined,
+  date: string | undefined, paused: boolean) {
+  const saved = archived?.date === date ? archived : undefined;
+  const superseded = !!(live && saved && (saved.time > live.time
+    || (saved.key === live.key && saved.observedAt >= (live.lastReviewedAt ?? live.observedAt)
+      && (saved.side !== live.side || saved.score !== live.score || saved.state !== live.state
+        || (saved.ruleVersion && live.ruleVersion && saved.ruleVersion !== live.ruleVersion)))));
+  const history = superseded ? saved : live ? withMinuteArchive(live, saved) : archived;
+  const blocked = paused || superseded || !!(!live && saved);
+  const candidate = history?.date === date ? history : undefined;
+  return { history, candidate, paused: blocked || !!live && !candidate };
+}
+
+function minuteDeliveryDelay(signal: SignalRecord, market: StockMarket) {
+  const stamp = signal.changes?.find(change => change.at === signal.firstConfirmedAt);
+  const end = Date.parse(signal.date + "T" + signal.time + ":00Z");
+  if (!Number.isFinite(end)) return NaN;
+  const local = exchangeClock(market, new Date(end));
+  const trigger = 2 * end - Date.parse(local.date + "T" + local.time + "Z");
+  return Date.parse(stamp?.receivedAt ?? signal.firstConfirmedAt ?? "") - trigger;
+}
+
 // Never fall back to an older confirmation after a withdrawal or failure.
 export function minuteDecision(signal: SignalRecord | undefined, series: MinuteSeries | undefined,
   market: StockMarket, review: MinuteReview, paused: boolean) {
   const outcome = signal && !paused ? minuteOutcome(signal, series, market, review) : null;
   const invalidatedTime = signal?.invalidatedTime || outcome?.invalidatedTime;
-  const reason = paused ? "数据待核验，暂停分钟判断"
+  const retired = signal?.state === "withdrawn" ? "已撤销"
+    : invalidatedTime ? invalidatedTime + " 两根 5 分钟 K 确认失效" : "";
+  const late = signal && signal.period === "1m" && signal.firstConfirmedAt
+    && minuteDeliveryDelay(signal, market) > 120_000;
+  const missingProof = signal?.evidenceScope === "account" && (signal.confirmationSource !== "recorded"
+    || !signal.ruleVersion || signal.changes[0]?.backfill
+    || !signal.changes.some(c => c.at === signal.firstConfirmedAt && c.availableAt && c.receivedAt
+      && c.at <= c.availableAt && c.availableAt <= c.receivedAt));
+  const reason = paused ? (retired ? retired + " · " : "") + "数据待核验，暂停分钟判断"
     : !signal ? "暂无确认信号"
-    : signal.state === "withdrawn" ? "已撤销"
-    : invalidatedTime ? invalidatedTime + " 两根 5 分钟 K 确认失效"
+    : retired ? retired
     : signal.state !== "confirmed" || signal.side === "b" ? "仅观察"
+    : late ? "确认或投递晚于触发 120 秒，仅供复盘"
+    : missingProof ? "首次确认、策略版本或投递证据不足，仅供复盘"
     : !review?.reference ? "关键位待核验"
     : signal.side === "B" && !review.breakout && !review.aligned ? "反弹 B 仅观察"
     : "";

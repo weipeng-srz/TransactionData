@@ -42,10 +42,14 @@ export async function GET(request: Request) {
 
 // Streaming clients receive an explicit terminal result or error. Plain JSON
 // clients keep the original HTTP status and cache semantics.
-function streamScan(request: Request, market: ScreenerMarket, force: boolean) {
+async function streamScan(request: Request, market: ScreenerMarket, force: boolean) {
   const batch = parseScanBatch(request.headers.get("X-TrendSight-Sample"), market);
   if (batch === null) return Response.json({ error: "补充批次代码或数量无效" }, { status: 400, headers: { "Cache-Control": "no-store" } });
-  const deadline = createRequestDeadline(request.signal, screenerRequestTimeoutMs);
+  // Finish only the submitted frozen batch if the tab disconnects. Foreground
+  // scans keep their cancellation contract, including on non-Worker runtimes.
+  const keepAlive = batch && request.headers.has("X-TrendSight-Round") && request.headers.get("X-TrendSight-Job") === "background"
+    ? (await import("cloudflare:workers").catch(() => null))?.waitUntil : undefined;
+  const deadline = createRequestDeadline(keepAlive ? undefined : request.signal, screenerRequestTimeoutMs);
   const encoder = new TextEncoder();
   let cancelled = false;
   const body = new ReadableStream<Uint8Array>({
@@ -53,7 +57,7 @@ function streamScan(request: Request, market: ScreenerMarket, force: boolean) {
       const send = (event: ScanMessage) => {
         if (!cancelled) controller.enqueue(encoder.encode(JSON.stringify(event) + "\n"));
       };
-      void deadline.run(() => fetchScreenerFeed(market, deadline.signal, force, (progress) => send({ progress }), batch, request))
+      const work = deadline.run(() => fetchScreenerFeed(market, deadline.signal, force, (progress) => send({ progress }), batch, request))
         .then((result) => send({ result }))
         .catch((reason) => {
           const timeout = reason instanceof Error && reason.name === "TimeoutError";
@@ -66,9 +70,11 @@ function streamScan(request: Request, market: ScreenerMarket, force: boolean) {
           deadline.dispose();
           if (!cancelled) controller.close();
         });
+      keepAlive?.(work);
     },
     cancel() {
       cancelled = true;
+      if (keepAlive) return;
       deadline.cancel();
       deadline.dispose();
     },

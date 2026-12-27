@@ -1030,7 +1030,10 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
     const quote = quotes[key];
     if (!quote || quote.retainedClose || quote.quoteRefreshFailed || quote.priceReview?.issue) return [];
     const minute = buildSignalObservation(key, "1m", currentMinuteSignals(quote));
-    if (minute) annotateMinuteObservation(minute, quote, marketOf(stock));
+    if (minute) {
+      annotateMinuteObservation(minute, quote, marketOf(stock));
+      if (quote.book?.date === quote.date) minute.book = quote.book;
+    }
     const daily = quote.dailyFetch === "ready" && !quote.dailyHistoryRetained ? buildSignalObservation(key, "1d", quote.dailySignals) : undefined;
     return [minute, daily].filter((entry) => entry !== undefined);
   }), [portfolioStocks, quotes]);

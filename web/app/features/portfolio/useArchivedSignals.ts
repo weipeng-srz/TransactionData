@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { SignalRecord } from "../../lib/signalEvidence";
+import { withMinuteArchive } from "../../lib/minuteSignalContext";
 import type { StockMarket } from "../../lib/security";
 import { readSignalPages } from "./useHoldingSignalTimeline";
 
@@ -27,13 +28,10 @@ export function useArchivedSignals(userId: string | undefined, market: StockMark
     const timer = window.setInterval(read, 15000);
     return () => { controller.abort(); window.clearInterval(timer); };
   }, [key, market, code, date, enabled, userId]);
-  return (live: SignalRecord): SignalRecord => {
-    const row = saved?.key === key ? saved.records.get(live.key) : undefined;
-    if (!row || row.side !== live.side || row.state !== live.state || row.score !== live.score) return live;
-    return { ...live, changes: row.changes, eventId: row.eventId, ruleVersion: row.ruleVersion,
-      confirmationSource: row.confirmationSource, quality: row.quality ?? live.quality,
-      recoveredAt: row.recoveredAt ?? live.recoveredAt, invalidatedTime: row.invalidatedTime, firstSeenAt: row.firstSeenAt, firstConfirmedAt: row.firstConfirmedAt,
-      firstAvailableAt: row.firstAvailableAt, firstReceivedAt: row.firstReceivedAt,
-      withdrawnAt: row.withdrawnAt, evidenceScope: "account" };
+  const records = saved?.key === key ? saved.records : undefined;
+  return {
+    latest: records && Array.from(records.values()).find(row => row.date === date
+      && (row.state === "confirmed" || row.state === "withdrawn") && row.side !== "b"),
+    resolve: (live: SignalRecord) => withMinuteArchive(live, records?.get(live.key)),
   };
 }

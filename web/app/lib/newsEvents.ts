@@ -53,7 +53,7 @@ export function groupNewsEvents(items: NewsItem[], filter: NewsSentiment | "全�
     // A timeline can link stages across days. A study needs each day's actual event.
     const announcement = announcements.get(item);
     const identity = repurchases.get(item) ?? disclosureIdentity(item.title) ?? announcement ?? sourceKey(item.url);
-    const key = announcement?.startsWith("departure:") ? announcement : JSON.stringify(scope === "study"
+    const key = announcement && /^(?:departure|throughput|bunkering):/.test(announcement) ? announcement : JSON.stringify(scope === "study"
       ? [item.code, identity, item.publishedAt.slice(0, 10), disclosureStageText(item.title)]
       : [item.code, identity]);
     const group = groups.get(key);
@@ -62,9 +62,9 @@ export function groupNewsEvents(items: NewsItem[], filter: NewsSentiment | "全�
   }
   const events: NewsEvent[] = [];
   for (const [key, articles] of groups) {
-    const departure = key.startsWith("departure:");
-    articles.sort(departure ? compareNewsCopies : (a, b) => publicationStamp(b.publishedAt).localeCompare(publicationStamp(a.publishedAt)));
-    const item = (departure ? articles.slice(0, 1) : articles).find((article) => filter === "全部" || article.sentiment === filter);
+    const earliest = /^(?:departure|throughput|bunkering):/.test(key);
+    articles.sort(earliest ? compareNewsCopies : (a, b) => publicationStamp(b.publishedAt).localeCompare(publicationStamp(a.publishedAt)));
+    const item = (earliest ? articles.slice(0, 1) : articles).find((article) => filter === "全部" || article.sentiment === filter);
     if (!item) continue;
     const unique = new Map<string, EventSource>();
     for (const article of articles) {

@@ -3,7 +3,7 @@ import { clockMinuteOfDay } from "./cnTradingSession.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import type { ScreenerFeed, ScreenerOpportunity } from "./screenerTypes.ts";
 
-export type CandidateStage = "待分时核验" | "关注" | "等待回踩" | "待突破确认" | "涨停不可追" | "停牌或无成交";
+export type CandidateStage = "待分时核验" | "关注" | "等待回踩" | "待突破确认" | "突破触发" | "计划失效" | "涨停不可追" | "停牌或无成交";
 
 export function isStarBoard(stock: ScreenerOpportunity) {
   return stock.market === "CN" && /^(?:688|689)\d{3}$/.test(stock.symbol);
@@ -72,14 +72,39 @@ export function candidateQuoteIssue(stock: ScreenerOpportunity, now = new Date()
 }
 
 /** The daily phase by itself is not an executable signal. */
+function breakoutMet(stock: ScreenerOpportunity, price: number) {
+  return stock.confidence >= 68 && stock.risk < 70 && stock.plan.rewardRisk >= 1.5
+    && price >= stock.plan.breakoutPrice && stock.volumeRatio >= 1.2;
+}
+
 export function candidateStage(stock: ScreenerOpportunity, now = new Date()): CandidateStage {
   if (stock.limitStatus?.state === "sealed") return "涨停不可追";
   if (hasTradingBarrier(stock)) return "停牌或无成交";
   if (candidateQuoteIssue(stock, now)) return "待分时核验";
-  if (stock.phaseAnalysis.mainUptrend.overheat || (stock.check?.price ?? stock.price) > stock.plan.watchHigh) return "等待回踩";
+  const price = stock.check?.ready ? stock.check.price ?? stock.price : stock.price;
+  if (price <= stock.plan.stopPrice) return "计划失效";
+  if (stock.phaseAnalysis.mainUptrend.overheat) return "等待回踩";
+  if (breakoutMet(stock, price)) return "突破触发";
+  if (price > stock.plan.watchHigh) return "等待回踩";
   if (stock.strategies.some((value) => value === "趋势突破" || value === "突破新高")
     || stock.phaseAnalysis.accumulation.stage === "突破准备") return "待突破确认";
   return "关注";
+}
+
+export function candidateDecision(stock: ScreenerOpportunity, previous = false, now = new Date()) {
+  const { plan, phaseAnalysis } = stock;
+  const price = stock.check?.ready ? stock.check.price ?? stock.price : stock.price;
+  if (price > 0 && price <= plan.stopPrice) return "失效 · 已触及计划风险位";
+  if (phaseAnalysis.mainUptrend.overheat) return "等待 · 阶段过热，不宜追涨";
+  if (hasTradingBarrier(stock)) return "等待 · " + candidateStage(stock, now);
+  if (previous) return "观察 · 历史快照，仅供复盘";
+  if (stock.risk >= 70 || plan.rewardRisk < 1.5) return "等待 · 风险偏高或计划盈亏比不足";
+  const issue = candidateQuoteIssue(stock, now);
+  if (issue) return "观察 · " + issue;
+  if (stock.confidence < 68) return "观察 · 因子一致性不足";
+  if (breakoutMet(stock, price)) return "触发 · 价格越过突破位且量比达到 1.2，仍需核对成交条件";
+  if (price > plan.watchHigh) return "等待 · 高于观察区间，等待回踩";
+  return "观察 · 尚未同时满足突破与放量条件";
 }
 
 /** A signal or a daily close cannot prove an executable quote. */
@@ -92,7 +117,7 @@ export function candidateCondition(stock: ScreenerOpportunity, previous = false)
   const quoteIssue = candidateQuoteIssue(stock);
   if (quoteIssue) reasons.push(quoteIssue);
   if (stock.phaseAnalysis.mainUptrend.overheat) reasons.push("阶段过热");
-  return `${candidateStage(previous ? { ...stock, check: undefined } : stock)} · ${reasons.length ? `待条件满足 · ${reasons.join(" · ")}` : "成交条件需另行核实"}`;
+  return `${previous ? "历史观察" : candidateStage(stock)} · ${reasons.length ? `待条件满足 · ${reasons.join(" · ")}` : "成交条件需另行核实"}`;
 }
 
 export function riskScenario(stock: ScreenerOpportunity, riskPct: number, assets: number | null, cash: number | null, shares: number | null) {

@@ -176,6 +176,7 @@ test("Worker cache restores a cold isolate without persisting session data, and 
   initial.save(2, 10, 1000, { quotes: [{ code: "600000" }], count: 1000 });
   const checkpoint = await initial.persist();
   assert.equal(entries.size, 1);
+  assert.equal(checkpoint.expiresAt, "2026-12-22T16:00:00.000Z");
   assert.doesNotMatch(JSON.stringify([...entries]), /private-mock-session/);
   const { openQuoteScan: coldStart } = await import("../app/lib/screenerCheckpoint.ts?cold");
   const retry = request("CN", { account: "private-mock-session", token: checkpoint.token });

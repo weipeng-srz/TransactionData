@@ -163,6 +163,9 @@ function snapshotDetails(row: EarningsDay) {
   return [
     `${snapshotTime(row)} 快照`, `持仓版本 ${row.holdingsRevision ?? "未记录"}`,
     `快照覆盖 ${row.priced}/${row.positions}`, row.retainedCloses && `含 ${row.retainedCloses} 只沿用同日核验收盘`,
+    row.closeVerified && `核验收盘版本 ${row.closeVersion ?? "未知"}`,
+    row.corrections?.map(c => `补正前 v${c.version} ${money(c.profit, row.currency)}（${c.observedAt}）`).join("、"),
     row.quoteTime && `最早报价 ${row.quoteTime}`, evidence,
+    row.priced && (row.quoteSources ? "报价来源 " + row.quoteSources.map(item => `${item.name} ${item.count} 只`).join("、") : "报价来源未记录"),
   ].filter(Boolean).join(" · ");
 }

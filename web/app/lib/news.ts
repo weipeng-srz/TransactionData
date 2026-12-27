@@ -272,7 +272,7 @@ type Departure = {
 function departureEvidence(item: NewsItem, title: string, text: string, day: string, filing: string): Departure | null {
   // A resignation and the temporary assignment of its duties are often one headline.
   // Match the departing officer, never the name after the acting-role clause.
-  if (!/离任|辞去|辞任|辞职|卸任|离职/.test(title)
+  if (!/离任|辞去|辞任|辞职|卸任|离职|不再担任/.test(title)
     || /否认|辟谣|传闻|网传|澄清|更正|修订|补充|撤回|取消|拟辞|将辞|未辞|未离任|并未|子公司/.test(title)) return null;
   const primary = title.split(/暨|代行|代任|接任|接替|暂代/)[0];
   const role = primary.match(/副总裁|总裁|副总经理|总经理|副董事长|董事长|董事会秘书|董秘|财务总监/)?.[0];
@@ -281,7 +281,7 @@ function departureEvidence(item: NewsItem, title: string, text: string, day: str
   if (!issuer || (!text.includes(issuer) && !text.includes(item.code))) return null;
   const person = (value: string) => {
     const subject = value.replaceAll(issuer, " ").replace(/\((?:SH|SZ|BJ)?\d{6}(?:\.\w+)?\)/gi, " ");
-    const candidates = subject.matchAll(/(?:副?总裁|副?总经理|副?董事长|董事会秘书|董秘|财务总监|^|[ :,])([\p{Script=Han}]{2,4}?)(?=先生|女士|因|于\d|递交|提交|申请辞|辞职|辞去|辞任|离任|卸任|离职)/gu);
+    const candidates = subject.matchAll(/(?:副?总裁|副?总经理|副?董事长|董事会秘书|董秘|财务总监|^|[ :,])([\p{Script=Han}]{2,4}?)(?=先生|女士|因|于\d|递交|提交|申请辞|辞职|辞去|辞任|离任|卸任|离职|不再担任)/gu);
     for (const [, candidate] of candidates) {
       if (!/总裁|董事|经理|董秘|总监|公司|公告|调整|原因/.test(candidate)) return candidate;
     }
@@ -308,11 +308,52 @@ function departureEvidence(item: NewsItem, title: string, text: string, day: str
   return { item, day, action: [...candidates][0] ?? "", role: role === "董秘" ? "董事会秘书" : role, person: name, filing };
 }
 
+// Use an explicit period and quantity, never a similar headline or a YoY percentage alone.
+function throughputIdentity(item: NewsItem, title: string) {
+  if (!title.includes("吞吐量") || !item.stockName || !title.includes(item.stockName)
+    || /更正|修订|预计|预测|目标|补充|撤回|子公司|同比下降至/.test(title)) return "";
+  const periods = Array.from(title.matchAll(/(20\d\d)年((?:[1-9]|1[0-2])月?[-—至])?(1[0-2]|0?[1-9])月/g));
+  const quantities = Array.from(title.matchAll(/(集装箱|货物)吞吐量(?:为|完成|达|达到|约为)?(\d+(?:\.\d+)?)(万?)(标准箱|标箱|TEU|吨)/gi));
+  if (periods.length !== 1 || quantities.length !== 1 || (title.match(/吞吐量/g) ?? []).length !== 1) return "";
+  const [, year, start, end] = periods[0];
+  const [, metric, value, scale, unit] = quantities[0];
+  if ((metric === "货物") !== (unit === "吨")) return "";
+  const quantity = Number(value) * (scale ? 10000 : 1);
+  if (!Number.isSafeInteger(quantity)) return "";
+  return JSON.stringify([item.code, year, start ? parseInt(start, 10) : Number(end), Number(end), metric, quantity]);
+}
+
+// Publication day and event day differ for port operations. Do not bridge
+// two different terminals, quantities, or dated operations via a vague copy.
+function bunkeringEvent(item: NewsItem, raw: string, day: string) {
+  const text = raw.replace(/(\d),(?=\d{3}(?:[^\d]|$))/g, "$1");
+  if (!item.stockName || !/生物甲醇/.test(text) || (!text.includes(item.stockName) && !(item.stockName === "上港集团" && /上海港|洋山/.test(text)))
+    || !/加注|加供/.test(text) || /拟|将于|预计|计划|修订|更正|撤回/.test(text)) return;
+  const amounts = new Set([...text.matchAll(/(\d+(?:\.\d+)?)(万?)吨/g)].map(m => Number(m[1]) * (m[2] ? 10000 : 1)));
+  const ports = new Set([...text.matchAll(/洋山(?:深水)?港(?:区)?|外高桥(?:港区)?|罗泾(?:港区)?|上海港|宁波舟山港|深圳港|青岛港|广州港/g)]
+    .map(m => m[0].replace("深水", "").replace(/区$/, "").replace(/(外高桥|罗泾)港$/, "$1")));
+  if ([...ports].some(p => ["洋山港", "外高桥", "罗泾"].includes(p))) ports.delete("上海港");
+  if (amounts.size !== 1 || !([...amounts][0] > 0) || ports.size !== 1) return;
+  const dates = new Set<string>();
+  for (const m of text.matchAll(/(?:(20\d\d)年)?(\d{1,2})月(\d{1,2})日/g)) {
+    const year = Number(m[1] || day.slice(0, 4));
+    const suffix = "-" + m[2].padStart(2, "0") + "-" + m[3].padStart(2, "0");
+    const value = !m[1] && year + suffix > day ? (year - 1) + suffix : year + suffix;
+    if (!Number.isFinite(Date.parse(value)) || !new Date(value).toISOString().startsWith(value)
+      || value > day || Date.parse(day) - Date.parse(value) > 7 * 86400000) return;
+    dates.add(value);
+  }
+  if (dates.size > 1) return;
+  return { item, day, key: JSON.stringify([item.code, item.stockName, ...ports, ...amounts]), date: [...dates][0] };
+}
+
 // Build evidence within the supplied slice. A report without a name or filing
 // must never connect conflicting officers, action dates or document numbers.
 export function announcementKeys(items: NewsItem[], scope: "copies" | "timeline") {
   const keys = new Map<NewsItem, string>();
   const departures: Departure[] = [];
+  const operations: NonNullable<ReturnType<typeof bunkeringEvent>>[] = [];
+  const volumes: { item: NewsItem; identity: string; filing: string }[] = [];
   for (const item of items) {
     if (!cnStockCodePattern.test(item.code)) continue;
     const day = item.publishedAt.slice(0, 10);
@@ -322,7 +363,11 @@ export function announcementKeys(items: NewsItem[], scope: "copies" | "timeline"
     const filing = filingNumber(text);
     if (filing == null) continue;
     const departure = departureEvidence(item, title, text, day, filing);
-    if (departure) departures.push(departure);
+    const identity = throughputIdentity(item, title);
+    const operation = !filing && bunkeringEvent(item, text, day);
+    if (operation) operations.push(operation);
+    else if (departure) departures.push(departure);
+    else if (identity) volumes.push({ item, identity, filing });
     else if (filing) keys.set(item, scope === "timeline"
       ? "filing:公告编号" + filing
       : JSON.stringify([item.code, filing, day, disclosureStageText(title)]));
@@ -331,14 +376,26 @@ export function announcementKeys(items: NewsItem[], scope: "copies" | "timeline"
     const known = new Set(values.filter(Boolean));
     return known.size === 1 ? [...known][0] : "";
   };
+  for (const { item, key, day, date } of operations) {
+    const eventDate = date || unique(operations.filter(other => other.key === key && other.date <= day
+      && Date.parse(day) - Date.parse(other.date) <= 3 * 86400000).map(other => other.date));
+    if (eventDate) keys.set(item, "bunkering:" + key + ":" + eventDate);
+  }
+  for (const { item, identity, filing } of volumes) {
+    const known = volumes.filter(other => other.identity === identity).map(other => other.filing);
+    keys.set(item, "throughput:" + identity + ":" + (filing || unique(known)));
+  }
   // Resolve dates before linking names and filing numbers. A dated report
   // and a next-day numbered one may each contribute a different field.
   const dated = departures.map(entry => {
     const peers = departures.filter(other => entry.item.code === other.item.code && entry.role === other.role);
+    const numbered = entry.filing ? peers.filter(other => other.filing === entry.filing) : [];
+    const publication = numbered.length && !numbered.some(other => other.action)
+      ? numbered.map(other => other.day).sort()[0] : entry.day;
     const action = entry.action || unique(peers.filter(other => other.action && (
       (entry.filing && entry.filing === other.filing)
       || (entry.person && entry.person === other.person && [0, 86_400_000].includes(Date.parse(entry.day) - Date.parse(other.action)))
-    )).map(other => other.action)) || entry.day;
+    )).map(other => other.action)) || publication;
     return { ...entry, action };
   });
   for (const entry of dated) {

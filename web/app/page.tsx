@@ -16,6 +16,7 @@ import { fundObjectives, fundTarget, isUSFund } from "./lib/usFundProfiles";
 import USFundPanel from "./components/USFundPanel";
 import { rawDailyQuote, reviewPrice } from "./lib/corporateActions";
 import HoldingSyncReceipt from "./features/portfolio/HoldingSyncReceipt";
+import HistoricalNews from "./features/portfolio/HistoricalNews";
 import AnnouncementAlignment from "./features/portfolio/AnnouncementAlignment";
 import SignalInspection from "./components/SignalInspection";
 import "./components/research-tools.css";
@@ -1988,6 +1989,8 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
             </div>
           </div>
         </div>
+        {selectedMarket === "CN" && /^[036]\d{5}$/.test(selectedCode) && newsWindow.cutoff
+          ? <HistoricalNews key={selectedCode + newsWindow.cutoff} code={selectedCode} cutoff={newsWindow.cutoff} /> : null}
         {user && selectedMarket === "CN" && /^[036]\d{5}$/.test(selectedCode) && newsWindow.cutoff
           ? <AnnouncementAlignment stockKey={selectedCode} date={newsWindow.cutoff} /> : null}
         {newsDataset.items.length > 0 ? (

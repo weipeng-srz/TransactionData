@@ -131,6 +131,8 @@ Web 页面通过同域 API 获取数据。历史行情、成交下载和新闻�
 
 选股页面另发 `Accept: application/x-ndjson`。每行一个 JSON 对象，`{ progress: { stage, completed?, total? } }` 之后以 `{ result }` 或 `{ error, code }` 结束。缓存命中可直接给结果，已开流后不能只凭 HTTP 200 判断成功，缺终态按失败处理。补充批次经 `X-TrendSight-Sample` 指定逗号分隔的唯一代码，A 股最多 36 个、美股最多 32 个，非法名单返回 400。流式响应不缓存，普通 JSON 仍按上段状态码处理。
 
+美股同轮的 `strategySamples` 依策略、证券、日期汇总。缺失、重复、未评分证券或非法收益值会使累计证据不可用。
+
 A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次在 `diagnostics.round` 中返回。补评发送 `X-TrendSight-Round: <token>` 和 `X-TrendSight-Sample`，复用本轮列表及市场背景，不重新采集报价页。A 股允许补评预筛以外的有效报价，美股限通过扩展门槛的证券。仅在请求代码、完成和排除明细、轮次、市场、模型、采集时间和覆盖均一致时合榜。美股还须同一评分日和扩展池数量。两市的个股日 K 和基准都截到本轮开始时已结束的交易日。去重后的数量少于来源目标时提示覆盖不足，完整分页不等于证券完整。无法保存轮次时 `diagnostics.roundUnavailable` 标示只读。两种令牌均从浏览器公开快照剔除。`plan.reference` 标记日 K 参考区间起止、根数、高点及本轮报价高点。
 
 `round` 沿用下述断点字段，另有可选的 `snapshotKind` 和 `freshUntil`。评分截止用 `expiresAt`，报价版本失效用 `freshUntil ?? expiresAt`，均从首次扫描起算。默认 5 分钟。A 股在原期限内保存全部报价页且有效报价数达到目标数的 80% 后，符合条件的轮次可补评至首次扫描后 2 小时或北京时间次日零点，以较早者为准。
@@ -227,7 +229,13 @@ A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次�
 - 可选 `retainedCloses` 为已计入的同日沿用核验收盘只数，取值从 1 至 `priced`。与整日沿用早先完整快照分开显示。
 - 可选 `priceIssue: true` 仅用于 `incomplete_quotes` 的价格或权益冲突。`holdings_changed` 表示持仓变化缺少完整流水，其中 `unrecordedExit: true` 表示移除持仓却缺少卖出流水。以上两类状态的盈亏均为空，不计入合计。
 
+历史查询向 `POST /api/local-stock-news` 提交 `code`、`limit`、`through`（北京时间 YYYY-MM-DD）。按截止日及前 14 天请求，按发布时间复核后限量。查询失败时禁止替换为最新新闻。
+
 ### 持仓信号时间线
+
+- `scope=all&period=1m&replay=1` 首次读取返回 `version`、`total`、`next`、`records` 和可选 `books`。续读同时传原版本与游标。回放独立于普通时间线筛选及已读状态。
+- `changes[].revision` 为账户写入批次版本，配合记录键标识转移。分钟计算完成 `evaluatedAt` 须位于观察与入队之间。CSV 保留原列及变更 JSON，追加计算完成、本页首次可见、通知送达、投递状态和时效。本页首次可见仅限当前挂载期间，账户接收不能证明通知送达，未采集保持未知。
+
 
 - `POST /api/holding-signals` 接收 `{ userId, observations }`。空批次初始化账户覆盖起点 `startedAt`。每组观察带证券键、周期 `1m` 或 `1d`、观察时点、数据源以及实际评估过的 K 线。分钟 K 线按交易所本地日期和分钟标识，日 K 使用交易日。已评估而规则不再出现用 `signal: null` 表达。分钟异常时跳过该证券本批 `1m` 观察，避免把未评估误记为撤销。
 - 观察可带本机入队时间 `availableAt`（UTC ISO 字符串，含毫秒）与重传标志 `retried`。服务端生成 `receivedAt`，不采信客户端接收时间。`availableAt` 超出观察至接收区间时置空。实质变更在原 `changes` JSON 中保留上述字段与 `backfill`，`initial` 为初始化补录、`gap` 为已知缺口补采。旧记录缺证据保持未知。

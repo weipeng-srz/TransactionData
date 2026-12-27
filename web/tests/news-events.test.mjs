@@ -299,3 +299,66 @@ test("a date-only source and a filing-only source agree without conflating unnam
     assert.equal(items.find(item => item.duplicateCount === 2).title, reports[0][0]);
   }
 });
+
+test("cross-day reprints require a common filing or a matching throughput period, metric and amount", () => {
+  const rows = [
+    ["上港集团总裁宋晓东离任", "公告编号：2026-067", "23 16:00:00"],
+    ["上港集团宋晓东不再担任总裁", "公告编号：2026-067"],
+    ["上港集团王小明不再担任总裁", "公告编号：2026-067"],
+    ["上港集团2026年11月集装箱吞吐量达450万标箱", "公告编号：2026-066", "23 17:00:00"],
+    ["上港集团2026年11月集装箱吞吐量为4500000标准箱", ""],
+    ["上港集团2026年11月集装箱吞吐量为450万标箱更正", ""],
+    ["上港集团2026年1至11月集装箱吞吐量达450万标箱", ""],
+    ["上港集团2026年11月货物吞吐量450万吨", ""],
+    ["上港集团2026年11月集装箱吞吐量达451万标箱", ""],
+  ];
+  for (const input of [rows, rows.toReversed()]) {
+    const { items } = personnel(input);
+    assert.equal(items.length, 7);
+    assert.equal(items.filter(row => row.reports?.length === 2).length, 2);
+    assert.equal(groupNewsEvents(items.flatMap(row => row.reports ?? [row])).length, 7);
+    assert.equal(newsAtCutoff(items, "CN", "2026-12-23", "18:00:00").length, 2);
+  }
+});
+
+test("historical news request filters Shanghai dates before limiting and never substitutes recent headlines", async context => {
+  const { POST } = await import("../app/api/local-stock-news/route.ts");
+  const post = through => POST(new Request("https://example.test/api/local-stock-news", {
+    method: "POST", body: JSON.stringify({ code: "600018", through, limit: 1 }),
+  }));
+  let offline = false;
+  context.mock.method(globalThis, "fetch", async input => {
+    const url = new URL(input);
+    if (url.hostname === "searchapi.eastmoney.com") {
+      return Response.json({ QuotationCodeTable: { Data: [{ Code: "600018", Name: "上港集团", Classify: "AStock", QuoteID: "1.600018" }] } });
+    }
+    assert.equal(url.hostname, "search.sina.com.cn");
+    assert.equal(url.searchParams.get("stime"), String(Date.parse("2026-05-09T16:00:00Z") / 1000));
+    assert.equal(url.searchParams.get("etime"), String(Date.parse("2026-05-24T15:59:59Z") / 1000));
+    if (offline) return new Response("", { status: 502 });
+    const dates = [...Array(30).fill("2026-05-24T16:00:00Z"), "2026-05-09T15:59:59Z", "2026-05-24T15:59:59Z"];
+    return Response.json({ data: { list: dates.map((date, i) => ({
+      title: "上港集团公告" + i, url: "https://example.test/" + i, ctime: Date.parse(date) / 1000,
+    })) } });
+  });
+  assert.equal((await post("2026-02-30")).status, 400);
+  const response = await post("2026-05-24");
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(parseNewsCsv(await response.text()).items.map(item => item.publishedAt), ["2026-05-24 23:59:59"]);
+  offline = true;
+  assert.equal((await post("2026-05-24")).status, 502);
+});
+
+test("跨日甲醇加注按实体、港区、事件日、标准吨数归并，冲突日期不被无日期稿桥接", () => {
+  const article = (title, date, id) => ({ code: "600018", stockName: "上港集团", publishedAt: date, title,
+    sentiment: "正面", url: "https://example.com/" + id });
+  const a = article("12月24日上港集团在上海港洋山深水港完成8,352吨生物甲醇加注", "2026-12-24", "a");
+  const b = article("上港集团12月24日洋山港区加供生物甲醇0.8352万吨", "2026-12-25", "b");
+  const c = article("上港集团洋山港生物甲醇加注8352吨", "2026-12-26", "c");
+  assert.equal(groupNewsEvents([b, a, c]).length, 1);
+  assert.equal(groupNewsEvents([a, b], "全部", "study")[0].sources.length, 2);
+  for (const title of [b.title.replace("洋山港区", "外高桥港区"), b.title.replace("8352", "8353"), b.title.replace("24日", "25日")])
+    assert.equal(groupNewsEvents([a, { ...b, title }]).length, 2);
+  assert.equal(groupNewsEvents([a, c, { ...b, title: b.title.replace("24日", "25日") }]).length, 3);
+});

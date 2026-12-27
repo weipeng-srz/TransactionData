@@ -41,7 +41,7 @@ export type SignalRecord = {
   withdrawnAt?: string | null;
   evidenceScope?: "window" | "account";
   lastReviewedAt?: string | null;
-  changes: Array<{ at: string; from: string; to: string; price?: number | null; reasons?: string[]; atClose?: boolean }>;
+  changes: Array<{ receivedAt?: string | null; availableAt?: string | null; backfill?: "initial" | "gap" | null; source?: string; at: string; from: string; to: string; price?: number | null; reasons?: string[]; atClose?: boolean }>;
 };
 
 export type SignalSeries = {
@@ -53,6 +53,7 @@ export type SignalSeries = {
   closed: boolean;
   source: string;
   observedAt?: string;
+  evaluatedAt?: string;
   minuteFetchedAt?: string;
   minuteIssue?: MinuteIssue;
   retainedRecords?: SignalRecord[];
@@ -97,10 +98,13 @@ function updateSignals(bars: SignalBar[], period: SignalPeriod, observedAt: stri
     // This timestamp is the first observed confirmation, never the bar's trigger.
     // Delivery clocks come from the durable queue and API, not the chart.
     next.evidenceScope = "window";
-    next.ruleVersion = prior?.ruleVersion ?? signalRules[period];
+    next.ruleVersion = prior ? prior.ruleVersion : signalRules[period];
     if (period === "1m") {
-      next.recoveredAt = prior && previous?.retainedRecords ? observedAt : prior?.recoveredAt;
-      next.quality = next.recoveredAt ? "recovered" : "continuous";
+      const changed = prior && (labelWithState(prior) !== labelWithState(next) || prior.price !== next.price
+        || JSON.stringify(prior.reasons) !== JSON.stringify(next.reasons));
+      next.recoveredAt = prior && previous?.retainedRecords && changed ? observedAt : prior?.recoveredAt;
+      if (prior?.side === next.side && prior?.invalidatedTime) next.invalidatedTime = prior.invalidatedTime;
+      next.quality = next.recoveredAt || (prior && previous?.retainedRecords) ? "recovered" : "continuous";
     }
     next.firstSeenAt = prior?.firstSeenAt ?? prior?.observedAt ?? observedAt;
     next.firstConfirmedAt = prior?.firstConfirmedAt ?? (next.state === "confirmed" ? observedAt : null);
@@ -179,7 +183,7 @@ export function inspectMinuteSignals(snapshot: MinuteSignalInput, market: StockM
   return {
     analysis, candles, date: snapshot.date, firstTime: candles[0]?.time, lastTime: candles.at(-1)?.time ?? "", count: candles.length, closed,
     source: snapshot.minuteSource || snapshot.source,
-    observedAt, minuteFetchedAt: minuteStamp, minuteIssue,
+    observedAt, evaluatedAt: new Date().toISOString(), minuteFetchedAt: minuteStamp, minuteIssue,
     evaluatedBars: bars.map(({ date, time, provisional }) => ({ date, time, provisional })),
     ...(!eligible.length && previous?.date === snapshot.date
       ? { retainedRecords: previous.retainedRecords ?? previous.records } : {}),

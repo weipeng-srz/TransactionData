@@ -1,7 +1,9 @@
-import { isReplaySession, type ReplayEvent, type ReplayQuote } from "./minuteReplay.ts";
+import { isReplaySession, type ObservedBook, type ReplayEvent, type ReplayQuote } from "./minuteReplay.ts";
 import { observedPath, type SignalSample } from "./signalPerformance.ts";
 
-function quoteIndex(rows: ReplayQuote[], at: number, field: "at" | "receivedAt") {
+type Book = ObservedBook | ReplayQuote;
+
+function quoteIndex(rows: Book[], at: number, field: "at" | "receivedAt") {
   let lo = 0;
   let hi = rows.length;
   while (lo < hi) {
@@ -14,8 +16,8 @@ function quoteIndex(rows: ReplayQuote[], at: number, field: "at" | "receivedAt")
 
 // Ignore late arrivals that would move the book backwards. The resulting
 // series is ordered by both market and receipt time, for as-of lookups.
-function indexBooks(quotes: readonly ReplayQuote[]) {
-  const books = new Map<string, ReplayQuote[]>();
+function indexBooks(quotes: readonly Book[]) {
+  const books = new Map<string, Book[]>();
   for (const quote of [...quotes].sort((a, b) => a.receivedAt - b.receivedAt || b.at - a.at)) {
     const key = quote.stockKey + "|" + quote.date;
     const rows = books.get(key) ?? [];
@@ -26,7 +28,7 @@ function indexBooks(quotes: readonly ReplayQuote[]) {
   return books;
 }
 
-function forwardMidpoints(rows: ReplayQuote[], event: ReplayEvent, minutes: number) {
+function forwardMidpoints(rows: Book[], event: ReplayEvent, minutes: number) {
   const start = quoteIndex(rows, event.at, "at");
   const prices: number[] = [];
   let previous = event.at;
@@ -41,7 +43,7 @@ function forwardMidpoints(rows: ReplayQuote[], event: ReplayEvent, minutes: numb
   return null;
 }
 
-export function minuteSignalSamples(events: readonly ReplayEvent[], quotes: readonly ReplayQuote[], minutes: 5 | 15) {
+export function minuteSignalSamples(events: readonly ReplayEvent[], quotes: readonly Book[], minutes: 5 | 15) {
   const books = indexBooks(quotes);
   const seen = new Set<string>();
   const samples: SignalSample[] = [];
@@ -51,6 +53,7 @@ export function minuteSignalSamples(events: readonly ReplayEvent[], quotes: read
     seen.add(event.timelineKey);
     if (![3, 4, 5].includes(event.score)) continue;
     if (event.estimated) { estimated++; continue; }
+    if (event.exclusion || !event.ruleVersion) continue;
     const rows = books.get(event.stockKey + "|" + event.date) ?? [];
     // Never use a label from the forward observation window, even on the entry quote.
     const known = rows[quoteIndex(rows, event.at - 1, "receivedAt") - 1];

@@ -7,6 +7,7 @@ export const usMinuteSources = {
   eastmoney: "东方财富美股 1 分钟 K（常规盘，美东时间）",
   eastmoneyTrends: "东方财富美股分时（常规盘，美东时间）",
   sina: "新浪美股 1 分钟 K（常规盘，美东时间）",
+  archive: "同日分钟归档补缺（仅供查看）",
   supplemented: "新浪美股 + 东方财富补缺（常规盘，美东时间，仅供查看）",
   unavailable: "新浪 / 东方财富美股 1 分钟 K",
 };
@@ -17,7 +18,7 @@ export function usMinuteSource(source?: string) {
 
 // Keep mixed observations out of the signal ledger and independent close checks.
 export function usMinuteDisplaySource(source?: string) {
-  return source === usMinuteSources.supplemented || usMinuteSource(source);
+  return source === usMinuteSources.archive || source === usMinuteSources.supplemented || usMinuteSource(source);
 }
 
 // Input times are end-of-minute labels in New York, including on half days.

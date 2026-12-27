@@ -1,8 +1,9 @@
 import { auditSignalObservation, describeSignalCoverage, signalTradeDates, type StoredSignalCoverage } from "./holdingSignalCoverage.ts";
 import type {
-  HoldingSignalHighlights, SignalObservation, SignalTimelineFilters, SignalTimelineOverview,
+  HoldingSignalHighlights, MinuteReplayPage, SignalObservation, SignalTimelineFilters, SignalTimelineOverview,
   SignalTimelinePage, SignalTimelineStatus, TimelineRecord, TimelineSignal,
 } from "./holdingSignalTimeline.ts";
+import { isReplaySession, type ObservedBook } from "./minuteReplay.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import { signalEventId, signalRules, signalStateLabels, visibleCnMinute } from "./signalEvidence.ts";
 import { equitySessionClose } from "./equitySessions.ts";
@@ -16,6 +17,22 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object");
 }
 
+function parseBook(input: unknown, key: string, observedAt: string, receivedAt: string) {
+  if (!isObject(input) || key.startsWith("US:") || input.stockKey !== key || input.status !== "trading"
+    || typeof input.date !== "string" || !datePattern.test(input.date)
+    || typeof input.time !== "string" || !/^\d\d:\d\d:\d\d$/.test(input.time)
+    || typeof input.source !== "string" || !input.source.trim() || input.source.length > 120
+    || typeof input.at !== "number" || input.at !== Date.parse(input.date + "T" + input.time + "+08:00")
+    || typeof input.receivedAt !== "number" || !Number.isSafeInteger(input.receivedAt)
+    || input.receivedAt > Math.min(Date.parse(observedAt), Date.parse(receivedAt))
+    || typeof input.bid !== "number" || typeof input.ask !== "number" || !(input.bid > 0 && input.bid < input.ask)
+    || !Number.isFinite(input.ask) || typeof input.bidSize !== "number" || typeof input.askSize !== "number"
+    || ![input.bidSize, input.askSize].every(size => Number.isSafeInteger(size) && size > 0)) return;
+  const book: ObservedBook = { stockKey: key, date: input.date, time: input.time, source: input.source, at: input.at,
+    receivedAt: input.receivedAt, status: input.status, bid: input.bid, ask: input.ask, bidSize: input.bidSize, askSize: input.askSize };
+  return isReplaySession(book) ? book : undefined;
+}
+
 export function parseSignalObservations(value: unknown, now: string): SignalObservation[] | null {
   if (!Array.isArray(value) || value.length > 24) return null;
   const seen = new Set<string>();
@@ -25,6 +42,9 @@ export function parseSignalObservations(value: unknown, now: string): SignalObse
     const { stockKey, period, source, observedAt, bars, audit, availableAt, retried } = series;
     if (availableAt != null && (typeof availableAt !== "string" || !isoTime.test(availableAt)
       || !Number.isFinite(Date.parse(availableAt)))) return null;
+    const evaluatedAt = series.evaluatedAt;
+    if (evaluatedAt != null && (typeof evaluatedAt !== "string" || !isoTime.test(evaluatedAt)
+      || !Number.isFinite(Date.parse(evaluatedAt)))) return null;
     if (retried != null && typeof retried !== "boolean") return null;
     if (typeof stockKey !== "string" || !(cnStockCodePattern.test(stockKey)
       || (stockKey.startsWith("US:") && usStockSymbolPattern.test(stockKey.slice(3)))) || (period !== "1m" && period !== "1d")
@@ -79,8 +99,12 @@ export function parseSignalObservations(value: unknown, now: string): SignalObse
     const evaluated = new Set(normalized.filter(bar => !bar.provisional).map(bar => bar.date + bar.time));
     if (normalized.some(bar => bar.signal?.invalidatedTime && !evaluated.has(bar.date + bar.signal.invalidatedTime))) return null;
     // A skewed client clock cannot support a delay measurement. Keep the observation itself.
+    const book = period === "1m" ? parseBook(series.book, stockKey, observedAt, now) : undefined;
     output.push({ stockKey, period, source, observedAt, bars: normalized, audit,
+      ...(book && normalized.some(bar => bar.date === book.date) ? { book } : {}),
       ruleVersion: series.ruleVersion as string | undefined, recovered: series.recovered === true,
+      evaluatedAt: period === "1m" && evaluatedAt && availableAt && observedAt <= evaluatedAt
+        && evaluatedAt <= availableAt && availableAt <= now ? evaluatedAt : null,
       availableAt: availableAt && availableAt >= observedAt && availableAt <= now ? availableAt : null,
       receivedAt: now, retried: retried === true });
   }
@@ -106,7 +130,7 @@ WITH observations AS (
     series->>'ruleVersion' AS rule_version, bar.value->>'barEndAt' AS bar_end,
     CASE WHEN series->>'recovered' = 1 AND rec.timeline_key IS NOT NULL AND rec.payload->>'state' = 'confirmed'
       AND bar.value->>'$.signal.state' = 'confirmed' THEN 1 ELSE 0 END AS recovered,
-    series->>'availableAt' AS available_at, series->>'receivedAt' AS received_at, series->'retried' AS retried,
+    series->>'evaluatedAt' AS evaluated_at, series->>'availableAt' AS available_at, series->>'receivedAt' AS received_at, series->'retried' AS retried,
     CASE WHEN rec.timeline_key IS NULL AND bar.value->>'recoverable' = 1 AND series->>'period' = '1m' THEN
       CASE WHEN bar.value->>'beforeStart' = 1 THEN 'initial'
         WHEN coverage.evaluated IS NOT NULL
@@ -116,8 +140,9 @@ WITH observations AS (
     END AS backfill,
     CASE WHEN rec.payload->>'atClose' = 1 AND bar.value->>'retainVerifiedHistory' = 1 THEN rec.payload
       WHEN rec.payload->>'invalidatedTime' IS NOT NULL AND rec.payload->>'side' = bar.value->>'$.signal.side'
-        AND bar.value->>'$.signal.state' = 'confirmed'
-        THEN json_set(bar.value->'signal', '$.invalidatedTime', rec.payload->>'invalidatedTime')
+        THEN rec.payload
+      WHEN rec.payload->>'state' = 'withdrawn' AND series->>'recovered' = 1
+        AND rec.payload->>'side' = bar.value->>'$.signal.side' THEN rec.payload
       WHEN bar.value->>'signal' IS NOT NULL THEN json(bar.value->'signal')
       ELSE json_set(rec.payload, '$.state', 'withdrawn', '$.atClose', json('false'),
         '$.label', (rec.payload->>'side') || (rec.payload->>'score') || ' 已撤销')
@@ -140,11 +165,12 @@ INSERT INTO holding_signal_records
   (user_key, stock_key, period, trade_date, bar_time, timeline_key, payload, changes, updated_at, revision, first_confirmed_at, last_reviewed_at)
 SELECT ?1, stock_key, period, trade_date, bar_time, timeline_key, payload,
   json_insert(coalesce(previous_changes, '[]'), '$[#]', json_object(
+    'revision', (SELECT revision FROM holding_signal_timelines WHERE user_key = ?1),
     'at', observed_at, 'from', coalesce(previous_payload->>'label', ''), 'to', payload->>'label',
     'ruleVersion', rule_version, 'barEndAt', bar_end, 'recovered', json(CASE WHEN recovered THEN 'true' ELSE 'false' END),
     'invalidatedTime', payload->>'invalidatedTime',
-    'availableAt', available_at, 'receivedAt', received_at, 'retried', json(retried), 'backfill', backfill,
-    'price', payload->>'price', 'reasons', json(payload->'reasons'), 'atClose', json(payload->'atClose'))),
+    'evaluatedAt', evaluated_at, 'availableAt', available_at, 'receivedAt', received_at, 'retried', json(retried), 'backfill', backfill,
+    'source', payload->>'source', 'price', payload->>'price', 'reasons', json(payload->'reasons'), 'atClose', json(payload->'atClose'))),
   observed_at, (SELECT revision FROM holding_signal_timelines WHERE user_key = ?1),
   coalesce(first_confirmed_at, CASE WHEN payload->>'state' = 'confirmed' AND payload->>'side' IN ('B', 'S') AND (
     previous_payload IS NULL OR (
@@ -158,10 +184,10 @@ FROM next_rows
 WHERE true
 ON CONFLICT (user_key, stock_key, period, trade_date, bar_time) DO UPDATE SET
   payload = excluded.payload,
-  changes = CASE WHEN excluded.payload <> holding_signal_records.payload OR excluded.changes->>'$[#-1].recovered' = 1
+  changes = CASE WHEN excluded.payload <> holding_signal_records.payload
     THEN excluded.changes ELSE holding_signal_records.changes END,
-  updated_at = CASE WHEN excluded.payload <> holding_signal_records.payload OR excluded.changes->>'$[#-1].recovered' = 1 THEN excluded.updated_at ELSE holding_signal_records.updated_at END,
-  revision = CASE WHEN excluded.payload <> holding_signal_records.payload OR excluded.changes->>'$[#-1].recovered' = 1 THEN excluded.revision ELSE holding_signal_records.revision END,
+  updated_at = CASE WHEN excluded.payload <> holding_signal_records.payload THEN excluded.updated_at ELSE holding_signal_records.updated_at END,
+  revision = CASE WHEN excluded.payload <> holding_signal_records.payload THEN excluded.revision ELSE holding_signal_records.revision END,
   first_confirmed_at = coalesce(holding_signal_records.first_confirmed_at, excluded.first_confirmed_at),
   last_reviewed_at = excluded.last_reviewed_at
 WHERE excluded.last_reviewed_at > coalesce(holding_signal_records.last_reviewed_at, holding_signal_records.updated_at)
@@ -176,7 +202,7 @@ function materializeObservations(startedAt: string, observations: SignalObservat
     const coverage = auditSignalObservation(observation);
     const { availableAt, receivedAt, retried } = observation;
     const offset = Date.parse(observed.date + "T" + observed.time + "Z") - Math.floor(Date.parse(observedAt) / 1000) * 1000;
-    return { stockKey, period, observedAt, availableAt, receivedAt, retried, coverage,
+    return { stockKey, period, observedAt, evaluatedAt: observation.evaluatedAt, availableAt, receivedAt, retried, coverage,
       ruleVersion: observation.ruleVersion, recovered: observation.recovered, bars: observation.bars.flatMap((bar) => {
       const closeTime = equitySessionClose(market, bar.date);
       if (!closeTime) return [];
@@ -207,9 +233,15 @@ export async function saveSignalObservations(db: D1Database, user: string, obser
   const account = await db.prepare(accountQuery).bind(user).first<{ started_at: string }>();
   if (!account) throw new Error("Signal timeline has not been initialized");
   const updates = materializeObservations(account.started_at, observations);
+  const books = observations.flatMap(row => row.book ? [row.book] : []);
   await db.batch([
     db.prepare("UPDATE holding_signal_timelines SET revision = revision + 1 WHERE user_key = ?").bind(user),
     db.prepare(applyObservations).bind(user, JSON.stringify(updates)),
+    ...(books.length ? [db.prepare(`INSERT OR IGNORE INTO holding_signal_books
+      (user_key,stock_key,trade_date,slot,revision,payload)
+      SELECT ?1, value->>'stockKey', value->>'date', cast((value->>'at') / 30000 AS INTEGER),
+        (SELECT revision FROM holding_signal_timelines WHERE user_key = ?1), value
+      FROM json_each(?2)`).bind(user, JSON.stringify(books))] : []),
     db.prepare(`INSERT INTO holding_signal_daily_coverage
       (user_key, stock_key, period, trade_date, observed_at, evaluated, verified_through)
       SELECT ?1, value->>'stockKey', value->>'period', value->>'$.coverage.date', value->>'observedAt',
@@ -246,6 +278,58 @@ export async function markSignalTimelineRead(db: D1Database, user: string, throu
 }
 
 const pageSize = 150;
+
+// The account revision and append-only changes are written in the same D1 batch.
+// Older, unstamped changes precede every snapshot issued by this endpoint.
+export async function readMinuteReplayPage(
+  db: D1Database, user: string, before: string, version: string,
+): Promise<MinuteReplayPage | null> {
+  const account = await db.prepare(accountQuery).bind(user).first<{ started_at: string; revision: number }>();
+  const prefix = "m1." + (account ? Date.parse(account.started_at) : 0) + ".";
+  const latest = account?.revision ?? 0;
+  const revision = version ? Number(version.slice(prefix.length)) : latest;
+  if (version && (version !== prefix + revision || !Number.isSafeInteger(revision) || revision < 0 || revision > latest)) return null;
+  const eligible = `user_key = ?1 AND period = '1m' AND
+    (revision <= ?2 OR coalesce(changes->>'$[0].revision', 0) <= ?2
+      OR changes->>'$[0].from' <> '')`;
+  const [count, page] = await db.batch([
+    db.prepare(`SELECT count(*) AS total FROM holding_signal_records WHERE ${eligible}`).bind(user, revision),
+    db.prepare(`SELECT stock_key, trade_date, bar_time, timeline_key, first_confirmed_at, changes,
+        payload->>'state' AS state FROM holding_signal_records WHERE ${eligible}
+        AND timeline_key < ?3 ORDER BY timeline_key DESC LIMIT ?4`).bind(user, revision, before || "~", pageSize + 1),
+  ]);
+  const rows = page.results as (Pick<StoredSignal, "stock_key" | "trade_date" | "bar_time" | "timeline_key" | "first_confirmed_at" | "changes">
+    & { state: TimelineSignal["state"] })[];
+  const records: MinuteReplayPage["records"] = rows.slice(0, pageSize).map(row => {
+    const all = JSON.parse(row.changes) as TimelineSignal["changes"];
+    const changes = all.filter(change => (change.revision ?? 0) <= revision);
+    // An older record with an empty audit trail acquires a non-empty
+    // "from" on its first later change. Never leak the new state backwards.
+    const last = changes.at(-1)?.to ?? all[0]?.from;
+    const state = last ? last.endsWith(" 已确认") ? "confirmed" : last.endsWith(" 已撤销") ? "withdrawn"
+      : last.endsWith(" 观察") ? "watch" : "forming" : row.state;
+    const first = changes.some(change => change.at === row.first_confirmed_at && /^[BS]\d+ 已确认$/.test(change.to))
+      ? row.first_confirmed_at : null;
+    return { stockKey: row.stock_key, timelineKey: row.timeline_key, record: {
+      period: "1m", date: row.trade_date, time: row.bar_time, state, changes,
+      firstConfirmedAt: first, confirmedAt: first, confirmationSource: first ? "recorded" : "unknown",
+    } };
+  });
+  if (!count.results?.length) throw new Error("回放记录计数不可用");
+  // Restrict reads to the page's distinct securities and 16-minute post-confirmation windows.
+  const windows = records.flatMap(({ stockKey, record }) => {
+    const confirmation = record.changes.find(c => c.at === record.firstConfirmedAt);
+    if (stockKey.startsWith("US:") || !confirmation?.receivedAt || !confirmation.ruleVersion || record.changes[0].backfill) return [];
+    return [{ key: stockKey, date: record.date, slot: Math.floor(Date.parse(confirmation.receivedAt) / 30_000) }];
+  });
+  const books = windows.length ? ((await db.prepare(`SELECT DISTINCT b.payload FROM json_each(?2) w
+    JOIN holding_signal_books b ON b.user_key = ?1 AND b.stock_key = w.value->>'key' AND b.trade_date = w.value->>'date'
+      AND b.slot BETWEEN w.value->>'slot' AND (w.value->>'slot') + 34 AND b.revision <= ?3`)
+    .bind(user, JSON.stringify(windows), revision).all<{ payload: string }>()).results ?? []).map(row => JSON.parse(row.payload) as ObservedBook) : [];
+  return { ...(books.length ? { books } : {}), version: prefix + revision, total: (count.results[0] as { total: number }).total,
+    records, next: rows.length > pageSize ? records.at(-1)!.timelineKey : null };
+}
+
 type StoredSignal = {
   stock_key: string;
   period: TimelineSignal["period"];
@@ -290,7 +374,7 @@ const statusQuery = `WITH totals AS (
       - julianday(initial->>'barEndAt')) * 86400000) > 120000 THEN 'history'
     WHEN payload->>'state' = 'confirmed' AND first_confirmed_at = updated_at
       AND latest->>'receivedAt' >= latest->>'barEndAt' AND latest->>'availableAt' IS NOT NULL
-      AND latest->>'ruleVersion' IS NOT NULL THEN 'fresh'
+      AND initial->>'from' = '' AND initial->>'ruleVersion' = latest->>'ruleVersion' THEN 'fresh'
     ELSE 'other' END AS kind FROM changeset
 )
 SELECT started_at, read_through, revision, totals.*,
@@ -331,7 +415,7 @@ function deserializeSignal(row: StoredSignal): TimelineRecord {
     record: {
       key: `${row.period}:${row.trade_date}:${row.bar_time}`, period: row.period, date: row.trade_date,
       time: row.bar_time, side, score, state, price: price ?? null, reasons, observedAt: row.updated_at, changes,
-      eventId: row.timeline_key, ruleVersion: changes[0]?.ruleVersion ?? undefined,
+      eventId: row.timeline_key, ruleVersion: changes[0]?.from === "" ? changes[0].ruleVersion ?? undefined : undefined,
       confirmationSource: row.first_confirmed_at ? "recorded" : firstConfirmedAt ? "derived" : "unknown",
       invalidatedTime: changes.at(-1)?.invalidatedTime ?? undefined,
       recoveredAt: changes.findLast(change => change.recovered)?.at,
@@ -406,7 +490,8 @@ export async function readSignalHighlights(db: D1Database, user: string, now: Da
         row_number() OVER (PARTITION BY stock_key ORDER BY r.timeline_key DESC) AS last_confirmed,
         row_number() OVER (PARTITION BY stock_key, (c.prior_side IS NOT NULL AND c.prior_side <> r.payload->>'side')
           ORDER BY r.timeline_key DESC) AS last_direction
-      FROM eligible r JOIN confirmed c USING (timeline_key)
+      FROM eligible r LEFT JOIN confirmed c USING (timeline_key)
+      WHERE c.timeline_key IS NOT NULL OR (r.payload->>'state' = 'withdrawn' AND r.payload->>'side' IN ('B', 'S'))
     ) SELECT ranked.*, 'latest' AS highlight FROM ranked WHERE last_confirmed = 1
     UNION ALL SELECT ranked.*, 'reversal' FROM ranked
       WHERE last_direction = 1 AND prior_side <> payload->>'side'`).bind(user),

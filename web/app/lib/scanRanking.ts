@@ -1,3 +1,4 @@
+import { validStrategySamples, summarizeStrategySamples, type StrategySamples } from "./strategyEvidence.ts";
 import type { ScreenerFeed, ScreenerOpportunity } from "./screenerTypes.ts";
 
 export function rankPhaseOpportunities(opportunities: ScreenerOpportunity[]): ScreenerOpportunity[] {
@@ -49,12 +50,44 @@ export function scoreQueue(feed: ScreenerFeed, mainOnly: boolean) {
     .flatMap(group => group.symbols).filter(code => !mainOnly || mainBoard(code));
 }
 
+// Count completed scores, not requests. Failures and unusable histories
+// remain in the denominator even when the pending queue is empty.
+export function scoringCoverage(feed: ScreenerFeed, mainOnly: boolean) {
+  const sampling = feed.diagnostics.sampling;
+  const fits = (symbol: string) => !mainOnly || mainBoard(symbol);
+  const scored = new Set(feed.opportunities.map(item => item.symbol).filter(fits));
+  const pending = scoreQueue(feed, mainOnly);
+  const retries = sampling?.failedHistory.filter(fits) ?? [];
+  const skipped = [...(sampling?.basisExcluded ?? []), ...(sampling?.shortHistory ?? [])].filter(fits);
+  const targets = new Set([...scored, ...pending, ...retries, ...skipped]);
+  const total = feed.market === "US" ? feed.diagnostics.expandedQualityCount
+    : mainOnly ? targets.size : feed.diagnostics.scannedCount;
+  const balanced = !!sampling && total === targets.size && total === scored.size + pending.length + retries.length + skipped.length;
+  const rate = (n: number, d: number) => d > 0 && n <= d ? (100 * n / d).toFixed(1) + "%" : "待核验";
+  return { pending, retries, skipped: skipped.length, total, scored: scored.size, balanced,
+    coverage: balanced ? rate(scored.size, total) : "待核验",
+    global: rate(new Set(feed.opportunities.map(item => item.symbol)).size, feed.diagnostics.scannedCount) };
+}
+
+export function scoringEstimate(feed: ScreenerFeed, pending: number, rate: number | undefined, now = Date.now()) {
+  const round = feed.diagnostics.round;
+  if (!round || !rate || !pending) return "";
+  const seconds = Math.ceil(pending / rate);
+  const completion = now + seconds * 1000;
+  const due = Date.parse(round.freshUntil ?? round.expiresAt);
+  const warning = completion >= Date.parse(round.expiresAt) ? " · 预计无法在本轮截止前评完"
+    : round.snapshotKind === "post-close" || feed.diagnostics.resumedFrom ? " · 仅供回看"
+    : now >= due ? " · 报价已过期，仅供回看"
+    : completion >= due ? " · 预计超出报价时效，到期后仅供回看" : "";
+  return `按本轮速度预计剩余 ${seconds} 秒（不含失败重试）${warning}`;
+}
+
 export function mergeRound(current: ScreenerFeed, next: ScreenerFeed): ScreenerFeed {
   const a = current.diagnostics;
   const b = next.diagnostics;
   const batch = b.sampling;
   if (current.market !== next.market || !a.round?.token || a.round.token !== b.round?.token
-    || a.round.startedAt !== b.round.startedAt || a.round.expiresAt !== b.round.expiresAt
+    || a.round.startedAt !== b.round.startedAt || a.round.expiresAt !== b.round.expiresAt || a.round.freshUntil !== b.round.freshUntil
     || a.round.totalPages !== b.round.totalPages || a.round.snapshotKind !== b.round.snapshotKind
     || (current.market === "US" && ((current.tradeDate && current.tradeDate !== next.tradeDate)
       || a.expandedQualityCount !== b.expandedQualityCount))
@@ -69,6 +102,21 @@ export function mergeRound(current: ScreenerFeed, next: ScreenerFeed): ScreenerF
     || settled.length !== requested.size || settled.some(code => !requested.has(code) || !allowed.has(code))
     || failed.some(code => byCode.has(code)) || next.opportunities.some(item => item.market && item.market !== current.market))
     throw new Error("补充评分未能对账，保留原排名");
+  let evidence = {};
+  if (current.market === "US") {
+    // Recompute from events. Batch medians cannot be combined by averaging.
+    if (current.strategySamples && next.strategySamples
+      && validStrategySamples(current.strategySamples, new Set(byCode.keys()), current.tradeDate)
+      && validStrategySamples(next.strategySamples, new Set(next.opportunities.map(item => item.symbol)), next.tradeDate)) {
+      const strategySamples: StrategySamples = { ...current.strategySamples };
+      for (const [strategy, events] of Object.entries(next.strategySamples)) {
+        strategySamples[strategy] = [...(strategySamples[strategy] ?? []),
+          ...events.filter(event => requested.has(event.security) && !byCode.has(event.security))]
+          .sort((a, b) => a.security.localeCompare(b.security) || a.date.localeCompare(b.date));
+      }
+      evidence = { strategySamples, strategyEvidence: summarizeStrategySamples("US", strategySamples) };
+    } else evidence = { strategySamples: undefined, strategyEvidence: [] };
+  }
   for (const item of next.opportunities) if (!byCode.has(item.symbol)) byCode.set(item.symbol, item);
   // Start from a deterministic order even when parallel batches finish in
   // reverse order. Stable phase sorts must break ties the same way each time.
@@ -104,7 +152,7 @@ export function mergeRound(current: ScreenerFeed, next: ScreenerFeed): ScreenerF
   if (sampling.researchTimedOut) warnings.push("八维研究超时，仅展示已完成的评分");
   const incomplete = warnings.length > 0;
   if (a.resumedFrom) warnings.push("续扫合并了不同采集时点的报价，已重新获取候选日 K 并独立排名");
-  return { ...current, tradeDate: current.tradeDate || next.tradeDate, opportunities, diagnostics: {
+  return { ...current, ...evidence, tradeDate: current.tradeDate || next.tradeDate, opportunities, diagnostics: {
     ...a, sampling, prefilterCount, failedHistoryCount, analyzedCount: opportunities.length,
     incomplete, warnings,
   } };

@@ -1,3 +1,4 @@
+import { validStrategySamples } from "../../lib/strategyEvidence.ts";
 import type { ScanCheckpoint, ScreenerFeed, ScreenerMarket, ScreenerStrategyEvidence } from "../../lib/screenerTypes";
 import { usStockSymbolPattern } from "../../lib/security.ts";
 import { cnListVenue } from "../../lib/screenerAssessment.ts";
@@ -87,6 +88,8 @@ export function evidenceSnapshot(feed?: ScreenerFeed): EvidenceSnapshot | null {
   if (!feed?.diagnostics || !validItems(feed.strategyEvidence)) return null;
   const { market, tradeDate, fetchedAt, source, strategyEvidence } = feed;
   const { incomplete, analyzedCount, modelVersion, resumedFrom } = feed.diagnostics;
+  if (market === "US" && feed.diagnostics.round && (!modelVersion || analyzedCount !== feed.opportunities.length
+    || !feed.strategySamples || !validStrategySamples(feed.strategySamples, new Set(feed.opportunities.map(item => item.symbol)), tradeDate))) return null;
   return { market, tradeDate, fetchedAt, source, strategyEvidence, incomplete, analyzedCount, modelVersion, resumedFrom };
 }
 
@@ -99,9 +102,11 @@ export function cachedEvidence(text: string, market: ScreenerMarket): EvidenceSn
   } catch { return null; }
 }
 
-export function rememberLatest<T extends { market: ScreenerMarket; fetchedAt: string }>(value: T) {
+export function rememberLatest<T extends { market: ScreenerMarket; fetchedAt: string; analyzedCount?: number }>(value: T) {
   return (current: Partial<Record<ScreenerMarket, T>>) => {
     const prior = current[value.market];
-    return prior && Date.parse(prior.fetchedAt) >= Date.parse(value.fetchedAt) ? current : { ...current, [value.market]: value };
+    const newer = !prior || Date.parse(prior.fetchedAt) < Date.parse(value.fetchedAt)
+      || (prior.fetchedAt === value.fetchedAt && (value.analyzedCount ?? 0) > (prior.analyzedCount ?? 0));
+    return newer ? { ...current, [value.market]: value } : current;
   };
 }

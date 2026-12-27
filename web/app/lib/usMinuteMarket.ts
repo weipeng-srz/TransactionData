@@ -1,12 +1,12 @@
 import { exchangeClock } from "./quoteEvidence.ts";
-import { hasMinuteGap, minuteRefreshIssue } from "./minuteQuality.ts";
+import { hasMinuteGap, minuteRefreshIssue, usMinuteGaps } from "./minuteQuality.ts";
 import { clockMinuteOfDay } from "./cnTradingSession.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { normalizeUSSymbol } from "./security.ts";
 import type { RealtimeMinuteCandle, RealtimeSnapshot } from "./realtimeMarket.ts";
 import { nextUSClose, usableUSMinute, usMinuteOffset, usMinuteSources } from "./usMinuteSession.ts";
 
-type USMinuteResult = Pick<RealtimeSnapshot, "minuteSupplement" | "minuteBackupNote"> & {
+export type USMinuteResult = Pick<RealtimeSnapshot, "minuteSupplement" | "minuteBackupNote"> & {
   code?: string;
   source: string; date: string; candles: RealtimeMinuteCandle[]; noTradeMinutes: string[]; fetchedAt: string;
 };
@@ -134,7 +134,7 @@ async function fetchEastmoneyTrends(id: string, signal: AbortSignal) {
   return { ...minutes, source: usMinuteSources.eastmoneyTrends };
 }
 
-async function fetchUSMinutes(code: string, source: "sina" | "eastmoney", signal: AbortSignal, allowTrendCheck: boolean) {
+async function fetchUSMinutes(code: string, source: "sina" | "eastmoney", signal: AbortSignal, allowTrendCheck: boolean, primary?: USMinuteResult) {
   const deadline = createRequestDeadline(signal, 1900);
   try {
     return await deadline.run(async () => {
@@ -147,6 +147,24 @@ async function fetchUSMinutes(code: string, source: "sina" | "eastmoney", signal
       const url = new URL("https://push2his.eastmoney.com/api/qt/stock/kline/get");
       url.search = new URLSearchParams({ secid: id, klt: "1", fqt: "0", lmt: "390", end: "20500101",
         fields1: "f1,f2,f3,f4,f5,f6", fields2: "f51,f52,f53,f54,f55,f56,f57" }).toString();
+      if (primary?.date) {
+        const close = nextUSClose(primary.date);
+        const observed = exchangeClock("US", new Date(primary.fetchedAt));
+        const through = close && (observed.date > primary.date || observed.time >= close) ? close : observed.time.slice(0, 5);
+        const rolled = observed.date > primary.date && nextUSClose(observed.date) && observed.time >= "09:30:00";
+        const gaps = rolled ? [] : usMinuteGaps(primary.date, through, new Set([...primary.candles.map(bar => bar.time), ...primary.noTradeMinutes]));
+        if (gaps.length) {
+          // This endpoint accepts calendar dates and a trailing row count, not intraday timestamps.
+          // Include one overlapping trade for price validation. Beijing dates can cross midnight.
+          const first = gaps[0].from;
+          const anchor = primary.candles.findLast(bar => bar.time < first)?.time ?? first;
+          const day = primary.date.replaceAll("-", "");
+          const next = new Date(Date.parse(primary.date) + 86_400_000).toISOString().slice(0, 10).replaceAll("-", "");
+          url.searchParams.set("beg", day);
+          url.searchParams.set("end", next);
+          url.searchParams.set("lmt", String(Math.max(1, clockMinuteOfDay(through)! - clockMinuteOfDay(anchor)! + 1)));
+        }
+      }
       const backup = await readProvider(url, deadline.signal)
         .then(body => parseEastmoneyUSMinutes(JSON.parse(body), id)).catch(() => undefined);
       if (backup?.date || !allowTrendCheck) return backup;
@@ -225,7 +243,7 @@ export async function loadUSMinutes(code: string, signal: AbortSignal, quote?: P
   if (prior && reuseUSMinutes(prior, new Date())) return prior;
   let last: USMinuteResult | undefined;
   for (const source of ["sina", "eastmoney"] as const) {
-    const result = await fetchUSMinutes(code, source, signal, Boolean(last?.candles.length)).catch(() => undefined);
+    const result = await fetchUSMinutes(code, source, signal, Boolean(last?.candles.length), last).catch(() => undefined);
     signal.throwIfAborted();
     if (!result) {
       if (last) last = { ...last, minuteBackupNote: "东方财富备用分钟未取得或校验失败" };

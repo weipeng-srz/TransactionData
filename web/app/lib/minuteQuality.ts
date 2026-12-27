@@ -23,6 +23,38 @@ export function minuteIssueText(issue: MinuteIssue, market: StockMarket) {
   return market === "US" && issue === "gap" ? "分钟 K 有缺口，缺失时段是否成交未知" : minuteIssueLabels[issue];
 }
 
+/** End labels only. A zero supplied by the provider is covered, never an invented candle. */
+export function usMinuteGaps(date: string, through: string, covered: ReadonlySet<string>) {
+  const count = usMinuteOffset(date, through) ?? 0;
+  const ranges: { from: string; to: string; count: number }[] = [];
+  let gap: typeof ranges[number] | undefined;
+  for (let index = 571; index <= 570 + count; index++) {
+    const time = String(Math.floor(index / 60)).padStart(2, "0") + ":" + String(index % 60).padStart(2, "0");
+    if (covered.has(time)) { gap = undefined; continue; }
+    if (!gap) {
+      gap = { from: time, to: time, count: 0 };
+      ranges.push(gap);
+    }
+    gap.to = time;
+    gap.count++;
+  }
+  return ranges;
+}
+
+// A failed response still has an expected interval when the quote date is known.
+export function missingUSSession(input: MinuteInput) {
+  if (input.minuteStatus !== "empty" && input.minuteStatus !== "error") return;
+  const close = nextUSClose(input.date);
+  const stamp = new Date(input.fetchedAt);
+  if (!close || !Number.isFinite(stamp.getTime())) return;
+  const clock = exchangeClock("US", stamp);
+  if (clock.date < input.date) return;
+  const end = clock.date > input.date || clock.time >= close ? close
+    : [clock.time, input.time || clock.time].sort()[0].slice(0, 5);
+  const count = usMinuteOffset(input.date, end);
+  if (count) return `美东 ${input.date} 缺口 09:31–${end} · ${count} 分钟未取得，成交未知`;
+}
+
 // Count this response independently of any retained chart. A delayed feed
 // should not acquire extra gaps just because the wall clock has advanced.
 export function describeUSMinuteCoverage(input: MinuteInput) {
@@ -49,10 +81,13 @@ export function describeUSMinuteCoverage(input: MinuteInput) {
   const session = usMinuteOffset(input.date, close);
   const tail = closed && session && session > expected
     ? ` · 全盘 ${session} 分钟，含未覆盖尾段共 ${session - traded.size - zero.size} 分钟未知` : "";
+  const gaps = usMinuteGaps(input.date, closed ? close : through, new Set([...traded, ...zero]));
+  const missing = gaps.length ? " · 缺口 " + gaps.slice(0, 6).map(gap =>
+    gap.count === 1 ? gap.from : gap.from + "–" + gap.to).join("、") + (gaps.length > 6 ? " 等 " + gaps.length + " 段" : "") : "";
   const extra = input.minuteSupplement;
   const note = extra ? ` · 东方财富补入有量 ${extra.traded.length} 根、零成交 ${extra.noTrade.length} 分钟，仅供查看`
     : input.minuteBackupNote ? " · " + input.minuteBackupNote : "";
-  return `本次截至美东 ${through} 共 ${expected} 分钟 · 有量 ${traded.size} 根 · 明确零成交 ${zero.size} 分钟 · 未知缺失 ${expected - traded.size - zero.size} 分钟${tail}${note}`;
+  return `本次截至美东 ${through} 共 ${expected} 分钟 · 有量 ${traded.size} 根 · 明确零成交 ${zero.size} 分钟 · 未知缺失 ${expected - traded.size - zero.size} 分钟${tail}${note}${missing}`;
 }
 
 export function realtimePollDelay(market: StockMarket, status?: string, quoteStale = false, minutesStale = false) {
@@ -101,7 +136,7 @@ export function minuteRefreshIssue(input: MinuteInput, market: StockMarket, prio
   if (!coverage && prior?.date === input.date && prior.firstTime && (prior.firstTime === "09:31" || prior.firstTime < prior.lastTime)
     && input.minuteCandles[0].time > prior.firstTime) return "gap";
   if (coverage?.gap ?? hasMinuteGap(input.minuteCandles, market)) return "gap";
-  if (market === "US" && input.minuteSource === usMinuteSources.supplemented) return "supplemented";
+  if (market === "US" && (input.minuteSource === usMinuteSources.supplemented || input.minuteSource === usMinuteSources.archive)) return "supplemented";
 
   // Compare with the observed regular quote, not wall time. A delayed US
   // quote and a similarly delayed minute series can still agree.

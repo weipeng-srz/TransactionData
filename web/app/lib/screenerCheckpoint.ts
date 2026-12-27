@@ -1,3 +1,4 @@
+import { readScan, writeScan } from "./scanPersistence.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import type { ScanCheckpoint, ScreenerMarket } from "./screenerTypes.ts";
@@ -55,25 +56,35 @@ async function withEdgeCache<T>(signal: AbortSignal, work: (cache: Cache) => Pro
   }
 }
 
-export async function openQuoteScan(market: ScreenerMarket, request: Request, signal: AbortSignal) {
-  const round = request.headers.get("X-TrendSight-Round");
-  const frozen = round !== null && round !== "new";
-  const resume = frozen ? round : request.headers.get("X-TrendSight-Resume");
-  if (resume !== null && !/^[0-9a-f-]{36}$/.test(resume)) throw new ExpiredScan();
+export async function scanOwner(request: Request) {
   const origin = new URL(request.url).origin;
   const session = request.headers.get("cookie")?.split(";").map(part => part.trim()).find(part => part.startsWith("ts_session="));
   const binding = session ? await crypto.subtle.digest("SHA-256", new TextEncoder().encode("screener:" + session)) : null;
   const owner = origin + "/" + (binding ? Array.from(new Uint8Array(binding), byte => byte.toString(16).padStart(2, "0")).join("") : "local");
+  return owner;
+}
+
+export async function openQuoteScan(market: ScreenerMarket, request: Request, signal: AbortSignal, db?: D1Database) {
+  const round = request.headers.get("X-TrendSight-Round");
+  const frozen = round !== null && round !== "new";
+  const resume = frozen ? round : request.headers.get("X-TrendSight-Resume");
+  if (resume !== null && !/^[0-9a-f-]{36}$/.test(resume)) throw new ExpiredScan();
+  const owner = await scanOwner(request);
   const key = (id: string) => owner + "/.scan-v1/" + market + "/" + id;
   const now = Date.now();
   for (const [id, entry] of local) if (now >= expires(entry)) local.delete(id);
   let state: SavedPages = { market, started: now, count: 0, total: 0, pages: {} };
   if (resume) {
-    const prior = local.get(key(resume)) ?? await withEdgeCache(signal, async cache =>
+    const prior = local.get(key(resume)) ?? await readScan<SavedPages>(key(resume), db) ?? await withEdgeCache(signal, async cache =>
       (await cache.match(key(resume)))?.json() as Promise<SavedPages> | undefined);
     // The longer window is strictly for scoring an immutable round. It
     // never permits a page refresh or another round under an old timestamp.
     if (!prior || !valid(prior, market, Date.now()) || (!frozen && Date.now() >= prior.started + lifetime)) throw new ExpiredScan();
+    // Reuse the recovered immutable pages across subsequent supplements.
+    if (frozen && !local.has(key(resume))) {
+      if (local.size >= maxCheckpoints) local.delete(local.keys().next().value!);
+      local.set(key(resume), prior);
+    }
     state = { ...prior, pages: { ...prior.pages } };
   }
   // A retry starts its own immutable branch. Concurrent retries from the same
@@ -83,6 +94,7 @@ export async function openQuoteScan(market: ScreenerMarket, request: Request, si
   // Keep the last usable token until this retry has published a checkpoint.
   // Its very first progress message can itself be the last one delivered.
   let publishedToken = resume ?? token;
+  let durablePages = 0;
   const remember = () => {
     local.delete(id);
     if (local.size >= maxCheckpoints) local.delete(local.keys().next().value!);
@@ -97,6 +109,7 @@ export async function openQuoteScan(market: ScreenerMarket, request: Request, si
     const expiresAt = new Date(cutoff).toISOString();
     const freshUntil = state.snapshotKind === "versioned" ? new Date(Math.min(cutoff, state.started + lifetime)).toISOString() : undefined;
     return { token: publishedToken, startedAt, expiresAt, completedPages, totalPages: state.total,
+      ...(!frozen && completedPages > durablePages && publishedToken === token ? { volatile: true } : {}),
       ...(state.snapshotKind && { snapshotKind: state.snapshotKind, freshUntil }) };
   };
   return {
@@ -124,10 +137,14 @@ export async function openQuoteScan(market: ScreenerMarket, request: Request, si
     async persist() {
       if (!valid(state, market, Date.now()) || !describe()) return;
       remember();
-      await withEdgeCache(signal, cache => cache.put(id, Response.json(state, {
-        headers: { "Cache-Control": "public, max-age=" + Math.ceil((expires(state) - Date.now()) / 1000) },
-      })));
-      return describe();
+      const saved = state;
+      const [stored] = await Promise.all([writeScan(id, saved, expires(saved), signal, db),
+        withEdgeCache(signal, cache => cache.put(id, Response.json(saved, {
+          headers: { "Cache-Control": "public, max-age=" + Math.ceil((expires(saved) - Date.now()) / 1000) },
+        })))]);
+      signal.throwIfAborted();
+      if (stored) durablePages = Object.keys(saved.pages).length;
+      if (valid(state, market, Date.now())) return describe();
     },
     finish() { local.delete(id); },
   };

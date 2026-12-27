@@ -43,6 +43,32 @@ function delayText(ms: number | null) {
   return ms < 60_000 ? `${+(ms / 1000).toFixed(1)} 秒` : `${+(ms / 60_000).toFixed(1)} 分`;
 }
 
+// A viewport observation is local to this mounted account timeline. It is
+// neither a human read receipt nor proof of visibility on another device.
+function TimelineVisibility({ id, market, visible }: { id: string; market: StockMarket; visible: Map<string, string> }) {
+  const target = useRef<HTMLElement>(null);
+  const [stamp, setStamp] = useState(() => visible.get(id));
+  useEffect(() => {
+    const node = target.current;
+    if (stamp || !node || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(entries => {
+      if (document.visibilityState !== "visible" || !entries.some(entry => entry.isIntersecting && entry.intersectionRatio > 0)) return;
+      const time = visible.get(id) ?? new Date().toISOString();
+      visible.set(id, time);
+      setStamp(time);
+      observer.disconnect();
+    });
+    const observe = () => {
+      observer.disconnect();
+      if (document.visibilityState === "visible") observer.observe(node);
+    };
+    observe();
+    document.addEventListener("visibilitychange", observe);
+    return () => { observer.disconnect(); document.removeEventListener("visibilitychange", observe); };
+  }, [id, stamp, visible]);
+  return <small ref={target}>本页时间线首次可见 {stamp ? marketTime(market, stamp) : "未记录"} · 通知送达未知</small>;
+}
+
 function TimelineLatency({ records, historical }: { records: TimelineRecord[]; historical: TimelineRecord[] }) {
   const { minutes, confirmed, initial, rows, events, audit } = summarizeMinuteLatency(records);
   if (!minutes) return null;
@@ -51,7 +77,7 @@ function TimelineLatency({ records, historical }: { records: TimelineRecord[]; h
     <summary>已加载 · 分钟时效与撤回 · 首次确认 {confirmed}/{minutes} 条，其中补录或晚到 {historicalConfirmed} 条</summary>
     <p>按已加载且符合筛选的分钟记录统计，每根只取首次确认，含随后撤回的记录。
       初始化补录 {initial} 条，缺口补采、重传或撤回 {events.length} 次。同一条记录可发生多次变更。
-      上游未提供信号生成时间，以触发 K 线结束时刻为起点。本机可用指计算完成进入同步队列，账户接收指服务器收到请求。旧记录缺时间或时钟顺序异常时，该段不计。</p>
+      上游未提供信号生成时间，以触发 K 线结束时刻为起点。本机可用指进入同步队列，账户接收指服务器收到请求。旧记录缺时间或时钟顺序异常时，该段不计。</p>
     <p>同一证券同秒接收双向首次确认 {audit.mixed} 条 · 无独立首次确认 {audit.missingConfirmation} 条 ·
       缺规则版本 {audit.missingRule} 条 · 确认后撤销 {audit.withdrawn} 条。双向按账户接收秒统计，不能据此推断成交顺序。</p>
     <div className={styles.latencyTable}>
@@ -84,6 +110,7 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
   const { overview, syncError, busy, act } = sync;
   const [filters, setFilters] = useState(defaultFilters);
   const [category, setCategory] = useState<TimelineCategory>("");
+  const [visible] = useState(() => new Map<string, string>());
   const [showHistorical, setShowHistorical] = useState(false);
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [expandAll, setExpandAll] = useState(false);
@@ -116,7 +143,7 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
     try {
       const { page: entireSelection } = await readSignalPages(userId, filters, controller.signal, Infinity);
       controller.signal.throwIfAborted();
-      const url = URL.createObjectURL(new Blob([exportHoldingSignalCsv(entireSelection, filters, category)], { type: "text/csv;charset=utf-8" }));
+      const url = URL.createObjectURL(new Blob([exportHoldingSignalCsv(entireSelection, filters, category, new Date(), visible)], { type: "text/csv;charset=utf-8" }));
       const link = document.createElement("a");
       link.href = url;
       link.download = signalExportName(filters, entireSelection.tradeDates);
@@ -132,13 +159,15 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
 
   function renderEntry(entry: TimelineRecord) {
     const { stockKey, record, source, reversal, sameDirection, atClose, revision } = entry;
-    const { firstSeen } = signalArrival(entry);
+    const { firstSeen, historical } = signalArrival(entry);
     const delivery = confirmationDelivery(entry);
     const stock = byKey.get(stockKey) ?? historicalStock(stockKey);
     const key = stockRouteKey(stock);
     const quote = quotes[stockKey];
     const latestQuote = describeQuote(quote, marketOf(stock));
     const annotation = [
+      historical ? "补录或迟到，仅供复盘" : record.period === "1m" && record.state === "confirmed"
+        && (!delivery.receivedAt || !delivery.availableAt || !record.ruleVersion) ? "时钟或版本证据不足，仅供复盘" : "",
       revision > (page?.readThrough ?? 0) ? "未读" : "", record.recoveredAt ? "曾恢复" : "", reversal, sameDirection ? "同方向续发" : "",
       record.changes[0]?.backfill === "initial" ? "初始化补录" : record.changes[0]?.backfill === "gap" ? "缺口补采" : "",
       atClose ? (record.period === "1d" ? "日 K 收盘确认" : "分钟末根确认") : "",
@@ -150,10 +179,15 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
       <div className={styles.evidence}>
         <small>触发 K 线 {record.date} {record.time} {marketOf(stock) === "US" ? "美东时间" : "北京时间"} · 首次观测 {firstSeen ? marketTime(marketOf(stock), firstSeen) : "未知"}</small>
         {record.period === "1m" && record.firstConfirmedAt ? <small>
-          首次确认后本机可用 {delivery.availableAt ? marketTime(marketOf(stock), delivery.availableAt) : "未知"}
+          首次确认快照 {marketTime(marketOf(stock), record.firstConfirmedAt)}{record.confirmationSource === "derived" && "（推算）"}
+          {" · "}引擎计算完成 {delivery.evaluatedAt ? marketTime(marketOf(stock), delivery.evaluatedAt) : "未知"}
+          {" · "}首次确认后本机可用 {delivery.availableAt ? marketTime(marketOf(stock), delivery.availableAt) : "未知"}
           {" · "}账户接收 {delivery.receivedAt ? marketTime(marketOf(stock), delivery.receivedAt) : "未知"}
+          {" · "}{delivery.deliveryStatus} · 最近复核 {record.lastReviewedAt ? marketTime(marketOf(stock), record.lastReviewedAt) : "未知"}
           {" · "}距触发 {delayText(delivery.arrivalMs)}{delivery.retried ? " · 同步重传" : ""}
         </small> : null}
+        {record.period === "1m" && record.firstConfirmedAt && <TimelineVisibility key={entry.timelineKey + record.firstConfirmedAt}
+          id={entry.timelineKey + "|" + record.firstConfirmedAt} market={marketOf(stock)} visible={visible} />}
         <SignalInspection signal={record} currency={currencyOf(stock)} source={source} annotation={annotation}
           minuteSeries={quote?.minuteSignals} minuteReview={reviewHoldingMinute(record, quote, marketOf(stock))} />
         <small>最新报价 {quote?.price != null && quote.price > 0

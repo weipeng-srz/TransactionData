@@ -11,6 +11,7 @@ export const signalCoverageLabels = {
 
 export function exportHoldingSignalCsv(
   page: SignalTimelinePage, filters: SignalTimelineFilters, category: TimelineCategory = "", exportedAt = new Date(),
+  visible: ReadonlyMap<string, string> = new Map(),
 ): string {
   const { selected } = selectTimelineCategory(page.records, category);
   const rows: Array<Array<string | number | null>> = [
@@ -25,7 +26,8 @@ export function exportHoldingSignalCsv(
       "最近复核（UTC）", "最近变更时间（UTC）", "反转", "同方向续发", "收盘确认", "来源", "依据", "历史状态变更", "首次观测（UTC）", "记录版本",
       "首次确认本机可用（UTC）", "首次确认账户接收（UTC）", "分钟触发到确认快照（毫秒）", "确认快照到本机（毫秒）",
       "本机到账户（毫秒）", "分钟触发到账户（毫秒）", "重传变更数", "撤回次数", "补录依据", "事件 ID", "首次规则版本", "首次确认来源",
-      "首次可见（本机入队 UTC）", "最近撤销（UTC）", "失效 K（当地）", "最近恢复（UTC）", "数据质量", "时钟完整性"],
+      "首次观测本机入队（UTC）", "最近撤销（UTC）", "失效 K（当地）", "最近恢复（UTC）", "数据质量", "观测及入队接收证据",
+      "分钟首次确认计算完成（UTC）", "本页时间线首次可见（UTC）", "通知送达（UTC）", "投递状态", "时效"],
     ...selected.map((entry) => {
       const { stockKey, record, reversal, sameDirection, atClose, source } = entry;
       const delivery = confirmationDelivery(entry);
@@ -43,6 +45,8 @@ export function exportHoldingSignalCsv(
         record.firstAvailableAt ?? "未知", record.withdrawnAt ?? "", record.invalidatedTime ?? "", record.recoveredAt ?? "",
         record.quality ?? "未知", record.confirmationSource === "recorded" && record.firstAvailableAt
           && delivery.availableAt && delivery.receivedAt && record.ruleVersion ? "齐全" : "缺证据",
+        delivery.evaluatedAt ?? "未知", visible.get(entry.timelineKey + "|" + record.firstConfirmedAt) ?? "未知", "未知", delivery.deliveryStatus,
+        signalArrival(entry).historical ? "补录或迟到，仅供复盘" : delivery.arrivalMs == null ? "未知" : "120 秒内",
       ];
     }),
     [],

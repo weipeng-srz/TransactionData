@@ -26,5 +26,6 @@ interface ScheduledController {
 }
 
 declare module "cloudflare:workers" {
+  export function waitUntil(work: Promise<unknown>): void;
   export const env: { DB: D1Database };
 }
