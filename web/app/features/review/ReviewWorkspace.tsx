@@ -84,6 +84,7 @@ export default function ReviewWorkspace() {
   const [status, setStatus] = useState("all");
   const [market, setMarket] = useState<"all" | "CN" | "US">("all");
   const [month, setMonth] = useState("");
+  const [calendarOpen, setCalendarOpen] = useState(false);
   const [date, setDate] = useState("");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
@@ -91,6 +92,7 @@ export default function ReviewWorkspace() {
   const [visibleCount, setVisibleCount] = useState(20);
   const [imported, setImported] = useState<JournalState | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const journalResults = useRef<HTMLElement>(null);
 
 
   useEffect(() => {
@@ -214,9 +216,17 @@ export default function ReviewWorkspace() {
     setSample(null); setSearch(""); setStockFilter(null); setStatus("all"); setMarket("all");
     setDate(""); setFromDate(""); setToDate(""); setDueOnly(false); setVisibleCount(20);
   }
+  function revealJournal() {
+    setView("journal");
+    requestAnimationFrame(() => {
+      const results = journalResults.current;
+      results?.focus({ preventScroll: true });
+      results?.scrollIntoView({ block: "nearest" });
+    });
+  }
+
   function showSample(filter: SampleFilter) {
-    resetFilters(); setSample(filter); setView("journal");
-    requestAnimationFrame(() => document.getElementById("journal-results")?.focus());
+    resetFilters(); setSample(filter); revealJournal();
   }
   const draftCount = state.entries.filter((item) => item.status === "draft").length;
 
@@ -351,10 +361,10 @@ export default function ReviewWorkspace() {
         <button className={styles.primary} disabled={!ready || blocked || saving} onClick={() => openEntry()}>＋ 写一篇复盘</button>
       </header>
       <div className={styles.stats}>
-        <button onClick={() => { resetFilters(); setStatus("complete"); setView("journal"); }}><span>已完成复盘</span><strong>{totals.completed}<small> 篇</small></strong><p>查看已完成记录</p></button>
-        <button onClick={() => { resetFilters(); setStatus("draft"); setView("journal"); }}><span>待完成草稿</span><strong>{draftCount}<small> 篇</small></strong><p>查看草稿</p></button>
+        <button onClick={() => { resetFilters(); setStatus("complete"); revealJournal(); }}><span>已完成复盘</span><strong>{totals.completed}<small> 篇</small></strong><p>查看已完成记录</p></button>
+        <button onClick={() => { resetFilters(); setStatus("draft"); revealJournal(); }}><span>待完成草稿</span><strong>{draftCount}<small> 篇</small></strong><p>查看草稿</p></button>
         <button disabled={!evaluated} onClick={() => showSample(evaluationFilter())}><span>规则执行率</span><strong>{percent(totals.executionRate)}</strong><p>{evaluated ? `遵守 ${totals.followedChecks} / 已评价 ${evaluated} 次` : "暂无已评价规则"}</p></button>
-        <button onClick={() => { resetFilters(); setDueOnly(true); setView("journal"); }}><span>到期复核</span><strong>{due}<small> 篇</small></strong><p>查看到期记录</p></button>
+        <button onClick={() => { resetFilters(); setDueOnly(true); revealJournal(); }}><span>到期复核</span><strong>{due}<small> 篇</small></strong><p>查看到期记录</p></button>
       </div>
       {notice && <p className={styles.notice} role="status">{notice}<button aria-label="关闭提示" onClick={() => setNotice("")}>×</button></p>}
       {error && <div className={styles.error} role="alert">{error}{entry && <button onClick={() => download(JSON.stringify({ version: 1, entries: [entry], rules: state.rules, strategies: state.strategies }, null, 2), "复盘编辑备份.json")}>导出当前编辑</button>}{blocked && <button onClick={() => { try { download(accountStorage.getItem(JOURNAL_STORAGE_KEY) ?? "null", "复盘原始数据.json"); } catch { setError("账户数据暂不可读，无法导出。请稍后重试。"); } }}>备份原始数据</button>}</div>}
@@ -377,12 +387,19 @@ export default function ReviewWorkspace() {
 
           <div className={styles.journalGrid}>
             <aside className={styles.sidebar}>
-              <ReviewCalendar month={month} onMonth={setMonth} entries={state.entries} date={date} onDate={(next) => {
-                setFromDate(""); setToDate(""); setDate(next === date ? "" : next);
-              }} />
+              <button type="button" className={styles.calendarToggle} aria-expanded={calendarOpen}
+                aria-controls="review-calendar" onClick={() => setCalendarOpen(open => !open)}>
+                {date ? `已选日期 · ${date}` : "按日历筛选"}
+                <span>{calendarOpen ? "收起日历 ▴" : "展开日历 ▾"}</span>
+              </button>
+              <div id="review-calendar">
+                <ReviewCalendar month={month} onMonth={setMonth} entries={state.entries} date={date} onDate={(next) => {
+                  setFromDate(""); setToDate(""); setDate(next === date ? "" : next);
+                }} />
+              </div>
               <section className={styles.tip}><span className={styles.eyebrow}>一个小习惯</span><h3>先复盘过程，再看结果</h3><p>盈利不一定来自好决策，亏损也不一定代表执行有误。把“做得对”和“赚到了”分开记录。</p><ol><li>当时为什么操作？</li><li>有没有遵守自己的规则？</li><li>下次具体做什么？</li></ol></section>
             </aside>
-            <section className={styles.records} id="journal-results" tabIndex={-1} aria-label="历史复盘记录">
+            <section ref={journalResults} className={styles.records} id="journal-results" tabIndex={-1} aria-label="历史复盘记录">
               {sample && <p className={styles.notice}>{sample.label}<button type="button" onClick={() => setSample(null)} aria-label="清除样本筛选">×</button></p>}
               <div className={styles.sectionHeading}>
                 <div><h2>我的复盘</h2><p role="status">{hasFilters ? `筛选出 ${filtered.length} / ${state.entries.length} 篇` : `${filtered.length} 篇记录`}{stockFilter ? ` · ${stockFilter.code}` : ""}{date ? ` · ${date}` : ""}</p></div>

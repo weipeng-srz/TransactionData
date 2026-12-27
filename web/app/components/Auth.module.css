@@ -67,7 +67,11 @@
 .accountDetails > div { display: grid; gap: 7px; }
 .accountDetails span { color: var(--apple-secondary); font-size: 11px; }
 .accountDetails strong { font-size: 12px; font-weight: 500; }
-.accountNav { display: none; }
+.accountNav { display: grid; gap: 2px; }
+.accountNav a { display: flex; justify-content: space-between; align-items: center; padding: 10px; border-radius: 8px; color: var(--apple-text); font-size: 14px; text-decoration: none; }
+.accountNav a::after { content: "↓"; color: var(--apple-secondary); }
+.accountNav a:hover, .accountNav a:focus-visible { color: var(--apple-accent); background: var(--apple-fill); }
+.accountCard:has(h2:target) { border-color: var(--apple-accent); }
 .accountForms { display: grid; gap: 22px; min-width: 0; }
 .accountCard { padding: 29px; border: 1px solid var(--apple-border); border-radius: 20px; background: var(--apple-surface); box-shadow: 0 2px 6px rgba(0,0,0,.015); }
 .cardHeading { margin-bottom: 26px; }
@@ -102,10 +106,6 @@
   .accountDetails { margin: 16px 0 10px; padding-block: 14px; gap: 14px; }
   .accountDetails > div { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
   .accountDetails span { font-size: 12px; }
-  .accountNav { display: grid; gap: 2px; }
-  .accountNav a { display: flex; justify-content: space-between; align-items: center; padding: 10px; border-radius: 8px; color: var(--apple-text); font-size: 14px; text-decoration: none; }
-  .accountNav a::after { content: "↓"; color: var(--apple-secondary); }
-  .accountNav a:hover, .accountNav a:focus-visible { color: var(--apple-accent); background: var(--apple-fill); }
   .accountCard h2 { scroll-margin-top: calc(var(--desktop-banner-offset) + 40px); }
   .accountCard:has(:target) { border-color: var(--apple-accent); }
   .cardHeading { margin-bottom: 18px; }
@@ -130,24 +130,26 @@
   .fieldRow { grid-template-columns: 1fr; }
 }
 @media (max-width: 700px) {
-  .authPage { padding: 20px; }
+  .authPage { padding: 12px 16px; }
   .authHeader .backLink { font-size: 11px; gap: 7px; }
   .brand { font-size: 16px; gap: 9px; }
   .brandMark { width: 36px; height: 36px; border-radius: 10px; }
-  .authLayout { display: block; max-width: 440px; margin: 0 auto; padding: 42px 0 30px; }
+  .authLayout { display: block; max-width: 440px; margin: 0 auto; padding: 20px 0; }
   .introduction { display: none; }
-  .formCard { padding: 28px 24px; border-radius: 20px; }
-  .formCard h2 { font-size: 26px; }
-  .field input, .field textarea { font-size: 16px; }
-  .accountPage { width: calc(100% - 32px); padding-top: 24px; }
-  .pageTitle { margin-bottom: 24px; align-items: flex-start; }
-  .pageTitle h1 { font-size: 28px; }
+  .formCard { padding: 20px clamp(14px, 5vw, 24px); border-radius: 16px; }
+  .formCard h2 { margin-block: 6px; font-size: 24px; }
+  .formIntro { margin-bottom: 16px; }
+  .formCard .form { gap: 14px; }
+  .accountPage { width: calc(100% - 24px); padding-top: 14px; }
+  .pageTitle { margin-bottom: 12px; }
+  .pageTitle h1 { margin: 0; font-size: 22px; }
+  .accountNav { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
   .pageTitle .backLink { font-size: 11px; }
   .accountLayout { grid-template-columns: 1fr; }
-  .profileSummary { position: static; padding: 22px; }
+  .profileSummary { position: static; padding: 16px; }
   .avatar { float: left; width: 46px; height: 46px; margin: 0 15px 14px 0; border-radius: 15px; font-size: 22px; }
   .profileSummary h2 { padding-top: 3px; font-size: 18px; }
-  .accountDetails { clear: both; grid-template-columns: 1fr 1fr; padding: 18px 0; margin: 18px 0 14px; }
+  .accountDetails { clear: both; grid-template-columns: 1fr 1fr; padding: 12px 0; margin: 14px 0 12px; }
   .accountCard { padding: 23px 20px; }
   .signOutCard { align-items: stretch; flex-direction: column; gap: 18px; }
   .syncNotice { flex-wrap: wrap; justify-content: flex-end; gap: 8px; bottom: 12px; padding: 12px; }
@@ -158,9 +160,14 @@
 
 /* Mobile review M47-M50: reliable password, account and recovery actions. */
 @media (max-width: 820px) {
+  .accountNav a { padding: 6px 8px; min-height: 44px; background: var(--apple-fill); font-size: 12px; }
+  .accountCard h2 { scroll-margin-top: calc(var(--mobile-banner-offset) + 32px); }
+  .field { font-size: 13px; gap: 6px; }
+  .field input, .field textarea { font-size: 16px; }
+  .field small, .helper { font-size: 12px; }
   .passwordInput input { min-height: 52px; padding-right: 64px; }
   .passwordInput button { min-width: 48px; min-height: 44px; }
-  .switchMode { align-items: center; gap: 0 8px; }
+  .switchMode { align-items: center; gap: 0 8px; padding-top: 8px; margin-top: 14px; }
   .switchMode a { min-height: 44px; display: inline-flex; align-items: center; padding-inline: 8px; }
   .formActions > :is(.primaryButton, .secondaryButton) { width: 100%; }
   .syncNotice { bottom: calc(12px + env(safe-area-inset-bottom)); flex-wrap: wrap; gap: 8px; max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain; }

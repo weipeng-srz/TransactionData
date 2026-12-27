@@ -24,8 +24,8 @@ export default function StockWorkspaceHeader({ name, code, market, status, quote
       <div className={styles.identity}><h1>{name}</h1><span>{code} · {market}</span>{selection}<small>{status}</small></div>
       <div className={styles.prices} aria-label="个股实时汇总">
         <div className={styles.price}>
-          {extended && <small>常规盘</small>}<strong className={direction}>{price}</strong>
-          <span className={direction}>{change}</span>
+          {extended && <small>常规盘</small>}<strong className={price === "—" ? undefined : direction}>{price}</strong>
+          <span className={price === "—" ? undefined : direction}>{change}</span>
         </div>
         {extended && <div className={styles.extended} aria-label="美股扩展时段报价">
           <div><span>{extended.session}</span><strong>{extended.price == null ? "—" : "$" + extended.price.toFixed(extended.price < 1 ? 4 : 3)}</strong></div>

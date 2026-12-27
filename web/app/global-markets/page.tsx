@@ -30,7 +30,7 @@ const globalViews = ["overview", "regions", "trend", "map"] as const;
 const globalAnchors = {
   "global-overview": "overview", "global-regions": "regions", "a-share-indexes": "regions",
   "us-indexes": "regions", "americas-indexes": "regions", "europe-indexes": "regions", "asia-indexes": "regions",
-  "quote-shanghai": "regions", "quote-asx": "regions", "quote-ftse": "regions", "quote-dow": "regions", "quote-bovespa": "regions",
+  ...Object.fromEntries([...GLOBAL_INDEXES, ...US_INDEXES].map(({ id }) => [`quote-${id}`, "regions" as const])),
   "shanghai-index": "trend", "global-map": "map",
 } as const;
 const globalTabs = [
@@ -106,14 +106,15 @@ export default function GlobalMarketsPage() {
   const quoteById = useMemo(() => new Map(quotes.map((quote) => [quote.id, quote])), [quotes]);
   const usQuoteById = useMemo(() => new Map(usQuotes.map((quote) => [quote.id, quote])), [usQuotes]);
   const fearGaugeByMarket = useMemo(() => new Map(fearGauges.map((quote) => [quote.market, quote])), [fearGauges]);
-  const marketMoves = [
-    ...quotes.map((quote) => ({ name: quote.name, changePct: quote.changePct })),
-    ...usQuotes.flatMap((quote) => quote.cashChangePct == null ? [] : [{ name: quote.name, changePct: quote.cashChangePct }]),
-  ];
+  // Match the breadth denominator and link only to rows rendered in the region panels.
+  const rankedMoves = [
+    ...GLOBAL_INDEXES.map(({ id, name }) => ({ id, name, changePct: quoteById.get(id)?.changePct })),
+    ...US_INDEXES.map(({ id, name }) => ({ id, name, changePct: usQuoteById.get(id)?.cashChangePct })),
+  ].flatMap(({ id, name, changePct }) => changePct != null && Number.isFinite(changePct) ? [{ id, name, changePct }] : [])
+    .sort((left, right) => Math.abs(right.changePct) - Math.abs(left.changePct));
   const { open: openMarketMoves, snapshot, venues, statuses } = summarizeIndexBreadth(
     quotes, usQuotes, fetchedAt && Number.isFinite(Date.parse(fetchedAt)) ? new Date(fetchedAt) : null,
   );
-  const leader = [...marketMoves].sort((left, right) => Math.abs(right.changePct) - Math.abs(left.changePct))[0];
   const shanghaiQuote = quoteById.get("shanghai");
   const usFearGauge = fearGaugeByMarket.get("美股");
   const mappedMarkets = [
@@ -145,7 +146,7 @@ export default function GlobalMarketsPage() {
       <main className={`app-shell global-page-shell ${styles.shell}`}>
       <div className="app-workspace-shell global-main">
         <header className="global-workspace-heading">
-          <div><p>GLOBAL MARKETS</p><h1>全球市场</h1></div>
+          <h1>全球市场</h1>
           <div className="global-heading-actions">
             <div className={`global-heading-status ${error ? "has-error" : ""}`} role="status">
               <strong><i aria-hidden="true" />{loading ? "正在更新行情" : error ? hasMarketData ? "暂用上次行情" : "行情连接异常" : hasMarketData ? "行情已更新" : "暂无可用行情"}</strong>
@@ -167,7 +168,7 @@ export default function GlobalMarketsPage() {
         <WorkspacePanel id="global" view="overview" active={globalView}>
           <MarketOverview loading={loading} hasMarketData={hasMarketData} open={openMarketMoves} snapshot={snapshot}
             pendingCalendars={[...statuses.values()].filter((status) => status === "日历待核验").length}
-            venues={venues} leader={leader} shanghaiQuote={shanghaiQuote} usFearGauge={usFearGauge} />
+            venues={venues} rankedMoves={rankedMoves} shanghaiQuote={shanghaiQuote} usFearGauge={usFearGauge} />
         </WorkspacePanel>
 
         <WorkspacePanel id="global" view="regions" active={globalView}>

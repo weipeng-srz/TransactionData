@@ -231,13 +231,13 @@
 .workspaceHeading {
   margin-bottom: 20px;
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
 }
-.workspaceHeading p { margin: 0 0 6px; color: var(--portfolio-blue); font-size: 11px; font-weight: 700; letter-spacing: .12em; }
+.workspaceHeading button { min-height: 44px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--portfolio-border); background: var(--portfolio-surface); color: var(--portfolio-blue); cursor: pointer; font-size: 14px; font-weight: 600; }
+.workspaceHeading button:hover { border-color: currentColor; }
 .workspaceHeading h1 { margin: 0; color: var(--portfolio-text); font-size: clamp(21px, 2.2vw, 28px); font-weight: 680; letter-spacing: -.035em; line-height: 1.3; }
-.workspaceHeading > span { color: var(--portfolio-secondary); font-size: 12px; }
 
 .sectionShortcuts {
   position: sticky;
@@ -295,11 +295,9 @@
 }
 @media (max-width: 820px) {
   .workspaceHeading { margin: 4px 3px 12px; }
-  .workspaceHeading p,
-.workspaceHeading > span,
-.sectionShortcuts { display: none; }
+  .sectionShortcuts { display: none; }
   .workspaceHeading h1 { font-size: 21px; }
-  .getStarted { padding: 20px; align-items: stretch; flex-direction: column; gap: 16px; }
+  .getStarted { margin-bottom: 0; padding: 20px; align-items: stretch; flex-direction: column; gap: 16px; }
   .getStarted h2 { font-size: 18px; }
 }
 
@@ -978,7 +976,8 @@
   padding: 24px;
   position: fixed;
   inset: 0;
-  z-index: 60;
+  /* Keep the editor and close button above the fixed site banner (120). */
+  z-index: 160;
   display: grid;
   place-items: center;
   background: rgba(0, 0, 0, 0.24);
@@ -1009,13 +1008,14 @@
   border-bottom: 1px solid var(--portfolio-border);
 }
 
-.modalIdentity { display: flex; align-items: center; gap: 13px; }
+.modalIdentity { display: flex; align-items: center; gap: 13px; min-width: 0; overflow-wrap: anywhere; }
 .modalIdentity > div { min-width: 0; display: grid; gap: 3px; }
 .modalIdentity p { margin: 0; color: var(--portfolio-blue); font-size: 11px; font-weight: 700; letter-spacing: .08em; }
 .modalIdentity h2 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -.03em; }
 .modalIdentity small { color: var(--portfolio-tertiary); font-size: 11px; }
 
 .modalClose {
+  flex-shrink: 0;
   width: 40px;
   height: 40px;
   flex: 0 0 auto;
@@ -1161,7 +1161,7 @@
   .brandMark { width: 28px; height: 28px; border-radius: 8px; }
   .brand small,
 .dataState { display: none; }
-  .content { padding-top: 26px; padding-bottom: 100px; }
+  .content { padding-top: 12px; padding-bottom: 100px; }
   .searchField { min-height: 44px; padding: 4px 4px 4px 12px; grid-template-columns: auto minmax(0, 1fr) auto; gap: 7px; border-radius: 11px; }
   .search kbd { display: none; }
   .searchField > button[type="submit"] { min-height: 44px; padding: 0 13px; }
@@ -1559,8 +1559,16 @@
 .returnMarketSwitch { display: none; }
 
 @media (max-width: 820px) {
-  .returnsHeader { gap: 12px; }
-  .returnsHeader h2 { font-size: 20px; }
+  .returnsHeader { gap: 12px; grid-template-columns: minmax(0, 1fr); }
+  .returnsHeader > div:first-child p { display: none; }
+  .returnsHeader h2 { font-size: 20px; margin: 0; }
+  .returnsHeaderMeta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .returnsHeaderMeta > span { border-radius: 8px; padding: 7px 4px; font-size: 12px; }
+  .returnsHeaderMeta details { grid-column: 1 / -1; }
+  .returnsHeaderMeta summary { min-height: 44px; padding-block: 12px; }
+  .fxRateField { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 4px 12px; }
+  .fxRateField > div { height: 44px; }
+  .fxRateField small { grid-column: 1 / -1; text-align: right; }
   .returnMarketSwitch {
     margin: 0 12px;
     padding: 4px;
@@ -1604,6 +1612,8 @@
 }
 
 .holdingsOverview[hidden] { display: none !important; }
+.holdingsOverview[data-empty="true"] :is(.returnsHeaderMeta, .returnMarketSwitch, .returnsMarkets, .returnsFormula) { display: none; }
+.holdingsOverview[data-empty="true"] .returnsHeader { border: 0; }
 
 .returnMarketSwitch {
   display: flex; flex-wrap: wrap; gap: .4rem; padding: .55rem .85rem;
@@ -1622,6 +1632,9 @@
 .returnDetails small { color: var(--portfolio-secondary); }
 .quoteCoverage { margin: .6rem 0; font-size: .875rem; color: var(--portfolio-secondary); padding: .5rem 1rem; }
 .quoteCoverage summary { cursor: pointer; color: var(--portfolio-text); font-weight: 650; }
+.coverageCounts { display: inline-flex; flex-wrap: wrap; gap: 4px 16px; color: var(--portfolio-secondary); font-weight: 400; }
+.coverageCounts b { color: var(--portfolio-text); font-variant-numeric: tabular-nums; }
+.coverageAction { margin-inline-start: 12px; color: var(--portfolio-blue); font-weight: 550; white-space: nowrap; }
 .quoteCoverage p { margin: .35rem 0 0; }
 .feedFailure { color: var(--portfolio-red); }
 .feedIssue { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding-block: 9px; border-bottom: 1px solid var(--portfolio-border); }
@@ -1629,7 +1642,29 @@
 .feedIssue span { flex: 1 1 360px; overflow-wrap: anywhere; }
 .feedIssue button { font: inherit; min-height: 34px; padding-inline: 10px; cursor: pointer; color: var(--portfolio-blue); background: var(--portfolio-surface-solid); border: 1px solid var(--portfolio-border); border-radius: 8px; }
 .feedIssue button:hover { border-color: currentColor; }
-@media (max-width: 820px) { .feedIssue button { min-height: 44px; } }
+@media (max-width: 820px) {
+  .feedIssue button { min-height: 44px; }
+  .holdingsOverview { margin-bottom: 12px; }
+  .watchlistCard.chapterAnchor { scroll-margin-top: calc(var(--mobile-banner-offset) - 18px); }
+  .watchlistCard .listHeader { padding: 14px 12px; }
+  .listHeader h2 { margin: 0; }
+  .returnMarketSwitch button { min-height: 44px; flex: 1; }
+  .quoteCoverage { padding: 8px 10px; margin: 0; font-size: 13px; line-height: 1.8; }
+  .quoteCoverage summary { min-height: 44px; }
+  .coverageCounts { gap: 4px 10px; }
+  .watchlistCard[data-view="watchlist"] .listActions { grid-template-columns: minmax(0, 1fr) auto; }
+  .watchlistCard[data-view="watchlist"] .listActions label { grid-column: auto; min-width: 0; }
+  .watchlistCard[data-view="watchlist"] .refreshQuotes { padding-inline: 10px; }
+  .watchlistCard[data-empty="true"] .listActions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .emptyState { min-height: 0; padding: 20px 12px; }
+  .emptyArtwork { display: none; }
+  .emptyState h3 { margin-top: 0; }
+  .exampleStocks { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 16px; }
+  .exampleStocks button { min-width: 0; padding: 10px 6px; gap: 4px 2px; }
+  .exampleStocks strong { font-size: 13px; }
+}
+.watchlistCard[data-empty="true"] .listActions :is(label, .refreshQuotes),
+.watchlistCard[data-empty="true"][data-view="watchlist"] .listHeader { display: none; }
 .signalJump { display: block; margin-block: .45rem; font-size: .875rem; color: var(--portfolio-blue); }
 .holdingFilter {
   display: flex;
@@ -1695,8 +1730,6 @@
   .signalJump:hover { text-decoration: underline; }
   .listActions { flex-shrink: 0; }
   .listActions select { padding-right: 8px; }
-  .watchlistCard[data-empty="true"] .listActions :is(label, .refreshQuotes),
-  .watchlistCard[data-empty="true"][data-view="watchlist"] .listHeader { display: none; }
   .emptyState { min-height: 0; padding: 30px 20px; }
   .emptyState h3 { margin-top: 16px; }
   .exampleStocks { margin-top: 18px; gap: 12px; }
@@ -1751,8 +1784,7 @@
   .returnDetails dd small { display: inline-block; margin-left: 4px; font-size: 12px; }
   .returnDetails > div > small { font-size: 12px; }
   .returnPrimary > span { overflow-wrap: anywhere; }
-  .holdingsOverview[data-empty="true"] .returnsHeader { grid-template-columns: 1fr auto; border: 0; }
-  .holdingsOverview[data-empty="true"] :is(.returnsHeaderMeta, .returnMarketSwitch, .returnsMarkets, .returnsFormula) { display: none; }
+  .holdingsOverview[data-empty="true"] .returnsHeader { grid-template-columns: 1fr auto; }
   .holdingFilter { display: inline-flex; max-width: 100%; vertical-align: middle; margin: 0; padding-block: 8px; }
   .quoteCoverage { display: inline-block; max-width: 100%; vertical-align: middle; margin: 0; padding: 10px 20px; font-size: 13px; }
   .quoteCoverage[open] { display: block; }

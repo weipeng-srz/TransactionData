@@ -9,7 +9,7 @@ type Props = {
   snapshot: IndexBreadth;
   venues: string[];
   pendingCalendars?: number;
-  leader?: { name: string; changePct: number };
+  rankedMoves: { id: string; name: string; changePct: number }[];
   shanghaiQuote?: GlobalIndexQuote;
   usFearGauge?: FearGaugeQuote;
 };
@@ -18,11 +18,38 @@ function Breadth({ label, values, empty }: { label: string; values: IndexBreadth
   return <article>
     <span>{label} · 涨 / 平 / 跌</span>
     <strong>{values.available ? <><em className="is-up">{values.rising}</em><b>/</b><em>{values.flat}</em><b>/</b><em className="is-down">{values.falling}</em></> : "—"}</strong>
+    {values.available > 0 && <div className={styles.breadth} aria-hidden="true">
+      <i className="is-up" style={{ flexGrow: values.rising }} />
+      <i style={{ flexGrow: values.flat }} />
+      <i className="is-down" style={{ flexGrow: values.falling }} />
+    </div>}
     <small>{empty ?? <>{values.risingPct == null ? "无有效样本" : `上涨 ${values.risingPct}%（${values.rising}/${values.available}）`} · 缺失 {values.missing}</>}</small>
   </article>;
 }
 
-export default function MarketOverview({ loading, hasMarketData, open, snapshot, venues, pendingCalendars = 0, leader, shanghaiQuote, usFearGauge }: Props) {
+function Movers({ rankedMoves }: Pick<Props, "rankedMoves">) {
+  const peak = Math.abs(rankedMoves[0]?.changePct ?? 0);
+  if (!peak) return null;
+  return <section className={styles.movers} aria-label="最近现货快照涨跌幅对比">
+    {["涨幅居前", "跌幅居前"].map((title, index) => {
+      const rows = rankedMoves.filter(({ changePct }) => index === 0 ? changePct > 0 : changePct < 0).slice(0, 3);
+      return <div key={title}>
+        <h2>{title}<small>最近现货快照</small></h2>
+        {rows.length ? rows.map(({ id, name, changePct }) => (
+          <a key={id} href={`#quote-${id}`}>
+            <span>{name}</span>
+            <div aria-hidden="true"><i className={tone(changePct)} style={{ width: `${Math.abs(changePct) / peak * 100}%` }} /></div>
+            <strong className={tone(changePct)}>{signedPercent(changePct)}</strong>
+            <span aria-hidden="true">›</span>
+          </a>
+        )) : <p>可用快照中暂无{index === 0 ? "上涨" : "下跌"}指数</p>}
+      </div>;
+    })}
+  </section>;
+}
+
+export default function MarketOverview({ loading, hasMarketData, open, snapshot, venues, pendingCalendars = 0, rankedMoves = [], shanghaiQuote, usFearGauge }: Props) {
+  const leader = rankedMoves[0];
   const unavailable = loading && !hasMarketData ? "正在获取行情" : "暂无报价";
   const empty = hasMarketData ? undefined : unavailable;
   return <section id="global-overview" aria-label="全球市场概览" tabIndex={-1} aria-busy={loading}>
@@ -33,6 +60,7 @@ export default function MarketOverview({ loading, hasMarketData, open, snapshot,
       <article><span>波动焦点</span><strong className={tone(leader?.changePct)}>{leader ? signedPercent(leader.changePct) : "—"}</strong><small>{leader?.name ?? unavailable}</small></article>
       <article><span>覆盖指数 · 可用 / 全部</span><strong>{hasMarketData ? snapshot.available : "—"} / {snapshot.available + snapshot.missing}</strong><small>仅计现货 · 不含延长时段代理</small></article>
     </div>
+    <Movers rankedMoves={rankedMoves} />
     <div className={styles.highlights} aria-label="市场重点指标">
       <a href="#shanghai-index">
         <span>上证指数</span>

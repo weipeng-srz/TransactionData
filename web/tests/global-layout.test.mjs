@@ -41,6 +41,19 @@ test("market breadth distinguishes loading, missing quotes and observed zero cha
   const live = render({ hasMarketData: true, snapshot: { ...unavailable, flat: 1, available: 1, missing: 24, risingPct: 0 } });
   assert.match(live, /暂无开市交易所/);
   assert.match(live, /上涨 0%（0\/1） · 缺失 24/);
+  assert.doesNotMatch(live, /涨幅居前|跌幅居前/);
+  assert.match(live, /flex-grow:0.*flex-grow:1.*flex-grow:0/);
+  const moves = render({
+    hasMarketData: true,
+    rankedMoves: [
+      { id: "dow", name: "道琼斯", changePct: -2 },
+      { id: "shanghai", name: "上证指数", changePct: 1 },
+      { id: "ftse", name: "富时", changePct: 0 },
+    ],
+  });
+  assert.match(moves, /涨幅居前.*href="#quote-shanghai".*width:50%.*\+1.00%/);
+  assert.match(moves, /跌幅居前.*href="#quote-dow".*width:100%.*-2.00%/);
+  assert.doesNotMatch(moves, /href="#quote-ftse"/);
 });
 
 test("keeps A-share quotes in regions and the complete map in its own view", () => {

@@ -452,6 +452,29 @@ test("merge acknowledgement clears the conflict and keeps subsequent typing in t
   assert.equal(journal.readJournal(storage).entries[0].lesson, "此后另有编辑");
 });
 
+test("collapsing the calendar keeps the date and a summary shortcut focuses the filtered journal", () => {
+  const harness = workspace();
+  const toggle = () => nodes(harness.render(), node => node.props?.["aria-controls"] === "review-calendar")[0];
+  const calendar = () => nodes(harness.render(), node => node.type?.name === "ReviewCalendar")[0];
+  assert.equal(toggle().props["aria-expanded"], false);
+  toggle().props.onClick();
+  assert.equal(toggle().props["aria-expanded"], true);
+  calendar().props.onDate("2026-10-12");
+  toggle().props.onClick();
+  assert.equal(toggle().props["aria-expanded"], false);
+  assert.match(text(toggle()), /2026-10-12/);
+  assert.equal(calendar().props.date, "2026-10-12");
+  const results = nodes(harness.render(), node => node.props?.id === "journal-results")[0];
+  const actions = [];
+  results.props.ref.current = {
+    focus: options => actions.push(["focus", options.preventScroll]),
+    scrollIntoView: options => actions.push(["scroll", options.block]),
+  };
+  nodes(harness.render(), node => node.type === "button" && text(node).startsWith("待完成草稿"))[0].props.onClick();
+  assert.equal(calendar().props.date, "");
+  assert.deepEqual(actions, [["focus", true], ["scroll", "nearest"]]);
+});
+
 test("calendar days replace date ranges, report reversed dates, and preserve the stock filter", () => {
   const storage = memoryStorage();
   const first = validEntry({ id: "first", date: "2026-10-13" });

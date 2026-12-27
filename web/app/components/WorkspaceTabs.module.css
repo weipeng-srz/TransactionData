@@ -57,6 +57,12 @@
   .navigation .tabs button { min-height: 44px; padding: 0 12px; gap: 7px; font-size: 13px; }
   .panel { padding-top: 12px; }
 }
+@media (max-width: 520px) {
+  .navigation .tabs button { gap: 4px; padding-inline: 6px; }
+  .track { padding-inline: 4px; }
+  .icon { display: none; }
+  .count { min-width: 16px; padding-inline: 4px; }
+}
 @media (prefers-reduced-motion: reduce) { .navigation .tabs button { transition: none; } .navigation .tabs button:active { transform: none; } }
 @media (prefers-contrast: more) { .navigation { border-color: var(--tab-text); } .indicator { border-color: var(--tab-active-text); } .navigation .tabs button { color: var(--tab-active-text); } }
 @media (forced-colors: active) { .indicator { border: 2px solid Highlight; } .navigation .tabs button[aria-selected="true"] { color: Highlight; border-color: Highlight; } }

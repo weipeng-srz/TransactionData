@@ -36,6 +36,8 @@ pnpm dev
 
 测试选组、需要构建的测试、迁移验证和研究脚本副作用见 [验证指南](../docs/ai/verification.md)。[CI](../.github/workflows/ci.yml) 执行依赖安装、lint 和 `pnpm test`。
 
+修改布局后，按[桌面与移动端交互验收步骤](../docs/ai/verification.md#桌面布局与交互)复查吸顶导航、列表定位、数据卡裁切和横屏弹窗。
+
 ## 目录导航
 
 | 目录 / 文件 | 职责 |

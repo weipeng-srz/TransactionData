@@ -590,7 +590,11 @@ export default function ScreenerPage() {
         <section className={styles.commandBar} aria-label="智能选股视图与行情操作">
           <div className={styles.commandContext}>
             <h1>智能选股</h1>
-            <small>{feed ? feed.diagnostics.analyzedCount ? `${visibleStocks.length} 只符合当前条件` : "暂无完成评分的样本" : error ? "连接失败，可重新获取" : "正在连接真实市场行情"}</small>
+            {feed && screenerView === "candidates" ? (
+              <button type="button" className={styles.resultJump} onClick={() => goToChapter("candidates", "candidate-results")}>
+                {visibleStocks.length ? `查看 ${visibleStocks.length} 只候选` : "查看无结果原因"} <span aria-hidden="true">↓</span>
+              </button>
+            ) : <small>{feed ? `已评分 ${coverageCount(feed.diagnostics.analyzedCount)} 只` : error ? "连接失败，可重新获取" : "正在连接真实市场行情"}</small>}
           </div>
           <div className={styles.heroControls}>
             <div className={styles.viewSwitch} role="group" aria-label="选择选股视图">
@@ -665,7 +669,14 @@ export default function ScreenerPage() {
           {mixedTimes && <div className={styles.scanProgress} role="status">断点续扫 · 首次采集 {formatScreenerTime(feed.diagnostics.resumedFrom, market)} · 报价跨时点，本批仅供回看。请从头刷新后再做交叉验证或留存排名。</div>}
           <WorkspacePanel id="screener" view="candidates" active={screenerView}>
           <details className={styles.coverageSummary} aria-label="选股覆盖">
-            <summary>{market === "CN" ? "沪深京行情" : "美股涨幅榜"} {coverageCount(feed.diagnostics.scannedCount)} 只 · 已评分 {coverageCount(feed.diagnostics.analyzedCount)} 只 · 未评分 {coverageCount(feed.diagnostics.scannedCount - feed.diagnostics.analyzedCount)} 只 · 查看采集说明与未入选原因</summary>
+            <summary>
+              <span className={styles.scanCounts}>
+                <span>{market === "CN" ? "沪深京行情" : "美股涨幅榜"} <b>{coverageCount(feed.diagnostics.scannedCount)}</b></span>
+                <span>已评分 <b>{coverageCount(feed.diagnostics.analyzedCount)}</b></span>
+                <span>未评分 <b>{coverageCount(feed.diagnostics.scannedCount - feed.diagnostics.analyzedCount)}</b></span>
+              </span>
+              <span className={styles.scanMore}>采集说明与未入选原因</span>
+            </summary>
             <strong>读取报价 {coverageCount(feed.diagnostics.scannedCount)} → 实际日 K 评分 {coverageCount(feed.diagnostics.analyzedCount)} → 当前筛后候选 {visibleStocks.length}</strong>
             <span>{activeBatch ? "按本轮已评分证券统一排名，未评分证券不参与排名。策略历史样本、市场情绪和结构概览仍以首批为准。" : market === "CN" ? "A 股从涨停池、趋势和建仓观察预筛后择样。排名范围为评分样本。" : "美股从新浪涨幅榜按质量档和预评分择样。评分使用常规盘日 K，分钟信号未覆盖。"}</span>
             <span>{activeBatch ? "累计送评 " : "预筛入样 "}{coverageCount(feed.diagnostics.prefilterCount)} · 其余已读报价因预筛条件或样本限额未入样 · 入样后因日 K 不足、口径待核验或拉取失败 {coverageCount(feed.diagnostics.failedHistoryCount)}</span>
@@ -755,56 +766,58 @@ export default function ScreenerPage() {
                   <span>{detailedResults ? "完整指标" : "核心指标 · 评分与风险"}</span>
                   <button type="button" aria-expanded={detailedResults} onClick={() => setShowDetailedResults((value) => !value)}>{detailedResults ? "收起扩展指标" : "展开完整指标"}</button>
                 </div> : null}
-                <div className={`${styles.tableWrap} ${!detailedResults ? styles.compactResults : ""}`} tabIndex={0} role="region" aria-label="策略股票池，可横向滚动查看更多指标">
-                  <table aria-label="策略股票池桌面表格">
-                    <thead><tr><th className={styles.stockSticky}>股票</th><th>核心信号</th><th>价格 / 涨幅</th>{detailedResults ? <><th>量能 / 市值</th><th>20日相对强弱</th></> : null}<th>机会 · 研究 · 阶段</th><th className={styles.decisionSticky}>风险 · 计划 · 操作</th></tr></thead>
-                    <tbody>{visibleStocks.map((stock) => (
-                      <tr key={`${stock.market}-${stock.symbol}`} className={stock.qualityTier === "expanded" ? styles.expandedRow : ""}>
-                        <td className={styles.stockSticky}><div className={styles.stockCell}><span>{stock.name.slice(0, 1)}</span><div><strong title={stock.name}>{shortStockName(stock)}</strong><small>{stock.symbol} · {stock.exchange} · {stock.securityType}</small>{stock.qualityTier === "expanded" ? <em>扩展池</em> : null}</div></div>
-                          <strong className={styles.gate}><Gate stock={stock} previous={historicalQuotes} /></strong>
-                        </td>
-                        <td className={styles.signalCell}>
-                          <strong className={styles.signalLabel}>{stock.signal} · {stock.sector}</strong>
-                          {detailedResults && stock.limitDetail ? <small className={styles.limitMeta}>封 {stock.limitDetail.first} · 炸 {stock.limitDetail.burstCount} · {stock.limitDetail.shape}</small> : null}
-                          <CandidateEvidence stock={stock} previous={historicalQuotes} compact />
-                        </td>
-                        <td><strong>{currencySymbol(stock)}{stock.price.toFixed(2)}</strong><small className={changeClass(stock.change, styles)}>{signedPercent(stock.change)}</small></td>
-                        {detailedResults ? <><td className={styles.metricPair}>
-                          <strong>{stock.volumeRatio.toFixed(2)}x<span> · </span><span>换手 {stock.turnover.toFixed(1)}%</span></strong>
-                          <small>{stock.amount}<span> · </span><span>{formatMarketCap(stock.marketCap, stock.market)}</span></small>
-                        </td>
-                        <td className={styles.metricPair}>
-                          <strong className={changeClass(stock.relativeStrength20, styles)}>{signedPercent(stock.relativeStrength20)}</strong>
-                          <small>个股 {signedPercent(stock.return20)}<span> / </span><span>基准 {signedPercent(stock.benchmarkReturn20)}</span></small>
-                        </td></> : null}
-                        <td><div className={styles.scoreStack}>
-                          <button className={styles.scoreButton} type="button" onClick={() => openScore(stock)}>机会 {stock.score}/100</button>
-                          <button className={styles.scoreButton} type="button" onClick={() => openScore(stock)}>研究 {stock.researchScore?.score ?? "—"}/100</button>
-                          {detailedResults ? <button className={styles.scoreButton} type="button" onClick={() => openScore(stock)}>
-                            主升 {stock.phaseAnalysis.mainUptrend.score}/100<br />
-                            建仓 {stock.phaseAnalysis.accumulation.score}/100
-                          </button> : null}
-                        </div></td>
-                        <td className={styles.decisionSticky}><div className={styles.decisionCell}><div><strong className={riskClass(stock.risk, styles)}>风险 {stock.risk}</strong><span>假设计划</span></div><strong>{recommendationIcon(stock.recommendation)} {stock.recommendation}<small>{stock.confidence}% 一致性</small></strong><div className={styles.rowTools}><button type="button" onClick={() => setSelected(stock)} aria-label={`查看${stock.name}机会详情`}>详情</button><button type="button" aria-pressed={compareKeys.includes(`${stock.market}:${stock.symbol}`)} onClick={() => toggleCompare(stock)}>{compareKeys.includes(`${stock.market}:${stock.symbol}`) ? "已对比" : "对比"}</button><button type="button" onClick={() => addToWatchlist(stock)} aria-label={`${isWatched(stock) ? "置顶" : "加入"}${stock.name}自选`}>{isWatched(stock) ? "★" : "☆"}</button></div></div></td>
-                      </tr>
-                    ))}</tbody>
-                  </table>
-                </div>
-                <div className={styles.mobileOpportunityList} aria-label="策略股票池移动端卡片">
-                  {mobileVisibleStocks.map((stock) => <MobileOpportunityCard key={`${stock.market}-${stock.symbol}`} stock={stock} detailed={detailedResults} showingPrevious={historicalQuotes} onScore={() => openScore(stock)} watched={isWatched(stock)} observed={isObserved(stock)} compared={compareKeys.includes(`${stock.market}:${stock.symbol}`)} onOpen={() => setSelected(stock)} onWatch={() => addToWatchlist(stock)} onObserve={() => toggleResearchPool(stock)} onCompare={() => toggleCompare(stock)} />)}
-                </div>
-                {visibleStocks.length > 4 ? <div className={styles.mobilePoolPager}>
-                  <span>已显示 {mobileVisibleStocks.length}/{visibleStocks.length} 只</span>
-                  <div>
-                    {mobileVisibleStockCount > 4 ? <button type="button" onClick={() => setMobileVisibleStockCount(4)}>收起</button> : null}
-                    {mobileVisibleStocks.length < visibleStocks.length ? <button type="button" onClick={() => setMobileVisibleStockCount((count) => Math.min(count + 4, visibleStocks.length))}>再显示 {Math.min(4, visibleStocks.length - mobileVisibleStocks.length)} 只</button> : null}
+                <div className={styles.results} id="candidate-results" tabIndex={-1} role="group" aria-label="当前筛选结果">
+                  <div className={`${styles.tableWrap} ${!detailedResults ? styles.compactResults : ""}`} tabIndex={0} role="region" aria-label="策略股票池，可横向滚动查看更多指标">
+                    <table aria-label="策略股票池桌面表格">
+                      <thead><tr><th className={styles.stockSticky}>股票</th><th>核心信号</th><th>价格 / 涨幅</th>{detailedResults ? <><th>量能 / 市值</th><th>20日相对强弱</th></> : null}<th>机会 · 研究 · 阶段</th><th className={styles.decisionSticky}>风险 · 计划 · 操作</th></tr></thead>
+                      <tbody>{visibleStocks.map((stock) => (
+                        <tr key={`${stock.market}-${stock.symbol}`} className={stock.qualityTier === "expanded" ? styles.expandedRow : ""}>
+                          <td className={styles.stockSticky}><div className={styles.stockCell}><span>{stock.name.slice(0, 1)}</span><div><strong title={stock.name}>{shortStockName(stock)}</strong><small>{stock.symbol} · {stock.exchange} · {stock.securityType}</small>{stock.qualityTier === "expanded" ? <em>扩展池</em> : null}</div></div>
+                            <strong className={styles.gate}><Gate stock={stock} previous={historicalQuotes} /></strong>
+                          </td>
+                          <td className={styles.signalCell}>
+                            <strong className={styles.signalLabel}>{stock.signal} · {stock.sector}</strong>
+                            {detailedResults && stock.limitDetail ? <small className={styles.limitMeta}>封 {stock.limitDetail.first} · 炸 {stock.limitDetail.burstCount} · {stock.limitDetail.shape}</small> : null}
+                            <CandidateEvidence stock={stock} previous={historicalQuotes} compact />
+                          </td>
+                          <td><strong>{currencySymbol(stock)}{stock.price.toFixed(2)}</strong><small className={changeClass(stock.change, styles)}>{signedPercent(stock.change)}</small></td>
+                          {detailedResults ? <><td className={styles.metricPair}>
+                            <strong>{stock.volumeRatio.toFixed(2)}x<span> · </span><span>换手 {stock.turnover.toFixed(1)}%</span></strong>
+                            <small>{stock.amount}<span> · </span><span>{formatMarketCap(stock.marketCap, stock.market)}</span></small>
+                          </td>
+                          <td className={styles.metricPair}>
+                            <strong className={changeClass(stock.relativeStrength20, styles)}>{signedPercent(stock.relativeStrength20)}</strong>
+                            <small>个股 {signedPercent(stock.return20)}<span> / </span><span>基准 {signedPercent(stock.benchmarkReturn20)}</span></small>
+                          </td></> : null}
+                          <td><div className={styles.scoreStack}>
+                            <button className={styles.scoreButton} type="button" onClick={() => openScore(stock)}>机会 {stock.score}/100</button>
+                            <button className={styles.scoreButton} type="button" onClick={() => openScore(stock)}>研究 {stock.researchScore?.score ?? "—"}/100</button>
+                            {detailedResults ? <button className={styles.scoreButton} type="button" onClick={() => openScore(stock)}>
+                              主升 {stock.phaseAnalysis.mainUptrend.score}/100<br />
+                              建仓 {stock.phaseAnalysis.accumulation.score}/100
+                            </button> : null}
+                          </div></td>
+                          <td className={styles.decisionSticky}><div className={styles.decisionCell}><div><strong className={riskClass(stock.risk, styles)}>风险 {stock.risk}</strong><span>假设计划</span></div><strong>{recommendationIcon(stock.recommendation)} {stock.recommendation}<small>{stock.confidence}% 一致性</small></strong><div className={styles.rowTools}><button type="button" onClick={() => setSelected(stock)} aria-label={`查看${stock.name}机会详情`}>详情</button><button type="button" aria-pressed={compareKeys.includes(`${stock.market}:${stock.symbol}`)} onClick={() => toggleCompare(stock)}>{compareKeys.includes(`${stock.market}:${stock.symbol}`) ? "已对比" : "对比"}</button><button type="button" onClick={() => addToWatchlist(stock)} aria-label={`${isWatched(stock) ? "置顶" : "加入"}${stock.name}自选`}>{isWatched(stock) ? "★" : "☆"}</button></div></div></td>
+                        </tr>
+                      ))}</tbody>
+                    </table>
                   </div>
-                </div> : null}
-                {!visibleStocks.length ? <div className={styles.emptyState}>
-                  <strong>{!feed.diagnostics.analyzedCount ? "缺少评分样本，无法判断候选" : feed.diagnostics.incomplete || feed.diagnostics.sampling?.excluded.some(group => group.count > 0) ? "已评分样本中暂无匹配候选，不能推断全市场" : "当前快照筛选无候选"}</strong>
-                  <FilterExplanation strategy={strategy === "今日精选" ? featuredLabel : strategy} stocks={strategyStocks} total={marketStocks.length} rules={rules} />
-                  <span>保留当前门槛。可手动调整单项或切换策略。</span><button type="button" onClick={clearFilters}>恢复默认筛选</button>
-                </div> : null}
+                  <div className={styles.mobileOpportunityList} aria-label="策略股票池移动端卡片">
+                    {mobileVisibleStocks.map((stock) => <MobileOpportunityCard key={`${stock.market}-${stock.symbol}`} stock={stock} detailed={detailedResults} showingPrevious={historicalQuotes} onScore={() => openScore(stock)} watched={isWatched(stock)} observed={isObserved(stock)} compared={compareKeys.includes(`${stock.market}:${stock.symbol}`)} onOpen={() => setSelected(stock)} onWatch={() => addToWatchlist(stock)} onObserve={() => toggleResearchPool(stock)} onCompare={() => toggleCompare(stock)} />)}
+                  </div>
+                  {visibleStocks.length > 4 ? <div className={styles.mobilePoolPager}>
+                    <span>已显示 {mobileVisibleStocks.length}/{visibleStocks.length} 只</span>
+                    <div>
+                      {mobileVisibleStockCount > 4 ? <button type="button" onClick={() => setMobileVisibleStockCount(4)}>收起</button> : null}
+                      {mobileVisibleStocks.length < visibleStocks.length ? <button type="button" onClick={() => setMobileVisibleStockCount((count) => Math.min(count + 4, visibleStocks.length))}>再显示 {Math.min(4, visibleStocks.length - mobileVisibleStocks.length)} 只</button> : null}
+                    </div>
+                  </div> : null}
+                  {!visibleStocks.length ? <div className={styles.emptyState}>
+                    <strong>{!feed.diagnostics.analyzedCount ? "缺少评分样本，无法判断候选" : feed.diagnostics.incomplete || feed.diagnostics.sampling?.excluded.some(group => group.count > 0) ? "已评分样本中暂无匹配候选，不能推断全市场" : "当前快照筛选无候选"}</strong>
+                    <FilterExplanation strategy={strategy === "今日精选" ? featuredLabel : strategy} stocks={strategyStocks} total={marketStocks.length} rules={rules} />
+                    <span>保留当前门槛。可手动调整单项或切换策略。</span><button type="button" onClick={clearFilters}>恢复默认筛选</button>
+                  </div> : null}
+                </div>
               </section>
             <CandidateValidation key={`${market}:${feed.fetchedAt}`} feed={feed} stocks={visibleStocks}
               strategy={strategy === "今日精选" ? featuredLabel : strategy} previous={historicalQuotes} onOpen={setSelected} />
@@ -1002,17 +1015,20 @@ function CandidateEvidence({ stock, previous, compact }: { stock: ScreenerOpport
   return <div className={styles.candidateEvidence}>
     {!compact ? <strong className={styles.gate}>{candidateCondition(stock, previous)}</strong> : null}
     <span>触发日 {stock.audit.triggerDate || "待核验"} · 评估日 {stock.audit.evaluationDate || "未知"} · 末根日 K {stock.audit.lastBarDate || "未知"}</span>
-    <span>评分报价 {stock.price} · 报价日 {stock.quoteEvidence?.tradeDate || "待核实"} {stock.quoteEvidence?.time}
-      {" · "}采集 {stock.quoteEvidence?.capturedAt ? new Date(stock.quoteEvidence.capturedAt).toLocaleString("zh-CN", {
-        timeZone: stock.market === "CN" ? "Asia/Shanghai" : "America/New_York", hour12: false,
-      }) + (stock.market === "CN" ? " 北京" : " 美东") : "未知"}</span>
-    <span>{stock.audit.priceBasis || "复权口径待核验"} · {stock.audit.highs?.map(point =>
-      `前${point.days}日高 ${point.high}（${point.date}）${point.comparison}`).join(" · ") || "前高样本不足"}</span>
-    {stock.plan.reference && <span>模型突破位 {stock.plan.breakout} · 前 {stock.plan.reference.count} 根高点 {stock.plan.reference.high} 与报价高点 {stock.plan.reference.quoteHigh} 取大 × 1.003</span>}
+    <span>报价日 {stock.quoteEvidence?.tradeDate || "待核实"} {stock.quoteEvidence?.time} · {stock.audit.priceBasis || "复权口径待核验"}</span>
     {!previous && stock.check?.date && <span>另行核验 {stock.check.date} {stock.check.time} · {stock.check.price}</span>}
     {stock.market === "CN" ? <span className={styles.limitEvidence} data-sealed={stock.limitStatus?.state === "sealed"}>{states[stock.limitStatus?.state ?? "unknown"]}{stock.limitStatus?.date ? ` · 事件池 ${stock.limitStatus.date}` : ""}</span> : null}
     {stock.reasons[0] ? <span>入选 · {stock.reasons[0]}</span> : null}
     <span>{leadingRisk ? `主要风险 · ${leadingRisk.label} ${leadingRisk.value}（+${leadingRisk.points}）` : stock.risks[0] ? `风险 · ${stock.risks[0]}` : "风险明细待刷新"}</span>
+    <details className={styles.priceEvidence}>
+      <summary>评分报价、前高与突破位</summary>
+      <span>评分报价 {stock.price} · 采集 {stock.quoteEvidence?.capturedAt ? new Date(stock.quoteEvidence.capturedAt).toLocaleString("zh-CN", {
+        timeZone: stock.market === "CN" ? "Asia/Shanghai" : "America/New_York", hour12: false,
+      }) + (stock.market === "CN" ? " 北京" : " 美东") : "未知"}</span>
+      <span>{stock.audit.highs?.map(point =>
+        `前${point.days}日高 ${point.high}（${point.date}）${point.comparison}`).join(" · ") || "前高样本不足"}</span>
+      {stock.plan.reference && <span>模型突破位 {stock.plan.breakout} · 前 {stock.plan.reference.count} 根高点 {stock.plan.reference.high} 与报价高点 {stock.plan.reference.quoteHigh} 取大 × 1.003</span>}
+    </details>
     {risk ? <details><summary>入选与扣分明细 · {risk.penalty ? `机会分 −${risk.penalty.toFixed(1)}` : "未扣分"}</summary>
       {stock.reasons.length ? <ul aria-label="入选依据">{stock.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul> : null}
       <span>风险原始分 {risk.raw.toFixed(1)}（基准 20）</span>
@@ -1050,7 +1066,7 @@ function MobileOpportunityCard({ stock, detailed, watched, observed, compared, s
         <div><dt>主升阶段</dt><dd><button type="button" className={styles.scoreButton} onClick={onScore}>{stock.phaseAnalysis.mainUptrend.score}/100</button></dd></div>
         <div><dt>建仓阶段</dt><dd><button type="button" className={styles.scoreButton} onClick={onScore}>{stock.phaseAnalysis.accumulation.score}/100</button></dd></div>
         <div><dt>相对强弱</dt><dd className={changeClass(stock.relativeStrength20, styles)}>{signedPercent(stock.relativeStrength20)}</dd></div>
-        <div><dt>成交/量能</dt><dd>{stock.amount} · {stock.volumeRatio.toFixed(2)}x</dd></div>
+        <div className={styles.tradeMetrics}><dt>成交额</dt><dd>{stock.amount}</dd><dt>量比</dt><dd>{stock.volumeRatio.toFixed(2)}x</dd></div>
       </> : null}
     </dl>
     <CandidateEvidence stock={stock} previous={showingPrevious} compact />

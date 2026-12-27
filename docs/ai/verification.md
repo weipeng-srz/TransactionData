@@ -135,7 +135,7 @@ TRENDSIGHT_D1_PERSIST_PATH="$trendsight_migration_dir" pnpm db:migrate:local
 在 `web/` 下运行相关回归，涉及共享导航和全局样式时再跑全量测试。
 
 ```bash
-node --experimental-strip-types --test tests/desktop-workspace.test.mjs tests/site-banner-layout.test.mjs tests/stock-page-lifecycle.test.mjs tests/portfolio-stock-list.test.mjs tests/screener-views.test.mjs tests/global-layout.test.mjs tests/review-workspace.test.mjs
+node --experimental-strip-types --test tests/desktop-workspace.test.mjs tests/site-banner-layout.test.mjs tests/stock-page-lifecycle.test.mjs tests/portfolio-stock-list.test.mjs tests/card-control-layout.test.mjs tests/screener-views.test.mjs tests/screener-request-lifecycle.test.mjs tests/global-layout.test.mjs tests/review-workspace.test.mjs
 ```
 
 浏览器使用临时 D1 和测试账号，在 1280×800 检查首屏，再核对 821、980、981、1023、1024px 断点及宽屏。记录视口、主题、数据来源和样本状态。
@@ -144,6 +144,8 @@ node --experimental-strip-types --test tests/desktop-workspace.test.mjs tests/si
 2. 核对个股正文与外框的实际宽度，展开图表设置检查指标分组与 K 线。下滚后分别用鼠标和方向键切换吸顶页签，面板开头应在导航下方，键盘焦点停在新页签。检查长数值、长新闻标题及嵌套财务页签。
 3. 工作台分别看空列表、有持仓和多只缺价。检查下载模板、导入预览、列表末尾按钮、按市场查看缺价、返回原行和收益月份切换。
 4. 检查选股表评分与操作列、研究池返回候选、全球地图标记点击与无报价占位、复盘单日与范围切换、错误日期和短窗口内表单校验。区分表内滚动与整页越界。
+5. 在 320、390、820、821、1024、1180 和 1181px 下检查浅色和深色主题。逐项检查个股八维评分是否被父容器裁切。仅比较整页滚动宽度会漏掉内部裁切。用 740×390 横屏打开持仓编辑器，实际点击关闭，确认固定导航没有拦截操作。
+6. 用有候选、无匹配和缺价样本测试跳转。核对工作台明细、选股结果、研究池返回候选、涨跌榜对应的区域行、复盘统计卡对应的记录是否进入可视区。确认可聚焦目标位于吸顶页签下方，收起日历保留日期，缺少现货美股报价时代理涨幅不入榜。
 
 ## 完成记录
 

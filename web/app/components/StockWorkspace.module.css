@@ -18,10 +18,20 @@
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; }
 .actions > button { min-height: 36px; padding: 0 12px; border: 1px solid var(--apple-border); border-radius: 6px; background: var(--apple-surface); color: var(--apple-text); font: inherit; font-size: 12px; cursor: pointer; }
 .actions > button:disabled { opacity: .55; cursor: wait; }
-.quoteStats { display: flex; flex-wrap: wrap; gap: 10px 26px; margin: 16px 0 10px; font-variant-numeric: tabular-nums; }
-.quoteStats > div { display: flex; align-items: baseline; gap: 8px; }
+.quoteStats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px;
+  margin: 12px 0 8px;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--apple-border);
+  border-radius: 12px;
+  background: var(--apple-border);
+  overflow: hidden;
+}
+.quoteStats > div { flex: 1 1 0; min-width: 0; padding: 10px 14px; background: var(--apple-surface); }
 .quoteStats dt { color: var(--apple-secondary); font-size: 12px; }
-.quoteStats dd { margin: 0; font-size: 13px; font-weight: 600; }
+.quoteStats dd { margin: 4px 0 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .metadata { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--apple-secondary); font-size: 11px; }
 .sources { margin-bottom: 12px; }
 .sources > summary, .chartSettings > summary, .technicalDetails > summary { width: fit-content; padding: 10px 0; color: var(--apple-secondary); font-size: 13px; font-weight: 600; cursor: pointer; }
@@ -76,8 +86,7 @@
   .positionNavigation button { min-height: 34px; cursor: pointer; }
   .positionNavigation button:disabled { cursor: default; }
   .actions > button:enabled:hover, .positionNavigation button:enabled:hover { color: var(--apple-accent); border-color: currentColor; }
-  .quoteStats { margin: 12px 0 8px; gap: 6px clamp(16px, 2.4vw, 40px); }
-  .quoteStats dd { font-size: 14px; }
+  .quoteStats dd { font-size: 16px; }
   .metadata { font-size: 12px; line-height: 1.5; }
   .content > :global(.study-note) { margin-block: 6px; padding: 7px 12px; border-radius: 8px; }
   .content > :global(.study-note[role="alert"]) { border-inline-start: 3px solid var(--apple-warning); }
@@ -90,7 +99,14 @@
   .chartSettings:not([open]) > div { display: none; }
   .chartSettings > div > :global(.indicator-toggles) { flex: 0 0 auto; max-width: 100%; flex-wrap: wrap; }
 }
-@media (max-width: 820px) { .workspace :global([id]) { scroll-margin-top: 200px; } }
+@media (max-width: 820px) {
+  .workspace :global([id]) { scroll-margin-top: 200px; }
+  .breadcrumb { margin: 0; }
+  .breadcrumb button { min-height: 44px; }
+  .actions > button { min-height: 44px; border-radius: 9px; }
+  .quoteStats > div { padding: 8px 10px; }
+  .metadata { font-size: 12px; gap: 4px 12px; line-height: 1.5; overflow-wrap: anywhere; }
+}
 @media (max-width: 900px) { .technicalGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 620px) {
   .heading { gap: 10px; }
@@ -98,12 +114,17 @@
   .identity h1 { font-size: 22px; }
   .price strong { font-size: 24px; }
   .actions { width: 100%; margin-left: 0; }
-  .actions > button { min-height: 44px; }
-  .quoteStats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-  .quoteStats > div { display: block; }
-  .quoteStats dd { margin-top: 4px; overflow-wrap: anywhere; }
+  .actions > button { flex-grow: 1; }
+  .quoteStats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .technicalGrid { grid-template-columns: minmax(0, 1fr); }
   .technicalGrid > :global(.intent-card) { grid-column: auto; }
+}
+@media (min-width: 360px) and (max-width: 560px) {
+  .actions > [role="group"] { flex: 1 0 156px; width: auto; }
+}
+@media (max-width: 359px) {
+  .quoteStats > div { padding-inline: 6px; }
+  .quoteStats dd { font-size: 13px; }
 }
 
 .positionNavigation {

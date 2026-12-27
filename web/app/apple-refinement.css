@@ -2886,6 +2886,20 @@ select:disabled {
   background: color-mix(in srgb, var(--apple-fall) 9%, transparent);
 }
 
+/* Use the full second row for all eight dimensions before the three panels fit. */
+@media (min-width: 821px) and (max-width: 1180px) {
+  .stock-score-layout {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 14px;
+    gap: 12px;
+  }
+
+  .stock-score-breakdown {
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
 @media (min-width: 1181px) and (max-width: 1460px) {
   .stock-score-layout {
     grid-template-columns: minmax(180px, .5fr) minmax(260px, .72fr) minmax(360px, 1.55fr);
@@ -2900,10 +2914,6 @@ select:disabled {
 
   .stock-score-dimension {
     padding: 9px 10px;
-  }
-
-  .stock-score-dimension li:nth-child(n + 3) {
-    display: none;
   }
 }
 

@@ -252,6 +252,10 @@ test("first screen distinguishes quotes read, completed scores and the filtered 
   const tree = page.render();
   const coverage = findElement(tree, (item) => item.props?.["aria-label"] === "选股覆盖");
   assert.ok(coverage);
+  const summary = findElement(coverage, (item) => item.type === "summary");
+  assert.match(elementText(summary), /美股涨幅榜 5,579.*已评分 36.*未评分 5,543/);
+  assert.ok(findElement(tree, item => item.type === "button" && elementText(item).includes("查看 1 只候选")));
+  assert.equal(findElement(tree, item => item.props?.id === "candidate-results").props.tabIndex, -1);
   assert.match(elementText(coverage), /读取报价 5,579 → 实际日 K 评分 36 → 当前筛后候选 1/);
   assert.match(elementText(coverage), /涨幅榜.*分钟信号未覆盖.*样本限额.*快照采集.*页面刷新/);
 });
@@ -270,6 +274,7 @@ test("category badges use the same default 60-point filter as their lists", asyn
   tab.props.onClick();
   assert.equal(page.get("minimumScore"), 60);
   assert.match(elementText(page.render()), /当前快照筛选无候选/);
+  assert.ok(findElement(page.render(), item => item.type === "button" && elementText(item).includes("查看无结果原因")));
   page.set("minimumScore", 50);
   assert.equal(elementText(findTab(page.render())), "建仓观察1");
 });

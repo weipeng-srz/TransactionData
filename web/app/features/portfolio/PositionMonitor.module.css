@@ -8,7 +8,9 @@
   border-radius: 16px;
   font-size: 13px;
   line-height: 1.5;
+  font-variant-numeric: tabular-nums;
 }
+.audit:where(:not(:first-child)) { margin-top: 12px; }
 .audit > span { color: var(--portfolio-secondary); }
 .audit details { min-width: 0; }
 .audit summary { cursor: pointer; font-weight: 600; }
@@ -22,6 +24,16 @@
 .scroll th:first-child { left: 0; }
 .scroll thead th:first-child { z-index: 2; }
 .scroll b { color: var(--portfolio-blue, #0071e3); }
+
+@media (min-width: 1000px) {
+  .audit { grid-template-columns: 1fr auto; gap: 6px 20px; align-items: baseline; }
+  .audit > :is(p, div, details[open]) { grid-column: 1 / -1; }
+}
+@media (max-width: 820px) {
+  .audit { padding: 12px 14px 6px; gap: 4px; }
+  .audit summary { min-height: 44px; padding-block: 12px; }
+  .audit button { min-height: 44px; }
+}
 
 @media (min-width: 1000px) and (pointer: fine) {
   .scroll { max-height: 80vh; }

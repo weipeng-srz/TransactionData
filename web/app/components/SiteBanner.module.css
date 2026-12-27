@@ -650,6 +650,16 @@
   }
   /* The spacer never shrinks on scroll: changing chrome must not move content. */
   .mobileSpacer { height: calc(116px + max(8px, env(safe-area-inset-top))); }
+  .mobileSpacer::before {
+    content: "";
+    position: fixed;
+    inset: 0 0 auto;
+    height: var(--mobile-banner-offset);
+    background: var(--apple-page);
+    z-index: 119;
+    pointer-events: none;
+    transition: height 180ms ease;
+  }
   .banner[data-compact="true"] {
     min-height: 58px;
     grid-template-columns: 44px minmax(0, 1fr) 44px;

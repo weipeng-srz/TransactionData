@@ -54,7 +54,7 @@ test("provides consistent focus, pressed and reduced-motion control states", () 
 test("keeps portfolio actions touch-safe without nesting interactive controls", () => {
   assert.doesNotMatch(portfolioSource, /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*<button\b/);
   const mobile = portfolioStyles.slice(portfolioStyles.indexOf("@media (max-width: 820px)"));
-  assert.match(portfolioSource, /<select aria-label="自选股排序"/);
+  assert.match(portfolioSource, /<select aria-label=\{workspaceView === "holdings" \? "持仓排序" : "自选股排序"\}/);
   assert.doesNotMatch(mobile, /\.listActions label \{ display: none; \}/);
   assert.match(mobile, /\.listActions label \{ min-height: 44px;[^}]*display: flex;[^}]*grid-column: 1 \/ -1;/);
   assert.match(mobile, /\.listActions select \{ min-width: 0; min-height: 44px; flex: 1; \}/);
@@ -62,6 +62,22 @@ test("keeps portfolio actions touch-safe without nesting interactive controls", 
   assert.match(mobile, /\.signalActions button(?:\s*,\s*\.[\w]+(?: button)?)*\s*\{[^}]*min-height:\s*44px;/);
   assert.match(mobile, /\.rowActions button \{ width: 44px; height: 44px;/);
   assert.match(mobile, /\.stockIdentity \{ min-height: 44px;/);
+});
+
+test("intermediate desktop widths give all eight score dimensions a full row below the radar", () => {
+  const styles = read("../app/apple-refinement.css");
+  const tablet = styles.match(/@media \(min-width: 821px\) and \(max-width: 1180px\) \{[^@]*?\.stock-score-layout[^@]*?\n\}/)?.[0] ?? "";
+  assert.match(tablet, /\.stock-score-layout\s*\{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
+  assert.match(tablet, /\.stock-score-breakdown\s*\{[^}]*grid-column: 1 \/ -1/);
+  assert.doesNotMatch(styles, /\.stock-score-dimension li:nth-child\(n \+ 3\)\s*\{[^}]*display: none/);
+});
+
+test("the holding editor stays above the fixed site banner even in short viewports", () => {
+  const editor = portfolioStyles.match(/\.modalBackdrop\s*\{[^}]*z-index:\s*(\d+)/);
+  const banner = bannerStyles.match(/\.banner\s*\{[^}]*z-index:\s*(\d+)/);
+  assert.ok(editor && banner);
+  assert.ok(Number(editor[1]) > Number(banner[1]));
+  assert.match(portfolioStyles, /\.positionModal\s*\{[^}]*max-height:[^}]*100dvh[^}]*overflow-y: auto/);
 });
 
 test("supports keyboard and touch operation for portfolio overlays", () => {

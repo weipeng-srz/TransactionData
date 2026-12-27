@@ -52,7 +52,9 @@ ul.error { display: block; padding-left: 32px; }
 .tip h3 { font-size: 15px; font-weight: 600; margin: 10px 0; }
 .tip p, .tip li { color: var(--apple-secondary); font-size: 12px; line-height: 1.9; }
 .tip ol { padding-left: 17px; margin: 16px 0 0; }
-.records { min-width: 0; }
+.records { min-width: 0; scroll-margin-top: calc(var(--mobile-banner-offset, var(--desktop-banner-offset)) + 12px); }
+.records:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 4px; }
+.calendarToggle { display: none; }
 .sectionHeading { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin: 0 0 18px; }
 .sectionHeading h2 { font-size: 19px; font-weight: 600; margin: 0 0 6px; }
 .sectionHeading p { margin: 0; color: var(--apple-secondary); font-size: 12px; line-height: 1.7; }
@@ -124,21 +126,30 @@ ul.error { display: block; padding-left: 32px; }
 .footer { margin-top: 38px; padding-top: 18px; border-top: 1px solid var(--apple-border); color: var(--apple-secondary); font-size: 11px; line-height: 1.9; }
 @media (max-width: 1050px) { .journalGrid { grid-template-columns: 220px minmax(0,1fr); gap: 20px; } .stats > div, .stats > button { padding: 18px 16px; } .priceStrip { grid-template-columns: repeat(2,minmax(0,1fr)); } .toolbar { grid-template-columns: minmax(0, 1fr); padding-bottom: 12px; } }
 @media (max-width: 760px) {
-  .main { padding-top: 22px; }
-  .hero { align-items: flex-start; flex-direction: column; gap: 18px; margin-bottom: 24px; }
-  .hero h1 { font-size: 22px; }
-  .hero > button { width: 100%; }
-  .stats { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .main { padding-top: 14px; }
+  .hero { display: grid; grid-template-columns: 1fr auto; gap: 6px; margin-bottom: 12px; }
+  .hero > div { display: contents; }
+  .hero h1 { font-size: 22px; margin: 0; }
+  .hero .syncStatus { grid-area: 2 / 1 / 3 / -1; margin: 0; flex-wrap: nowrap; justify-content: space-between; line-height: 1.5; }
+  .hero .syncStatus button { flex: none; background: transparent; color: var(--apple-accent); border: 0; }
+  .stats { grid-template-columns: repeat(2,minmax(0,1fr)); margin-bottom: 12px; }
+  .stats > button { padding: 12px; position: relative; }
+  .stats > button:disabled { opacity: 1; color: var(--apple-secondary); background: var(--apple-fill); }
+  .stats > button:enabled::after { content: "›"; position: absolute; right: 12px; top: 8px; font-size: 18px; color: var(--apple-secondary); }
   .stats > :nth-child(2) { border-right: 0; }
   .stats > :nth-child(-n+2) { border-bottom: 1px solid var(--apple-border); }
-  .stats strong { font-size: 27px; }
-  .stats p { font-size: 10px; }
-  .journalGrid { grid-template-columns: minmax(0,1fr); }
-  .sidebar { grid-template-columns: minmax(0,1fr); }
+  .stats strong { font-size: 23px; margin: 3px 0; }
+  .stats p { font-size: 12px; }
+  .journalGrid { grid-template-columns: minmax(0,1fr); gap: 14px; }
+  .sidebar { grid-template-columns: minmax(0,1fr); gap: 8px; }
+  .calendarToggle { display: flex; align-items: center; justify-content: space-between; }
+  .calendarToggle span { color: var(--apple-accent); }
+  .calendarToggle[aria-expanded="false"] + div { display: none; }
   .sidebar .tip { display: none; }
   .calendar { max-width: none; }
   .calendarGrid { gap: 2px; }
   .calendarGrid button { min-height: 42px; }
+  .toolbar { margin-bottom: 0; gap: 8px; }
   .toolbar > nav { width: 100%; }
   .toolbar > .actions > button { flex: 1; }
   .main button { min-height: 44px; }
@@ -154,6 +165,8 @@ ul.error { display: block; padding-left: 32px; }
   .rulesGrid, .formGrid { grid-template-columns: minmax(0,1fr); }
   .sectionHeading { align-items: flex-start; flex-wrap: wrap; }
   .sectionHeading h2 { font-size: 18px; }
+  .records .sectionHeading { align-items: center; margin-bottom: 10px; }
+  .records .sectionHeading h2 { margin-bottom: 2px; }
   .insightNumbers { gap: 10px; }
   .insightNumbers strong { font-size: 19px; }
 }

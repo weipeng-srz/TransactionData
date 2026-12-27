@@ -278,6 +278,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
   const loadSession = useRef<AbortController | null>(null);
   const globalRequestRef = useRef<AbortController | null>(null);
   const holdingsFileRef = useRef<HTMLInputElement | null>(null);
+  const stockListRef = useRef<HTMLElement>(null);
   const positionModalRef = useRef<HTMLFormElement | null>(null);
   const positionEditorInitialFocusRef = useRef<HTMLInputElement | null>(null);
   const editorRestoreFocusRef = useRef<HTMLElement | null>(null);
@@ -1013,11 +1014,13 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
 
       <div className={styles.content} id="portfolio-top">
         <header className={styles.workspaceHeading}>
-          <div>
-            <p>MY WORKSPACE</p>
-            <h1>我的工作台</h1>
-          </div>
-          <span>先核验数据，再判断机会</span>
+          <h1>我的工作台</h1>
+          {hydrated && portfolioStocks.length > 0 && workspaceView === "watchlist" &&
+            <button type="button" onClick={() => window.dispatchEvent(new Event("trendsight:open-search"))}>＋ 搜索并添加</button>}
+          {hydrated && workspaceView === "holdings" && <button type="button" onClick={() => {
+            stockListRef.current?.focus({ preventScroll: true });
+            stockListRef.current?.scrollIntoView({ block: "start" });
+          }}>{holdingStocks.length ? "查看持仓明细" : "导入与模板"} ↓</button>}
         </header>
         <WorkspaceTabs id="portfolio" label="工作台视图" value={workspaceView} onChange={setWorkspaceView} tabs={[
           { id: "watchlist", label: "自选", panel: "positions", count: watchlist.length },
@@ -1050,16 +1053,16 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
           <div id="portfolio-overview" className={styles.holdingsOverview} data-empty={!holdingStocks.length} hidden={workspaceView !== "holdings"} tabIndex={-1}>
             <FxConversionPanel totals={digest.totals} preference={fxPreference} sessionProfits={sessionProfits} onChange={changeFxPreference} />
           </div>
-          {hydrated && user && <PositionMonitor sync={holdingsSync} stocks={holdingStocks} watchlist={watchlist}
+          {hydrated && user && (workspaceView === "holdings" || portfolioStocks.length > 0 || holdingsSync.closed.length > 0 ||
+            holdingsSync.pending || holdingsSync.invalidBook) && <PositionMonitor sync={holdingsSync} stocks={holdingStocks} watchlist={watchlist}
             quotes={quotes} evidence={evidenceByKey} monitoring={workspaceView === "holdings"}
             open={key => onOpenStock(key, undefined, holdingStocks.map(stockRouteKey))} />}
           {hydrated && user && <PriceMonitors key={user.id} stocks={portfolioStocks} holdings={holdings} quotes={quotes}
             positions={workspaceView === "holdings"} userId={user.id} />}
-        <section className={`${styles.watchlistCard} ${styles.chapterAnchor}`} id="watchlist" tabIndex={-1}
+        <section ref={stockListRef} className={`${styles.watchlistCard} ${styles.chapterAnchor}`} id="watchlist" tabIndex={-1}
           data-view={workspaceView} data-empty={!sortedWatchlist.length}>
           <header className={styles.listHeader}>
             <div>
-              <p>PORTFOLIO</p>
               <h2>{workspaceView === "holdings" ? "我的持仓" : "我的自选股"}</h2>
               {workspaceView === "holdings" && holdingStocks.length ? <a className={styles.signalJump} href="#holding-signals">查看持仓信号与时间线</a> : null}
               <span>{sortedWatchlist.length ? `${sortedWatchlist.length} 只股票 · 价格每 5 秒刷新` : workspaceView === "holdings" ? "账户持仓独立保存，不受移除自选影响" : "搜索或添加股票，集中跟踪行情与研究结论"}</span>
@@ -1067,7 +1070,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
             </div>
             <div className={styles.listActions}>
               <label>排序
-                <select aria-label="自选股排序" value={sortBy} onChange={(event) => setSortBy(event.target.value as typeof sortBy)}>
+                <select aria-label={workspaceView === "holdings" ? "持仓排序" : "自选股排序"} value={sortBy} onChange={(event) => setSortBy(event.target.value as typeof sortBy)}>
                   <option value="custom">最近添加</option>
                   <option value="signal">证据状态</option>
                   <option value="capital">资金强度（百分比）</option>
@@ -1242,10 +1245,15 @@ function QuoteCoverageSummary({ stocks, quotes, onRetry }: {
     || item.kind === "stale" || item.kind === "previous" || item.feeds.daily.state === "pending");
   return <details className={styles.quoteCoverage}>
     <summary>
-      报价 {direct}/{items.length} · 日 K {daily}/{items.length} · 分钟 K {minute}/{items.length}
+      <span className={styles.coverageCounts}>
+        <span>报价 <b>{direct}/{items.length}</b></span>
+        <span>日 K <b>{daily}/{items.length}</b></span>
+        <span>分钟 K <b>{minute}/{items.length}</b></span>
+      </span>
       {dailyFailed > 0 && <span className={styles.feedFailure}> · 日 K 失败 {dailyFailed} 只</span>}
       {dailyLoading > 0 && ` · 日 K 加载中 ${dailyLoading} 只`}
       {older.length > 0 && ` · 旧价或此前交易日 ${older.length} 只`}
+      <span className={styles.coverageAction}>{issues.length ? `核对 ${issues.length} 只` : "查看说明"}</span>
     </summary>
     <p>{[dates.CN ? `A 股最近报价日 ${dates.CN}` : "", dates.US ? `美股最近报价日 ${dates.US}` : ""].filter(Boolean).join(" · ") || "等待各市场有效报价"}</p>
     <p>按当前列表全部证券统计本次独立报价、日 K 数据和连续分钟 K。失败后保留的旧值不算成功。日 K 已定稿 {verified}/{items.length}{retained > 0 && `（含同交易日沿用核验 ${retained} 只）`}，估值和收益覆盖另行核验。</p>
