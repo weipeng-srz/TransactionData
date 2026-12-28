@@ -1,3 +1,4 @@
+import { providerOk, readProviderText } from "./boundedText.ts";
 import { cnStockVenue, eastmoneyStockMarket, parseCnStockCode } from "./cnMarketValidation.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 
@@ -39,10 +40,10 @@ export function stockCandidates(value: unknown, query: string): StockLookupResul
   const items = Array.isArray(table?.Data) ? table.Data : [];
   const exactCode = /^\d{6}$/.test(query);
   const candidates = items.flatMap((item) => {
-    if (!item || typeof item !== "object") return [];
-    const code = String(item.Code ?? "").trim();
-    const name = String(item.Name ?? "").trim();
-    const quoteID = String(item.QuoteID ?? "").trim();
+    if (!item || typeof item.Code !== "string" || typeof item.Name !== "string" || typeof item.QuoteID !== "string") return [];
+    const code = item.Code.trim();
+    const name = item.Name.trim();
+    const quoteID = item.QuoteID.trim();
     if (!/^[036]\d{5}$/.test(code) || !parseCnStockCode(code) || !name || item.Classify !== "AStock" || (exactCode && code !== query)
       || quoteID !== `${eastmoneyStockMarket(code)}.${code}`) return [];
     return [{ code, name }];
@@ -84,20 +85,40 @@ export function parseStockLookupResponse(body: string, query: string): StockLook
 }
 
 export async function lookupStock(query: string, signal?: AbortSignal): Promise<StockLookupResult> {
+  if (/^\d{6}$/.test(query)) {
+    const [result] = await lookupStockCandidates(query, signal);
+    if (!result) throw new Error(`没有找到与“${query}”匹配的沪深 A 股`);
+    return result;
+  }
   return parseStockLookupResponse(await requestLookup(query, signal), query);
 }
 
 export async function lookupStockCandidates(query: string, signal?: AbortSignal) {
-  const feeds = [requestLookup(query, signal).then((body) => stockCandidates(parseLookupPayload(body), query))];
-  if (!/^\d{6}$/.test(query)) feeds.push(sinaStockMatches(query, signal));
-  const results = await Promise.allSettled(feeds);
+  const primary = requestLookup(query, signal).then(body => stockCandidates(parseLookupPayload(body), query));
+  if (/^\d{6}$/.test(query)) {
+    const [first] = await Promise.allSettled([primary]);
+    signal?.throwIfAborted();
+    if (first.status === "fulfilled" && first.value.length) return first.value;
+    // Suggestions can include unrelated securities. A fallback name is also
+    // used for news matching, so require the exact code and a single name.
+    const matches = await sinaStockMatches(query, signal).catch(() => []);
+    signal?.throwIfAborted();
+    const exact = matches.filter(item => item.code === query);
+    if (new Set(exact.map(item => item.name)).size > 1) throw new Error("备用检索返回了冲突的证券名称");
+    if (exact.length) return [exact[0]];
+    if (first.status === "rejected") throw first.reason;
+    return [];
+  }
+  const results = await Promise.allSettled([primary, sinaStockMatches(query, signal)]);
   signal?.throwIfAborted();
   const candidates = results.flatMap((result) => result.status === "fulfilled" ? result.value : []);
   if (!candidates.length) {
     const error = results.find((result) => result.status === "rejected");
     if (error) throw error.reason;
   }
-  return [...new Map(candidates.map((item) => [item.code, item])).values()].slice(0, 10);
+  const unique = new Map<string, StockLookupResult>();
+  for (const item of candidates) if (!unique.has(item.code)) unique.set(item.code, item);
+  return [...unique.values()].slice(0, 10);
 }
 
 async function sinaStockMatches(query: string, signal?: AbortSignal): Promise<StockLookupResult[]> {
@@ -105,22 +126,20 @@ async function sinaStockMatches(query: string, signal?: AbortSignal): Promise<St
   url.searchParams.set("key", query);
   url.searchParams.set("name", "trendsight");
   const deadline = createRequestDeadline(signal, 3_000);
-  const bytes = await deadline.run(async () => {
+  const body = await deadline.run(async () => {
     const response = await fetch(url, {
       headers: { Referer: "https://finance.sina.com.cn/" },
       signal: deadline.signal,
     });
-    if (!response.ok) throw new Error(`股票检索服务请求失败 HTTP ${response.status}`);
-    return response.arrayBuffer();
+    if (!providerOk(response)) throw new Error(`股票检索服务请求失败 HTTP ${response.status}`);
+    return readProviderText(response, maxLookupResponseBytes, deadline.signal, "gbk");
   }).finally(deadline.dispose);
-  if (bytes.byteLength > maxLookupResponseBytes) throw new Error("股票名称查询响应过大");
-  const body = new TextDecoder("gbk").decode(bytes);
   const records = body.match(/^\s*(?:var\s+)?trendsight\s*=\s*"([^"]*)";?\s*$/)?.[1];
   if (records === undefined) throw new Error("新浪检索服务返回了异常数据");
   return records.split(";").flatMap((row) => {
     const [, type, code, identifier, name] = row.split(",");
-    if (type !== "11" || !name || !/^[036]\d{5}$/.test(code) || !parseCnStockCode(code) || identifier !== cnStockVenue(code) + code) return [];
-    return [{ code, name }];
+    if (type !== "11" || !name?.trim() || !/^[036]\d{5}$/.test(code) || !parseCnStockCode(code) || identifier !== cnStockVenue(code) + code) return [];
+    return [{ code, name: name.trim() }];
   });
 }
 
@@ -141,10 +160,8 @@ async function requestLookup(query: string, signal?: AbortSignal) {
         },
         signal: deadline.signal,
       });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const body = await response.text();
-      if (body.length > maxLookupResponseBytes) throw new Error("股票名称查询响应过大");
-      return body;
+      if (!providerOk(response)) throw new Error(`HTTP ${response.status}`);
+      return readProviderText(response, maxLookupResponseBytes, deadline.signal);
     });
   } catch (reason) {
     if (deadline.signal.aborted) throw deadline.signal.reason;

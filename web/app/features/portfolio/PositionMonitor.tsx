@@ -23,14 +23,14 @@ export default function PositionMonitor({ sync, stocks, watchlist, quotes, evide
     const key = stockStorageKey(stock);
     return <button type="button" key={key} onClick={() => open(key)}>{stock.name} · {key}</button>;
   });
-  return <section className={styles.audit} aria-label="账户稽核与持仓监控">
+  return <section className={styles.audit} aria-label="账户稽核与持仓监控" data-warning={sync.pending || sync.invalidBook}>
     <strong>账户稽核 · {sync.invalidBook && "可读取"}持仓 {stocks.length}（A 股 {cn} / 美股 {stocks.length - cn}） · 自选 {watchlist.length} · 已清仓 {sync.invalidBook ? "待核对" : sync.closed.length}</strong>
     <span>服务器 v{sync.revision} {sync.pending ? " · 本地变更待确认" : ""} · {sync.invalidBook ? "记录不完整，已阻止覆盖" : "券商余额请用「导入持仓」比对"}</span>
     {missing.length > 0 && <details>
       <summary>持仓未加自选 {missing.length} 只</summary>
       <div>{links(missing)}</div>
     </details>}
-    <details>
+    {(watchOnly.length > 0 || sync.invalidBook || sync.closed.length > 0) && <details>
       <summary>{sync.invalidBook ? "未匹配持仓的自选" : "仅自选"} {watchOnly.length} 只 · {sync.invalidBook ? "清仓记录待核对" : "查看清仓记录"}</summary>
       <div>{links(watchOnly)}</div>
       <p>清仓记录从启用归档后开始，重新建仓后移出。清仓不代表已录入卖出成交。</p>
@@ -38,7 +38,7 @@ export default function PositionMonitor({ sync, stocks, watchlist, quotes, evide
         {stockStorageKey(position)} {position.name} · 清仓前 {position.shares} 股 × {position.cost} {currencyOf(position)}
         {" · "}{new Date(closedAt).toLocaleString("zh-CN")} 清仓 {watched.has(stockStorageKey(position)) && " · 仍在自选"}
       </div>)}
-    </details>
+    </details>}
     {monitoring && stocks.length > 0 && <MonitorTable sync={sync} stocks={stocks} quotes={quotes} evidence={evidence} open={open} />}
   </section>;
 }

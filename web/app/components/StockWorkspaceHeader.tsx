@@ -8,16 +8,21 @@ import styles from "./StockWorkspace.module.css";
 
 type QuoteStat = { label: string; value: string; title?: string; unit?: string };
 
-export default function StockWorkspaceHeader({ name, code, market, status, quoteStamp, navigation, price, change, direction, extended, source, dataLevel, dateRange, stats, viewMode, onViewModeChange, onBack, backLabel, onRefresh, onShare, busy, selection }: {
+export default function StockWorkspaceHeader({ name, code, market, status, quoteStamp, navigation, price, change, direction, extended, dayRange, stats, viewMode, onViewModeChange, onBack, backLabel, onRefresh, onShare, busy, selection }: {
   extended?: ReturnType<typeof currentExtendedQuote>;
   name: string; code: string; market: string; status: string; price: string; change: string; direction: string;
-  source: string; dataLevel: string; dateRange: string; stats: QuoteStat[]; viewMode: ViewMode;
+  dayRange?: { low: number; high: number; price: number } | null;
+  stats: QuoteStat[]; viewMode: ViewMode;
   onViewModeChange: (value: ViewMode) => void; onBack: () => void; onRefresh: () => void; onShare: () => void;
   busy: boolean; selection?: ReactNode; navigation?: ReactNode; quoteStamp?: string; backLabel: string;
 }) {
+  const position = dayRange && dayRange.low > 0 && dayRange.high > dayRange.low
+    && dayRange.price >= dayRange.low && dayRange.price <= dayRange.high
+    && [dayRange.price, dayRange.low, dayRange.high].every(Number.isFinite)
+    ? (dayRange.price - dayRange.low) / (dayRange.high - dayRange.low) * 100 : null;
   return <header className={styles.header}>
     <div className={styles.contextRow}>
-      <nav className={styles.breadcrumb} aria-label="面包屑"><button type="button" onClick={onBack}>‹ {backLabel}</button><span aria-hidden="true">/</span><span>个股研究</span><span aria-hidden="true">/</span><span>{name}</span></nav>
+      <nav className={styles.breadcrumb} aria-label="面包屑"><button type="button" onClick={onBack}>‹ {backLabel}</button><span aria-hidden="true">/</span><span>个股研究</span></nav>
       {navigation}
     </div>
     <div className={styles.heading}>
@@ -38,6 +43,10 @@ export default function StockWorkspaceHeader({ name, code, market, status, quote
           <small>{extended.stamp} {extended.note}</small>
         </div>}
       </div>
+      {position != null && <div className={styles.dayRange} title="（报价 − 当日最低价）÷（当日最高价 − 当日最低价）">
+        <span>日内位置 <strong>{position.toFixed(1)}%</strong></span>
+        <div aria-hidden="true"><span>低</span><i><b style={{ left: position + "%" }} /></i><span>高</span></div>
+      </div>}
       <div className={styles.actions}><button type="button" onClick={onRefresh} disabled={busy}>{busy ? "更新中" : "刷新"}</button><button type="button" data-study-share onClick={onShare}>分享研究</button><ViewModeSwitch value={viewMode} onChange={onViewModeChange} /></div>
     </div>
     <dl className={styles.quoteStats} aria-label="个股日内行情摘要">{stats.map((item) => (
@@ -46,6 +55,5 @@ export default function StockWorkspaceHeader({ name, code, market, status, quote
         <dd title={item.title} className={item.value === "—" ? styles.missing : undefined}>{item.value}</dd>
       </div>
     ))}</dl>
-    <div className={styles.metadata}><span>来源 · {source}</span><span>{dataLevel}</span><span>历史区间 · {dateRange}</span></div>
   </header>;
 }

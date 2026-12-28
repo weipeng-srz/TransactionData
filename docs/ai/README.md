@@ -35,6 +35,8 @@
 
 按 IR01–IR50 查投资者场景时，先读[需求](../investor-requirements.md)与[验收矩阵](../investor-acceptance.md)，再按[代码地图](../code-map.md)核对当前实现。
 
+跨页面或 API 复查请先看[入口与契约清单](../code-map.md#跨页面与-api-核对)和[验证方法](verification.md#跨页面与接口验收)。复现数据问题需保留市场、交易日、来源时点和采集时点。
+
 ## 获取证据的顺序
 
 1. 从用户问题选一条功能链，用 GitNexus `query` 查流程、`context` 查符号；工具方法见根指南。

@@ -1,18 +1,10 @@
+import { readStockRequest } from "../../lib/requestBody.ts";
 import { fetchFinancials, normalizeFinancialRequest } from "../../lib/financials.ts";
-
-const maxBodyBytes = 4096;
 
 export async function POST(request: Request) {
   let code: string;
   try {
-    const body = await request.text();
-    if (new TextEncoder().encode(body).byteLength > maxBodyBytes) throw new Error("请求内容过大");
-    let input: unknown;
-    try {
-      input = JSON.parse(body);
-    } catch {
-      throw new Error("请求内容不是有效的 JSON");
-    }
+    const input = await readStockRequest(request, "CN");
     ({ code } = normalizeFinancialRequest(input));
   } catch (reason) {
     return Response.json({
@@ -24,7 +16,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    return Response.json(await fetchFinancials(code, request.signal), {
+    return Response.json(await fetchFinancials(code, request.signal, request.headers.get("X-TrendSight-Snapshot") === "shared"), {
       headers: { "Cache-Control": "no-store" },
     });
   } catch (reason) {

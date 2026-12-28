@@ -1,21 +1,13 @@
+import { readStockRequest } from "../../lib/requestBody.ts";
 import { lookupStock, lookupStockCandidates, normalizeStockLookupRequest } from "../../lib/stockLookup.ts";
-
-const maxBodyBytes = 4096;
 
 export async function POST(request: Request) {
   let query: string;
   let multiple = false;
   try {
-    const body = await request.text();
-    if (new TextEncoder().encode(body).byteLength > maxBodyBytes) throw new Error("请求内容过大");
-    let input: unknown;
-    try {
-      input = JSON.parse(body);
-    } catch {
-      throw new Error("请求内容不是有效的 JSON");
-    }
+    const input = await readStockRequest(request, "CN");
     ({ query } = normalizeStockLookupRequest(input));
-    multiple = (input as { multiple?: boolean }).multiple === true;
+    multiple = input.multiple === true;
   } catch (reason) {
     return Response.json({
       error: reason instanceof Error ? reason.message : "股票检索请求无效",

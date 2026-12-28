@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
-import { authRequest, passwordValidationMessage, type AuthUser } from "../lib/authClient";
+import { authRequest, passwordHint, passwordValidationMessage, type AuthUser } from "../lib/authClient";
 import { useAuth } from "./AuthProvider";
 import { useAppearance } from "./AppearanceProvider";
 import SiteBanner from "./SiteBanner";
@@ -128,13 +128,13 @@ export default function AccountProfile() {
           <h2>{user.displayName}</h2><p className={styles.summaryEmail}>{user.email}</p>
           <div className={styles.accountDetails}>
             <div><span>加入时间</span><strong>{registeredDate}</strong></div>
-            <div><span>工作台同步</span><strong className={syncStatus === "error" ? styles.errorText : ""}>
+            <div><span>工作台同步</span><strong data-sync={syncStatus} className={syncStatus === "error" ? styles.errorText : ""}>
               {syncStatus === "saving" ? "正在保存…" : syncStatus === "error" ? "有未同步更改" : syncStatus === "ready" ? "无待同步更改" : "正在读取…"}
             </strong></div>
           </div>
           <nav className={styles.accountNav} aria-label="个人中心分区">
             <a href="#profile-heading">个人信息</a>
-            <a href="#data-heading">数据同步与备份</a>
+            <a href="#data-heading" data-issue={syncStatus === "error"}>{syncStatus === "error" ? "查看同步问题" : "数据同步与备份"}</a>
             <a href="#password-heading">登录安全</a>
             <a href="#sign-out-heading">退出登录</a>
           </nav>
@@ -143,11 +143,14 @@ export default function AccountProfile() {
           <section className={styles.accountCard} aria-labelledby="profile-heading">
             <div className={styles.cardHeading}><h2 id="profile-heading">个人信息</h2><p>你的昵称、登录邮箱与个人简介。</p></div>
             <form className={styles.form} onSubmit={saveProfile} aria-busy={savingProfile} onChange={() => { setProfileMessage(""); setProfileError(""); }}>
-              <div className={styles.fieldRow}>
+              <div className={`${styles.fieldRow} ${styles.profileFields}`}>
                 <label className={styles.field}>昵称<input name="displayName" autoComplete="nickname" required maxLength={40} value={displayName} onChange={(event) => setDisplayName(event.target.value)} disabled={busy}
                   aria-invalid={!!profileError && !displayName.trim()} aria-describedby={profileError && !displayName.trim() ? "profile-error" : undefined} /></label>
                 <label className={styles.field}>登录邮箱<input name="email" type="email" autoComplete="email" autoCapitalize="none" spellCheck={false} required maxLength={254} value={email}
-                  onChange={(event) => { setEmail(event.target.value); setEmailPassword(""); }} disabled={busy} /><small>修改后，请使用新邮箱登录。</small></label>
+                  onChange={(event) => { setEmail(event.target.value); setEmailPassword(""); }} disabled={busy} />
+                  <small className={styles.emailHint}>{emailChanged ? "修改后，请使用新邮箱登录。" : "修改邮箱需要验证当前密码。"}</small>
+                  {emailChanged && email.trim().length > 24 && <small className={styles.emailHint}>新邮箱 <bdi>{email.trim()}</bdi></small>}
+                </label>
               </div>
               {emailChanged && <label className={styles.field}>当前密码<input type="password" name="emailCurrentPassword" autoComplete="current-password" required maxLength={128} value={emailPassword} onChange={(event) => setEmailPassword(event.target.value)} disabled={busy} /><small>修改登录邮箱前，请输入当前密码确认身份。</small></label>}
               <label className={styles.field}><span className={styles.fieldTitle}>个人简介 <span>{bio.length}/500</span></span><textarea name="bio" rows={4} maxLength={500} placeholder="记录你的研究方向或投资习惯…" value={bio} onChange={(event) => setBio(event.target.value)} disabled={busy} /></label>
@@ -176,9 +179,11 @@ export default function AccountProfile() {
                   aria-invalid={passwordError?.field === "newPassword"} aria-describedby={passwordError?.field === "newPassword" ? "new-password-error" : "new-password-help"} /></label>
                 <label className={styles.field}>确认新密码<input type="password" name="newPasswordConfirmation" autoComplete="new-password" required minLength={8} maxLength={128}
                   value={confirmation} onChange={(event) => setConfirmation(event.target.value)} disabled={busy}
-                  aria-invalid={passwordError?.field === "newPasswordConfirmation"} aria-describedby={passwordError?.field === "newPasswordConfirmation" ? "new-password-error" : undefined} /></label>
+                  aria-invalid={passwordError?.field === "newPasswordConfirmation"} aria-describedby={passwordError?.field === "newPasswordConfirmation" ? "new-password-error" : "new-password-help"} /></label>
               </div>
-              <p id="new-password-help" className={styles.helper}>8–128 个字符，同时包含英文字母和数字。</p>
+              <p id="new-password-help" className={styles.helper} aria-live="polite" data-confirmed={!!newPassword && !passwordValidationMessage(newPassword) && confirmation === newPassword}>
+                {passwordError ? "8–128 个字符，同时包含英文字母和数字。" : passwordHint(newPassword, confirmation)}
+              </p>
               {passwordError && <p id="new-password-error" className={styles.error} role="alert">{passwordError.message}</p>}
               {passwordMessage && <p className={styles.success} role="status">{passwordMessage}</p>}
               <div className={styles.formActions}><button className={styles.secondaryButton} type="submit" disabled={busy}>{savingPassword ? "正在更新…" : "更新密码"}</button></div>

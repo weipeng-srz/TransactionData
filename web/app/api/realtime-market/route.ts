@@ -1,3 +1,4 @@
+import { readStockRequest } from "../../lib/requestBody.ts";
 import { checkCNMinuteEvidence } from "../../lib/cnMinuteEvidence.ts";
 import { sharedQuote } from "../../lib/marketSnapshotCache.ts";
 import { fetchPortfolioMinuteFallback, fetchRealtimeSnapshot, normalizeRealtimeRequest } from "../../lib/realtimeMarket.ts";
@@ -6,9 +7,7 @@ export async function POST(request: Request) {
   let code: string;
   let includeMinuteFallback: boolean;
   try {
-    const body = await request.text();
-    if (new TextEncoder().encode(body).byteLength > 2048) throw new Error("请求内容过大");
-    const input = JSON.parse(body);
+    const input = await readStockRequest(request, "CN", 2048);
     ({ code } = normalizeRealtimeRequest(input));
     includeMinuteFallback = input.includeMinuteFallback === true;
   } catch (reason) {

@@ -1,13 +1,14 @@
+import { readBoundedText } from "./boundedText.ts";
 import { summarizeStrategySamples, type StrategySample, type StrategySamples } from "./strategyEvidence.ts";
 import { readScan, writeScan } from "./scanPersistence.ts";
-import { rankPhaseOpportunities } from "./scanRanking.ts";
+import { historyWarnings, rankPhaseOpportunities } from "./scanRanking.ts";
 import { usIndexEvidence } from "./usMarketIndexes.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { dailySignalBars } from "./dailyFinality.ts";
 import { dailyReviewSession } from "./holdingDailyLevels.ts";
-import { equitySessionLabel, previousEquitySessions } from "./equitySessions.ts";
+import { equitySessionClose, equitySessionLabel, previousEquitySessions } from "./equitySessions.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
-import { marketNumber, matchesCnSeries, validCnPrices, validMarketDay } from "./cnMarketValidation.ts";
+import { marketNumber, matchesCnSeries, validCnPrices, validMarketDay, validMarketTime } from "./cnMarketValidation.ts";
 import { cnListVenue } from "./screenerAssessment.ts";
 import { fundObjectives } from "./usFundProfiles.ts";
 import { isUSStockSymbol } from "./security.ts";
@@ -27,6 +28,7 @@ import type {
   ScanReporter,
   ScreenerFeed,
   ScreenerMarket,
+  ScreenerSampling,
   ScreenerOpportunity,
   ScreenerRecommendation,
   ScreenerSecurityType,
@@ -46,7 +48,7 @@ const maxResponseBytes = 2 * 1024 * 1024;
 const cacheTtlMs: Record<ScreenerMarket, number> = { CN: 90_000, US: 120_000 };
 const maxStaleFeedMs = 15 * 60_000;
 const staleRetryTtlMs = 20_000;
-export const screenerModelVersion = "rules-2026.12.2";
+export const screenerModelVersion = "rules-2026.12.3";
 const historyWindowDays = 90;
 const defaultRiskPerTradePercent = .5;
 const cache = new Map<ScreenerMarket, { value: ScreenerFeed; expiresAt: number; owner?: string }>();
@@ -58,6 +60,15 @@ export const screenerRequestTimeoutMs = 25_000;
 const researchFinancialCache = new Map<string, { rows: Array<Record<string, unknown>>; expiresAt: number }>();
 const researchUSFinancialCache = new Map<string, { value: FinancialDataset; expiresAt: number }>();
 const researchFinancialTtlMs = 30 * 60_000;
+
+// Expiry alone does not evict untouched symbols in long-running scans.
+function rememberResearch<T extends { expiresAt: number }>(cache: Map<string, T>, key: string, value: T, limit: number) {
+  const now = Date.now();
+  for (const [id, item] of cache) if (item.expiresAt <= now) cache.delete(id);
+  cache.delete(key);
+  if (cache.size >= limit) cache.delete(cache.keys().next().value!);
+  cache.set(key, value);
+}
 
 type CNQuote = {
   symbol: string;
@@ -87,10 +98,10 @@ type USQuote = {
   category: string;
   price: number;
   change: number;
-  previousClose: number;
-  open: number;
-  high: number;
-  low: number;
+  previousClose: number | null;
+  open: number | null;
+  high: number | null;
+  low: number | null;
   volume: number;
   amount: number;
   marketCap: number;
@@ -315,8 +326,11 @@ export function parseCNListResponse(body: string): CNQuote[] {
   return payload.flatMap((raw) => {
     if (!raw || typeof raw !== "object") return [];
     const item = raw as Record<string, unknown>;
-    const code = String(item.code ?? "").trim();
-    const symbol = String(item.symbol ?? "").trim().toLowerCase();
+    if ((typeof item.code !== "string" && typeof item.code !== "number") || typeof item.symbol !== "string") return [];
+    const code = String(item.code).trim();
+    const symbol = item.symbol.trim().toLowerCase();
+    const tickTime = typeof item.ticktime === "string" ? item.ticktime.trim() : "";
+    if ((item.ticktime != null && typeof item.ticktime !== "string") || (tickTime && !validMarketTime(tickTime))) return [];
     const venue = cnListVenue(code);
     const price = marketNumber(item.trade);
     const change = marketNumber(item.changepercent);
@@ -327,7 +341,9 @@ export function parseCNListResponse(body: string): CNQuote[] {
     const volume = marketNumber(item.volume);
     const amount = marketNumber(item.amount);
     const turnover = marketNumber(item.turnoverratio);
-    const rawDate = String(item.tradeDate ?? item.day ?? "").trim();
+    const rawDay = item.tradeDate ?? item.day ?? "";
+    if (typeof rawDay !== "string" && typeof rawDay !== "number") return [];
+    const rawDate = String(rawDay).trim();
     const tradeDate = normalizeTradeDate(rawDate);
     // Quote lookup uses the numeric code, while the history request uses the
     // exchange-prefixed symbol. Never join different securities across them.
@@ -346,10 +362,15 @@ export function parseCNListResponse(body: string): CNQuote[] {
       marketCap: nonNegativeNumber(item.mktcap) * 10_000,
       floatMarketCap: nonNegativeNumber(item.nmc) * 10_000,
       turnover,
-      tickTime: String(item.ticktime ?? "").trim(),
+      tickTime,
       tradeDate,
     }];
   });
+}
+
+function positiveQuoteField(value: unknown) {
+  const n = marketNumber(value);
+  return n != null && n > 0 ? n : null;
 }
 
 export function parseUSListResponse(body: string): { count: number; quotes: USQuote[]; invalidCount?: number } {
@@ -368,7 +389,7 @@ export function parseUSListResponse(body: string): { count: number; quotes: USQu
   const quotes = rows.flatMap((raw) => {
     if (!raw || typeof raw !== "object") return [];
     const item = raw as Record<string, unknown>;
-    const symbol = String(item.symbol ?? "").trim().toUpperCase();
+    const symbol = typeof item.symbol === "string" ? item.symbol.trim().toUpperCase() : "";
     const price = marketNumber(item.price);
     const change = marketNumber(item.chg);
     const volume = marketNumber(item.volume);
@@ -382,13 +403,14 @@ export function parseUSListResponse(body: string): { count: number; quotes: USQu
       category: String(item.category ?? "").trim(),
       price,
       change,
-      previousClose: positiveNumber(item.preclose) || price,
-      open: positiveNumber(item.open) || price,
-      high: positiveNumber(item.high) || price,
-      low: positiveNumber(item.low) || price,
+      // The movers list is a filter. Missing OHLC is not a flat session.
+      previousClose: positiveQuoteField(item.preclose),
+      open: positiveQuoteField(item.open),
+      high: positiveQuoteField(item.high),
+      low: positiveQuoteField(item.low),
       volume,
       amount: price * volume,
-      marketCap: nonNegativeNumber(item.mktcap),
+      marketCap: positiveQuoteField(item.mktcap) ?? 0,
     }];
   });
   const invalidCount = rows.length - quotes.length;
@@ -402,20 +424,27 @@ export function parseCNDailyResponse(body: string, expectedSymbol?: string): Dai
   } catch {
     throw new Error("A股日线数据无法解析");
   }
-  if (!Array.isArray(payload)) return [];
+  if (!Array.isArray(payload)) throw new Error("A股日线服务未返回列表");
+  let previous = "";
   return payload.map((raw) => {
     const item = (raw ?? {}) as Record<string, unknown>;
     if (expectedSymbol && !matchesCnSeries(item, expectedSymbol)) throw new ScanPriceBasisError("日 K 与请求证券不一致");
-    const date = String(item.day ?? item.date ?? "").slice(0, 10);
+    const stamp = item.day ?? item.date;
+    if (typeof stamp !== "string" || !/^\d{4}-\d{2}-\d{2}(?:[ T](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)?$/.test(stamp))
+      throw new ScanPriceBasisError("日 K 时间格式异常");
+    const date = stamp.slice(0, 10);
     const open = marketNumber(item.open);
     const high = marketNumber(item.high);
     const low = marketNumber(item.low);
     const close = marketNumber(item.close);
     const volume = marketNumber(item.volume);
     // Dropping a bad bar silently shifts every rolling high and volume window.
-    if (!validMarketDay(date) || open == null || close == null || high == null || low == null
-      || !validCnPrices(open, high, low, close) || volume == null || volume < 0)
+    if (!validMarketDay(date) || date <= previous || equitySessionClose("CN", date) === null
+      || open == null || close == null || high == null || low == null
+      || !validCnPrices(open, high, low, close) || volume == null || volume < 0
+      || !Number.isSafeInteger(volume) || !Number.isFinite(close * volume))
       throw new ScanPriceBasisError("日 K 日期、价格区间或成交量异常");
+    previous = date;
     return { date, open, high, low, close, volume, amount: close * volume };
   });
 }
@@ -833,9 +862,13 @@ async function enrichResearchScores(
   await mapLimited(candidates, market === "CN" ? 6 : 4, async ({ opportunity, rows }) => {
     const candles = dailySignalBars(researchCandles(rows), market, null);
     if (candles.length < 20) return;
+    // A list quote may have a wall time but no trading date. In that case
+    // keep its displayed price separate from the dated valuation input.
+    const quoteDate = opportunity.quoteEvidence?.tradeDate;
     const financials = market === "CN"
-      ? await fetchCNResearchFinancials(opportunity.symbol, opportunity.price, signal)
-      : await fetchCachedUSResearchFinancials(opportunity.symbol, signal);
+      ? await fetchCNResearchFinancials(opportunity.symbol, quoteDate ? opportunity.price : rows.at(-1)!.close,
+        quoteDate || opportunity.audit.lastBarDate, signal)
+      : await fetchCachedUSResearchFinancials(opportunity.symbol, opportunity.price, opportunity.audit.lastBarDate, signal);
     const indicators = calculateIndicators(candles);
     const report = buildStockScore({
       candles,
@@ -877,8 +910,11 @@ async function enrichResearchScores(
   }, signal);
 }
 
-async function fetchCNResearchFinancials(code: string, price: number, signal: AbortSignal): Promise<FinancialDataset> {
-  const cacheKey = `CN:${code}`;
+async function fetchCNResearchFinancials(code: string, price: number, date: string, signal: AbortSignal): Promise<FinancialDataset> {
+  signal.throwIfAborted();
+  const today = exchangeClock("CN", new Date(Date.now())).date;
+  if (!validMarketDay(date) || date > today || equitySessionClose("CN", date) == null) throw new Error("选股财务估值日无法核验");
+  const cacheKey = `CN:${code}:${date}:${today}`;
   const cached = researchFinancialCache.get(cacheKey);
   let rows = cached && cached.expiresAt > Date.now() ? cached.rows : null;
   if (!rows) {
@@ -903,19 +939,22 @@ async function fetchCNResearchFinancials(code: string, price: number, signal: Ab
       client: "WEB",
     })) url.searchParams.set(key, value);
     const payload = JSON.parse(await fetchText(url.toString(), 768 * 1024, signal)) as { result?: { data?: unknown } };
-    const today = exchangeClock("CN", new Date(Date.now())).date;
     // Retain a complete revision together across all derived statements.
     const periods = new Map<string, Record<string, unknown>>();
     for (const item of Array.isArray(payload.result?.data) ? payload.result.data : []) {
-      if (!item || typeof item !== "object" || String(item.SECURITY_CODE) !== code || item.SECUCODE !== secuCode
-        || !item.NOTICE_DATE || !isDisclosedReport(item, today)) continue;
+      if (!item || typeof item !== "object" || (typeof item.SECURITY_CODE !== "string" && typeof item.SECURITY_CODE !== "number")
+        || String(item.SECURITY_CODE) !== code || item.SECUCODE !== secuCode
+        || !item.NOTICE_DATE || !isDisclosedReport(item, date)) continue;
       const reported = researchDate(item.REPORT_DATE);
       const prior = periods.get(reported);
       if (!prior || researchDate(item.NOTICE_DATE) > researchDate(prior.NOTICE_DATE)) periods.set(reported, item);
     }
     rows = [...periods.values()].sort((a, b) => researchDate(b.REPORT_DATE).localeCompare(researchDate(a.REPORT_DATE)));
     if (!rows.length) throw new Error(`${code} 财务主指标为空`);
-    researchFinancialCache.set(cacheKey, { rows, expiresAt: Date.now() + researchFinancialTtlMs });
+    signal.throwIfAborted();
+    if (rows.length <= 50 && JSON.stringify(rows).length <= 64 * 1024) {
+      rememberResearch(researchFinancialCache, cacheKey, { rows, expiresAt: Date.now() + researchFinancialTtlMs }, 64);
+    }
   }
 
   const incomeRows = rows.map((row) => ({
@@ -964,7 +1003,7 @@ async function fetchCNResearchFinancials(code: string, price: number, signal: Ab
   const profitGrowth = period?.ttmYoY.parentNetProfit ?? null;
   dataset.snapshot = {
     ...dataset.snapshot,
-    asOfDate: researchDate(latest?.NOTICE_DATE),
+    asOfDate: date,
     closePrice: price,
     totalMarketCap: marketCap,
     totalShares: shares,
@@ -976,12 +1015,19 @@ async function fetchCNResearchFinancials(code: string, price: number, signal: Ab
   return dataset;
 }
 
-async function fetchCachedUSResearchFinancials(symbol: string, signal: AbortSignal): Promise<FinancialDataset> {
-  const cached = researchUSFinancialCache.get(symbol);
+async function fetchCachedUSResearchFinancials(symbol: string, price: number, date: string, signal: AbortSignal): Promise<FinancialDataset> {
+  signal.throwIfAborted();
+  // The valuation must use the exact daily close used in this batch. A newer
+  // intraday quote would silently give the same candidate two different bases.
+  const key = [symbol, date, price, exchangeClock("US").date].join(":");
+  const cached = researchUSFinancialCache.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
-  const value = await fetchUSFinancials(symbol, signal);
-  researchUSFinancialCache.set(symbol, { value, expiresAt: Date.now() + researchFinancialTtlMs });
-  return value;
+  const value = await fetchUSFinancials(symbol, signal, { code: symbol, price, date });
+  signal.throwIfAborted();
+  // buildStockScore only reads the latest already-computed reporting period.
+  const reduced = { ...value, reports: [], analysis: { ...value.analysis, periods: value.analysis.periods.slice(0, 1) } };
+  rememberResearch(researchUSFinancialCache, key, { value: reduced, expiresAt: Date.now() + researchFinancialTtlMs }, 32);
+  return reduced;
 }
 
 function researchCandles(rows: DailyRow[]): Candle[] {
@@ -1310,8 +1356,8 @@ async function buildCNFeed(signal: AbortSignal, report: ScanReporter, batch?: st
       sampling,
       analyzedCount: opportunities.length,
       failedHistoryCount,
-      ...coverageDiagnostics(marketList, failedHistoryCount),
-      quoteWarnings: coverageDiagnostics(marketList, 0).warnings,
+      ...coverageDiagnostics(marketList, sampling),
+      quoteWarnings: coverageDiagnostics(marketList).warnings,
       historyWindowDays,
       modelVersion: screenerModelVersion,
       delayed: true,
@@ -1364,21 +1410,23 @@ async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: st
     const latest = rows.at(-1);
     if (latest && latest.volume <= 0) throw new ScanPriceBasisError("最新日 K 无成交");
     if (latest) observedDates.push(latest.date);
+    const previous = rows.at(-2);
+    if (!latest || !previous || rows.length < 20) throw new Error("日线样本不足");
     // Batch history is raw. Keep a discontinuity out of scoring, ranking, and strategy evidence.
     const adjustments = adjustUSDailyRows(rows, quote.symbol, null);
     if ([...adjustments.values()].some(({ factor, uncertain }) => factor !== 1 || uncertain))
       throw new ScanPriceBasisError("价格口径待核验");
-    const effective = latest ? {
+    const effective = {
       ...quote,
       price: latest.close,
-      change: percentChange(latest.close, rows.at(-2)?.close ?? quote.previousClose),
-      previousClose: rows.at(-2)?.close ?? quote.previousClose,
+      change: percentChange(latest.close, previous.close),
+      previousClose: previous.close,
       open: latest.open,
       high: latest.high,
       low: latest.low,
       volume: latest.volume,
       amount: latest.amount || latest.close * latest.volume,
-    } : quote;
+    };
     const window = alignedBenchmarkWindow(rows, benchmarkRows);
     const seed = usSeed(effective, standardSymbols.has(quote.symbol) ? "standard" : "expanded");
     const opportunity = scoreScreenerOpportunity(seed, rows, benchmarkReturn20, !!window);
@@ -1444,8 +1492,8 @@ async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: st
       sampling,
       analyzedCount: opportunities.length,
       failedHistoryCount: analyzed.filter((result) => !result.ok).length,
-      ...coverageDiagnostics(marketList, sampling.shortHistory.length + sampling.failedHistory.length),
-      quoteWarnings: coverageDiagnostics(marketList, 0).warnings,
+      ...coverageDiagnostics(marketList, sampling),
+      quoteWarnings: coverageDiagnostics(marketList).warnings,
       historyWindowDays,
       modelVersion: screenerModelVersion,
       delayed: true,
@@ -1670,7 +1718,7 @@ function cnSeed(quote: CNQuote, current: LimitPoolItem | undefined, yesterday: L
   };
 }
 
-function usSeed(quote: USQuote, qualityTier: "standard" | "expanded" = "standard"): AnalysisSeed {
+function usSeed(quote: USQuote & Pick<AnalysisSeed, "previousClose" | "open" | "high" | "low">, qualityTier: "standard" | "expanded" = "standard"): AnalysisSeed {
   const shares = quote.price > 0 ? quote.marketCap / quote.price : 0;
   const industry = industryForUSQuote(quote);
   return {
@@ -2117,13 +2165,14 @@ export async function fetchText(url: string, maxBytes: number, signal?: AbortSig
           void response.body?.cancel().catch(() => {});
           throw new Error(`上游行情请求失败：HTTP ${response.status}`);
         }
-        const body = await response.text();
+        const body = await readBoundedText(response, maxBytes, deadline.signal, new TextDecoder("utf-8", { fatal: true }));
         deadline.signal.throwIfAborted();
-        if (new TextEncoder().encode(body).byteLength > maxBytes) {
+        if (!body) {
           retryable = false;
           throw new Error("上游行情响应超过安全上限");
         }
-        return body;
+        if (!body.raw && body.bytes) throw new Error("上游行情编码异常");
+        return body.raw;
       });
     } catch (reason) {
       signal?.throwIfAborted();
@@ -2172,11 +2221,11 @@ async function mapLimited<T, R>(items: T[], limit: number, worker: (item: T, ind
 
 function coverageDiagnostics(pages: {
   requestedPageCount: number; failedPageCount: number; coverageWarning?: string; pagesTimedOut?: boolean;
-}, failedHistoryCount: number) {
+}, sampling?: ScreenerSampling) {
   const warnings: string[] = [];
   if (pages.failedPageCount) warnings.push(`行情分页 ${pages.failedPageCount}/${pages.requestedPageCount} 页${pages.pagesTimedOut ? "超时或未完成" : "获取失败"}，已保留其余分页`);
   if (pages.coverageWarning) warnings.push(pages.coverageWarning);
-  if (failedHistoryCount) warnings.push(`${failedHistoryCount} 只候选历史数据不足或获取失败，已排除`);
+  warnings.push(...historyWarnings(sampling));
   return { requestedPageCount: pages.requestedPageCount, failedPageCount: pages.failedPageCount, incomplete: warnings.length > 0, warnings };
 }
 

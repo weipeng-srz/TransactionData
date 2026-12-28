@@ -1,8 +1,10 @@
+import { providerOk, readProviderText } from "./boundedText.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import { minuteRefreshIssue } from "./minuteQuality.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { cnStockVenue, eastmoneyStockMarket, marketNumber, matchesCnSeries, parseCnStockCode, validCnPrices, validMarketDay, validMarketTime } from "./cnMarketValidation.ts";
-import { equitySessionClose } from "./equitySessions.ts";
+import { equitySessionClose, equitySessionLabel } from "./equitySessions.ts";
+import { visibleCnMinute } from "./signalEvidence.ts";
 
 const minuteEndpoint = "https://quotes.sina.cn/cn/api/jsonp_v2.php/ticklens=/CN_MarketDataService.getKLineData";
 const quoteEndpoint = "https://hq.sinajs.cn/list=";
@@ -100,11 +102,19 @@ export async function fetchRealtimeSnapshot(code: string, signal?: AbortSignal):
 type MinuteBatch = { value: RealtimeMinuteCandle[] | null; fetchedAt: string };
 
 function minuteFields(batch: MinuteBatch, date: string, minuteSource: string) {
+  const clock = exchangeClock("CN", new Date(batch.fetchedAt));
   const minuteCandles = (batch.value ?? [])
-    .filter(bar => bar.time.startsWith(date + " "))
+    .filter(bar => bar.time.startsWith(date + " ") && visibleCnMinute(date, bar.time.slice(11, 16), clock, true))
     .map(bar => ({ ...bar, time: bar.time.slice(11, 16) }));
   const minuteStatus = batch.value === null ? "error" : minuteCandles.length ? "ready" : "empty";
   return { minuteSource, minuteCandles, minuteStatus, minuteFetchedAt: batch.fetchedAt } as const;
+}
+
+// The opening auction can be reported under the first 09:31 minute label
+// before 09:30. Until that interval starts, an empty series is expected.
+function minutesExpected(snapshot: RealtimeSnapshot) {
+  const clock = exchangeClock("CN", new Date(snapshot.minuteFetchedAt ?? snapshot.fetchedAt));
+  return snapshot.date < clock.date || clock.time >= "09:30:00";
 }
 
 async function fetchRealtimeSnapshotWithFallback(normalized: string, signal?: AbortSignal): Promise<RealtimeSnapshot> {
@@ -125,7 +135,7 @@ async function fetchRealtimeSnapshotWithFallback(normalized: string, signal?: Ab
         if (newer && newer.date + newer.time > primary.date + primary.time) primary = newer;
       }
       sinaUnavailableUntil = 0;
-      if (!minuteRefreshIssue(primary, "CN")) return primary;
+      if (!minutesExpected(primary) || !minuteRefreshIssue(primary, "CN")) return primary;
     } catch (reason) {
       signal?.throwIfAborted();
       primaryError = reason;
@@ -137,7 +147,7 @@ async function fetchRealtimeSnapshotWithFallback(normalized: string, signal?: Ab
   try {
     if (!primary) {
       const fallback = await fetchFallbackSnapshot(normalized, signal);
-      if (!primaryMinutes || !minuteRefreshIssue(fallback, "CN")) return fallback;
+      if (!primaryMinutes || !minutesExpected(fallback) || !minuteRefreshIssue(fallback, "CN")) return fallback;
       // The primary quote can fail independently of its own healthy minute
       // request. Never borrow another poll's series or update its timestamp.
       const alternate = { ...fallback, ...minuteFields(await primaryMinutes, fallback.date, "新浪分钟 K") };
@@ -236,11 +246,12 @@ export async function fetchPortfolioMinuteFallback(code: string, now?: Date, sig
     const rows = await request;
     const received = now ?? new Date();
     const clock = exchangeClock("CN", received);
-    const date = rows.at(-1)?.time.slice(0, 10);
-    if (clock.date !== date || equitySessionClose("CN", date) === null) throw new Error("未取得本交易日的分钟 K");
+    const date = clock.date;
+    const fetchedAt = received.toISOString();
+    const { minuteCandles } = minuteFields({ value: rows, fetchedAt }, date, minuteSource);
+    if (!minuteCandles.length || equitySessionClose("CN", date) === null) throw new Error("未取得本交易日的分钟 K");
     const sample = {
-      code, date, minuteSource, fetchedAt: received.toISOString(), minuteStatus: "ready" as const, quoteUnavailable: true as const,
-      minuteCandles: rows.filter((row) => row.time.startsWith(date)).map((row) => ({ ...row, time: row.time.slice(11, 16) })),
+      code, date, minuteSource, fetchedAt, minuteStatus: "ready" as const, quoteUnavailable: true as const, minuteCandles,
     };
     // Use the capture clock only to rank two real observations. Never
     // publish it as a quote timestamp when both quote providers failed.
@@ -439,7 +450,7 @@ async function fetchText(endpoint: string | URL, encoding: "utf-8" | "gbk", sign
 async function fetchProviderText(endpoint: string | URL, encoding: "utf-8" | "gbk", referer: string, signal?: AbortSignal, label = "备用实时行情"): Promise<string> {
   const deadline = createRequestDeadline(signal, 10_000);
   try {
-    const bytes = await deadline.run(async () => {
+    return await deadline.run(async () => {
       const response = await fetch(endpoint, {
         cache: "no-store",
         headers: {
@@ -451,16 +462,9 @@ async function fetchProviderText(endpoint: string | URL, encoding: "utf-8" | "gb
         },
         signal: deadline.signal,
       });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return response.arrayBuffer();
+      if (!providerOk(response)) throw new Error(`HTTP ${response.status}`);
+      return readProviderText(response, maxResponseBytes, deadline.signal, encoding);
     });
-    if (bytes.byteLength > maxResponseBytes) throw new Error("响应超过安全上限");
-    try {
-      return new TextDecoder(encoding).decode(bytes);
-    } catch {
-      // A runtime without GBK can still read ASCII stock codes and prices.
-      return new TextDecoder().decode(bytes);
-    }
   } catch (reason) {
     throw new Error(`${label}请求失败：${errorMessage(reason)}`);
   } finally {
@@ -469,14 +473,12 @@ async function fetchProviderText(endpoint: string | URL, encoding: "utf-8" | "gb
 }
 
 function marketStatus(date: string, time: string): string {
-  const now = new Date();
-  const nowDate = now.toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
-  const nowTime = now.toLocaleTimeString("sv-SE", { timeZone: "Asia/Shanghai", hour12: false });
-  if (date !== nowDate) return "非交易时段";
-  if ((nowTime >= "09:15:00" && nowTime <= "11:30:00") || (nowTime >= "13:00:00" && nowTime <= "15:00:00")) return "交易中";
-  if (nowTime > "11:30:00" && nowTime < "13:00:00") return "午间休市";
-  if (nowTime > "15:00:00" || time >= "15:00:00") return "已收盘";
-  return "等待开盘";
+  const clock = exchangeClock("CN");
+  if (date !== clock.date) return "非交易时段";
+  const session = equitySessionLabel("CN", date, clock.time);
+  if (session === "盘后" || time >= "15:00:00") return "已收盘";
+  if (session === "午休") return "午间休市";
+  return session === "连续竞价" || session === "收盘集合竞价" ? "交易中" : session;
 }
 
 function errorMessage(reason: unknown): string {

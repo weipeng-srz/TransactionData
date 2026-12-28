@@ -6,7 +6,8 @@ export default function ScanDetails({ feed, visible }: { feed: ScreenerFeed; vis
   const [symbol, setSymbol] = useState("");
   const { sampling, universeCount, scannedCount, failedPageCount, requestedPageCount } = feed.diagnostics;
   if (!sampling) return <p>旧快照未记录分组和排除明细，刷新后可查。</p>;
-  const query = symbol.trim().toUpperCase();
+  const raw = symbol.trim().toUpperCase();
+  const query = feed.market === "US" ? raw.replace(/^US:/, "") : raw.replace(/^CN:/, "");
   const scored = feed.opportunities.find((stock) => stock.symbol === query);
   const excluded = sampling.excluded.find((group) => group.symbols.includes(query));
   const reason = scored ? `已评分 ${scored.score} · ${visible.some(item => item.symbol === scored.symbol) ? "当前列表可见" : "未匹配当前策略或筛选"}`
@@ -14,6 +15,9 @@ export default function ScanDetails({ feed, visible }: { feed: ScreenerFeed; vis
     : excluded?.eligible ? "待评 · 首批样本限额" : excluded ? excluded.label : sampling.shortHistory.includes(query) ? "日 K 不足 20 根"
     : sampling.failedHistory.includes(query) ? "日 K 获取或评分失败" : "本轮未读到此代码的有效报价";
   return <div className={styles.scanDetails}>
+    <label>按代码核对 <input type="search" value={symbol} maxLength={15} placeholder={feed.market === "CN" ? "如 600000" : "如 AAPL"}
+      onChange={(event) => setSymbol(event.target.value)} /></label>
+    <output aria-live="polite">{query ? `${query} · ${reason}` : ""}</output>
     <p>行情源证券总数 {universeCount || "未知"} · 请求 {requestedPageCount} 页，失败 {failedPageCount} 页 · 有效去重报价 {scannedCount} 只。
       {feed.market === "CN" ? "最多读取 60 页，每页 100 只。" : "仅读涨幅榜前 14 页，每页 20 只。"}</p>
     <p>{feed.market === "CN"
@@ -24,8 +28,5 @@ export default function ScanDetails({ feed, visible }: { feed: ScreenerFeed; vis
     {sampling.shortHistory.length ? <p>日 K 不足 20 根 · {sampling.shortHistory.join("、")}</p> : null}
     {sampling.basisExcluded?.length ? <p>价格口径待核验 · {sampling.basisExcluded.join("、")}</p> : null}
     {sampling.failedHistory.length ? <p>日 K 获取或评分失败 · {sampling.failedHistory.join("、")}</p> : null}
-    <label>按代码核对 <input type="search" value={symbol} maxLength={15} placeholder={feed.market === "CN" ? "如 600000" : "如 AAPL"}
-      onChange={(event) => setSymbol(event.target.value)} /></label>
-    <output>{query ? `${query} · ${reason}` : ""}</output>
   </div>;
 }

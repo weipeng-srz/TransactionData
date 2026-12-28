@@ -102,6 +102,23 @@ Web 页面通过同域 API 获取数据。历史行情、成交下载和新闻�
 
 ## JSON 接口
 
+### 请求正文与参数
+
+[请求读取器](../web/app/lib/requestBody.ts)对原始正文逐块计字节。缺少或错误的 `Content-Length` 不能绕过限制。输入按严格 UTF-8 解码，损坏的 JSON 不进入账户写入。普通正文读取限时 10 秒，账户数据写入限时 30 秒。下表是请求上限，上游下载另有独立限制。
+
+| 路由 | 正文上限 | 处理方式 |
+| --- | --- | --- |
+| 个股 11 个 POST | `realtime-market`、`local-stock-trades` 各 2 KiB，其余各 4 KiB | 拒绝非法格式或超限请求，GET 返回 405 且 `Allow: POST` |
+| 读取正文的认证操作 | 8 KiB | 登录、注册、资料和密码操作共用认证读取器 |
+| `account-data` PUT | 单个解码后的值 2 MiB，信封 4 KiB | 另限传输总量为 6 × 2 MiB + 4 KiB，超限 413 |
+| `research-state` PUT、`holding-signals` POST | 分别为 96 KiB、512 KiB | 分开验证业务结构和会话 |
+| `telemetry` POST | 2 KiB | 丢弃无效事件，204 不能用来判断上报内容是否获接纳 |
+
+- 个股请求的代码、名称、日期和数值参数拒绝对象、数组和布尔值。`multiple`、`includeMinuteFallback` 出现时必须是布尔值。提供 `market` 或 `currency` 时必须与路由的 CN/CNY、US/USD 一致。各路由继续验证实际的格式、交易所和数值范围。
+- `account-data`、`holding-announcements`、`holding-turnover`、`stock-disclosures`、`holding-signals` 和 `screener` 拒绝同名重复查询参数。信号时间线的 `before`、`version` 成对提供且非空，分别最多 100 和 80 个字符。概览不混用筛选条件，标记已读不同时附带 `observations`。版本过期需重新读取。
+- 浏览器按 UTF-8 分块读取选股流，累计上限 12 MiB。检查进度结构、终态、市场和诊断计数。`analyzedCount` 等于候选数，和 `failedHistoryCount` 相加等于 `prefilterCount`。已完成的分页数和已评分的证券数分别展示。历史不足、价格口径待核验和请求失败分列，不能重叠计数。
+- `X-TrendSight-Snapshot: shared` 在沪深公司财报接口允许复用同一 Worker 内的短期结果。响应仍是 `no-store`，仍返回原 `fetchedAt`。完整条件和刷新行为见[数据来源](data-sources.md#财报复用与估值时点)。
+
 以下方法指有效业务方法；股票检索及数据路由还显式拒绝不支持的 GET。是否允许访客由 [accessPolicy.ts](../web/app/lib/accessPolicy.ts) 与 [middleware.ts](../web/middleware.ts) 统一判断，账户类 handler 还会验证会话。
 
 | 接口 | 方法 | 契约/实现入口 | 访问边界 |
@@ -284,7 +301,7 @@ A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次�
 
 - 两个 lookup 接口默认返回格式不变。多候选每个市场最多 10 项。沪深返回 `code/name`，美股另有 `market/currency` 及可选 `exchange`。查无候选可为空数组，缺交易所时保留未核验状态。
 - `ticklens.saved-workspace.v1` 兼容单份旧视图。顶层为最新视图，新增 `views[]` 存储命名项。`firstKey/lastKey` 表示实际时间边界，原 `range` 索引供旧版使用。公开参数见 [studyUrl](../web/app/lib/studyView.ts)，计算基准和叠图分别为 `benchmark/overlay`，`rule` 为 stable、v2、v3，`fee` 为往返百分数基础值（0 到 5）。公开参数不含视图名称。
-- 日 K 导出含币种、市场、行情口径、采集时间和逐行状态。历史行使用来源元数据，实时拼接行使用对应快照。美东与北京本地时间分别标在列名中。默认排除未定稿，可选“含暂态”。
+- 日 K 导出含币种、市场、行情口径、采集时间和逐行状态。历史行使用来源元数据，实时拼接行使用对应快照。美东与北京本地时间分别标在列名中。默认排除未定稿，可选“含暂态”。若筛选后为空，只提示原因。末列新增 `成交额口径`，取值为“估算”“实时快照”或“来源提供”。成交量为零时 VWAP 留空。首行或紧邻的前一根尚未定稿时，涨跌和涨跌幅均留空，不跨过争议行另找基准。
 - 财务所见表格采用当前区间和显示模式。原值 CSV 每行包含指标、数值、币种、单位、报告期末日、披露日、财政年度、财季、口径和字段。金额无缩写，比例按表内百分值，零保留，缺失留空。
 - 持仓导入显式市场、币种、货币符号冲突会拒绝对应行。信号 CSV 附带日期、市场、证券、方向、周期、状态、未读等筛选、时间与条数。首见时间缺失保留未知。
 - `ticklens.screener-research-pool.v1` 条目兼容可选 `renewedAt/hypothesis/invalidation/reviewDate/outcome`。交易复盘兼容可选 `quoteTime/followUps`。复盘恢复仍需通过领域校验。

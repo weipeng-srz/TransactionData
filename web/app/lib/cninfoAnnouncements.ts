@@ -1,3 +1,4 @@
+import { providerOk, readProviderText } from "./boundedText.ts";
 import { parseCninfoAnnouncements, type HoldingAnnouncementFeed } from "./holdingAnnouncements.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
@@ -21,9 +22,8 @@ async function cninfoForm(path: string, fields: Record<string, string>, signal: 
     body: new URLSearchParams(fields),
     signal,
   });
-  if (!response.ok) throw new Error(`巨潮资讯网请求失败（HTTP ${response.status}）`);
-  const body = await response.text();
-  if (new TextEncoder().encode(body).byteLength > 750_000) throw new Error("公告响应超出上限");
+  if (!providerOk(response)) throw new Error(`巨潮资讯网请求失败（HTTP ${response.status}）`);
+  const body = await readProviderText(response, 750_000, signal);
   return JSON.parse(body);
 }
 

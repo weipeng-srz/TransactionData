@@ -376,3 +376,20 @@ test("currency totals cancel decimal gains and losses independently of input ord
   assert.equal(journalStats(entries, "CN").netPnl, 0);
   assert.equal(journalStats(entries.reverse(), "CN").netPnl, 0);
 });
+
+test("backup equality ignores object insertion order and current rule scores exclude conflicting text", () => {
+  const rule = validRule();
+  const entry = completedTrade();
+  const legacy = Object.fromEntries(Object.entries(entry).reverse());
+  delete legacy.strategyId;
+  const different = { ...rule, action: "一条来自其他版本的规则" };
+  const other = completedTrade({ ruleChecks: [{ ...snapshotTradingRule(different), result: "followed" }] });
+  const merged = mergeJournal({ ...emptyJournal(), entries: [entry], rules: [rule] },
+    { ...emptyJournal(), entries: [legacy, other], rules: [different] });
+  assert.equal(merged.conflicts.length, 1);
+  assert.equal(merged.divergentChecks, 1);
+  assert.equal(merged.addedEntries, 1);
+  assert.equal(ruleStats(rule.id, merged.state.entries, rule.version, rule).sampleCount, 0);
+  assert.equal(ruleStats(rule.id, merged.state.entries, undefined, rule).sampleCount, 1);
+  assert.equal(merged.state.entries[1].ruleChecks[0].action, different.action);
+});

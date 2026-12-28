@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { previousEquitySessions } from "../app/lib/equitySessions.ts";
 import {
   buildStrategyEvidence,
   fetchText,
@@ -33,8 +34,8 @@ test("screener parses Sina US JSONP and applies raw quote fields", () => {
 });
 
 test("screener scoring is derived from daily prices and exposes transparent factors", () => {
-  const rows = parseCNDailyResponse(JSON.stringify(Array.from({ length: 30 }, (_, index) => ({
-    day: `2026-07-${String(index + 1).padStart(2, "0")}`,
+  const rows = parseCNDailyResponse(JSON.stringify(previousEquitySessions("CN", "2026-07-31", 30).reverse().map((day, index) => ({
+    day,
     open: 10 + index * .1,
     high: 10.3 + index * .1,
     low: 9.9 + index * .1,
@@ -61,7 +62,7 @@ test("screener scoring is derived from daily prices and exposes transparent fact
   assert.ok(opportunity.plan.stopDistancePercent > 0);
   assert.ok(opportunity.plan.suggestedPositionPercent > 0 && opportunity.plan.suggestedPositionPercent <= 20);
   assert.equal(opportunity.chart.prices.length, 30);
-  assert.equal(opportunity.audit.modelVersion, "rules-2026.12.2");
+  assert.equal(opportunity.audit.modelVersion, "rules-2026.12.3");
   assert.equal(opportunity.securityType, "股票");
   assert.ok(opportunity.phaseAnalysis.mainUptrend.score >= 0 && opportunity.phaseAnalysis.mainUptrend.score <= 100);
   assert.ok(opportunity.phaseAnalysis.accumulation.score >= 0 && opportunity.phaseAnalysis.accumulation.score <= 100);
@@ -170,4 +171,13 @@ test("an absent current bar never drops yesterday's high or awards an abbreviate
   const second = scoreScreenerOpportunity({ ...seed, price: 12.12 }, rows.slice(-20).map((row, i) => ({ ...row, high: i === 19 ? 12.84 : 12 })));
   assert.equal(second.plan.reference.high, 12.84);
   assert.doesNotMatch(second.signal, /新高/);
+});
+
+test("the CN daily provider cannot shift a scoring window with holidays, weekends or repeated dates", () => {
+  const bar = day => ({ day, open: 10, high: 12, low: 9, close: 11, volume: 200 });
+  const parse = dates => parseCNDailyResponse(JSON.stringify(dates.map(bar)), "sh600000");
+  for (const dates of [["2026-10-05"], ["2026-12-26"], ["2026-12-25", "2026-12-25"], ["2026-12-25", "2026-12-24"]]) {
+    assert.throws(() => parse(dates), /日 K/);
+  }
+  assert.equal(parse(["2026-12-24", "2026-12-25"]).length, 2);
 });

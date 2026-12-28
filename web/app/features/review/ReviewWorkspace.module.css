@@ -93,7 +93,7 @@ ul.error { display: block; padding-left: 32px; }
 .record h3 { margin: 8px 0 6px; }
 .record h3 button { padding: 0; border: 0; min-height: 30px; text-align: left; font-size: 17px; font-weight: 600; background: none; overflow-wrap: anywhere; }
 .identity { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 12px; font-size: 12px; overflow-wrap: anywhere; }
-.identity a { color: var(--apple-text); font-weight: 600; }
+.identity a { min-height: 28px; line-height: 28px; color: var(--apple-text); font-weight: 600; }
 .identity span { font-size: 11px; color: var(--apple-secondary); font-weight: 400; }
 .priceStrip { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; padding: 12px 0; border-top: 1px solid var(--apple-border); border-bottom: 1px solid var(--apple-border); }
 .priceStrip > div { display: grid; min-width: 0; gap: 5px; align-content: start; overflow-wrap: anywhere; }
@@ -256,4 +256,21 @@ ul.error { display: block; padding-left: 32px; }
 @media (min-width: 1120px) {
   .filters { grid-template-columns: minmax(184px,1.65fr) minmax(106px,1fr) minmax(126px,1fr) repeat(2,minmax(150px,1.1fr)); }
   .filters .search, .filters label:nth-last-child(-n+2) { grid-column: auto; }
+}
+
+.pnlOutcomes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 16px; }
+.pnlOutcomes > div { grid-column: 1 / -1; height: 7px; border-radius: 4px; overflow: hidden; display: flex; }
+.pnlOutcomes [data-outcome="up"] { --result-color: var(--apple-rise); }
+.pnlOutcomes [data-outcome="flat"] { --result-color: var(--apple-tertiary); }
+.pnlOutcomes [data-outcome="down"] { --result-color: var(--apple-fall); }
+.pnlOutcomes span { flex-basis: 0; background: var(--result-color); }
+.pnlOutcomes button { min-width: 0; font-size: 13px; padding-inline: 4px; font-variant-numeric: tabular-nums; }
+.pnlOutcomes button::before { content: ""; display: inline-block; height: 7px; width: 7px; margin-right: 6px; vertical-align: 2px; background: var(--result-color); border-radius: 50%; }
+.tradeCoverage progress { appearance: none; background: var(--apple-fill); border: 0; border-radius: 4px; overflow: hidden; }
+.tradeCoverage progress::-webkit-progress-bar { background: var(--apple-fill); }
+.tradeCoverage progress::-webkit-progress-value { background: var(--apple-accent); }
+.tradeCoverage progress::-moz-progress-bar { background: var(--apple-accent); }
+@media (max-width: 820px) {
+  .pnlOutcomes { gap: 6px; }
+  .pnlOutcomes button { min-height: 44px; font-size: 12px; }
 }

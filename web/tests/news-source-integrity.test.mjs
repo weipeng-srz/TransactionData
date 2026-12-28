@@ -103,7 +103,7 @@ test("a slow primary response body leaves budget for the CN backup even if text 
   let primarySignal;
   mockSources(t, (_, { signal }) => {
     primarySignal = signal;
-    return { ok: true, text: () => new Promise(() => {}) };
+    return new Response(new ReadableStream());
   }, () => Response.json({ code: 1, data: { list: [backup] } }));
   const pending = fetchRemoteNewsCsv(code, 10);
   await new Promise(resolve => setImmediate(resolve));

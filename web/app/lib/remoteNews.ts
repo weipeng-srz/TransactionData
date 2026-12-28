@@ -1,3 +1,4 @@
+import { providerOk, readProviderText } from "./boundedText.ts";
 import { cnStockVenue, parseCnStockCode } from "./cnMarketValidation.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { lookupStock } from "./stockLookup.ts";
@@ -70,9 +71,8 @@ async function fetchSinaNews(name: string, signal: AbortSignal, start?: string, 
       headers: { Accept: "application/json", Referer: "https://search.sina.com.cn/", "User-Agent": "Mozilla/5.0 (compatible; TickLens/2.0)" },
       signal,
     });
-    if (!response.ok) throw new Error("新浪搜索请求失败");
-    const body = await response.text();
-    if (new TextEncoder().encode(body).byteLength > maxResponseBytes) throw new Error("响应超过安全上限");
+    if (!providerOk(response)) throw new Error("新浪搜索请求失败");
+    const body = await readProviderText(response, maxResponseBytes, signal);
     const payload = JSON.parse(body);
     if (through && payload?.code === 0 && payload.data?.total === 0 && payload.data.list === null) break;
     items.push(...parseSinaNewsList(payload));

@@ -1,3 +1,4 @@
+import { readStockRequest } from "../../lib/requestBody.ts";
 import { fetchRemoteNews, normalizeRemoteNewsRequest } from "../../lib/remoteNews.ts";
 
 export async function POST(request: Request) {
@@ -5,10 +6,7 @@ export async function POST(request: Request) {
   let limit: number;
   let through: string | undefined;
   try {
-    const body = await request.text();
-    if (new TextEncoder().encode(body).byteLength > 4096) throw new Error("请求内容过大");
-    let input: unknown;
-    try { input = JSON.parse(body); } catch { throw new Error("请求内容不是有效的 JSON"); }
+    const input = await readStockRequest(request, "CN");
     ({ code, limit, through } = normalizeRemoteNewsRequest(input));
   } catch (reason) {
     return Response.json({ error: reason instanceof Error ? reason.message : "新闻请求无效" }, { status: 400, headers: { "Cache-Control": "no-store" } });

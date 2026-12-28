@@ -728,13 +728,13 @@
   gap: 8px;
 }
 
+.globalMetric header { flex-wrap: wrap; row-gap: 2px; }
 .globalMetric header span {
-  overflow: hidden;
   color: var(--portfolio-secondary);
   font-size: 11px;
   font-weight: 590;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .globalMetric header em {
@@ -1701,7 +1701,11 @@
 .quoteCoverage { min-width: 0; max-width: 100%; margin-inline-start: auto; }
 .quoteCoverage[open] { flex-basis: 100%; }
 .quoteCoverage summary { cursor: pointer; color: var(--portfolio-text); font-weight: 650; }
-.coverageCounts { display: inline-flex; flex-wrap: wrap; gap: 4px 16px; color: var(--portfolio-secondary); font-weight: 400; }
+.coverageCounts { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; color: var(--portfolio-secondary); font-weight: 400; }
+.coverageScope { font-weight: 550; }
+.coverageWait { margin-inline-start: 12px; color: var(--portfolio-secondary); white-space: nowrap; font-weight: 450; }
+.coverageCounts > span { white-space: nowrap; }
+.quoteCoverage[open] { padding: 12px; border-radius: 10px; background: var(--portfolio-muted-surface); }
 .coverageCounts b { color: var(--portfolio-text); font-variant-numeric: tabular-nums; }
 .coverageCounts b[data-partial="true"] { color: var(--portfolio-amber); }
 .coverageAction { margin-inline-start: 12px; color: var(--portfolio-blue); font-weight: 550; white-space: nowrap; }
@@ -1740,7 +1744,7 @@
 }
 .watchlistCard[data-empty="true"] .listActions :is(label, .refreshQuotes),
 .watchlistCard[data-empty="true"][data-view="watchlist"] .listHeader { display: none; }
-.signalJump { display: block; margin-block: .45rem; font-size: .875rem; color: var(--portfolio-blue); }
+.signalJump { display: flex; width: fit-content; align-items: center; min-height: 28px; margin-block: .2rem; font-size: .875rem; color: var(--portfolio-blue); }
 .holdingFilter {
   display: flex;
   flex-wrap: wrap;
@@ -1777,14 +1781,14 @@
 
 /* Keep the portfolio actions and the first position within reach on a laptop. */
 @media (min-width: 821px) {
-  .content { padding-top: 24px; }
+  .content { padding-top: 18px; }
   .chapterAnchor, .holdingsOverview { scroll-margin-top: calc(var(--desktop-banner-offset, 88px) + 64px); }
-  .workspaceHeading { margin-bottom: 14px; }
+  .workspaceHeading { margin-bottom: 10px; }
   .content > [role="tabpanel"] { padding-top: 8px; }
   .getStarted { margin: 16px 0 0; }
-  .watchlistCard { margin-top: 16px; }
+  .watchlistCard { margin-top: 12px; }
   .holdingsOverview[hidden] + .watchlistCard { margin-top: 0; }
-  .listHeader { min-height: 0; padding: 14px 20px; align-items: center; gap: 14px; }
+  .listHeader { min-height: 0; padding: 12px 20px; align-items: center; gap: 14px; }
   .listHeader > div:first-child { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; }
   .listHeader h2 { margin: 0; font-size: 19px; }
   .listHeader p, .returnsHeader > div:first-child p { display: none; }
@@ -1837,7 +1841,7 @@
     background: transparent;
   }
   .returnsFormula span { font-size: 12px; }
-  .marketReturnCard { min-height: 0; padding: 14px 20px; gap: 10px 16px; }
+  .marketReturnCard { min-height: 0; align-content: start; padding: 12px 18px; gap: 8px 14px; }
   .holdingsOverview[data-empty="false"] .fxRateField:not(.fxRateInvalid) > small { display: none; }
   .returnDetails { align-content: start; gap: 12px; }
   .returnDetails > div { align-content: start; }
@@ -1860,6 +1864,8 @@
   .returnPrimary > strong { font-size: clamp(19px, 1.6vw, 26px); }
   .returnDetails { border-top: 0; padding-top: 0; }
   .returnDetails dd small { display: block; margin: 4px 0 0; }
+  .returnDetails > div { gap: 3px; }
+  .returnsMarkets .marketReturnCard > header { min-height: 30px; }
   .fxRateField { grid-template-columns: auto minmax(135px, 160px); align-items: center; gap: 3px 8px; }
   .fxRateField small { grid-column: 1 / -1; text-align: right; }
 }
@@ -1872,4 +1878,23 @@
 }
 @media (max-width: 480px) {
   .returnDetails { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+}
+
+.monitorBar:empty { display: none; }
+@media (min-width: 1080px) {
+  .monitorBar:not(:empty) {
+    display: flex;
+    align-items: stretch;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-block: 10px;
+  }
+  .monitorBar > section { flex: 1 1 780px; margin: 0; }
+  .monitorBar > :global(details.price-monitor) {
+    flex: 0 1 auto;
+    align-content: center;
+    margin: 0;
+    padding-block: 9px;
+  }
+  .monitorBar > :global(details.price-monitor[open]) { flex-basis: 100%; }
 }

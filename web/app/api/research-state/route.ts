@@ -1,3 +1,4 @@
+import { readRequestBody } from "../../lib/requestBody.ts";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "../../../db/index.ts";
 import { researchStates } from "../../../db/schema.ts";
@@ -66,14 +67,14 @@ export function createResearchStateHandlers(overrides: Partial<ResearchStateDepe
     }
     if (!userKey) return Response.json({ error: "当前访问没有可用的用户身份" }, { status: 401, headers: noStoreHeaders });
 
-    const body = await request.text();
-    if (new TextEncoder().encode(body).byteLength > maxPayloadBytes) {
-      return requestError("研究状态超过保存上限", 413);
-    }
+    const body = await readRequestBody(request, maxPayloadBytes).catch(() => undefined);
+    if (body === undefined) return Response.json({ error: "研究状态读取中断，请重试", code: "RESEARCH_STATE_UNAVAILABLE" },
+      { status: 503, headers: noStoreHeaders });
+    if (body === null) return requestError("研究状态超过保存上限", 413);
 
     let input: { state?: unknown };
     try {
-      input = JSON.parse(body) as { state?: unknown };
+      input = JSON.parse(body.raw) as { state?: unknown };
     } catch {
       return requestError("请求体必须是有效的 JSON", 400);
     }

@@ -138,7 +138,7 @@ function quoteLine(symbol, fields) {
 test("Christmas at 17:09 Beijing excludes the four weekday markets and New York from open breadth, retaining cash", () => {
   const now = new Date("2026-12-25T17:09:00+08:00");
   const body = ["b_FTSE", "b_DAX", "b_CAC", "b_SENSEX"].map((symbol, i) =>
-    quoteLine(symbol, ["x", "100", "1", i ? "1" : "-1", "", "", "2026-12-24", "12:00:00"])).join("\n");
+    quoteLine(symbol, ["x", "100", i ? "1" : "-1", i ? "1" : "-1", "", "", "2026-12-24", "12:00:00"])).join("\n");
   const quotes = parseGlobalIndexResponse(body, now);
   assert.deepEqual(quotes.map(({ marketStatus }) => marketStatus), Array(4).fill("节假日休市"));
   const us = parseUSMarketResponse([

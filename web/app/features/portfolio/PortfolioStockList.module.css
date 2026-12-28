@@ -14,7 +14,7 @@
 .columnHeader {
   min-height: 40px;
   color: var(--portfolio-tertiary);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   border-bottom: 1px solid var(--portfolio-border);
   background: var(--portfolio-muted-surface);
@@ -40,6 +40,7 @@
   cursor: pointer;
 }
 .rowDetails { padding: 0 20px 8px; }
+.retryGroup { display: flex; flex-wrap: wrap; gap: 5px; grid-column: 1 / -1; }
 .rowDetails > summary {
   width: fit-content;
   min-height: 32px;
@@ -398,8 +399,15 @@
 @media (min-width: 821px) {
   .rowActions .openStock { display: grid; }
   .rowActions button { flex-shrink: 0; opacity: 1; }
-  .primaryRow { min-height: 96px; padding-block: 8px; }
-  .rowDetails { padding-bottom: 5px; }
+  .primaryRow { min-height: 88px; padding-block: 10px 4px; }
+  .rowDetails { padding-bottom: 6px; }
+  .rowDetails > summary { min-height: 28px; font-size: 13px; }
+  .primaryRow .stockIdentity strong { font-size: 16px; font-weight: 650; }
+  .primaryRow :is(.priceCell, .profitCell, .dayProfitCell, .holdingCell) > strong {
+    font-size: 17px; line-height: 1.35; font-variant-numeric: tabular-nums;
+  }
+  .primaryRow .priceCell > span { font-size: 14px; font-weight: 550; }
+  .retryGroup .retryLink { min-height: 30px; font-size: 13px; }
   .stockRow:focus-within,
   .stockRow:hover { background: color-mix(in srgb, var(--portfolio-blue) 3%, transparent); }
   .stockIdentity strong,
@@ -509,8 +517,13 @@
 }
 
 .priceCell .quoteEvidence {
-  white-space: normal; overflow-wrap: anywhere; text-overflow: unset; line-height: 1.35;
+  white-space: normal; overflow-wrap: anywhere; text-overflow: unset; line-height: 1.35; text-wrap: balance;
   color: var(--portfolio-secondary); font-size: .8125rem;
+}
+.stockIdentity .quoteStatus:is([data-kind="stale"], [data-kind="missing"], [data-kind="unverified"]) {
+  color: var(--portfolio-amber);
+  background: color-mix(in srgb, var(--portfolio-amber) 9%, transparent);
+  border: 0;
 }
 .quoteStatus[data-kind="previous"], .quoteStatus[data-kind="stale"], .quoteStatus[data-kind="missing"], .quoteStatus[data-kind="unverified"] {
   color: var(--portfolio-text);

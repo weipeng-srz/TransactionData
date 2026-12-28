@@ -1,3 +1,4 @@
+import { providerOk, readProviderText } from "./boundedText.ts";
 import { lookupStock } from "./stockLookup.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { cnStockVenue, marketNumber as finiteNumber, matchesCnSeries, parseCnStockCode, validCnPrices, validMarketDay } from "./cnMarketValidation.ts";
@@ -44,6 +45,7 @@ function cnIndexCode(rawCode: string): string {
 export function normalizeRemoteMarketRequest(value: unknown): RemoteMarketRequest {
   if (!value || typeof value !== "object") throw new Error("请求内容无效");
   const input = value as { code?: unknown; days?: unknown; kind?: unknown };
+  if (input.kind !== undefined && input.kind !== "stock" && input.kind !== "index") throw new Error("行情类型必须为股票或指数");
   const rawCode = String(input.code ?? "").trim();
   const code = input.kind === "index" ? cnIndexCode(rawCode) : parseCnStockCode(rawCode);
   if (!code) throw new Error("请输入有效的 6 位沪深代码");
@@ -52,14 +54,20 @@ export function normalizeRemoteMarketRequest(value: unknown): RemoteMarketReques
   return { code, days, kind: input.kind === "index" ? "index" : "stock" };
 }
 
-export async function fetchRemoteMarketCsv(request: RemoteMarketRequest): Promise<string> {
+export async function fetchRemoteMarketCsv(request: RemoteMarketRequest, signal?: AbortSignal): Promise<string> {
   const symbol = toSinaSymbol(request.code, request.kind);
-  const [{ rows, fetchedAt }, name, factors, marketProfile] = await Promise.all([
-    fetchKlines(symbol, request.days),
-    resolveName(request.code, request.kind),
-    request.kind === "stock" ? fetchFactors(symbol) : Promise.resolve([] as FactorEvent[]),
-    request.kind === "stock" ? fetchMarketProfile(symbol, request.code).catch(() => null) : Promise.resolve(null),
-  ]);
+  signal?.throwIfAborted();
+  const batch = createRequestDeadline(signal, 14_000);
+  const [{ rows, fetchedAt }, name, factors, marketProfile] = await batch.run(() => Promise.all([
+    fetchKlines(symbol, request.days, batch.signal),
+    resolveName(request.code, request.kind, batch.signal),
+    request.kind === "stock" ? fetchFactors(symbol, batch.signal) : Promise.resolve([] as FactorEvent[]),
+    request.kind === "stock" ? fetchMarketProfile(symbol, request.code, batch.signal).catch(() => null) : Promise.resolve(null),
+  ])).finally(() => {
+    // When a required source fails, stop the remaining optional lookups too.
+    batch.cancel();
+    batch.dispose();
+  });
   if (!rows.length) throw new Error("行情服务没有返回可用的历史数据");
   // The float and adjustment providers can be a session ahead of the last
   // daily candle. Carry only today's metadata, never an extra OHLC bar.
@@ -134,13 +142,13 @@ export async function fetchLatestRemotePrice(code: string, kind: "stock" | "inde
   return latest.close;
 }
 
-async function fetchKlines(symbol: string, days: number) {
+async function fetchKlines(symbol: string, days: number, signal?: AbortSignal) {
   const endpoint = new URL(sinaKlineEndpoint);
   endpoint.searchParams.set("symbol", symbol);
   endpoint.searchParams.set("scale", "240");
   endpoint.searchParams.set("ma", "no");
   endpoint.searchParams.set("datalen", String(days));
-  const body = await safeFetchText(endpoint, "https://finance.sina.com.cn/");
+  const body = await safeFetchText(endpoint, "https://finance.sina.com.cn/", signal);
   // Attribute the observation to the K-line body, before parsing or waiting
   // for name, capital and adjustment lookups that might straddle the close.
   const fetchedAt = new Date().toISOString();
@@ -177,10 +185,10 @@ async function fetchKlines(symbol: string, days: number) {
   return { rows, fetchedAt };
 }
 
-async function fetchFactors(symbol: string): Promise<FactorEvent[]> {
+async function fetchFactors(symbol: string, signal?: AbortSignal): Promise<FactorEvent[]> {
   const today = exchangeClock("CN").date;
   const endpoint = `${sinaFactorBase}/${symbol}/qfq.js?d=${today}`;
-  const body = await safeFetchText(endpoint, "https://finance.sina.com.cn/");
+  const body = await safeFetchText(endpoint, "https://finance.sina.com.cn/", signal);
   const start = body.indexOf("{");
   const end = body.lastIndexOf("}");
   if (start < 0 || end <= start) throw new Error("前复权因子服务返回了异常内容，无法确认价格口径");
@@ -201,8 +209,8 @@ async function fetchFactors(symbol: string): Promise<FactorEvent[]> {
   }).sort((left, right) => right.date.localeCompare(left.date));
 }
 
-async function fetchMarketProfile(symbol: string, expectedCode: string): Promise<MarketProfile | null> {
-  const body = await safeFetchText(`${tencentQuoteEndpoint}${symbol}`, "https://gu.qq.com/");
+async function fetchMarketProfile(symbol: string, expectedCode: string, signal?: AbortSignal): Promise<MarketProfile | null> {
+  const body = await safeFetchText(`${tencentQuoteEndpoint}${symbol}`, "https://gu.qq.com/", signal);
   const profile = parseTencentMarketProfile(body, expectedCode);
   const clock = exchangeClock("CN");
   return profile && (profile.date < clock.date || (profile.date === clock.date && profile.time <= clock.time)) ? profile : null;
@@ -227,10 +235,10 @@ export function parseTencentMarketProfile(body: string, expectedCode: string) {
   };
 }
 
-async function resolveName(code: string, kind: "stock" | "index"): Promise<string> {
+async function resolveName(code: string, kind: "stock" | "index", signal?: AbortSignal): Promise<string> {
   if (kind === "index") return ({ "000300": "沪深300", "000001": "上证指数", "399001": "深证成指", "399006": "创业板指" } as Record<string, string>)[code] ?? code;
   try {
-    return (await lookupStock(code)).name;
+    return (await lookupStock(code, signal)).name;
   } catch {
     return code;
   }
@@ -245,8 +253,8 @@ function toSinaSymbol(code: string, kind: "stock" | "index"): string {
   return cnStockVenue(code) + code;
 }
 
-async function safeFetchText(endpoint: string | URL, referer: string): Promise<string> {
-  const deadline = createRequestDeadline(undefined, 14_000);
+async function safeFetchText(endpoint: string | URL, referer: string, signal?: AbortSignal): Promise<string> {
+  const deadline = createRequestDeadline(signal, 14_000);
   try {
     return await deadline.run(async () => {
       const response = await fetch(endpoint, {
@@ -254,10 +262,8 @@ async function safeFetchText(endpoint: string | URL, referer: string): Promise<s
         headers: { Accept: "application/json,text/javascript,*/*;q=0.8", Referer: referer, "User-Agent": "Mozilla/5.0 (compatible; TickLens/2.0)" },
         signal: deadline.signal,
       });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const body = await response.text();
-      if (body.length > maxResponseBytes) throw new Error("行情响应超过安全上限");
-      return body;
+      if (!providerOk(response)) throw new Error(`HTTP ${response.status}`);
+      return readProviderText(response, maxResponseBytes, deadline.signal);
     });
   } catch (reason) {
     throw new Error(`行情网络请求失败：${reason instanceof Error ? reason.message : "连接异常"}`);

@@ -333,3 +333,34 @@ test("truncated successful histories cannot roll either cache backward or hide t
     assert.ok(feed.historyIssues.some(message => /VIX.*2026-12-11/.test(message)));
   }
 });
+
+test("duplicate index conflicts stay quarantined per symbol, including VIX, cash and proxy records", () => {
+  const up = line("s_sh000001", ["上证", 3001, 1, 0.03]);
+  const down = line("s_sh000001", ["上证", 2999, -1, -0.03]);
+  const asia = line("b_NKY", ["N225", 40000, 0, 0]);
+  assert.deepEqual(parseGlobalIndexResponse(up + down + up + asia + asia, at).map(q => q.id), ["nikkei"]);
+  const vix = line("b_VIX", ["VIX", 19, -1, -5]);
+  assert.equal(parseFearGaugeQuotes(vix + vix, [], at).length, 1);
+  assert.equal(parseFearGaugeQuotes(vix + line("b_VIX", ["VIX", 20, 0, 0]), [], at).length, 0);
+  const dow = usLine("gb_$dji", "Dec 14 01:00PM EST");
+  const sp = usLine("gb_inx", "Dec 14 01:00PM EST");
+  assert.deepEqual(parseUSMarketResponse(dow + sp + line("gb_$dji", ["index", "98", "-1"]) + dow + sp, at).map(q => q.id), ["sp500"]);
+  const night = new Date("2026-12-15T02:00:01Z");
+  const future = price => line("hf_YM", Object.assign(Array(13).fill(""), { 0: price, 6: "10:00:00", 7: "100", 12: "2026-12-15" }));
+  const [quote] = parseUSMarketResponse(dow + future(103) + future(99), night);
+  assert.equal(quote.phaseIsProxy, false);
+  assert.equal(quote.cashChangePct, 1);
+  assert.ok(quote.phaseIssue);
+});
+
+test("a single impossible index or malformed precision never invalidates healthy neighbours", () => {
+  const long = "99." + "9".repeat(101);
+  const invalid = [
+    line("sh000001", Object.assign(Array(33).fill(""), { 2: long, 3: "102", 30: "2026-12-14", 31: "15:00:00" })),
+    line("s_sz399001", ["深证", long, 1, 1]),
+    line("b_FTSE", ["FTSE", 100, -1, 1]),
+    line("b_AS51", ["ASX", 1, 10, 1]),
+  ].join("\n");
+  const ok = line("b_NKY", ["N225", 40000, -0.01, 0]);
+  assert.deepEqual(parseGlobalIndexResponse(invalid + ok, at).map(q => q.id), ["nikkei"]);
+});

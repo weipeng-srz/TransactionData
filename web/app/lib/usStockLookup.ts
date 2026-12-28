@@ -1,3 +1,4 @@
+import { providerOk, readProviderText } from "./boundedText.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { isUSStockSymbol, normalizeUSSymbol, type StockIdentity } from "./security.ts";
 
@@ -66,10 +67,8 @@ export async function lookupUSCandidates(query: string, signal?: AbortSignal): P
         },
         signal: deadline.signal,
       });
-      if (!response.ok) throw new Error(`美股检索服务请求失败：HTTP ${response.status}`);
-      const bytes = await response.arrayBuffer();
-      if (bytes.byteLength > maxResponseBytes) throw new Error("美股检索响应超过安全上限");
-      const body = decodeText(bytes, "gbk");
+      if (!providerOk(response)) throw new Error(`美股检索服务请求失败：HTTP ${response.status}`);
+      const body = await readProviderText(response, maxResponseBytes, deadline.signal, "gbk");
       if (!/^\s*var\s+trendsight="[^"]*";?\s*$/.test(body)) throw new Error("美股检索响应格式异常");
       const candidates = parseUSStockSuggestions(body);
       const querySymbol = normalizeUSSymbol(normalizedQuery);
@@ -79,13 +78,5 @@ export async function lookupUSCandidates(query: string, signal?: AbortSignal): P
     });
   } finally {
     deadline.dispose();
-  }
-}
-
-function decodeText(bytes: ArrayBuffer, encoding: "gbk" | "utf-8"): string {
-  try {
-    return new TextDecoder(encoding).decode(bytes);
-  } catch {
-    return new TextDecoder().decode(bytes);
   }
 }

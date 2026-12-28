@@ -1,11 +1,10 @@
+import { readStockRequest } from "../../lib/requestBody.ts";
 import { fetchDailyTradesCsv, normalizeDailyTradesRequest, type DailyTradesRequest } from "../../lib/dailyTrades.ts";
 
 export async function POST(request: Request) {
   let payload: DailyTradesRequest;
   try {
-    const body = await request.text();
-    if (new TextEncoder().encode(body).byteLength > 2048) throw new Error("请求内容过大");
-    payload = normalizeDailyTradesRequest(JSON.parse(body));
+    payload = normalizeDailyTradesRequest(await readStockRequest(request, "CN", 2048));
   } catch (reason) {
     return Response.json({ error: reason instanceof Error ? reason.message : "L1 成交明细下载请求无效" }, { status: 400, headers: { "Cache-Control": "no-store" } });
   }

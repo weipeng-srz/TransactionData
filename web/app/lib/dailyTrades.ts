@@ -1,3 +1,4 @@
+import { providerOk, readProviderText } from "./boundedText.ts";
 import { parseCsvRecords } from "./csv.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { equitySessionClose } from "./equitySessions.ts";
@@ -143,9 +144,8 @@ async function fetchProviderText(endpoint: URL, referer: string, label: string, 
         },
         signal: deadline.signal,
       });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const body = await response.text();
-      if (new TextEncoder().encode(body).byteLength > maxResponseBytes) throw new Error("响应超过安全上限");
+      if (!providerOk(response)) throw new Error(`HTTP ${response.status}`);
+      const body = await readProviderText(response, maxResponseBytes, deadline.signal);
       return body;
     });
   } catch (reason) {

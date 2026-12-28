@@ -1,3 +1,4 @@
+import { providerOk, readProviderText } from "./boundedText.ts";
 import {
   buildFinancialAnalysis,
   emptyFinancialAnalysis,
@@ -159,8 +160,9 @@ export function toSecuCode(code: string): string {
 }
 
 function matchesSecurity(row: EastMoneyFinancialRow, code: string) {
-  return (row.SECURITY_CODE == null || String(row.SECURITY_CODE).trim() === code)
-    && (row.SECUCODE == null || String(row.SECUCODE).trim().toUpperCase() === toSecuCode(code));
+  const id = row.SECURITY_CODE;
+  return (id == null || ((typeof id === "string" || typeof id === "number") && String(id).trim() === code))
+    && (row.SECUCODE == null || (typeof row.SECUCODE === "string" && row.SECUCODE.trim().toUpperCase() === toSecuCode(code)));
 }
 
 export function parseFinancialResponse(
@@ -224,10 +226,12 @@ export function parseFinancialResponse(
 export function parseHolderStructureResponse(value: unknown): HolderStructure {
   const rows = (value as { result?: { data?: unknown } } | null)?.result?.data;
   const today = exchangeClock("CN").date;
-  const records = (Array.isArray(rows) ? rows : []).filter(
-    (item): item is EastMoneyFinancialRow => Boolean(item && typeof item === "object"
-      && toDate(item.END_DATE) <= today && toDate(item.NOTICE_DATE) <= today),
-  );
+  const records = (Array.isArray(rows) ? rows : []).filter((item): item is EastMoneyFinancialRow => {
+    if (!item || typeof item !== "object") return false;
+    const end = toDate(item.END_DATE);
+    const notice = toDate(item.NOTICE_DATE);
+    return Boolean(end && end <= today && (item.NOTICE_DATE == null || item.NOTICE_DATE === "" || (notice >= end && notice <= today)));
+  });
   const dates = [...new Set(records.map((row) => toDate(row.END_DATE)).filter(Boolean))].sort((left, right) => right.localeCompare(left));
   const latestDate = dates[0] ?? "";
   if (!latestDate) return emptyHolderStructure();
@@ -238,7 +242,7 @@ export function parseHolderStructureResponse(value: unknown): HolderStructure {
     .slice(0, 10);
   const institutionalRows = (date: string) => {
     const rows = rowsForDate(date);
-    if (rows.some((row) => !["0", "1"].includes(String(row.IS_HOLDORG)))) return null;
+    if (rows.some(({ IS_HOLDORG: id }) => id !== 0 && id !== 1 && id !== "0" && id !== "1")) return null;
     return rows.filter((row) => String(row.IS_HOLDORG) === "1");
   };
   const ratioForRows = (items: EastMoneyFinancialRow[]) => {
@@ -294,12 +298,23 @@ export function parseHolderStructureResponse(value: unknown): HolderStructure {
 export function parseValuationResponse(value: unknown): FundamentalSnapshot {
   const rows = (value as { result?: { data?: unknown } } | null)?.result?.data;
   const byDate = new Map<string, EastMoneyFinancialRow>();
+  const conflicts = new Set<string>();
   const today = exchangeClock("CN").date;
   for (const item of Array.isArray(rows) ? rows : []) {
     const day = toDate(item?.TRADE_DATE);
-    if (!day || day > today || byDate.has(day) || equitySessionClose("CN", day) === null) continue;
+    if (!day || day > today || conflicts.has(day) || equitySessionClose("CN", day) === null) continue;
     const price = toFiniteNumber(item.CLOSE_PRICE);
-    if (price != null && price <= 0) continue;
+    if (item.CLOSE_PRICE != null && (price == null || price <= 0)) continue;
+    const prior = byDate.get(day);
+    if (prior) {
+      const fields = ["CLOSE_PRICE", "TOTAL_MARKET_CAP", "NOTLIMITED_MARKETCAP_A", "TOTAL_SHARES",
+        "PE_TTM", "PE_LAR", "PB_MRQ", "PS_TTM", "PCF_OCF_TTM", "PEG_CAR"];
+      if (fields.some(field => toFiniteNumber(prior[field]) !== toFiniteNumber(item[field]))) {
+        byDate.delete(day);
+        conflicts.add(day);
+      }
+      continue;
+    }
     byDate.set(day, item);
   }
   const dates = [...byDate.keys()].sort().reverse();
@@ -409,8 +424,25 @@ type ReportRequest = {
   columns?: string;
 };
 
-export async function fetchFinancials(code: string, signal?: AbortSignal): Promise<FinancialDataset> {
+// Public, completed reports only. Each read gets a separate object. A newer
+// request replaces the slot so a slow earlier request cannot populate it.
+const recentReports = new Map<string, { day: string; started: number; serialized: string }>();
+
+export async function fetchFinancials(code: string, signal?: AbortSignal, shared = false): Promise<FinancialDataset> {
   const normalizedCode = normalizeFinancialRequest({ code }).code;
+  signal?.throwIfAborted();
+  const started = Date.now();
+  const day = exchangeClock("CN", new Date(started)).date;
+  const prior = recentReports.get(normalizedCode);
+  if (shared && prior?.serialized && prior.day === day && started >= prior.started && started - prior.started < 30_000) {
+    return JSON.parse(prior.serialized) as FinancialDataset;
+  }
+  const slot = { day, started, serialized: "" };
+  if (shared || prior) {
+    recentReports.delete(normalizedCode);
+    if (recentReports.size >= 4) recentReports.delete(recentReports.keys().next().value!);
+    recentReports.set(normalizedCode, slot);
+  }
   const deadline = createRequestDeadline(signal, 12_000);
   const load = (request: ReportRequest) =>
     deadline.run(() => fetchEastMoneyReport(request, normalizedCode, deadline.signal));
@@ -477,8 +509,15 @@ export async function fetchFinancials(code: string, signal?: AbortSignal): Promi
       !snapshot.asOfDate && "估值", !dividend && "分红", !holders && "流通股东",
     ].filter(Boolean);
     if (missing.length) analysis.sourceScope += ` · 未取得${missing.join("、")}`;
-    return parseFinancialResponse(financial, normalizedCode, snapshot, analysis, parseHolderStructureResponse(holders));
+    const dataset = parseFinancialResponse(financial, normalizedCode, snapshot, analysis, parseHolderStructureResponse(holders));
+    if (recentReports.get(normalizedCode) === slot && !missing.length && latest === dataset.reports[0].reportDate
+      && dataset.reports[0].noticeDate && dataset.holderStructure.asOfDate && snapshot.closePrice && !signal?.aborted) {
+      const serialized = JSON.stringify(dataset);
+      if (serialized.length <= 512 * 1024) slot.serialized = serialized;
+    }
+    return dataset;
   } finally {
+    if (!slot.serialized && recentReports.get(normalizedCode) === slot) recentReports.delete(normalizedCode);
     deadline.cancel();
     deadline.dispose();
   }
@@ -513,9 +552,8 @@ async function fetchEastMoneyReport(
   } catch (reason) {
     throw new Error(`${label}查询失败：${reason instanceof Error ? reason.message : "网络连接异常"}`);
   }
-  if (!response.ok) throw new Error(`${label}查询失败：HTTP ${response.status}`);
-  const body = await response.text();
-  if (new TextEncoder().encode(body).byteLength > maxFinancialResponseBytes) throw new Error(`${label}查询响应过大`);
+  if (!providerOk(response)) throw new Error(`${label}查询失败：HTTP ${response.status}`);
+  const body = await readProviderText(response, maxFinancialResponseBytes, signal);
   let payload: unknown;
   try {
     payload = JSON.parse(body);

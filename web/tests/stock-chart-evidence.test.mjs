@@ -128,7 +128,7 @@ function chartHooks() {
         get: (target, key) => target[key] ?? ((...args) => calls.push({ key, args, align: target.textAlign })),
       });
       const canvas = find(tree, entry => entry.type === "canvas");
-      canvas.props.ref.current = { style: {}, getContext: () => context };
+      canvas.props.ref.current = Object.assign(new EventTarget(), { style: {}, getContext: () => context });
       effects.forEach(effect => effect());
       return calls;
     },

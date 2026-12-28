@@ -866,6 +866,14 @@ body:has(.global-page-shell) {
   .global-map-stage { padding: 24px 14px; }
 }
 
+/* At the touch breakpoint the zoom controls are wider than their desktop equivalents. */
+@media (max-width: 820px) {
+  .global-shanghai-header { grid-template-columns: minmax(0, 1fr) auto; gap: 12px; }
+  .global-shanghai-header .global-kline-actions { grid-column: 1 / -1; width: 100%; justify-content: space-between; flex-wrap: wrap; }
+  .global-shanghai-header .global-fear-periods { flex: 1 1 150px; }
+  .global-shanghai-header .global-fear-periods button { flex: 1 1 0; white-space: nowrap; }
+}
+
 @media (max-width: 700px) {
   .global-page-shell.app-shell { padding: 8px !important; }
   .global-error { align-items: flex-start; flex-direction: column; }
@@ -876,14 +884,11 @@ body:has(.global-page-shell) {
   .global-map-card,
   .global-region-card,
   .global-shanghai-panel { border-radius: var(--platform-panel-radius); }
-  .global-shanghai-header { padding: 13px; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; }
+  .global-shanghai-header { padding: 13px; }
   .global-shanghai-header h2 { font-size: 14px; }
   .global-shanghai-header > div:first-child small { font-size: 11px; }
   .global-shanghai-latest { justify-self: end; }
   .global-shanghai-latest strong { font-size: 19px; }
-  .global-shanghai-header .global-kline-actions { grid-column: 1 / -1; width: 100%; justify-content: space-between; flex-wrap: wrap; }
-  .global-shanghai-header .global-fear-periods { flex: 1 1 150px; justify-self: stretch; }
-  .global-shanghai-header .global-fear-periods button { flex: 1 1 0; }
   .global-fear-periods button { min-height: 40px; }
   .global-shanghai-analysis article { min-height: 80px; padding: 12px; }
   .global-shanghai-analysis strong { font-size: 16px; }
@@ -1026,6 +1031,11 @@ body:has(.global-page-shell) {
   }
 }
 
+@media (max-width: 520px), (max-width: 820px) and (max-height: 560px) {
+  .global-marker-label > .global-marker-desktop-value { display: none; }
+  .global-marker-label > .global-marker-mobile-value { display: flex; gap: 4px; }
+}
+
 @media (max-width: 520px) {
   .global-map-stage {
     min-height: 0;
@@ -1037,9 +1047,6 @@ body:has(.global-page-shell) {
     width: 100%;
     margin: 0 auto 14px;
   }
-
-  .global-marker-label > .global-marker-desktop-value { display: none; }
-  .global-marker-label > .global-marker-mobile-value { display: flex; gap: 4px; }
 
   .global-map-mobile-list {
     width: 100%;
@@ -1408,7 +1415,7 @@ body:has(.global-page-shell) {
   .global-region-card > header small { overflow-wrap: anywhere; line-height: 1.5; }
   .global-heading-actions { flex-wrap: wrap; min-width: 0; }
   .global-map-stage { min-height: 0; padding-block: 24px; }
-  .global-map-viewport { max-width: min(100%, 576px, calc((48dvh - 48px) * 1.971)); }
+  .global-map-viewport { max-width: min(100%, clamp(280px, calc((48dvh - 48px) * 1.971), 576px)); }
 }
 
 /* The projected map and keyboard-friendly list share one active representative. */
@@ -1471,9 +1478,10 @@ body:has(.global-page-shell) {
     display: grid;
     align-content: center;
   }
-  .global-map-stage .global-map-marker[data-map-id="ftse"] .global-marker-label { transform: translate(-55%, -70%); }
-  .global-map-stage .global-map-marker[data-map-id="dow"] .global-marker-label { transform: translate(-80%, 20%); }
-  .global-map-stage .global-map-marker[data-map-id="bovespa"] .global-marker-label { transform: translate(-35%, 0); }
-  .global-map-stage .global-map-marker[data-map-id="shanghai"] .global-marker-label { transform: translate(-56%, -50%); }
-  .global-map-stage .global-map-marker[data-map-id="asx"] .global-marker-label { transform: translate(-85%, -10%); }
+  /* Keep quote text clear of the projected dot, including on short landscape screens. */
+  .global-map-stage .global-map-marker[data-map-id="ftse"] .global-marker-label { transform: translate(-55%, calc(-100% - 8px)); }
+  .global-map-stage .global-map-marker[data-map-id="dow"] .global-marker-label { transform: translate(-80%, 8px); }
+  .global-map-stage .global-map-marker[data-map-id="bovespa"] .global-marker-label { transform: translate(-63%, 8px); }
+  .global-map-stage .global-map-marker[data-map-id="shanghai"] .global-marker-label { transform: translate(-60%, 8px); }
+  .global-map-stage .global-map-marker[data-map-id="asx"] .global-marker-label { transform: translate(-85%, 8px); }
 }

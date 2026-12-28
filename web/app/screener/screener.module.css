@@ -358,39 +358,34 @@
 
 .marketStrip article:last-child { border-right: 0; }
 .marketStrip span { color: var(--apple-secondary); font-size: 12px; font-weight: 560; }
-.marketStrip strong {
+.marketStrip strong, .marketStrip small {
   min-width: 0;
-  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.marketStrip strong {
   color: var(--apple-text);
-  font-size: clamp(19px, 1.65vw, 27px);
-  line-height: 1.08;
+  font-size: clamp(17px, 1.35vw, 23px);
+  line-height: 1.35;
   font-weight: 660;
-  letter-spacing: -.035em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  letter-spacing: -.02em;
 }
-
-.marketStrip small {
-  overflow: hidden;
-  color: var(--apple-tertiary);
-  font-size: 12px;
-  line-height: 1.4;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sentimentMetric strong { display: flex; align-items: center; gap: 10px; color: var(--apple-rise); }
+.marketStrip small { color: var(--apple-secondary); font-size: 13px; line-height: 1.5; }
+.sentimentMetric { --mood-tone: var(--apple-secondary); }
+.sentimentMetric:is([data-mood="极强"], [data-mood="偏强"]) { --mood-tone: var(--apple-rise); }
+.sentimentMetric:is([data-mood="极弱"], [data-mood="偏弱"]) { --mood-tone: var(--apple-fall); }
+.sentimentMetric strong { display: flex; align-items: center; gap: 10px; color: var(--mood-tone); }
 .sentimentMetric strong > i {
   width: 8px;
   height: 8px;
   flex: 0 0 auto;
   border-radius: 50%;
-  background: var(--apple-rise);
-  box-shadow: 0 0 0 5px color-mix(in srgb, var(--apple-rise) 11%, transparent);
+  background: currentColor;
+  box-shadow: 0 0 0 5px color-mix(in srgb, currentColor 11%, transparent);
 }
-
-.sentimentBar { width: 100%; height: 4px; overflow: hidden; border-radius: 999px; background: var(--apple-fill-strong); }
-.sentimentBar i { height: 100%; display: block; border-radius: inherit; background: linear-gradient(90deg, var(--apple-warning), var(--apple-rise)); }
+.sentimentBar { width: 100%; height: 5px; overflow: hidden; border-radius: 999px; background: var(--apple-fill-strong); }
+.sentimentBar i { height: 100%; display: block; border-radius: inherit; background: var(--mood-tone); }
 .riskBudget strong { color: var(--apple-warning); }
 
 .decisionDeck { margin: 14px 0; padding: 15px 17px; border: var(--platform-border-width) var(--platform-border-style) var(--platform-border-color); border-radius: var(--platform-panel-radius); background: linear-gradient(145deg, color-mix(in srgb, var(--apple-accent) 5%, var(--screener-glass)), var(--screener-glass)); box-shadow: var(--apple-shadow-card); }
@@ -997,7 +992,7 @@
 
 .disclaimer { margin-top: 18px; padding: 14px 17px; display: flex; gap: 11px; border: 1px solid var(--apple-border); border-radius: 15px; color: var(--apple-tertiary); background: var(--screener-glass); font-size: 12px; line-height: 1.65; }
 .disclaimer strong { flex: 0 0 auto; color: var(--apple-secondary); }
-.disclaimer a { color: var(--apple-accent); text-decoration: none; }
+.disclaimer a { display: inline-block; max-width: 100%; min-height: 26px; line-height: 26px; color: var(--apple-accent); text-decoration: none; }
 .disclaimer a:hover { text-decoration: underline; }
 
 .drawerBackdrop {
@@ -1257,10 +1252,11 @@
   .informationDisclosure > summary > em,
   .poolDisclosure > summary > em,
   .advancedFilters > summary > em { display: none; }
-  .marketStrip { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; }
-  .marketStrip article,
-  .marketStrip article:nth-child(2n) { min-width: 74%; border-right: 1px solid var(--apple-border); border-bottom: 0; scroll-snap-align: start; }
-  .marketStrip article:last-child { grid-column: auto; border-right: 0; }
+  .marketStrip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .marketStrip article { padding: 12px; align-content: start; }
+  .marketStrip strong { font-size: 16px; }
+  .marketStrip article:last-child:nth-child(even) { grid-column: auto; }
+  .marketStrip small { font-size: 12px; }
   .decisionDeck { padding: 13px; }
   .decisionDeck > header { align-items: flex-start; flex-direction: column; gap: 4px; }
   .featuredSection { padding: 14px; }
@@ -1703,6 +1699,12 @@
   font-variant-numeric: tabular-nums;
 }
 .coverageSummary > summary::-webkit-details-marker { display: none; }
+.scanUnavailable { margin: 8px 0 12px; color: var(--apple-secondary); font-size: 13px; line-height: 1.6; }
+.scanRatio { display: inline-grid; gap: 4px; align-items: center; font-size: 12px; }
+.scanRatio progress, .roundCoverage progress { appearance: none; border: none; width: 100%; background: var(--apple-fill-strong); height: 5px; border-radius: 6px; overflow: hidden; }
+.scanRatio progress::-webkit-progress-bar, .roundCoverage progress::-webkit-progress-bar { background: var(--apple-fill-strong); }
+.scanRatio progress::-webkit-progress-value, .roundCoverage progress::-webkit-progress-value { background: var(--apple-accent); }
+.scanRatio progress::-moz-progress-bar, .roundCoverage progress::-moz-progress-bar { background: var(--apple-accent); }
 .scanCounts { display: flex; gap: 6px 18px; flex-wrap: wrap; }
 .scanCounts b { margin-inline-start: 4px; color: var(--apple-text); font-size: 16px; }
 .coverageSummary .scanMore { margin-inline-start: auto; color: var(--apple-accent); }
@@ -1720,7 +1722,9 @@
   border-radius: 14px;
   background: color-mix(in srgb, var(--screener-risk-high) 6%, var(--apple-surface));
 }
-.refreshError > div { display: grid; gap: 5px; min-width: 0; }
+.refreshError > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 14px; min-width: 0; }
+.refreshError > div > span:nth-of-type(n+2) { flex-basis: 100%; line-height: 1.6; }
+.refreshError > div > span:last-child { color: var(--apple-text); }
 .refreshError strong { font-size: 13px; }
 .refreshError span { font-size: 12px; color: var(--apple-secondary); overflow-wrap: anywhere; }
 .refreshError button {
@@ -2010,6 +2014,7 @@
 .roundControls button:hover { border-color: var(--apple-accent); }
 
 @media (min-width: 821px) {
+  .page .refreshError { padding: 10px 14px; margin-bottom: 6px; }
   .page .commandBar { padding-block: 8px; margin-bottom: 10px; }
   .commandBar .heroControls { flex-shrink: 1; }
   .batchScan { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding-block: 8px; }
@@ -2069,9 +2074,11 @@
   .page .commandContext { align-items: center; }
   .candidateEvidence summary { min-height: 44px; padding-block: 12px; }
   .commandContext .resultJump { min-height: 44px; font-size: 13px; }
+  .page .refreshError { padding: 10px 14px; margin-bottom: 6px; }
   .page .commandBar { padding-block: 6px 10px; gap: 4px; }
   .coverageSummary > summary { gap: 6px 8px; padding: 10px; font-size: 12px; }
   .scanCounts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; gap: 6px; }
+  .scanRatio { min-width: 40%; flex: 1; }
   .scanCounts b { display: block; margin-inline-start: 0; font-size: 18px; }
   .batchScan button, .filterDisclosure > summary, .executionFilters label { min-height: 44px; }
   .batchScan > div { gap: 6px; }

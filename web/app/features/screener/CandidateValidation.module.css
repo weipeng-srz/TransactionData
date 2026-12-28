@@ -35,7 +35,8 @@
 }
 .scroll thead { position: sticky; z-index: 1; top: 0; background: var(--apple-page); }
 .scroll tr:is(:hover, :focus-within) td { background: var(--screener-raised); }
-.scroll button { background: transparent; border: 0; padding: 0; text-align: left; }
+.scroll button { min-height: 28px; background: transparent; border: 0; padding: 0; text-align: left; }
+.scroll button:hover, .scroll button:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
 .method { margin: 12px 0; }
 .history { border-top: 1px solid var(--apple-material-border); }
 .results { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(255px,100%), 1fr)); gap: 8px 32px; padding-left: 24px; }

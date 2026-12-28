@@ -3,9 +3,10 @@ import test from "node:test";
 import { GET } from "../app/api/screener/route.ts";
 import { readScanStream } from "../app/lib/screenerScan.ts";
 import { openQuoteScan } from "../app/lib/screenerCheckpoint.ts";
+import { previousEquitySessions } from "../app/lib/equitySessions.ts";
 
-const history = Array.from({ length: 35 }, (_, index) => ({
-  day: new Date(Date.UTC(2026, 8, index + 1)).toISOString().slice(0, 10),
+const history = previousEquitySessions("CN", "2026-10-09", 35).reverse().map(day => ({
+  day,
   open: 12, high: 12.5, low: 11, close: 12.1, volume: 1e7,
 }));
 const daily = history.map(r => ({ d: r.day, o: r.open, h: r.high, l: r.low, c: r.close, v: r.volume }));

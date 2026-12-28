@@ -174,7 +174,7 @@ test("A-share statement fan-out respects cancellation even if the upstream body 
   const signals = [];
   t.mock.method(globalThis, "fetch", async (_input, init) => {
     signals.push(init.signal);
-    return { ok: true, text: () => new Promise(() => {}) };
+    return new Response(new ReadableStream());
   });
   const controller = new AbortController();
   const pending = cnFinancials(request("000001", controller.signal));
@@ -359,4 +359,180 @@ test("newer A-share primary statements retain monetary values despite stale, inc
     assert.equal(analysis.periods[0].cumulative.revenue, reports[0].revenue);
     assert.equal(analysis.periods[0].cumulative.parentNetProfit, reports[0].netProfit);
   }
+});
+
+test("SEC requires unambiguous scalar CIKs and real date strings before reusing reports", async t => {
+  const { fetchUSFinancials } = await import("../app/lib/usStockFinancials.ts?cik-recovery");
+  let company = 0;
+  let primary = [123];
+  t.mock.method(globalThis, "fetch", async input => {
+    const url = new URL(input);
+    if (url.hostname === "www.sec.gov") return Response.json({
+      0: { ticker: "TEST", cik_str: 123 }, 1: { ticker: "DUP", cik_str: 123 },
+      2: { ticker: "DUP", cik_str: 999 }, 3: { ticker: "BAD", cik_str: [123] },
+    });
+    if (url.hostname === "data.sec.gov") {
+      company++;
+      return Response.json({ cik: primary, ...facts([fact(2025, 1, 77)]) });
+    }
+    return new Response("", { status: 503 });
+  });
+  for (const symbol of ["BAD", "DUP"]) await assert.rejects(fetchUSFinancials(symbol), /SEC/);
+  assert.equal(company, 0);
+  await assert.rejects(fetchUSFinancials("TEST"), /证券不符/);
+  primary = "0000000123";
+  assert.equal((await fetchUSFinancials("TEST")).analysis.periods[0].single.revenue, 77);
+  assert.equal(company, 2);
+  for (const field of ["start", "end", "filed", "fp", "accn"]) {
+    const row = fact(2025, 1, 77);
+    assert.deepEqual(buildUSFinancialPeriods(facts([{ ...row, [field]: [row[field]] }])), [], field);
+  }
+});
+
+test("completed SEC statements are isolated by issuer, expire within a minute and never freeze price requests", async t => {
+  const { fetchUSFinancials } = await import("../app/lib/usStockFinancials.ts?filing-freshness");
+  const clock = Date.parse("2026-12-15T04:59:40Z");
+  t.mock.timers.enable({ apis: ["Date"], now: clock });
+  let company = 0, priceCalls = 0;
+  t.mock.method(globalThis, "fetch", async input => {
+    const url = new URL(input);
+    if (url.hostname === "www.sec.gov") return Response.json({
+      0: { ticker: "ONE", cik_str: 123 }, 1: { ticker: "TWO", cik_str: 124 },
+    });
+    if (url.hostname === "data.sec.gov") {
+      company++;
+      const cik = url.pathname.endsWith("123.json") ? 123 : 124;
+      return Response.json({ cik, ...facts([fact(2025, 1, company)]) });
+    }
+    if (url.hostname === "hq.sinajs.cn") priceCalls++;
+    return new Response("", { status: 503 });
+  });
+  const read = async code => {
+    const value = await fetchUSFinancials(code);
+    const number = value.analysis.periods[0].single.revenue;
+    value.analysis.periods[0].single.revenue = 999;
+    return number;
+  };
+  assert.equal(await read("ONE"), 1);
+  const prior = priceCalls;
+  assert.ok(prior > 0);
+  assert.equal(await read("ONE"), 1);
+  assert.ok(priceCalls > prior);
+  assert.equal(await read("TWO"), 2);
+  t.mock.timers.setTime(clock + 21_000); // midnight in New York
+  assert.equal(await read("ONE"), 3);
+  t.mock.timers.setTime(clock + 81_001);
+  assert.equal(await read("ONE"), 4);
+  assert.equal(company, 4);
+});
+
+test("US screener valuations follow the selected daily close and reject time or ticker conflicts", async t => {
+  const { fetchUSFinancials } = await import("../app/lib/usStockFinancials.ts?screen-quote");
+  const hosts = [];
+  t.mock.method(globalThis, "fetch", async input => {
+    const url = new URL(input);
+    hosts.push(url.hostname);
+    if (url.hostname === "www.sec.gov") return Response.json({ 0: { ticker: "TEST", cik_str: 123 } });
+    if (url.hostname === "data.sec.gov") return Response.json({ cik: 123, ...facts([fact(2025, 1, 77)], {
+      CommonStockSharesOutstanding: { units: { shares: [{ end: "2025-03-31", filed: "2025-03-31", val: 100 }] } },
+      StockholdersEquity: usd([{ ...fact(2025, 1, 1000), start: undefined }]),
+    }) });
+    return new Response("", { status: 503 });
+  });
+  const quote = { code: "TEST", price: 10, date: "2025-04-01" };
+  for (const price of [10, 13]) {
+    const result = await fetchUSFinancials("TEST", undefined, { ...quote, price });
+    assert.equal(result.snapshot.closePrice, price);
+    assert.equal(result.snapshot.totalMarketCap, 100 * price);
+    assert.equal(result.snapshot.pb, price / 10);
+    assert.equal(result.snapshot.asOfDate, quote.date);
+  }
+  for (const patch of [{ date: "2025-03-28" }, { date: "2099-01-01" }, { code: "OTHER" }, { price: 0 }]) {
+    await assert.rejects(fetchUSFinancials("TEST", undefined, { ...quote, ...patch }), /评分/);
+  }
+  assert.deepEqual(hosts, ["www.sec.gov", "data.sec.gov"]);
+});
+
+test("US research never prices a later share-count filing with a prior close", async t => {
+  const { fetchUSFinancials } = await import("../app/lib/usStockFinancials.ts?share-dates");
+  t.mock.method(globalThis, "fetch", async input => new URL(input).hostname === "www.sec.gov"
+    ? Response.json({ 0: { ticker: "TEST", cik_str: 123 } })
+    : Response.json({ cik: 123, ...facts([fact(2025, 1, 77)], {
+      CommonStockSharesOutstanding: { units: { shares: [{ end: "2025-04-02", filed: "2025-04-08", val: 100 }] } },
+    }) }));
+  const forDay = date => fetchUSFinancials("TEST", undefined, { code: "TEST", date, price: 10 });
+  const prior = await forDay("2025-04-04");
+  assert.equal(prior.snapshot.closePrice, 10);
+  assert.equal(prior.snapshot.totalShares, null);
+  assert.equal(prior.snapshot.totalMarketCap, null);
+  assert.equal((await forDay("2025-04-09")).snapshot.totalMarketCap, 1000);
+});
+
+test("A-share financial identity and currency never accept nested values masquerading as scalars", () => {
+  for (const change of [{ SECURITY_CODE: ["000001"] }, { SECUCODE: ["000001.SZ"] }, { CURRENCY: ["CNY"] }, { NOTICE_DATE: false }]) {
+    assert.throws(() => parseFinancialResponse(payload({ ...report, ...change }), "000001"));
+  }
+  const holder = { END_DATE: "2025-03-31", IS_HOLDORG: 1, FREE_HOLDNUM_RATIO: 12 };
+  for (const NOTICE_DATE of ["not-a-day", "2025-02-01", "2025-04-31"]) {
+    assert.equal(parseHolderStructureResponse(payload({ ...holder, NOTICE_DATE })).asOfDate, "");
+  }
+  assert.equal(parseHolderStructureResponse(payload({ ...holder, IS_HOLDORG: [1] })).institutionalRatio, null);
+});
+
+test("contradictory valuations stay excluded regardless of order, repetition or a malformed later row", () => {
+  const prior = { TRADE_DATE: "2025-03-28", CLOSE_PRICE: 20, PE_TTM: 10 };
+  const day = { ...prior, TRADE_DATE: "2025-03-31", CLOSE_PRICE: 22 };
+  for (const conflict of [{ ...day, CLOSE_PRICE: 23 }, { ...day, PE_TTM: 100 }]) {
+    for (const records of [[day, conflict, day], [conflict, day, conflict]]) {
+      const v = parseValuationResponse(payload(...records, prior, { TRADE_DATE: "2025-04-01", CLOSE_PRICE: [9] }));
+      assert.equal(v.asOfDate, prior.TRADE_DATE);
+      assert.equal(v.valuationHistoryCount, 1);
+      assert.equal(v.closePrice, 20);
+    }
+  }
+  const valid = parseValuationResponse(payload(prior, day, { ...day, CLOSE_PRICE: "22.00" }));
+  assert.equal(valid.valuationHistoryCount, 2);
+  assert.equal(valid.closePrice, 22);
+});
+
+test("only complete CN reports are shared briefly on automatic loads and explicit reload still reads the providers", async t => {
+  let time = Date.parse("2026-12-22T15:58:00Z"), calls = 0, partial = true, price = 22;
+  t.mock.method(Date, "now", () => time);
+  t.mock.method(globalThis, "fetch", async url => {
+    calls++;
+    const name = new URL(url).searchParams.get("reportName");
+    if (name === "RPT_F10_FINANCE_GCASHFLOW" && partial) return new Response(null, { status: 502 });
+    const row = { SECUCODE: "600519.SH", SECURITY_CODE: "600519", REPORT_DATE: "2025-03-31", NOTICE_DATE: "2025-04-30",
+      TOTALOPERATEREVE: 50, PARENTNETPROFIT: 12, TOTAL_OPERATE_INCOME: 50, PARENT_NETPROFIT: 12, TOTAL_ASSETS: 500,
+      NETCASH_OPERATE: 75, TRADE_DATE: "2025-04-30", CLOSE_PRICE: price, END_DATE: "2025-03-31", IS_HOLDORG: 1, FREE_HOLDNUM_RATIO: 7 };
+    return Response.json(payload(row));
+  });
+  const load = async (shared = true) => {
+    const req = request("600519");
+    if (shared) req.headers.set("X-TrendSight-Snapshot", "shared");
+    const result = await cnFinancials(req);
+    assert.equal(result.status, 200);
+    assert.equal(result.headers.get("cache-control"), "no-store");
+    return result.json();
+  };
+  assert.match((await load()).analysis.sourceScope, /未取得/);
+  partial = false;
+  const first = await load();
+  assert.equal(calls, 14);
+  price = 25;
+  const reuse = await load();
+  assert.equal(calls, 14);
+  assert.equal(reuse.snapshot.closePrice, 22);
+  assert.equal(reuse.fetchedAt, first.fetchedAt);
+  assert.equal((await load(false)).snapshot.closePrice, 25);
+  assert.equal(calls, 21);
+  assert.equal((await load()).snapshot.closePrice, 25);
+  time += 30_001;
+  price = 28;
+  assert.equal((await load()).snapshot.closePrice, 28);
+  time = Date.parse("2026-12-22T15:59:58Z");
+  await load();
+  time += 3000;
+  price = 30;
+  assert.equal((await load()).snapshot.closePrice, 30);
 });

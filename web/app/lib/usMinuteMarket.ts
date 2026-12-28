@@ -1,3 +1,4 @@
+import { providerOk, readProviderText } from "./boundedText.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import { hasMinuteGap, minuteRefreshIssue, usMinuteGaps } from "./minuteQuality.ts";
 import { clockMinuteOfDay } from "./cnTradingSession.ts";
@@ -25,10 +26,8 @@ async function readProvider(url: URL, signal: AbortSignal) {
     },
     signal,
   });
-  if (!response.ok) throw new Error("分钟行情服务暂不可用");
-  const body = await response.arrayBuffer();
-  if (body.byteLength > 512 * 1024) throw new Error("分钟数据响应过大");
-  return new TextDecoder().decode(body);
+  if (!providerOk(response)) throw new Error("分钟行情服务暂不可用");
+  return readProviderText(response, 512 * 1024, signal);
 }
 
 async function eastmoneyId(code: string, signal: AbortSignal) {

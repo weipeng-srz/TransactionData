@@ -84,7 +84,9 @@ export type ScanMessage = { progress: ScanProgress } | { result: ScreenerFeed } 
 export async function readScanStream(response: Response, signal: AbortSignal, report: ScanReporter): Promise<ScreenerFeed> {
   const reader = response.body?.getReader();
   if (!reader) throw new Error("扫描响应为空");
-  const decoder = new TextDecoder();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const maxScanBytes = 12 * 1024 * 1024;
+  let bytes = 0;
   let pending = "";
   const cancel = () => { void reader.cancel().catch(() => {}); };
   signal.addEventListener("abort", cancel, { once: true });
@@ -94,14 +96,24 @@ export async function readScanStream(response: Response, signal: AbortSignal, re
       const { value, done } = await reader.read();
       signal.throwIfAborted();
       if (done) throw new Error("扫描中断，未收到完整结果");
+      bytes += value.byteLength;
+      if (bytes > maxScanBytes) throw new Error("扫描响应超过安全上限");
       pending += decoder.decode(value, { stream: true });
       let end: number;
       while ((end = pending.indexOf("\n")) !== -1) {
         const event = JSON.parse(pending.slice(0, end)) as ScanMessage;
         pending = pending.slice(end + 1);
-        if ("error" in event) throw Object.assign(new Error(event.error), { code: event.code });
-        if ("result" in event) return event.result;
-        if (!event.progress?.stage) throw new Error("扫描阶段无法识别");
+        if (!event || typeof event !== "object" || ["progress", "result", "error"].filter(key => key in event).length !== 1)
+          throw new Error("扫描消息格式异常");
+        if ("error" in event) throw Object.assign(new Error(typeof event.error === "string" ? event.error : "扫描失败"), { code: event.code });
+        if ("result" in event) {
+          if (event.result?.market !== "CN" && event.result?.market !== "US") throw new Error("扫描结果市场无法识别");
+          return event.result;
+        }
+        const { stage, completed, total } = event.progress ?? {};
+        if (!["准备报价", "行情分页", "基准与市场数据", "日 K 评分", "八维研究", "汇总候选"].includes(stage)
+          || [completed, total].some(n => n !== undefined && (!Number.isSafeInteger(n) || n < 0))
+          || (completed !== undefined && total !== undefined && completed > total)) throw new Error("扫描阶段无法识别");
         report(event.progress);
       }
     }

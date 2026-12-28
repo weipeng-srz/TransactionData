@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
-import { authDestination, authRequest, passwordValidationMessage, safeAuthReturnPath, type AuthUser } from "../lib/authClient";
+import { authDestination, authRequest, passwordHint, passwordValidationMessage, safeAuthReturnPath, type AuthUser } from "../lib/authClient";
 import { useAuth } from "./AuthProvider";
 import styles from "./Auth.module.css";
 
@@ -76,10 +76,10 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
       <section className={styles.formCard} aria-labelledby="auth-title">
         <span className={styles.eyebrow}>{isRegister ? "注册" : "欢迎回来"}</span>
         <h1 id="auth-title">{isRegister ? "创建你的账号" : "登录 TrendSight"}</h1>
-        <p className={styles.formIntro}>{isRegister ? "注册并登录" : "登录"}后继续{authDestination(next)}</p>
+        <p className={styles.formIntro}>{isRegister ? "注册并登录" : "登录"}后继续<strong>{authDestination(next)}</strong></p>
         <form onSubmit={submit} className={styles.form} aria-busy={busy} onChange={(event) => {
           const name = event.target.name;
-          if (name === error?.field || (name === "password" && error?.field === "passwordConfirmation")) setError(null);
+          if (error && (!error.field || name === error.field || (name === "password" && error.field === "passwordConfirmation"))) setError(null);
         }}>
           {isRegister && <div className={styles.field}>
             <label htmlFor="auth-name">昵称</label>
@@ -97,16 +97,18 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
                 maxLength={128} value={password} onChange={(event) => setPassword(event.target.value)} disabled={busy}
                 aria-invalid={error?.field === "password"} aria-describedby={error?.field === "password" ? "auth-error" : isRegister ? "password-help" : undefined} />
               <button type="button" aria-label={showPassword ? "隐藏密码" : "显示密码"} aria-controls={isRegister ? "auth-password auth-confirmation" : "auth-password"}
-                onClick={() => setShowPassword(!showPassword)}>{showPassword ? "隐藏" : "显示"}</button>
+                aria-pressed={showPassword} disabled={busy} onClick={() => setShowPassword(!showPassword)}>{showPassword ? "隐藏" : "显示"}</button>
             </div>
-            {isRegister && (feedback("password") ?? <small id="password-help">8–128 个字符，同时包含英文字母和数字。</small>)}
+            {isRegister && (feedback("password") ?? <small id="password-help" aria-live="polite" data-confirmed={!!password && !passwordValidationMessage(password) && confirmation === password}>
+              {passwordHint(password, error?.field === "passwordConfirmation" ? "" : confirmation)}
+            </small>)}
           </div>
           {isRegister && <div className={styles.field}>
             <label htmlFor="auth-confirmation">确认密码</label>
             <input id="auth-confirmation" type={showPassword ? "text" : "password"} name="passwordConfirmation" autoComplete="new-password"
               autoCapitalize="none" spellCheck={false} placeholder="再次输入密码" required minLength={8} maxLength={128}
               value={confirmation} onChange={(event) => setConfirmation(event.target.value)} disabled={busy}
-              aria-invalid={error?.field === "passwordConfirmation"} aria-describedby={error?.field === "passwordConfirmation" ? "auth-error" : undefined} />
+              aria-invalid={error?.field === "passwordConfirmation"} aria-describedby={error?.field === "passwordConfirmation" ? "auth-error" : error?.field === "password" ? undefined : "password-help"} />
             {feedback("passwordConfirmation")}
           </div>}
           {error && !error.field && <p className={styles.error} role="alert">{error.message}</p>}

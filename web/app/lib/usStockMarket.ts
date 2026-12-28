@@ -1,3 +1,4 @@
+import { providerOk, readProviderText } from "./boundedText.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { isUSStockSymbol, normalizeUSSymbol } from "./security.ts";
 import { resolveUSName } from "./usStockLookup.ts";
@@ -47,10 +48,10 @@ export function parseUSDailyResponse(body: string, code?: string, invalidDates?:
   for (const raw of Array.isArray(value) ? value : []) {
     if (!raw || typeof raw !== "object") continue;
     const item = raw as Record<string, unknown>;
-    if (code && [item.symbol, item.code].some(id => id != null && normalizeUSSymbol(id) !== code)) {
+    if (code && [item.symbol, item.code].some(id => id != null && (typeof id !== "string" || normalizeUSSymbol(id) !== code))) {
       throw new Error("美股日线与请求证券不符");
     }
-    if (typeof item.d !== "string" || !/^\d{4}-\d{2}-\d{2}(?:[ T]\d\d:\d\d:\d\d)?$/.test(item.d)) continue;
+    if (typeof item.d !== "string" || !/^\d{4}-\d{2}-\d{2}(?:[ T](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)?$/.test(item.d)) continue;
     const date = item.d.slice(0, 10);
     const day = new Date(date);
     if (!Number.isFinite(day.valueOf()) || day.toISOString().slice(0, 10) !== date
@@ -107,10 +108,9 @@ export async function fetchUSHistory(code: string, days: number, signal?: AbortS
         },
         signal: deadline.signal,
       });
-      if (!response.ok) throw new Error(`美股日线服务请求失败：HTTP ${response.status}`);
-      const body = await response.text();
+      if (!providerOk(response)) throw new Error(`美股日线服务请求失败：HTTP ${response.status}`);
+      const body = await readProviderText(response, maxResponseBytes, deadline.signal);
       const captured = new Date();
-      if (new TextEncoder().encode(body).byteLength > maxResponseBytes) throw new Error("美股日线响应超过安全上限");
       const clock = exchangeClock("US", captured);
       const invalidDates = new Set<string>();
       const observed = (date: string) => date < clock.date || (date === clock.date && clock.time >= "09:30:00");
@@ -148,9 +148,8 @@ async function fetchClosingFile(code: string, signal?: AbortSignal) {
     url.searchParams.set("code", code);
     return await guard.run(async () => {
       const response = await fetch(url, { redirect: "manual", signal: guard.signal, headers: { Accept: "application/json" } });
-      if (!response.ok || Number(response.headers.get("Content-Length")) > 512 * 1024) return;
-      const json = await response.text();
-      return json.length <= 512 * 1024 ? json : undefined;
+      if (!providerOk(response)) return;
+      return readProviderText(response, 512 * 1024, guard.signal);
     });
   } catch { return; }
   finally { guard.dispose(); }
@@ -169,9 +168,8 @@ async function fetchPublicClose(code: string, signal?: AbortSignal) {
       const url = "https://query1.finance.yahoo.com/v8/finance/chart/" + encodeURIComponent(symbol) + "?range=5d&interval=1d";
       const response = await fetch(url, { cache: "no-store", redirect: "manual", signal: guard.signal,
         headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)" } });
-      if (!response.ok || Number(response.headers.get("Content-Length")) > 128 * 1024) return;
-      const body = await response.text();
-      if (body.length > 128 * 1024) return;
+      if (!providerOk(response)) return;
+      const body = await readProviderText(response, 128 * 1024, guard.signal);
       const { chart } = JSON.parse(body);
       if (chart?.error || chart?.result?.length !== 1) return;
       const { meta, indicators, timestamp } = chart.result[0];

@@ -93,6 +93,7 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
   const feeds = holdingEvidence && quote === feedQuote ? holdingEvidence.feeds : describePortfolioFeeds(feedQuote, marketOf(stock));
   const feedRows = [["报价", feeds.quote], ["分钟 K", feeds.minute], ["日 K", feeds.daily]] as const;
   const { retryDaily, retryRealtime } = portfolioFeedAvailability(feedQuote, feeds);
+  const priceStamp = [feeds.quote.dataTime, feeds.quote.source].filter(Boolean).join(" · ");
   const blocked = quote.priceReview?.valuationBlocked;
   const valuationStatus = blocked ? (feeds.quote.state === "unavailable" ? "收盘价待核验" : "股数待核验") : "待报价";
   const sameDayFloat = quote.candles.findLast((bar) => bar.date === quote.date)?.listedAShares;
@@ -151,12 +152,14 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
         <strong>{formatUnitPrice(feedQuote.price, currency)}</strong>
         <span className={tone}>{blocked ? "原始价，仅供核对" : quote.priceReview?.result ? `理论总回报 ${signedPercent(quote.priceReview.result.totalPct)}`
           : quote.change == null || quote.changePct == null ? "—" : `${quote.change >= 0 ? "+" : ""}${formatNumber(quote.change, currency === "USD" ? 4 : 3)}  ${signedPercent(quote.changePct)}`}</span>
-        {feeds.quote.dataTime ? <small className={styles.quoteEvidence}>{feeds.quote.dataTime}{feeds.quote.source ? ` · ${feeds.quote.source}` : ""}</small> : null}
+        {feeds.quote.dataTime ? <small className={styles.quoteEvidence} title={priceStamp} aria-label={priceStamp}>{feeds.quote.dataTime}</small> : null}
         {quote.error ? <small title={quote.error}>{quote.error}</small> : null}
-        {retryRealtime && <button className={styles.retryLink} type="button" onClick={() => onRetry("realtime")}
-          aria-label={`为 ${stock.code} 重试报价和分钟 K`}>重试报价与分钟</button>}
-        {retryDaily && <button className={styles.retryLink} type="button" onClick={() => onRetry("daily")}
-          aria-label={`为 ${stock.code} 重试日 K`}>重试日 K</button>}
+        {(retryRealtime || retryDaily) && <div className={styles.retryGroup}>
+          {retryRealtime && <button className={styles.retryLink} type="button" onClick={() => onRetry("realtime")}
+            aria-label={`为 ${stock.code} 重试报价和分钟 K`}>重试报价与分钟</button>}
+          {retryDaily && <button className={styles.retryLink} type="button" onClick={() => onRetry("daily")}
+            aria-label={`为 ${stock.code} 重试日 K`}>重试日 K</button>}
+        </div>}
       </div>
       {view === "watchlist" ? <>{predictionCell}{chartCell}{capitalCell}</> : <>{holdingCell}{profitCell}
         <div className={styles.dayProfitCell}>

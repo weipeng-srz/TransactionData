@@ -1,3 +1,4 @@
+import { hasDuplicateParameters } from "../../lib/requestBody.ts";
 import { fetchScreenerFeed, normalizeScreenerMarket, screenerRequestTimeoutMs } from "../../lib/screenerData.ts";
 import { createRequestDeadline } from "../../lib/requestDeadline.ts";
 import type { ScreenerMarket } from "../../lib/screenerTypes.ts";
@@ -6,6 +7,11 @@ import { ExpiredScan } from "../../lib/screenerCheckpoint.ts";
 
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
+  if (hasDuplicateParameters(params) || !/^(CN|US)$/i.test(params.get("market") ?? "CN")
+    || !/^[01]$/.test(params.get("refresh") ?? "0")
+    || (request.headers.has("X-TrendSight-Sample") && request.headers.get("Accept") !== "application/x-ndjson")) {
+    return Response.json({ error: "选股市场、刷新参数或批次格式无效" }, { status: 400, headers: { "Cache-Control": "no-store" } });
+  }
   const market = normalizeScreenerMarket(params.get("market"));
   const force = params.get("refresh") === "1";
   const round = request.headers.get("X-TrendSight-Round");

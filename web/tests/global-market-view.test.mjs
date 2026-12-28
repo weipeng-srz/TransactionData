@@ -192,3 +192,38 @@ test("turnover comparisons and MA20 restart after a missing trading day", async 
   const path = trend.match(/shanghai-amount-ma20" d="([^"]+)"/)?.[1];
   assert.deepEqual(path?.match(/[ML]/g), ["M", "L", "M", "L"]);
 });
+
+test("cash rankings and map markers report the original cash timestamp during overnight futures trading", async (context) => {
+  const app = mount(context);
+  await setImmediate();
+  const fetchedAt = "2026-12-15T02:00:05.000Z";
+  const future = Object.assign(Array(13).fill(""), { 0: "98", 6: "10:00:00", 7: "100", 12: "2026-12-15" });
+  const usQuotes = usIndexes.parseUSMarketResponse(`var hq_str_gb_$dji="DJI,100,1,Dec 14 04:00PM EST";var hq_str_hf_YM="${future}";`, new Date(fetchedAt));
+  assert.equal(usQuotes[0].phaseChangePct, -2);
+  app.pending[0].resolve(Response.json({ ...feed, fetchedAt, usQuotes }));
+  await setImmediate();
+  assert.match(app.render(), /道琼斯工业指数.*现货 Dec 14 04:00PM EST.*\+1.00%/);
+  const map = app.render("map");
+  assert.match(map, /现货 Dec 14 04:00PM EST.*当地采集.*夜盘/);
+  assert.doesNotMatch(map, /纽约 · 夜盘/);
+});
+
+test("duplicate IDs, unrenderable prices and broken inactive charts cannot replace a prior snapshot", async context => {
+  const app = mount(context);
+  await setImmediate();
+  app.pending[0].resolve(Response.json(feed));
+  await setImmediate();
+  for (const patch of [
+    { quotes: [feed.quotes[0], feed.quotes[0]] },
+    { quotes: [{ ...feed.quotes[0], priceDigits: 101 }] },
+    { quotes: [{ ...feed.quotes[0], time: null }] },
+    { shanghaiHistory: [null] },
+    { fearGauges: [{ value: 12, components: [{}] }] },
+  ]) {
+    app.tick();
+    await setImmediate();
+    app.pending.at(-1).resolve(Response.json({ ...feed, ...patch }));
+    await setImmediate();
+    assert.match(app.render(), /暂用上次行情.*3,200\.00/);
+  }
+});

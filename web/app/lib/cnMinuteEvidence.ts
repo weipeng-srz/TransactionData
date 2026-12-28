@@ -1,3 +1,4 @@
+import { providerOk, readProviderText } from "./boundedText.ts";
 import { cnStockVenue } from "./cnMarketValidation.ts";
 import { clockMinuteOfDay } from "./cnTradingSession.ts";
 import { minuteCoverage } from "./minuteCoverage.ts";
@@ -48,9 +49,9 @@ export async function checkCNMinuteEvidence(quote: RealtimeSnapshot, signal: Abo
     url.searchParams.set("code", symbol);
     return await guard.run(async () => {
       const response = await fetch(url, { signal: guard.signal, cache: "no-store", headers: { Referer: "https://gu.qq.com/" } });
-      if (!response.ok) return quote;
-      const bytes = await response.arrayBuffer();
-      return bytes.byteLength <= 512 * 1024 ? explainCNGap(quote, gaps, new TextDecoder().decode(bytes)) : quote;
+      if (!providerOk(response)) return quote;
+      const body = await readProviderText(response, 512 * 1024, guard.signal);
+      return explainCNGap(quote, gaps, body);
     });
   } catch {
     signal.throwIfAborted();

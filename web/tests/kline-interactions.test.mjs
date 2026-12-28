@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { bindKlineWheelGuard } from "../app/lib/klineViewport.ts";
 
 const marketChart = readFileSync(new URL("../app/components/MarketChart.tsx", import.meta.url), "utf8");
 const realtimeChart = readFileSync(new URL("../app/components/RealtimeTradingPanel.tsx", import.meta.url), "utf8");
@@ -27,12 +28,20 @@ test("uses the shared continuous viewport interaction across every K-line chart"
 });
 
 test("lets ordinary wheel events scroll the page before chart code can cancel them", () => {
+  const chart = new EventTarget();
+  const unbind = bindKlineWheelGuard(chart);
+  const wheel = keys => chart.dispatchEvent(Object.assign(new Event("wheel", { cancelable: true }), keys));
+  assert.equal(wheel({}), true);
+  for (const key of ["shiftKey", "ctrlKey", "metaKey"]) assert.equal(wheel({ [key]: true }), false);
+  unbind();
+  assert.equal(wheel({ ctrlKey: true }), true);
   for (const source of [marketChart, realtimeChart, globalCharts]) {
+    assert.match(source, /bindKlineWheelGuard/);
     const handlers = source.match(/onWheel=\{\(event\) => \{[\s\S]*?\n\s*\}\}/g) ?? [];
     assert.ok(handlers.length > 0);
     for (const handler of handlers) {
       const pageReturn = handler.indexOf('if (wheelIntent === "page") return;');
-      const cancellation = handler.indexOf("event.preventDefault()");
+      const cancellation = handler.indexOf("if (!event.defaultPrevented) return;");
       assert.ok(pageReturn >= 0 && cancellation > pageReturn);
     }
   }

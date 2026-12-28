@@ -6,7 +6,7 @@ const radarCenter = radarSize / 2;
 const radarRadius = 112;
 
 function StockScoreCard({ report, stockName }: { report: StockScoreReport; stockName: string }) {
-  const weakestDimension = [...report.dimensions].sort((left, right) => left.score - right.score)[0];
+  const weakestDimension = report.dimensions.filter(item => item.coverage > 0).sort((left, right) => left.score - right.score)[0];
   const riskDimension = report.dimensions.find((dimension) => dimension.key === "risk");
 
   return (
@@ -42,9 +42,21 @@ function StockScoreCard({ report, stockName }: { report: StockScoreReport; stock
           <dl className="stock-score-guardrails" aria-label="交易前检查">
             <div><dt>评分证据覆盖</dt><dd>{report.coverage}%</dd></div>
             <div><dt>主要短板</dt><dd>{weakestDimension?.label ?? "待识别"} {weakestDimension?.score ?? "—"}</dd></div>
-            <div><dt>风险韧性</dt><dd>{riskDimension?.score ?? "—"}/100</dd></div>
+            <div><dt>风险韧性</dt><dd>{riskDimension?.coverage ? riskDimension.score + "/100" : "—"}</dd></div>
           </dl>
         </section>
+
+        <table className="stock-score-compact" aria-label="各维度得分及证据覆盖">
+          <thead><tr><th scope="col">研究维度</th><th scope="col">得分 / 100</th><th scope="col">证据覆盖</th></tr></thead>
+          <tbody>{report.dimensions.map(item => (
+            <tr key={item.key}>
+              <th scope="row">{item.label}</th>
+              <td><div><i aria-hidden="true"><b style={{ width: item.coverage ? item.score + "%" : "0%" }} /></i>
+                <strong>{item.coverage ? item.score : "—"}</strong></div></td>
+              <td>{item.coverage}%</td>
+            </tr>
+          ))}</tbody>
+        </table>
 
         <RadarChart dimensions={report.dimensions} />
 

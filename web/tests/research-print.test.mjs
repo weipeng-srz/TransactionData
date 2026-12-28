@@ -12,6 +12,7 @@ test("print prepares lazy panels, expands details and restores the previous disc
   let printing = false;
   let prepared = false;
   let frames = 0;
+  let failPrint = false;
   let cleanup;
   const exports = {};
   vm.runInNewContext(code, {
@@ -19,6 +20,7 @@ test("print prepares lazy panels, expands details and restores the previous disc
     require(name) {
       if (name === "react-dom") return { flushSync: (callback) => callback() };
       if (name === "react") return {
+        useRef: current => ({ current }),
         useState: () => [printing, (value) => { printing = value; }],
         useEffect: (effect) => { cleanup = effect(); }, useCallback: (callback) => callback,
       };
@@ -32,15 +34,21 @@ test("print prepares lazy panels, expands details and restores the previous disc
       print() {
         assert.equal(prepared, true);
         assert.equal(printing, true);
-        assert.equal(frames, 2);
+        assert.equal(frames, failPrint ? 4 : 2);
+        handlers.get("beforeprint")();
         handlers.get("beforeprint")();
         assert.ok(details.every((detail) => detail.open));
+        if (failPrint) throw new Error("print unavailable");
         handlers.get("afterprint")();
       },
     },
   });
   const [, print] = exports.useResearchPrint(async () => { prepared = true; });
   await print();
+  assert.equal(printing, false);
+  assert.deepEqual(details.map((detail) => detail.open), [false, false, true]);
+  failPrint = true;
+  await assert.rejects(print(), /print unavailable/);
   assert.equal(printing, false);
   assert.deepEqual(details.map((detail) => detail.open), [false, false, true]);
   cleanup();

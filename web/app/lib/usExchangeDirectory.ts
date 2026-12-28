@@ -1,3 +1,4 @@
+import { providerOk, readProviderText } from "./boundedText.ts";
 import type { StockIdentity } from "./security.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 
@@ -9,8 +10,9 @@ async function loadExchanges(signal: AbortSignal) {
     headers: { "User-Agent": typeof process !== "undefined" && process.env?.SEC_USER_AGENT || "TrendSight contact@trendsight.dev" },
     signal,
   });
-  if (!response.ok) throw new Error("交易所目录暂不可用");
-  const body = await response.json() as { fields: string[]; data: string[][] };
+  if (!providerOk(response)) throw new Error("交易所目录暂不可用");
+  const body = JSON.parse(await readProviderText(response, 4 * 1024 * 1024, signal)) as { fields: string[]; data: string[][] };
+  if (!Array.isArray(body?.fields)) throw new Error("交易所目录格式异常");
   const symbol = body.fields.indexOf("ticker");
   const venue = body.fields.indexOf("exchange");
   if (symbol < 0 || venue < 0 || !Array.isArray(body.data)) throw new Error("交易所目录字段缺失");

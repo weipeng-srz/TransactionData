@@ -31,10 +31,9 @@ test("a parent deadline ends even a non-cooperative lookup response body", async
   let bodySignal;
   const started = Promise.withResolvers();
   const pending = Promise.withResolvers();
-  t.mock.method(globalThis, "fetch", async (_, { signal }) => ({
-    ok: true,
-    text() { bodySignal = signal; started.resolve(); return pending.promise; },
-  }));
+  t.mock.method(globalThis, "fetch", async (_, { signal }) => new Response(new ReadableStream({
+    pull() { bodySignal = signal; started.resolve(); return pending.promise; },
+  })));
   const lookup = lookupStock(code, controller.signal);
   await started.promise;
   controller.abort();
@@ -196,7 +195,7 @@ test("a stuck primary quote body does not indefinitely block Tencent fallback or
   t.mock.method(globalThis, "fetch", async input => {
     const host = new URL(input).hostname;
     if (host === "hq.sinajs.cn") return stuck
-      ? { ok: true, arrayBuffer() { started.resolve(); return body.promise; } } : quote();
+      ? new Response(new ReadableStream({ pull() { started.resolve(); return body.promise; } })) : quote();
     if (host === "qt.gtimg.cn") return new Response(tencent());
     return new Response("", { status: 502 });
   });
@@ -314,7 +313,7 @@ test("a stuck L1 body leaves time to fall back, and a bad page cancels sibling r
       return new Promise(() => {});
     }
     if (broken) return new Response("", { status: 502 });
-    return { ok: true, text() { started.resolve(); return new Promise(() => {}); } };
+    return new Response(new ReadableStream({ pull() { started.resolve(); return new Promise(() => {}); } }));
   });
   const job = fetchDailyTradesCsv(request);
   await started.promise;
@@ -501,4 +500,37 @@ test("late or prior-day Sina quotes try a newer Tencent observation only with sa
   primaryTime = "10:00:00";
   assert.equal((await fetchRealtimeSnapshot(code)).time, primaryTime);
   assert.equal(calls, 4);
+});
+
+test("exact-code lookup switches to verified Sina stock rows only on an unusable primary", async t => {
+  let primary = { result: { unrelated: [] } };
+  let secondary = 'var trendsight="foo,11,600001,sh600001,Other;bar,11,000001,sh000001,Index;sz000001,11,000001,sz000001,Bank;";';
+  let extra = 0;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url.hostname === "searchapi.eastmoney.com") return Response.json(primary);
+    assert.equal(url.hostname, "suggest3.sinajs.cn");
+    assert.equal(url.searchParams.get("key"), code);
+    extra++;
+    return new Response(secondary);
+  });
+  assert.deepEqual(await lookupStockCandidates(code), [{ code, name: "Bank" }]);
+  assert.deepEqual(await lookupStock(code), { code, name: "Bank" });
+  assert.equal(extra, 2);
+  primary = { QuotationCodeTable: { Data: [bank] } };
+  assert.deepEqual(await lookupStock(code), { code, name: "Bank" });
+  assert.equal(extra, 2);
+  primary = { QuotationCodeTable: { Data: [] } };
+  secondary = 'var trendsight="Other,11,600000,sh600000,Other;Index,11,000001,sh000001,Index;";';
+  assert.deepEqual(await lookupStockCandidates(code), []);
+  primary = { success: false };
+  await assert.rejects(lookupStockCandidates(code), /异常数据/);
+});
+
+test("lookup refuses compound identity fields and prefers the primary official name on duplicate suggestions", async t => {
+  const compound = ["Code", "QuoteID", "Name"].map(field => ({ ...bank, [field]: [bank[field]] }));
+  assert.deepEqual(stockCandidates({ QuotationCodeTable: { Data: compound } }, code), []);
+  t.mock.method(globalThis, "fetch", async url => url.hostname === "searchapi.eastmoney.com"
+    ? Response.json({ QuotationCodeTable: { Data: [bank] } })
+    : new Response('var trendsight="Bank,11,000001,sz000001,Old Name;";'));
+  assert.deepEqual(await lookupStockCandidates("Bank"), [{ code, name: "Bank" }]);
 });

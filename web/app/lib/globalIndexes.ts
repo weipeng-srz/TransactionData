@@ -1,7 +1,8 @@
+import { readProviderText } from "./boundedText.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { indexSession } from "./globalMarketCalendars.ts";
 import { equitySessionClose, previousEquitySessions } from "./equitySessions.ts";
-import { hasCurrentUSCashQuote, parseUSMarketResponse, resolveUSMarketPhase, US_INDEXES, US_QUOTE_SYMBOLS, type USIndexSessionQuote } from "./usMarketIndexes.ts";
+import { hasCurrentUSCashQuote, parsePayloads as parseIndexPayloads, parseUSMarketResponse, resolveUSMarketPhase, US_INDEXES, US_QUOTE_SYMBOLS, type USIndexSessionQuote } from "./usMarketIndexes.ts";
 
 const quoteEndpoint = "https://hq.sinajs.cn/list=";
 const vixHistoryEndpoint = "https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv";
@@ -192,7 +193,7 @@ export async function fetchGlobalIndexFeed(now = new Date(), signal?: AbortSigna
 
 export function parseFearGaugeQuotes(body: string, quotes: GlobalIndexQuote[], now = new Date(), vixHistory: FearGaugeCandle[] = []): FearGaugeQuote[] {
   const gauges: FearGaugeQuote[] = [];
-  const vixPayload = body.match(/var hq_str_b_VIX="([\s\S]*?)";/)?.[1];
+  const vixPayload = parseIndexPayloads(body).get("b_VIX");
   if (vixPayload) {
     const fields = vixPayload.split(",").map((item) => item.trim());
     const value = finiteNumber(fields[1]);
@@ -440,9 +441,11 @@ async function fetchVixHistory(signal?: AbortSignal): Promise<HistoryResult<Fear
         headers: { Accept: "text/csv" },
         signal: deadline.signal,
       });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const body = await response.text();
-      if (new TextEncoder().encode(body).byteLength > maxVixHistoryBytes) throw new Error("历史响应超过安全上限");
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => {});
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const body = await readProviderText(response, maxVixHistoryBytes, deadline.signal);
       const today = zonedDate(new Date(now), "America/New_York");
       const candles = parseVixHistoryCsv(body).filter((candle) => candle.date <= today);
       checkHistoryCoverage(candles, vixHistoryCache?.candles);
@@ -503,9 +506,11 @@ async function fetchSohuIndexHistory(startDate: string, endDate: string, signal?
         headers: { Accept: "application/json", Referer: "https://q.stock.sohu.com/", "User-Agent": "Mozilla/5.0 (compatible; TickLens/2.0)" },
         signal: deadline.signal,
       });
-      if (!response.ok) throw new Error(`沪深历史 HTTP ${response.status}`);
-      const body = await response.text();
-      if (new TextEncoder().encode(body).byteLength > maxShanghaiHistoryBytes) throw new Error("沪深历史响应超过安全上限");
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => {});
+        throw new Error(`沪深历史 HTTP ${response.status}`);
+      }
+      const body = await readProviderText(response, maxShanghaiHistoryBytes, deadline.signal);
       const payload: unknown = JSON.parse(body);
       return mergeShanghaiIndexWithShenzhenTurnover(parseSohuSeries(payload, "zs_000001"), parseSohuSeries(payload, "zs_399106"));
     });
@@ -569,6 +574,11 @@ function detailedSymbol(definition: GlobalIndexDefinition) {
   return definition.id === "hsi" ? "rt_hkHSI" : "";
 }
 
+function plausibleMove(price: number, change: number, changePct: number) {
+  // The two fields are rounded independently. A tiny move can round to 0%.
+  return price > change && changePct > -100 && change * changePct >= 0;
+}
+
 function detailedIndexQuote(definition: GlobalIndexDefinition, payloads: Map<string, string>) {
   const symbol = detailedSymbol(definition);
   const fields = payloads.get(symbol)?.split(",").map((field) => field.trim());
@@ -583,7 +593,8 @@ function detailedIndexQuote(definition: GlobalIndexDefinition, payloads: Map<str
   if (hongKong) {
     const change = finiteNumber(fields[7]);
     const changePct = finiteNumber(fields[8]);
-    return change == null || changePct == null ? null : { symbol, price, priceDigits, change, changePct, clock };
+    return change == null || changePct == null || !plausibleMove(price, change, changePct)
+      ? null : { symbol, price, priceDigits, change, changePct, clock };
   }
   const previous = finiteNumber(fields[2]);
   if (!previous || previous <= 0) return null;
@@ -599,7 +610,7 @@ function compactIndexQuote(definition: GlobalIndexDefinition, payloads: Map<stri
   const price = finiteNumber(fields[1]);
   const change = finiteNumber(fields[2]);
   const changePct = finiteNumber(fields[3]);
-  if (price == null || price <= 0 || change == null || changePct == null) return null;
+  if (price == null || price <= 0 || change == null || changePct == null || !plausibleMove(price, change, changePct)) return null;
   const priceDigits = fields[1].split(".")[1]?.length ?? 0;
   return { symbol: definition.symbol, price, priceDigits, change, changePct, clock: sourceClock(fields) };
 }
@@ -620,9 +631,7 @@ function inOpenSession(definition: GlobalIndexDefinition, quote: Pick<GlobalInde
 }
 
 export function parseGlobalIndexResponse(body: string, now = new Date()): GlobalIndexQuote[] {
-  const payloads = new Map<string, string>();
-  const pattern = /var hq_str_([\w]+)="([\s\S]*?)";/g;
-  for (const match of body.matchAll(pattern)) payloads.set(match[1], match[2]);
+  const payloads = parseIndexPayloads(body);
 
   return GLOBAL_INDEXES.flatMap((definition) => {
     const detailed = detailedIndexQuote(definition, payloads);
@@ -682,10 +691,11 @@ async function fetchQuoteText(endpoint: string, signal?: AbortSignal): Promise<s
       } catch (reason) {
         throw new Error(`全球行情网络请求失败：${reason instanceof Error ? reason.message : "连接异常"}`);
       }
-      if (!response.ok) throw new Error(`全球行情服务请求失败：HTTP ${response.status}`);
-      const bytes = await response.arrayBuffer();
-      if (bytes.byteLength > maxResponseBytes) throw new Error("全球行情响应超过安全上限");
-      try { return new TextDecoder("gbk").decode(bytes); } catch { return new TextDecoder().decode(bytes); }
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => {});
+        throw new Error(`全球行情服务请求失败：HTTP ${response.status}`);
+      }
+      return readProviderText(response, maxResponseBytes, deadline.signal, "gbk");
     });
   } finally {
     deadline.dispose();

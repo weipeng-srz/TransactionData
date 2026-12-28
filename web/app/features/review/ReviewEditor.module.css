@@ -159,3 +159,6 @@
 @media (max-height: 500px) {
   .editor .footer { position: static; }
 }
+.quick .modeChoice { gap: 8px 16px; }
+.modeChoice small { color: var(--apple-secondary); line-height: 1.65; font-size: 13px; overflow-wrap: anywhere; }
+.modeChoice button:enabled:hover { border-color: var(--apple-accent); color: var(--apple-accent); }

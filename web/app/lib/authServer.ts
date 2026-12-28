@@ -2,6 +2,7 @@ import { randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { and, eq, gt, lt, sql } from "drizzle-orm";
 import { getDb } from "../../db/index.ts";
 import { authRateLimits, authSessions, users } from "../../db/schema.ts";
+import { readRequestBody } from "./requestBody.ts";
 
 type AuthDatabase = Awaited<ReturnType<typeof getDb>>;
 type UserRow = typeof users.$inferSelect;
@@ -99,10 +100,10 @@ function json(value: unknown, status = 200, sessionCookie?: string): Response {
 
 async function inputBody(request: Request): Promise<Record<string, unknown>> {
   if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) throw new AuthError("请求体必须为 JSON", 415);
-  const body = await request.text();
-  if (new TextEncoder().encode(body).length > 8192) throw new AuthError("请求内容过长", 413);
+  const body = await readRequestBody(request, 8192);
+  if (!body) throw new AuthError("请求内容过长", 413);
   let parsed: unknown;
-  try { parsed = JSON.parse(body); } catch { throw new AuthError("请求体必须为有效的 JSON"); }
+  try { parsed = JSON.parse(body.raw); } catch { throw new AuthError("请求体必须为有效的 JSON"); }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new AuthError("请求内容无效");
   return parsed as Record<string, unknown>;
 }

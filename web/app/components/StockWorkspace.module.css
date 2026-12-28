@@ -1,6 +1,6 @@
 .workspace:global(.app-shell) { display: block; }
 .content { min-width: 0; }
-.header { margin-bottom: 12px; padding: 4px 0 12px; border-bottom: 1px solid var(--apple-border); overflow-wrap: anywhere; }
+.header { margin-bottom: 6px; padding: 4px 0 0; overflow-wrap: anywhere; }
 .breadcrumb { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; font-size: 12px; color: var(--apple-secondary); }
 .breadcrumb button { padding: 0; border: 0; background: transparent; color: var(--apple-accent); font: inherit; cursor: pointer; }
 .heading { display: flex; align-items: center; flex-wrap: wrap; gap: 16px 28px; }
@@ -26,7 +26,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 1px;
-  margin: 12px 0 8px;
+  margin: 10px 0 0;
   font-variant-numeric: tabular-nums;
   border: 1px solid var(--apple-border);
   border-radius: 12px;
@@ -38,6 +38,15 @@
 .quoteStats dt small { font-size: 11px; }
 .quoteStats dd { margin: 4px 0 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .quoteStats .missing { color: var(--apple-secondary); font-weight: 400; }
+.dayRange, .printSource { display: none; }
+.dayRange > span, .dayRange > div { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.dayRange > span { font-size: 13px; }
+.dayRange strong { color: var(--apple-text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.dayRange i { position: relative; flex: 1; height: 4px; border-radius: 4px; background: var(--apple-border-strong); }
+.dayRange b { position: absolute; top: 50%; width: 10px; height: 10px; border-radius: 50%; background: var(--apple-accent); transform: translate(-50%, -50%); box-shadow: 0 0 0 2px var(--apple-page); }
+.sourceSummary > span { display: inline-block; margin-inline-start: 12px; padding-inline-start: 12px; border-inline-start: 1px solid var(--apple-border-strong); }
+.sources > .sourceSummary { overflow-wrap: anywhere; line-height: 1.6; font-size: 13px; }
+.sources > .sourceSummary:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 2px; border-radius: 4px; }
 .metadata { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--apple-secondary); font-size: 11px; }
 .sources { margin-bottom: 12px; }
 .sources > summary, .chartSettings > summary, .technicalDetails > summary { width: fit-content; padding: 10px 0; color: var(--apple-secondary); font-size: 13px; font-weight: 600; cursor: pointer; }
@@ -190,6 +199,7 @@
 @media print {
   .workspace :global([role="tabpanel"][hidden]) { display: block !important; }
   .actions, .breadcrumb, .sources { display: none; }
+  .printSource { display: block; font-size: 11px; }
   .header { break-after: avoid; }
   .workspace { color: #111; background: #fff; }
 }
@@ -198,12 +208,12 @@
   /* At 821–980px the legacy app shell is still a two-column grid. */
   .content { grid-column: 1 / -1; }
   .workspace:global(.app-shell) :global([id]) { scroll-margin-top: calc(var(--desktop-banner-offset) + 64px); }
-  .header { padding-block: 0 10px; margin-bottom: 8px; }
+  .header { padding-block: 0; margin-bottom: 4px; }
   .contextRow { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 6px; }
   .breadcrumb { margin-bottom: 0; font-size: 13px; }
   .breadcrumb button { min-height: 30px; }
   .breadcrumb button:hover { text-decoration: underline; text-underline-offset: 3px; }
-  .heading { gap: 8px 20px; }
+  .heading { gap: 8px 24px; }
   .identity h1 { font-weight: 650; }
   .actions > button, .positionNavigation button { border-radius: 9px; font-size: 13px; }
   .positionNavigation { padding: 0; }
@@ -215,7 +225,7 @@
   .content > :global(.study-note) { margin-block: 6px; padding: 7px 12px; border-radius: 8px; }
   .content > :global(.study-note[role="alert"]) { border-inline-start: 3px solid var(--apple-warning); }
   .content > :global(details.study-note) > summary { margin: 0; }
-  .sources { margin-bottom: 6px; }
+  .sources { margin-bottom: 4px; }
   .sources > summary { padding-block: 8px; line-height: 1.5; }
   .sources > summary:hover, .chartSettings > summary:hover, .technicalDetails > summary:hover { color: var(--apple-accent); }
   .overviewSummary { padding-top: 0; }
@@ -223,9 +233,35 @@
   .chartSettings:not([open]) > div { display: none; }
   .chartSettings > div > :global(.indicator-toggles) { flex: 0 0 auto; max-width: 100%; flex-wrap: wrap; }
 }
+@media (min-width: 1120px) {
+  .quoteStats > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; padding: 10px 12px; }
+  .quoteStats dd { margin: 0; font-size: 15px; }
+  .quoteStats dt { font-size: 13px; }
+  .content .positionNavigation { padding: 0; font-size: 13px; }
+  .content .positionNavigation button { min-height: 34px; border-radius: 9px; }
+  .market :global(.chart-toolbar .study-presets) { margin: 0; }
+}
+@media (min-width: 1260px) {
+  .dayRange { display: grid; gap: 5px; flex: 1 0 154px; max-width: 220px; font-size: 12px; color: var(--apple-secondary); }
+  .heading .identity { min-width: 190px; max-width: 320px; }
+  .heading:has(.extended) .dayRange { display: none; }
+}
+@media (min-width: 1560px) {
+  .heading:has(.extended) .dayRange { display: grid; }
+}
 @media (max-width: 820px) {
   .workspace :global([id]) { scroll-margin-top: 200px; }
+  .contextRow { display: flex; align-items: center; justify-content: space-between; gap: 4px 12px; flex-wrap: wrap; }
   .breadcrumb { margin: 0; }
+  .contextRow:has(.positionNavigation) .breadcrumb span { display: none; }
+  .contextRow .positionNavigation { padding: 0; font-size: 12px; gap: 6px; }
+  .contextRow .positionNavigation button { padding-inline: 9px; min-height: 44px; font-size: 13px; }
+  .sourceSummary > span { margin-inline: 0 8px; padding: 0; border: none; }
+  .sourceSummary > span:first-child { margin-inline-start: 8px; }
+  .sources > .sourceSummary { padding-block: 6px; font-size: 12px; }
+  .market :global(.study-toolbar .study-presets) { width: 100%; margin: 6px 0; }
+  .market :global(.study-toolbar .study-presets) button { min-height: 42px; }
+  .market :global(.study-toolbar .study-actions) a { padding-block: 8px; }
   .breadcrumb button { min-height: 44px; }
   .actions > button { min-height: 44px; border-radius: 9px; }
   .quoteStats > div { padding: 8px 10px; }

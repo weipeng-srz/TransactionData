@@ -18,11 +18,12 @@
 .record:only-child { grid-column: 1 / -1; }
 .recordHeading, .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
 .recordHeading { justify-content: space-between; }
+.recordHeading > a { display: inline-flex; align-items: center; min-height: 32px; padding-inline: 8px; border-radius: 6px; background: var(--apple-fill); }
 .meta { color: var(--apple-secondary); }
 .meta > span { padding: 3px 6px; border-radius: 4px; background: var(--apple-fill); }
 .meta [data-complete="true"] { color: var(--apple-accent); }
 .record h3 { margin: 12px 0; font-size: 16px; line-height: 1.5; overflow-wrap: anywhere; }
-.record h3 a { color: var(--apple-text); }
+.record h3 a { display: inline-block; min-height: 28px; max-width: 100%; color: var(--apple-text); }
 .prices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0; padding: 14px 0; border-top: 1px solid var(--apple-border); border-bottom: 1px solid var(--apple-border); font-variant-numeric: tabular-nums; }
 .prices dt { color: var(--apple-secondary); font-size: 11px; }
 .prices dd { margin: 7px 0 0; font-size: 18px; font-weight: 600; overflow-wrap: anywhere; }

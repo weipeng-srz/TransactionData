@@ -1,5 +1,5 @@
 import {
-  evaluatedCheck, journalStats, ruleStats, tradeGroup, tradeGroupLabels, type JournalMarket, type ReviewEntry, type TradeGroup, type TradingRule,
+  evaluatedCheck, journalStats, ruleStats, tradeMetrics, tradeGroup, tradeGroupLabels, type JournalMarket, type ReviewEntry, type TradeGroup, type TradingRule,
 } from "../../lib/tradingJournal";
 import styles from "./ReviewWorkspace.module.css";
 
@@ -10,14 +10,14 @@ const rate = (value: number | null) => value == null ? "—" : `${value.toFixed(
 export function evaluationFilter(rule?: TradingRule, version?: number): SampleFilter {
   return {
     label: rule ? `${rule.title} · ${version ? `v${version}` : "全部版本"} · 已评价` : "含已评价规则的已完成复盘",
-    matches: (entry) => entry.status === "complete" && entry.ruleChecks.some((check) => evaluatedCheck(check, rule?.id, version)),
+    matches: (entry) => entry.status === "complete" && entry.ruleChecks.some((check) => evaluatedCheck(check, rule?.id, version, rule)),
   };
 }
 
 export function RuleScores({ rule, entries, onShow }: { rule: TradingRule; entries: ReviewEntry[]; onShow: ShowSample }) {
   return <div className={styles.ruleScore}>
     {[rule.version, undefined].map((version) => {
-      const stats = ruleStats(rule.id, entries, version);
+      const stats = ruleStats(rule.id, entries, version, rule);
       return <div key={version ?? "all"}>
         <span>{version ? `当前版本 v${version}` : "全部版本"}</span>
         {stats.sampleCount ? <button type="button" onClick={() => onShow(evaluationFilter(rule, version))}>
@@ -50,6 +50,13 @@ export function MarketSamples({ entries, market, onShow, onEdit }: {
     onShow({ label: `${label} · ${tradeGroupLabels[group]}`, matches: (item) => item.market === market && tradeGroup(item) === group });
   }
   const trades = [...groups.values()].reduce((count, rows) => count + rows.length, 0);
+  const outcomes = [
+    { label: "盈利", sign: 1, tone: "up" },
+    { label: "持平", sign: 0, tone: "flat" },
+    { label: "亏损", sign: -1, tone: "down" },
+  ];
+  const signs = (groups.get("closed") ?? []).map(item => Math.sign(tradeMetrics(item).netPnl!));
+  const breakdown = outcomes.map(outcome => ({ ...outcome, count: signs.filter(sign => sign === outcome.sign).length }));
   const net = stats.netPnl?.toLocaleString("zh-CN", { style: "currency", currency: market === "CN" ? "CNY" : "USD", currencyDisplay: "narrowSymbol" });
   return <section className={styles.ruleCard}>
     <h3>{label}</h3>
@@ -62,6 +69,16 @@ export function MarketSamples({ entries, market, onShow, onEdit }: {
       </div>
       <div><span>完整平仓样本</span><button type="button" disabled={!stats.closedTrades} onClick={() => show("closed")}>{stats.closedTrades} 笔</button></div>
     </div>
+    {stats.closedTrades > 0 && <div className={styles.pnlOutcomes} role="group" aria-label={`${label} 按净盈亏查看平仓记录`}>
+      <div aria-hidden="true">{breakdown.map(({ tone, count }) =>
+        <span key={tone} data-outcome={tone} style={{ flexGrow: count }} />)}</div>
+      {breakdown.map(({ label: result, sign, tone, count }) =>
+        <button key={tone} type="button" data-outcome={tone} disabled={!count} onClick={() =>
+          onShow({ label: `${label} · 已平仓 · ${result}`, matches: item =>
+            item.market === market && tradeGroup(item) === "closed" && Math.sign(tradeMetrics(item).netPnl!) === sign })}>
+          {result} {count} 笔
+        </button>)}
+    </div>}
     {trades > 0 && <div className={styles.tradeCoverage}>
       <span>计入净盈亏 {stats.closedTrades} / {trades} 笔</span>
       <progress aria-label={`${label} 净盈亏样本覆盖`} value={stats.closedTrades} max={trades} />

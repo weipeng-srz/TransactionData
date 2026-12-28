@@ -3,6 +3,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import KlineViewportControls from "./KlineViewportControls";
 import {
+  bindKlineWheelGuard,
   getKlineWheelIntent,
   klineRangeLength,
   normalizeKlineRange,
@@ -142,6 +143,7 @@ function MarketChart({
   const colors = chartPalettes[appearance];
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  useEffect(() => bindKlineWheelGuard(canvasRef.current), []);
   const layoutRef = useRef<Layout | null>(null);
   const dragRef = useRef<{
     x: number;
@@ -798,7 +800,7 @@ function MarketChart({
         onWheel={(event) => {
           const wheelIntent = getKlineWheelIntent(event);
           if (wheelIntent === "page") return;
-          event.preventDefault();
+          if (!event.defaultPrevented) return;
           const layout = layoutRef.current;
           if (!layout) return;
           const wheelDelta = wheelIntent === "pan" && Math.abs(event.deltaX) > Math.abs(event.deltaY)

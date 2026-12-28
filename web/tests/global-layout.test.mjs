@@ -107,6 +107,15 @@ test("keeps compact map values visible on mobile", () => {
   assert.doesNotMatch(globalStyles, /@media \(max-width: 700px\)[\s\S]*?\.global-marker-label \{ display: none;/);
 });
 
+test("landscape phones keep the Shanghai toolbar in its own row and quote labels clear of their dots", () => {
+  assert.match(globalStyles, /@media \(max-width: 820px\)\s*\{\s*\.global-shanghai-header \{[^}]*grid-template-columns: minmax\(0, 1fr\) auto;[^}]*\}\s*\.global-shanghai-header \.global-kline-actions \{[^}]*grid-column: 1 \/ -1;[^}]*flex-wrap: wrap;/);
+  assert.match(globalStyles, /\(max-width: 820px\) and \(max-height: 560px\)\s*\{\s*\.global-marker-label > \.global-marker-desktop-value \{ display: none; \}\s*\.global-marker-label > \.global-marker-mobile-value \{ display: flex;/);
+  assert.match(globalStyles, /\.global-map-viewport \{ max-width: min\(100%, clamp\(280px, calc\(\(48dvh - 48px\) \* 1\.971\), 576px\)\)/);
+  const offsets = [...globalStyles.matchAll(/\.global-map-stage \.global-map-marker\[data-map-id="(\w+)"\] \.global-marker-label \{ transform: translate\([^,]+, (.+?)\); \}/g)];
+  assert.deepEqual(offsets.map((match) => match[1]).sort(), ["asx", "bovespa", "dow", "ftse", "shanghai"]);
+  for (const [, id, offset] of offsets) assert.equal(offset, id === "ftse" ? "calc(-100% - 8px)" : "8px");
+});
+
 test("keeps a touch-sized manual refresh action reachable on mobile", () => {
   assert.match(pageSource, /const loading = feedState === "loading" \|\| feedState === "refreshing"/);
   assert.match(pageSource, /className="global-mobile-refresh"[\s\S]*?disabled=\{loading\}[\s\S]*?onClick=\{\(\) => void refresh\(\)\}/);

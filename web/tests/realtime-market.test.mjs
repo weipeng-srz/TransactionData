@@ -223,3 +223,48 @@ test("builds realtime B/S guide points and marks the forming candle", () => {
   assert.equal(analysis.latestSignal?.guide.provisional, true);
   assert.match(analysis.latestSignal?.guide.reasons.join(" ") ?? "", /九转/);
 });
+
+test("CN snapshot gates minute-end labels by the actual capture clock across both trading sessions", async t => {
+  const day = "2026-12-28";
+  let time = "09:20:00";
+  const instant = () => Date.parse(day + "T" + time + "+08:00");
+  t.mock.timers.enable({ apis: ["Date"], now: instant() });
+  const calls = [];
+  const bars = ["09:31", "09:32", "11:30", "13:01", "13:02"].map(label => ({
+    day: day + " " + label + ":00", open: "10", high: "10", low: "10", close: "10", volume: "1", amount: "10",
+  }));
+  let priceUnavailable = false;
+  t.mock.method(globalThis, "fetch", async input => {
+    const host = new URL(input).hostname;
+    calls.push(host);
+    if (host === "quotes.sina.cn") return new Response("ticklens=(" + JSON.stringify(bars) + ");");
+    if (host === "hq.sinajs.cn" && !priceUnavailable) {
+      const fields = ["Example", 10, 10, 10, 10, 10, 10, 10, 100, 1000, ...Array(20).fill(0), day, time, "00"];
+      return new Response('var hq_str_sh600519="' + fields.join(",") + '";');
+    }
+    return new Response(null, { status: 502 });
+  });
+  const read = () => realtimeRoute(new Request("https://example.test/api/realtime-market", {
+    method: "POST", body: JSON.stringify({ code: "600519", includeMinuteFallback: true }),
+  }));
+  for (const [stamp, label, last] of [["09:20:00", "开盘集合竞价"], ["09:27:37", "开盘前"],
+    ["09:30:01", "交易中", "09:31"], ["11:35:00", "午间休市", "11:30"], ["13:00:02", "交易中", "13:01"]]) {
+    time = stamp;
+    t.mock.timers.setTime(instant());
+    calls.length = 0;
+    const snapshot = await (await read()).json();
+    assert.equal(snapshot.marketStatus, label, snapshot.error);
+    assert.equal(snapshot.minuteStatus, last ? "ready" : "empty");
+    assert.equal(snapshot.minuteCandles.at(-1)?.time, last);
+    if (!last) assert.equal(calls.some(host => host.includes("eastmoney")), false);
+  }
+  priceUnavailable = true;
+  time = "09:27:37";
+  t.mock.timers.setTime(instant());
+  assert.equal((await read()).status, 502);
+  time = "09:30:01";
+  t.mock.timers.setTime(instant());
+  const minuteOnly = await (await read()).json();
+  assert.equal(minuteOnly.quoteUnavailable, true);
+  assert.deepEqual(minuteOnly.minuteCandles.map(bar => bar.time), ["09:31"]);
+});

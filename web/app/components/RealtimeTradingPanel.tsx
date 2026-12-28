@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import KlineViewportControls from "./KlineViewportControls";
 import {
+  bindKlineWheelGuard,
   getKlineWheelIntent,
   klineRangeLength,
   normalizeKlineRange,
@@ -341,6 +342,7 @@ function MinuteCandlestickChart({
   const [range, setRange] = useState(() => rangeForLatest(candles.length, 120));
   const [isDragging, setIsDragging] = useState(false);
   const fixedCnSession = market === "CN";
+  useEffect(() => fixedCnSession ? undefined : bindKlineWheelGuard(canvasRef.current), [fixedCnSession]);
   const priceDigits = !fixedCnSession && quote.price < 1 ? 4 : 3;
   const visibleEntries = useMemo<MinuteChartEntry[]>(() => {
     if (fixedCnSession) {
@@ -810,7 +812,7 @@ function MinuteCandlestickChart({
           if (fixedCnSession) return;
           const wheelIntent = getKlineWheelIntent(event);
           if (wheelIntent === "page") return;
-          event.preventDefault();
+          if (!event.defaultPrevented) return;
           const wheelDelta = wheelIntent === "pan" && Math.abs(event.deltaX) > Math.abs(event.deltaY)
             ? event.deltaX
             : event.deltaY;

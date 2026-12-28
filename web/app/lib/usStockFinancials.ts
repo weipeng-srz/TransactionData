@@ -1,3 +1,4 @@
+import { providerOk, readProviderText } from "./boundedText.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import {
   emptyFundamentalSnapshot,
@@ -36,7 +37,25 @@ type SecCompanyFacts = {
 };
 type PeriodSeed = { fiscalYear: number; quarter: number; fp: string; reportDate: string; noticeDate: string; accn: string };
 
-let tickerCache: { expiresAt: number; value: Record<string, SecTicker> } | null = null;
+let tickerCache: { expiresAt: number; value: Map<string, SecTicker> } | null = null;
+
+type FilingSummary = {
+  periods: FinancialAnalysisPeriod[];
+  reports: FinancialReport[];
+  shares: { value: number; filed: string } | null;
+  industry: string;
+  entityName: string;
+  fetchedAt: string;
+};
+// Cache processed public filings only. Do not retain the large raw document,
+// the live valuation, mutable result objects or promises tied to callers.
+const recentFilings = new Map<number, { serialized: string; startedAt: number; day: string }>();
+const filingLifetimeMs = 60_000;
+
+function secCik(value: unknown) {
+  return (typeof value === "number" || typeof value === "string") && /^\d{1,10}$/.test(String(value)) && Number(value) > 0
+    ? Number(value) : null;
+}
 
 const flowConcepts = {
   revenue: ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet"],
@@ -58,12 +77,14 @@ export function normalizeUSFinancialRequest(value: unknown): { code: string } {
   return { code };
 }
 
-export async function fetchUSFinancials(code: string, signal?: AbortSignal): Promise<FinancialDataset> {
+type ResearchQuote = { code: string; price: number; date: string };
+
+export async function fetchUSFinancials(code: string, signal?: AbortSignal, researchQuote?: ResearchQuote): Promise<FinancialDataset> {
   const normalized = normalizeUSFinancialRequest({ code }).code;
   signal?.throwIfAborted();
   const deadline = createRequestDeadline(signal, 12_000);
   try {
-    const dataset = await loadUSCompany(normalized, deadline.signal);
+    const dataset = await loadUSCompany(normalized, deadline.signal, researchQuote);
     signal?.throwIfAborted();
     return dataset;
   } finally {
@@ -72,26 +93,61 @@ export async function fetchUSFinancials(code: string, signal?: AbortSignal): Pro
   }
 }
 
-async function loadUSCompany(normalized: string, signal: AbortSignal): Promise<FinancialDataset> {
-  const tickers = await fetchSecTickers(signal);
-  const secSymbol = normalized.replaceAll(".", "-");
-  const ticker = Object.values(tickers).find((item) => String(item.ticker ?? "").toUpperCase() === secSymbol);
-  const cik = Number(ticker?.cik_str);
-  if (!Number.isInteger(cik) || cik <= 0) throw new Error("SEC 未找到该美股代码对应的公司档案");
+async function loadFilings(cik: number, signal: AbortSignal): Promise<FilingSummary> {
+  signal.throwIfAborted();
+  const startedAt = Date.now();
+  const day = exchangeClock("US", new Date(startedAt)).date;
+  const previous = recentFilings.get(cik);
+  if (previous && previous.day === day && startedAt >= previous.startedAt && startedAt - previous.startedAt < filingLifetimeMs) {
+    return JSON.parse(previous.serialized) as FilingSummary;
+  }
   const cikText = String(cik).padStart(10, "0");
-  const [companyFacts, identity, quote] = await Promise.all([
-    fetchSecJson<SecCompanyFacts & { cik?: unknown }>(`${companyFactsEndpoint}/CIK${cikText}.json`, signal),
-    lookupUSStock(normalized, signal).catch(() => ({ code: normalized, name: String(ticker?.title ?? normalized), market: "US" as const, currency: "USD" as const })),
-    fetchUSRealtimeSnapshot(normalized, signal).catch(() => null),
-  ]);
-  if (!companyFacts?.facts || (companyFacts.cik != null && Number(companyFacts.cik) !== cik)) {
+  const companyFacts = await fetchSecJson<SecCompanyFacts & { cik?: unknown }>(`${companyFactsEndpoint}/CIK${cikText}.json`, signal);
+  if (!companyFacts?.facts || (companyFacts.cik != null && secCik(companyFacts.cik) !== cik)) {
     throw new Error("SEC 公司档案与请求的证券不符");
   }
   const periods = buildUSFinancialPeriods(companyFacts);
   if (!periods.length) throw new Error("SEC Company Facts 未返回可用的季度财务数据");
-  const reports = buildReports(periods);
+  const summary = {
+    periods,
+    reports: buildReports(periods),
+    shares: latestFact(companyFacts, ["EntityCommonStockSharesOutstanding", "CommonStockSharesOutstanding"], "shares"),
+    industry: typeof companyFacts.sicDescription === "string" ? companyFacts.sicDescription.trim() : "",
+    entityName: typeof companyFacts.entityName === "string" ? companyFacts.entityName.trim() : "",
+    fetchedAt: new Date().toISOString(),
+  };
+  signal.throwIfAborted();
+  const current = recentFilings.get(cik);
+  if (companyFacts.cik != null && (!current || current.startedAt < startedAt)) {
+    const serialized = JSON.stringify(summary);
+    if (serialized.length <= 512 * 1024) {
+      recentFilings.delete(cik);
+      if (recentFilings.size >= 8) recentFilings.delete(recentFilings.keys().next().value!);
+      recentFilings.set(cik, { serialized, startedAt, day });
+    }
+  }
+  return summary;
+}
+
+async function loadUSCompany(normalized: string, signal: AbortSignal, researchQuote?: ResearchQuote): Promise<FinancialDataset> {
+  if (researchQuote && (researchQuote.code !== normalized || !Number.isFinite(researchQuote.price) || researchQuote.price <= 0
+    || !validFactDate(researchQuote.date) || researchQuote.date > exchangeClock("US").date)) {
+    throw new Error("美股研究估值的证券、评分价或日期无效");
+  }
+  const tickers = await fetchSecTickers(signal);
+  const ticker = tickers.get(normalized.replaceAll(".", "-"));
+  const cik = secCik(ticker?.cik_str);
+  if (!cik) throw new Error("SEC 未找到该美股代码对应的公司档案");
+  const [filing, identity, quote] = await Promise.all([
+    loadFilings(cik, signal),
+    researchQuote ? null : lookupUSStock(normalized, signal).catch(() => ({ code: normalized, name: String(ticker?.title ?? normalized), market: "US" as const, currency: "USD" as const })),
+    researchQuote ?? fetchUSRealtimeSnapshot(normalized, signal).catch(() => null),
+  ]);
+  const { periods, reports } = filing;
   const latest = periods[0];
-  const shares = latestFact(companyFacts, ["EntityCommonStockSharesOutstanding", "CommonStockSharesOutstanding"], "shares");
+  if (researchQuote && (!validFactDate(latest.noticeDate) || latest.noticeDate > researchQuote.date)) {
+    throw new Error("评分日尚无本次申报的可用证据");
+  }
   const equity = latest.balance.parentEquity;
   const ttmRevenue = latest.ttm.revenue;
   const ttmProfit = latest.ttm.parentNetProfit;
@@ -99,11 +155,14 @@ async function loadUSCompany(normalized: string, signal: AbortSignal): Promise<F
   const asOfDate = quote?.code === normalized && validFactDate(quote.date) && quote.date >= latest.noticeDate
     ? quote.date : "";
   const price = asOfDate ? quote?.price ?? null : null;
+  // A later share-count filing cannot be priced with an earlier close.
+  const shares = filing.shares && (!asOfDate || (filing.shares.filed && filing.shares.filed <= asOfDate))
+    ? filing.shares.value : null;
   const marketCap = shares != null && price != null ? shares * price : null;
   const snapshot = {
     ...emptyFundamentalSnapshot(),
     asOfDate,
-    industry: String(companyFacts.sicDescription ?? "").trim(),
+    industry: filing.industry,
     closePrice: price,
     totalMarketCap: marketCap,
     totalShares: shares,
@@ -120,13 +179,13 @@ async function loadUSCompany(normalized: string, signal: AbortSignal): Promise<F
   };
   return {
     code: normalized,
-    name: identity.name || String(companyFacts.entityName ?? normalized),
+    name: identity?.name || filing.entityName || normalized,
     reports,
     snapshot,
     holderStructure,
     analysis: { periods, latestReportDate: latest.reportDate, sourceScope: "SEC Company Facts · USD · 公司财政年度 FY · 正式申报" },
     source: "美国 SEC Company Facts（美元口径）",
-    fetchedAt: new Date().toISOString(),
+    fetchedAt: filing.fetchedAt,
   };
 }
 
@@ -310,7 +369,7 @@ function instantValue(companyFacts: SecCompanyFacts, concepts: readonly string[]
 }
 
 function validFactDate(day: string) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day))
+  return typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day))
     && new Date(day).toISOString().slice(0, 10) === day;
 }
 
@@ -324,6 +383,7 @@ function factsFor(companyFacts: SecCompanyFacts, concepts: readonly string[], un
       if (!Array.isArray(entries)) continue;
       for (const entry of entries) {
         if (!Number.isFinite(entry?.val) || !entry.end || !validFactDate(entry.end) || entry.end > today
+          || (entry.accn != null && typeof entry.accn !== "string") || (entry.fp != null && typeof entry.fp !== "string")
           || (entry.start != null && (!validFactDate(entry.start) || entry.start > entry.end))
           || (entry.filed != null && (!validFactDate(entry.filed) || entry.filed < entry.end || entry.filed > today))) continue;
         const key = [entry.accn, entry.start, entry.end, entry.fy, entry.fp, entry.form].map((value) => String(value ?? "")).join("|");
@@ -340,9 +400,9 @@ function factsFor(companyFacts: SecCompanyFacts, concepts: readonly string[], un
   ));
 }
 
-function latestFact(companyFacts: SecCompanyFacts, concepts: readonly string[], unit: string): number | null {
-  const latest = factsFor(companyFacts, concepts, unit).at(-1)?.val;
-  return latest != null && latest > 0 ? latest : null;
+function latestFact(companyFacts: SecCompanyFacts, concepts: readonly string[], unit: string) {
+  const latest = factsFor(companyFacts, concepts, unit).at(-1);
+  return latest?.val != null && latest.val > 0 ? { value: latest.val, filed: latest.filed ?? "" } : null;
 }
 
 function deriveMetrics(raw: Record<string, number | null>): FinancialMetrics {
@@ -396,14 +456,23 @@ function growth(a: number | null, b: number | null): number | null { return a ==
 function difference(a: number | null, b: number | null): number | null { return a == null || b == null ? null : a - b; }
 function multiple(a: number | null, b: number | null): number | null { return a == null || b == null || b <= 0 ? null : a / b; }
 
-async function fetchSecTickers(signal?: AbortSignal): Promise<Record<string, SecTicker>> {
+async function fetchSecTickers(signal?: AbortSignal): Promise<Map<string, SecTicker>> {
   signal?.throwIfAborted();
   if (tickerCache && tickerCache.expiresAt > Date.now()) return tickerCache.value;
   const directory = await fetchSecJson<Record<string, SecTicker>>(tickerEndpoint, signal);
   signal?.throwIfAborted();
-  const value = Object.fromEntries(Object.entries(directory ?? {}).filter(([, item]) =>
-    typeof item?.ticker === "string" && item.ticker.trim() && /^\d{1,10}$/.test(String(item.cik_str)) && Number(item.cik_str) > 0));
-  if (!Object.keys(value).length) throw new Error("SEC 公司代码目录暂不可用");
+  const value = new Map<string, SecTicker>();
+  const ambiguous = new Set<string>();
+  for (const item of Object.values(directory ?? {})) {
+    const symbol = typeof item?.ticker === "string" ? item.ticker.trim().toUpperCase() : "";
+    const cik = secCik(item?.cik_str);
+    if (!symbol || !cik || ambiguous.has(symbol)) continue;
+    if (value.has(symbol) && secCik(value.get(symbol)?.cik_str) !== cik) {
+      value.delete(symbol);
+      ambiguous.add(symbol);
+    } else value.set(symbol, item);
+  }
+  if (!value.size) throw new Error("SEC 公司代码目录暂不可用");
   tickerCache = { value, expiresAt: Date.now() + cacheLifetimeMs };
   return value;
 }
@@ -413,9 +482,8 @@ async function fetchSecJson<T>(endpoint: string, signal?: AbortSignal): Promise<
   try {
     return await deadline.run(async () => {
       const response = await fetch(endpoint, { headers: { Accept: "application/json", "User-Agent": secUserAgent }, signal: deadline.signal });
-      if (!response.ok) throw new Error(`SEC 数据服务请求失败：HTTP ${response.status}`);
-      const body = await response.text();
-      if (new TextEncoder().encode(body).byteLength > maxResponseBytes) throw new Error("SEC 数据响应超过安全上限");
+      if (!providerOk(response)) throw new Error(`SEC 数据服务请求失败：HTTP ${response.status}`);
+      const body = await readProviderText(response, maxResponseBytes, deadline.signal);
       try { return JSON.parse(body) as T; } catch { throw new Error("SEC 数据服务返回了异常内容"); }
     });
   } finally {

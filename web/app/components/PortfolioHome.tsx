@@ -1134,6 +1134,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
                 showStockList();
               }} />}
           </div>
+          <div className={styles.monitorBar}>
           {hydrated && user && (workspaceView === "holdings" || portfolioStocks.length > 0 || holdingsSync.closed.length > 0 ||
             holdingsSync.pending || holdingsSync.invalidBook) && <PositionMonitor sync={holdingsSync} stocks={holdingStocks} watchlist={watchlist}
             quotes={quotes} evidence={evidenceByKey} monitoring={workspaceView === "holdings"}
@@ -1141,6 +1142,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
           {hydrated && user && <PriceMonitors key={user.id} stocks={portfolioStocks} holdings={holdings} quotes={quotes}
             paused={holdingsSync.invalidBook || holdingsSync.pending || holdingsSync.undoPending}
             positions={workspaceView === "holdings"} userId={user.id} />}
+          </div>
         <section ref={stockListRef} className={`${styles.watchlistCard} ${styles.chapterAnchor}`} id="watchlist" tabIndex={-1}
           data-view={workspaceView} data-empty={!sortedWatchlist.length}>
           <header className={styles.listHeader}>
@@ -1338,15 +1340,18 @@ function QuoteCoverageSummary({ stocks, quotes, onRetry }: {
 }) {
   const { items, dates, direct, daily, verified, retained, minute, dailyFailed, dailyLoading } = summarizePortfolioFeeds(stocks, quotes);
   const older = items.filter(row => row.kind === "stale" || row.kind === "previous");
+  const waiting = items.filter(item => item.daily && item.feeds.waitingForClose).length;
   const issues = items.filter(item => item.feeds.retained || !item.direct || !item.daily || !item.minute || item.kind === "unverified"
-    || item.kind === "stale" || item.kind === "previous" || item.feeds.daily.state === "pending");
+    || item.kind === "stale" || item.kind === "previous" || (item.feeds.daily.state === "pending" && !item.feeds.waitingForClose));
   return <details className={styles.quoteCoverage}>
     <summary>
       <span className={styles.coverageCounts}>
+        <span className={styles.coverageScope}>本次取得</span>
         <span>报价 <b data-partial={direct < items.length}>{direct}/{items.length}</b></span>
         <span>日 K <b data-partial={daily < items.length}>{daily}/{items.length}</b></span>
         <span>分钟 K <b data-partial={minute < items.length}>{minute}/{items.length}</b></span>
       </span>
+      {waiting > 0 && <span className={styles.coverageWait}>待收盘 {waiting} 只</span>}
       {dailyFailed > 0 && <span className={styles.feedFailure}> · 日 K 失败 {dailyFailed} 只</span>}
       {dailyLoading > 0 && ` · 日 K 加载中 ${dailyLoading} 只`}
       {older.length > 0 && ` · 旧价或此前交易日 ${older.length} 只`}
@@ -1354,6 +1359,7 @@ function QuoteCoverageSummary({ stocks, quotes, onRetry }: {
     </summary>
     <p>{[dates.CN ? `A 股最近报价日 ${dates.CN}` : "", dates.US ? `美股最近报价日 ${dates.US}` : ""].filter(Boolean).join(" · ") || "等待各市场有效报价"}</p>
     <p>覆盖按筛选前的全部证券统计。旧值不计入本次独立报价、日 K 和连续分钟 K 的成功数。日 K 已定稿 {verified}/{items.length}{retained > 0 && `（含同交易日沿用核验 ${retained} 只）`}，估值和收益另行核验。</p>
+    {waiting > 0 && <p>{waiting} 只已取得历史日 K，等待交易所收盘后核验当日数据，无需手动重试。</p>}
     {issues.map(({ key, stock, feeds, retryDaily, retryRealtime }) => {
       const quote = quotes[key];
       return <div className={styles.feedIssue} key={key}>
@@ -1473,7 +1479,7 @@ function FxConversionPanel({
                 <dd className={toneClass(market.session.profit)}>{market.session.profit == null ? "—" : signedCurrency(market.session.profit, market.currency)}</dd>
                 <small>{market.session.date || "交易日待核验"} · 已计入 {market.session.priced}/{market.session.positioned} 只</small>
                 {market.session.provisional?.length ? <small>另有 {market.session.provisional.length} 只暂估，未计入</small> : null}
-                {market.session.profit != null ? <small>有流水按成交归因，无流水假设上一交易日已持有当前股数</small> : null}
+                {market.session.profit != null && <small title="有流水按成交归因，无流水假设上一交易日已持有当前股数">无流水按隔夜持有估算</small>}
               </div>
             </dl>
           </article>

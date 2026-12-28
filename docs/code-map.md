@@ -1,6 +1,6 @@
 # 代码与功能地图
 
-按 F01–F13 定位页面、服务端接口、计算模块和回归测试。下列入口按 2026-12-27 工作区源码核对。业务口径与排查步骤见[功能研究地图](./feature-research-map.md)和[领域约束](./ai/domain-invariants.md)。线上可用性与策略效果需要独立验证。
+按 F01–F13 定位页面、服务端接口、计算模块和回归测试。下列入口按 2026-12-28 工作区源码核对。业务口径与排查步骤见[功能研究地图](./feature-research-map.md)和[领域约束](./ai/domain-invariants.md)。线上可用性与策略效果需要独立验证。
 
 ## 使用方式
 
@@ -10,6 +10,15 @@
 4. 改变路径、职责、接口或行为后，同步本地图和 [文档同步规则](./ai/documentation-maintenance.md) 中对应文档。
 
 下文的 `app/`、`tests/`、`db/`、`worker/`、`scripts/` 均相对于 [`web/`](../web/)。`/api/...` 是 HTTP 路径，其实现位于 `web/app/api/<名称>/route.ts`。开发环境见 [Web README](../web/README.md)，各用例运行条件见[验证指南](./ai/verification.md)。
+
+## 跨页面与 API 核对
+
+| 任务 | 实现和验证 |
+| --- | --- |
+| 查 7 个页面、26 个应用 API、4 个本机服务路径 | [接口矩阵](../web/tests/api-endpoint-matrix.test.mjs)、[应用路由](../web/app/api)、[Worker](../web/worker/index.ts)、[监控接口](../web/app/lib/monitorService.ts) |
+| 请求限制、非 UTF-8 输入、重复参数、读取超时 | [requestBody.ts](../web/app/lib/requestBody.ts) → [boundedText.ts](../web/app/lib/boundedText.ts) 和 [requestDeadline.ts](../web/app/lib/requestDeadline.ts) → [输入回归](../web/tests/api-request-integrity.test.mjs) |
+| 上游来源、降级和复用 | [数据来源](data-sources.md)、[沪深适配器回归](../web/tests/cn-provider-integrity.test.mjs)、[美股适配器回归](../web/tests/us-provider-integrity.test.mjs)、[财报回归](../web/tests/financial-integrity.test.mjs) |
+| 页面状态、恢复、请求延迟 | [2026-12-28 验收记录](review-2026-12-28.md)含分场景方法、实源异常、接口覆盖和验证边界 |
 
 ## 目录与职责
 
@@ -53,6 +62,9 @@
 | 功能与场景 | 界面、请求与计算 | 定向回归 |
 | --- | --- | --- |
 | F01/F03 个股顶部与登录回跳 | [工作区](../web/app/page.tsx) → [报价摘要](../web/app/components/StockWorkspaceHeader.tsx) / [扩展时段](../web/app/lib/usMinuteSession.ts) | [加载与回跳](../web/tests/stock-page-lifecycle.test.mjs)、[顶部报价与自选评分](../web/tests/sidebar-watchlist-score.test.mjs) |
+| F02/F03/F11 图表滚轮 | [视窗工具](../web/app/lib/klineViewport.ts)的 `bindKlineWheelGuard` 绑定在可缩放的日 K、美股分钟图、上证和 VIX 图上 | [修饰键与原生滚动](../web/tests/kline-interactions.test.mjs) |
+| F02/F09 成交额与导出 | [个股页](../web/app/page.tsx)的 `chartDailyContexts` 统一页头、图表和导出的估算标记，`exportCandles` 按原始相邻行判断前收 | [导出回读](../web/tests/stock-page-lifecycle.test.mjs)、[悬浮明细](../web/tests/stock-chart-evidence.test.mjs) |
+| F12 快速观察换股 | [复盘编辑器](../web/app/features/review/ReviewEditor.tsx)的 `update` 按证券和日期核对自动报价 | [换股、改日与手填价格](../web/tests/review-editor.test.mjs) |
 | F01/F07 快速筛选、返回定位 | [关键位排除原因](../web/app/features/portfolio/holdingRowEvidence.ts)、[工作台位置](../web/app/lib/workspaceNavigation.ts)、[持仓列表](../web/app/features/portfolio/PortfolioStockList.tsx) | [排除计数与返回](../web/tests/holding-filter-navigation.test.mjs) |
 | F01/F04 搜索、导航与同业 | [全站搜索](../web/app/components/SiteBanner.tsx) → [工作区页签](../web/app/components/WorkspaceTabs.tsx) → [财务比较和原值](../web/app/lib/financialComparison.ts) | [个股边界](../web/tests/investor-stock.test.mjs)、[搜索与导航](../web/tests/mobile-banner-behavior.test.mjs) |
 | F02/F07 收盘核验 | [交易日历](../web/app/lib/equitySessions.ts) → [收盘与重试](../web/app/lib/dailyCloseReview.ts) → [原始日 K 证据](../web/app/lib/holdingDailyLevels.ts) | [定稿与提前收盘](../web/tests/daily-close-review.test.mjs) |

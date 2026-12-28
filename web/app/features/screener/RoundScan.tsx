@@ -38,7 +38,9 @@ export default function RoundScan({ first, current, page, mainOnly, closed, onRe
       autoStart.current = null;
     };
   }, [first, mainOnly, us]);
-  if (!round || !sampling) return <p>暂无可用的本轮报价，请重新扫描。</p>;
+  if (!round || !sampling) return <p className={styles.scanUnavailable}>
+    {current.diagnostics.analyzedCount ? "已评分结果仍可查看。" : ""}当前快照不支持补评，刷新可重新扫描。
+  </p>;
 
   const clock = (time: string) => new Date(time).toLocaleTimeString("zh-CN", {
     timeZone: us ? "America/New_York" : "Asia/Shanghai", hour12: false,
@@ -133,7 +135,7 @@ export default function RoundScan({ first, current, page, mainOnly, closed, onRe
         </>}
       </div>}
     </div>
-    {current.diagnostics.incomplete && <span>数据不完整 · {current.diagnostics.warnings.slice(0, 3).join(" · ")}</span>}
+    {current !== first && current.diagnostics.incomplete && <span>数据不完整 · {current.diagnostics.warnings.slice(0, 3).join(" · ")}</span>}
     <small>{round.snapshotKind === "post-close" ? "固定盘后快照（不代表个股收盘已定稿）" : round.snapshotKind === "versioned" ? "盘中报价版本" : "报价版本"} · {us ? "美东" : "北京"}时间 {clock(round.startedAt)} · 已取得 {round.completedPages}/{round.totalPages} 页 · 已完成补评 {page} 批。按本轮已评分样本统一排名。
       {us ? "报价页齐全后自动补评扩展门槛内的证券，可暂停。" : "主板模式在报价页齐全后自动连续评分，可暂停。"}
       {!closed && <>{round.volatile ? "断点仅临时缓存，服务切换后可能需要刷新。" : "已提交批次可在服务端继续，后续批次需保持页面打开。"}{round.snapshotKind === "post-close" || current.diagnostics.resumedFrom ? "仅供回看，" : `报价有效至 ${clock(round.freshUntil ?? round.expiresAt)}，`}本轮评分截止 {clock(round.expiresAt)}，剩余 {Math.max(0, Math.ceil((Date.parse(round.expiresAt) - now) / 1000))} 秒。</>}

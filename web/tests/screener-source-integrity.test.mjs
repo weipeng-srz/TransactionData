@@ -216,3 +216,44 @@ test("exchange agreement still rejects index and B-share identifiers in the A-sh
   const parsed = parseCNListResponse(JSON.stringify(input.map(symbol => ({ ...quote, code: symbol.slice(2), symbol }))));
   assert.deepEqual(parsed.map(item => item.symbol), input.slice(5));
 });
+
+test("screening never coerces array tickers, bad times or missing prices into quote facts", () => {
+  for (const patch of [{ symbol: [quote.symbol] }, { code: [quote.code] }, { ticktime: "25:80:00" }, { day: [quote.day] }]) {
+    assert.deepEqual(parseCNListResponse(JSON.stringify([{ ...quote, ...patch }])), []);
+  }
+  const raw = { symbol: "XYZ", price: 12, chg: 1, volume: 200, mktcap: ["400000000"] };
+  const { quotes, invalidCount } = parseUSListResponse("x(" + JSON.stringify({ count: 2, data: [raw, { ...raw, symbol: ["XYZ"] }] }) + ")");
+  assert.equal(invalidCount, 1);
+  for (const field of ["open", "high", "low", "previousClose"]) assert.equal(quotes[0][field], null);
+  assert.equal(quotes[0].marketCap, 0);
+});
+
+test("daily history shortage and transport failure are distinct screening outcomes", async t => {
+  const data = source(t);
+  data.history = rows.slice(-10);
+  const short = (await scan()).diagnostics;
+  assert.deepEqual(short.sampling.shortHistory, [quote.code]);
+  assert.deepEqual(short.sampling.failedHistory, []);
+  assert.match(short.warnings.join(), /日 K 历史不足/);
+  assert.doesNotMatch(short.warnings.join(), /日 K 历史数据获取或校验失败/);
+  data.history = { error: "unavailable" };
+  const failed = (await scan()).diagnostics;
+  assert.deepEqual(failed.sampling.failedHistory, [quote.code]);
+  assert.match(failed.warnings.join(), /日 K 历史数据获取或校验失败/);
+});
+
+test("the weekend CN scan must not use a disclosure later than the quote session", async t => {
+  const data = source(t);
+  Date.now.mock.mockImplementation(() => Date.parse("2026-12-26T05:00:00Z"));
+  data.quotes = [{ ...quote, code: "600888", symbol: "sh600888" }];
+  const prior = globalThis.fetch;
+  const record = { SECURITY_CODE: "600888", SECUCODE: "600888.SH", SECURITY_NAME_ABBR: "样本",
+    REPORT_DATE: "2026-09-30", NOTICE_DATE: "2026-12-26", TOTALOPERATEREVE: 3e9, PARENTNETPROFIT: 5e8, TOTAL_SHARE: 1e8, BPS: 5 };
+  t.mock.method(globalThis, "fetch", async (input, init) => new URL(input).hostname === "datacenter-web.eastmoney.com"
+    ? Response.json({ result: { data: [record] } }) : prior(input, init));
+  const before = (await scan()).opportunities[0];
+  assert.equal(before.quoteEvidence.tradeDate, day);
+  assert.equal(before.researchScore, undefined);
+  record.NOTICE_DATE = day;
+  assert.ok((await scan()).opportunities[0].researchScore);
+});

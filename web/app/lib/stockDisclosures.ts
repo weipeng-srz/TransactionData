@@ -1,3 +1,4 @@
+import { providerOk, readProviderText } from "./boundedText.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 
 export type DisclosureSeat = {
@@ -63,9 +64,8 @@ async function reportRows(
         signal: deadline.signal, redirect: "manual", // Never follow redirects. Workers rejects redirect: "error".
         headers: { Referer: "https://data.eastmoney.com/", Accept: "application/json", "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)" },
       });
-      if (!response.ok) throw new Error("披露源请求失败");
-      const body = await response.text();
-      if (new TextEncoder().encode(body).byteLength > 256 * 1024) throw new Error("披露响应过大");
+      if (!providerOk(response)) throw new Error("披露源请求失败");
+      const body = await readProviderText(response, 256 * 1024, deadline.signal);
       const payload = JSON.parse(body);
       if (payload?.code === 9201 && payload.result === null) return [];
       const result = payload?.result;

@@ -1,3 +1,4 @@
+import { hasDuplicateParameters, readRequestBody } from "../../lib/requestBody.ts";
 import { signalArchive } from "../../lib/signalArchive.ts";
 import { getD1 } from "../../../db/index.ts";
 import { isSameOriginRequest } from "../../lib/authServer.ts";
@@ -31,6 +32,7 @@ function readFilters(params: URLSearchParams): SignalTimelineFilters | null {
   const view = params.get("view") ?? "all";
   if ((scope !== "all" && scope !== "today") || (market !== "" && market !== "CN" && market !== "US")
     || (stockKey !== "" && !/^(?:\d{6}|US:[A-Z][A-Z0-9.-]{0,9})$/.test(stockKey))
+    || (stockKey && market && stockKey.startsWith("US:") !== (market === "US"))
     || (period !== "" && period !== "1m" && period !== "1d") || (side !== "" && side !== "B" && side !== "S" && side !== "b")
     || (state !== "" && state !== "confirmed" && state !== "forming" && state !== "watch" && state !== "withdrawn")
     || (view !== "all" && view !== "unread" && view !== "important")) return null;
@@ -50,21 +52,26 @@ export function createHoldingSignalHandlers({
       const before = params.get("before") ?? "";
       const version = params.get("version") ?? "";
       const filters = readFilters(params);
-      if (!filters || before.length > 100 || version.length > 80) return error("时间线筛选或游标无效", 400);
-      const db = await getDatabase();
+      if (!filters || hasDuplicateParameters(params) || before.length > 100 || version.length > 80
+        || params.has("before") !== params.has("version") || (params.has("before") && (!before || !version))
+        || (params.has("replay") && params.get("replay") !== "1")
+        || (params.has("overview") && (params.get("overview") !== "1" || params.size !== 2))) {
+        return error("时间线筛选或游标无效", 400);
+      }
       if (params.has("archive")) {
         if (params.size !== 2 || params.get("archive") !== "1") return error("全量快照不接受筛选条件", 400);
-        return await signalArchive(db, user, null, true);
+        return await signalArchive(await getDatabase(), user, null, true);
       }
       if (params.get("replay") === "1") {
         if (filters.period !== "1m" || filters.scope !== "all" || filters.view !== "all" || filters.market
-          || filters.side || filters.stockKey || filters.state || !!before !== !!version || params.has("overview")) {
+          || filters.side || filters.stockKey || filters.state) {
           return error("回放范围或快照游标无效", 400);
         }
-        const page = await readMinuteReplayPage(db, user, before, version);
+        const page = await readMinuteReplayPage(await getDatabase(), user, before, version);
         return page ? Response.json(page, { headers }) : error("回放快照已失效", 409);
       }
       const clock = new Date(now());
+      const db = await getDatabase();
       if (params.get("overview") === "1") return Response.json(await readSignalHighlights(db, user, clock), { headers });
       const page = await readSignalTimeline(db, user, filters, before, clock);
       if (version && version !== page.version) return error("时间线有新的记录，请重新加载", 409);
@@ -79,13 +86,14 @@ export function createHoldingSignalHandlers({
     try {
       const user = await identifyUser(request);
       if (!user) return error("请先登录", 401);
-      const text = await request.text();
-      if (new TextEncoder().encode(text).byteLength > maxBytes) return error("信号观察批次过大", 413);
+      const body = await readRequestBody(request, maxBytes);
+      if (!body) return error("信号观察批次过大", 413);
       let input: { userId?: string; observations?: unknown; readThrough?: number; transportKey?: boolean; deliveryId?: string };
-      try { input = JSON.parse(text); } catch { return error("请求格式无效", 400); }
+      try { input = JSON.parse(body.raw); } catch { return error("请求格式无效", 400); }
       if (input?.userId !== user) return error("登录账号已变化，请重新加载", 401);
       const time = now();
       const marking = input.readThrough !== undefined;
+      if (marking && input.observations !== undefined) return error("标记已读时不能同时写入信号", 400);
       if (input.transportKey !== undefined) {
         if (input.transportKey !== true || marking || input.observations !== undefined || input.deliveryId !== undefined)
           return error("投递密钥请求无效", 400);

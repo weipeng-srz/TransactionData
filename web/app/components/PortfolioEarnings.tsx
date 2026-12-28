@@ -40,7 +40,7 @@ export default function PortfolioEarnings({ holdings, recorder }: {
   const selected = rows.get(selectedDate) ?? rows.get(today) ?? summary.rows.at(-1);
 
   function chooseMonth(next: string) {
-    if (next > currentMonth) return;
+    if (next && (!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(next) || next < "0001-01" || next > currentMonth)) return;
     setSelectedMonth(next === currentMonth ? "" : next);
     setSelectedDate("");
   }
@@ -57,12 +57,13 @@ export default function PortfolioEarnings({ holdings, recorder }: {
         <Metric label={retained ? "沿用今日完整快照" : todayRow?.closeVerified ? "收盘已核验 · 税费前" : "今日持仓估算"} value={money(todayRow?.profit ?? null, currency)} tone={tone(todayRow?.profit)} detail={todayRow && dailyPct !== null ? `${dailyPct >= 0 ? "+" : ""}${dailyPct.toFixed(2)}% · ${snapshotTime(todayRow)} 快照` : dayStatus(todayRow)} />
         <Metric label={`${month || "本月"} 已记录合计`} value={money(summary.profit, currency)} tone={tone(summary.profit)} detail={`${summary.recordedDays} 个有效记录日${summary.unavailableDays ? ` · ${summary.unavailableDays} 日不完整` : ""}`} />
         <Metric label="全部记录合计" value={money(lifetime.profit, currency)} tone={tone(lifetime.profit)} detail={lifetime.rows[0] ? `自 ${lifetime.rows[0].date} 开始 · ${lifetime.recordedDays} 日` : "从首次有效行情开始记录"} />
-        <Metric label="所选月盈利 / 亏损日" value={`${summary.winningDays} / ${summary.losingDays}`} detail={summary.recordedDays ? `盈利日占比 ${(summary.winningDays / summary.recordedDays * 100).toFixed(0)}% · 持平 ${summary.flatDays} 日` : "等待有效日收益"} />
+        <Metric label="所选月盈利 / 亏损日" value={summary.recordedDays ? `${summary.winningDays} / ${summary.losingDays}` : "—"} detail={summary.recordedDays ? `盈利日占比 ${(summary.winningDays / summary.recordedDays * 100).toFixed(0)}% · 持平 ${summary.flatDays} 日` : "等待有效日收益"} />
       </div>
       {today && (positions > 0 || todayRow) && <div className={styles.coverage} role="status">
         <strong>{today} 本轮{current ? `${current.status === "holdings_changed" ? "行情覆盖" : "计入"} ${current.priced}/${current.positions}` : "暂无同日记录"}</strong>
         <span>当前持仓版本 {recorder.holdingsRevision ?? "待确认"}</span>
-        {current?.provisional ? <span>{current.provisional} 只暂估未计入</span> : null}
+        {current?.provisional && (retained || current.status !== "incomplete_quotes" || current.priceIssue || current.unrecordedExit)
+          ? <span>{current.provisional} 只暂估未计入</span> : null}
         {current?.retainedCloses ? <span>含 {current.retainedCloses} 只沿用同日核验收盘</span> : null}
         {retained && <span className={styles.caution}>本轮未复核完整快照，保留原金额及观察时间</span>}
         {current && current.status !== "estimated" && !retained && <span className={styles.caution}>{dayStatus(current)}，当日不计入合计</span>}
@@ -73,8 +74,8 @@ export default function PortfolioEarnings({ holdings, recorder }: {
           <div className={styles.calendarHeader}>
             <h3>每日收益</h3>
             <div className={styles.monthControls} role="group" aria-label="切换收益月份">
-              <button type="button" disabled={!month} onClick={() => chooseMonth(adjacentMonth(month, -1))} aria-label="上个月">‹</button>
-              <input aria-label="收益日历月份" type="month" value={month} max={currentMonth} onChange={event => chooseMonth(event.target.value)} />
+              <button type="button" disabled={!month || month === "0001-01"} onClick={() => chooseMonth(adjacentMonth(month, -1))} aria-label="上个月">‹</button>
+              <input aria-label="收益日历月份" type="month" value={month} min="0001-01" max={currentMonth} onChange={event => chooseMonth(event.target.value)} />
               <button type="button" disabled={!month || month >= currentMonth} onClick={() => chooseMonth(adjacentMonth(month, 1))} aria-label="下个月">›</button>
               <button type="button" disabled={month === currentMonth} onClick={() => chooseMonth("")}>本月</button>
             </div>

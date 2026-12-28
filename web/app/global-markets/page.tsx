@@ -9,6 +9,7 @@ import { plotIndexFromPointer } from "../lib/chartInteraction";
 import { previousEquitySessions } from "../lib/equitySessions";
 import { analyzeShanghaiIndexHistory, summarizeIndexBreadth, GLOBAL_INDEXES, type FearGaugeCandle, type FearGaugeQuote, type GlobalIndexFeed, type GlobalIndexQuote, type GlobalRegion, type ShanghaiIndexCandle } from "../lib/globalIndexes";
 import {
+  bindKlineWheelGuard,
   getKlineWheelIntent,
   normalizeWheelDelta,
   panKlineRange,
@@ -43,6 +44,33 @@ const globalTabs = [
 ] as const;
 
 type FeedState = "loading" | "live" | "refreshing" | "error";
+
+// Adopt the snapshot atomically. A broken refresh must leave both the previous
+// prices and their collection time intact, including data in inactive tabs.
+function validSnapshot(data: GlobalIndexFeed) {
+  if (!Array.isArray(data?.quotes) || !Array.isArray(data.usQuotes) || !(data.quotes.length + data.usQuotes.length)
+    || typeof data.fetchedAt !== "string" || !Number.isFinite(Date.parse(data.fetchedAt))) return false;
+  const digits = (n?: number) => n == null || (Number.isInteger(n) && n >= 0 && n <= 100);
+  const candle = (row: FearGaugeCandle) => row && typeof row.date === "string"
+    && [row.open, row.high, row.low, row.close].every(n => Number.isFinite(n) && n > 0)
+    && row.high >= Math.max(row.open, row.close) && row.low <= Math.min(row.open, row.close);
+  if (!data.quotes.every(q => q && GLOBAL_INDEXES.some(d => d.id === q.id && d.timezone === q.timezone)
+    && Number.isFinite(q.price) && q.price > 0 && Number.isFinite(q.changePct) && digits(q.priceDigits)
+    && typeof q.date === "string" && typeof q.time === "string")
+    || !data.usQuotes.every(q => q && US_INDEXES.some(d => d.id === q.id)
+      && typeof q.cashUpdatedAt === "string" && Number.isFinite(q.cashPrice) && Number.isFinite(q.cashChangePct)
+      && (q.phaseChangePct == null || Number.isFinite(q.phaseChangePct)))) return false;
+  const ids = [...data.quotes, ...data.usQuotes].map(q => q.id);
+  return new Set(ids).size === ids.length
+    && (data.shanghaiHistory == null || (Array.isArray(data.shanghaiHistory)
+      && data.shanghaiHistory.every(row => candle(row) && digits(row.closeDigits) && Number.isFinite(row.amountCny))))
+    && (data.fearGauges == null || (Array.isArray(data.fearGauges) && data.fearGauges.every(g => g
+      && Number.isFinite(g.value) && (g.changePct == null || Number.isFinite(g.changePct))
+      && Array.isArray(g.components) && g.components.every(c => c && typeof c.label === "string" && typeof c.value === "string")
+      && Array.isArray(g.history) && g.history.every(candle))))
+    && (data.historyIssues == null || (Array.isArray(data.historyIssues) && data.historyIssues.every(item => typeof item === "string")));
+}
+
 export default function GlobalMarketsPage() {
   const { appearance, toggleAppearance } = useAppearance();
   const [quotes, setQuotes] = useState<GlobalIndexQuote[]>([]);
@@ -75,9 +103,7 @@ export default function GlobalMarketsPage() {
         const response = await fetch("/api/global-indexes", { cache: "no-store", signal: deadline.signal });
         const data = await response.json() as GlobalIndexFeed & { error?: string };
         if (!response.ok) throw new Error(data?.error || "全球指数行情暂不可用");
-        if (!Array.isArray(data?.quotes) || !Array.isArray(data.usQuotes) || !(data.quotes.length + data.usQuotes.length)
-          || [...data.quotes, ...data.usQuotes].some((quote) => !quote || typeof quote.id !== "string")
-          || !Number.isFinite(Date.parse(data.fetchedAt))) {
+        if (!validSnapshot(data)) {
           throw new Error("未取得有效的指数快照或采集时间");
         }
         return data;
@@ -129,6 +155,13 @@ export default function GlobalMarketsPage() {
   const { open: openMarketMoves, snapshot, venues, statuses, staleOpenIds } = useMemo(
     () => summarizeIndexBreadth(quotes, usQuotes, fetchedAt ? new Date(fetchedAt) : null), [quotes, usQuotes, fetchedAt],
   );
+  const cashStamp = (id: string) => {
+    const us = usQuoteById.get(id);
+    if (us) return us.cashUpdatedAt ? `现货 ${us.cashUpdatedAt}` : "现货源时间未知";
+    const quote = quoteById.get(id);
+    if (!quote) return "";
+    return quote.timestampKind === "quote" ? `现货 ${quote.date.slice(5)} ${quote.time.slice(0, 5)}` : "现货源时间未知";
+  };
   // The rankings and the gap list partition the same set of cash indices.
   const cashMoves = [
     ...GLOBAL_INDEXES.map(({ id, name }) => ({ id, name, changePct: quoteById.get(id)?.changePct })),
@@ -137,7 +170,7 @@ export default function GlobalMarketsPage() {
   const rankedMoves = cashMoves.flatMap(({ id, name, changePct }) => {
     if (changePct == null || !Number.isFinite(changePct)) return [];
     const status = staleOpenIds.has(id) ? "报价待核验" : statuses.get(id);
-    return [{ id, name, changePct, status }];
+    return [{ id, name, changePct, status, stamp: cashStamp(id) }];
   }).sort((left, right) => Math.abs(right.changePct) - Math.abs(left.changePct));
   const missingMoves = cashMoves.filter(({ changePct }) => !Number.isFinite(changePct));
   const staleMoves = cashMoves.filter(({ id }) => staleOpenIds.has(id));
@@ -153,12 +186,12 @@ export default function GlobalMarketsPage() {
         id: definition.id, city: definition.city, name: definition.name, ...definition.map!,
         issue: staleOpenIds.has(definition.id) ? "报价时刻待核验" : undefined,
         changePct: quote?.changePct, status: statuses.get(definition.id) ?? pendingStatus,
-        time: fetchedAt && localCollectionTime(fetchedAt, definition.timezone),
+        stamp: cashStamp(definition.id), time: fetchedAt && localCollectionTime(fetchedAt, definition.timezone),
       };
     }),
     ...US_INDEXES.filter((item) => item.map).map((definition) => ({
       id: definition.id, city: "纽约", name: definition.name, ...definition.map!,
-      changePct: usQuoteById.get(definition.id)?.cashChangePct ?? undefined,
+      stamp: cashStamp(definition.id), changePct: usQuoteById.get(definition.id)?.cashChangePct ?? undefined,
       issue: staleOpenIds.has(definition.id) ? usQuoteById.get(definition.id)?.phaseIssue ?? "报价待核验" : undefined,
       status: statuses.get(definition.id) ?? pendingStatus, time: fetchedAt && localCollectionTime(fetchedAt, "America/New_York"),
     })),
@@ -367,6 +400,7 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
           <div className="global-chart-guide" id="shanghai-chart-guide"><span>日 K · {visible.length} 个交易日</span><p>拖动平移 · Ctrl / ⌘ + 滚轮缩放 · 悬停或轻触查看单日 · 双击复位</p><small>键盘：← → 平移，Enter 查看单日，+ / − 缩放，0 复位，Esc 收起详情</small></div>
           <div
             className={`global-shanghai-chart-stage ${isDragging ? "is-dragging" : ""}`}
+            ref={bindKlineWheelGuard}
             tabIndex={0}
             aria-describedby="shanghai-chart-guide"
             aria-label={`上证指数 K 线交互区，当前显示 ${visible.length} 根；按住 Ctrl 或 Command 并滚轮缩放，Shift 加滚轮或横向拖动平移，双击复位`}
@@ -428,7 +462,7 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
             onWheel={(event) => {
               const wheelIntent = getKlineWheelIntent(event);
               if (wheelIntent === "page") return;
-              event.preventDefault();
+              if (!event.defaultPrevented) return;
               const wheelDelta = wheelIntent === "pan" && Math.abs(event.deltaX) > Math.abs(event.deltaY)
                 ? event.deltaX
                 : event.deltaY;
@@ -725,6 +759,7 @@ function FearKlineChart({ candles, feedState, onRetry }: { candles: FearGaugeCan
           <div className="global-chart-guide" id="vix-chart-guide"><span>日 K · {visible.length} 个交易日</span><p>拖动平移 · Ctrl / ⌘ + 滚轮缩放 · 悬停或轻触查看单日</p><small>键盘：← → 平移，Enter 查看单日，+ / − 缩放，0 复位，Esc 收起详情</small></div>
           <div
             className={`global-fear-chart-stage ${isDragging ? "is-dragging" : ""}`}
+            ref={bindKlineWheelGuard}
             tabIndex={0}
             aria-describedby="vix-chart-guide"
             aria-label={`VIX K 线交互区，当前显示 ${visible.length} 根；按住 Ctrl 或 Command 并滚轮缩放，Shift 加滚轮或横向拖动平移，双击复位`}
@@ -800,7 +835,7 @@ function FearKlineChart({ candles, feedState, onRetry }: { candles: FearGaugeCan
             onWheel={(event) => {
               const wheelIntent = getKlineWheelIntent(event);
               if (wheelIntent === "page") return;
-              event.preventDefault();
+              if (!event.defaultPrevented) return;
               const wheelDelta = wheelIntent === "pan" && Math.abs(event.deltaX) > Math.abs(event.deltaY)
                 ? event.deltaX
                 : event.deltaY;

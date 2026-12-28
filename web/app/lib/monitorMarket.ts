@@ -58,7 +58,7 @@ async function loadDaily(stock: StockHolding, signal: AbortSignal) {
   if (prior?.session === stamp && now.getTime() - prior.at < (settling ? 15_000 : 120_000)) return prior.data;
   const input = { code: stock.code, days: 180, kind: "stock" };
   const csv = await sharedDaily(market, input, signal, () => market === "CN"
-    ? fetchRemoteMarketCsv(normalizeRemoteMarketRequest(input)) : fetchUSMarketCsv(input, signal));
+    ? fetchRemoteMarketCsv(normalizeRemoteMarketRequest(input), signal) : fetchUSMarketCsv(input, signal));
   signal.throwIfAborted();
   const data = parseMonitorDaily(csv, stock, new Date());
   if (prior && (prior.data.history.dataAt > data.history.dataAt || prior.data.history.observedAt > data.history.observedAt))

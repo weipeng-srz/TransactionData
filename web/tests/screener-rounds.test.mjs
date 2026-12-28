@@ -4,10 +4,11 @@ import { GET } from "../app/api/screener/route.ts";
 import { readScanStream } from "../app/lib/screenerScan.ts";
 import { mergeRound, scoreQueue } from "../app/lib/scanRanking.ts";
 import { roundStatus } from "../app/lib/candidateValidation.ts";
+import { previousEquitySessions } from "../app/lib/equitySessions.ts";
 
 const session = "2026-12-25";
-const history = Array.from({ length: 35 }, (_, index) => ({
-  day: new Date(Date.UTC(2026, 11, index - 9)).toISOString().slice(0, 10),
+const history = [...previousEquitySessions("CN", session, 34).reverse(), session].map(day => ({
+  day,
   open: 12, high: 12.5, low: 11, close: 12.1, volume: 1e7,
 }));
 const daily = history.slice(0, -1).map(r => ({ d: r.day, o: r.open, h: r.high, l: r.low, c: r.close, v: r.volume }));
@@ -188,12 +189,16 @@ test("US mains, supplements and retries use one deduplicated eligible pool and o
   assert.deepEqual(scoreQueue(joined, false), []);
   assert.deepEqual(joined.diagnostics.sampling.failedHistory, [unavailable]);
   assert.deepEqual(joined.diagnostics.sampling.basisExcluded, [mismatched]);
+  assert.match(joined.diagnostics.warnings.join(), /日 K 历史数据获取或校验失败/);
+  assert.doesNotMatch(joined.diagnostics.warnings.join(), /日 K 历史不足/);
   const retry = unavailable;
   unavailable = undefined;
   const recovered = mergeRound(joined, await read("US", round.token, [retry]));
   assert.equal(recovered.diagnostics.analyzedCount, 59);
   assert.equal(recovered.diagnostics.failedHistoryCount, 1);
   assert.equal(recovered.diagnostics.sampling.failedHistory.length, 0);
+  assert.doesNotMatch(recovered.diagnostics.warnings.join(), /日 K 历史数据获取或校验失败/);
+  assert.match(recovered.diagnostics.warnings.join(), /价格口径待核验/);
   assert.deepEqual(recovered.diagnostics.sampling.excluded.flatMap(g => g.symbols), ["TK60", "UNSUPPORTEDX"]);
   assert.equal(recovered.diagnostics.warnings.length, 2);
   assert.match(recovered.diagnostics.warnings[0], /62\/63/);

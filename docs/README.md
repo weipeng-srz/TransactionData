@@ -16,6 +16,10 @@
 | 维护复盘和策略 | [复盘专题](trading-review.md) | [代码与功能地图](code-map.md) |
 | 选择检查命令、准备交付 | [验证指南](ai/verification.md) | [文档维护矩阵](ai/documentation-maintenance.md) |
 
+## 页面与接口验收
+
+[2026-12-28 工作区评审与验收](review-2026-12-28.md)汇总 7 个页面、30 个 API、实源交叉核对、断点续扫及本机性能对比。持续维护的契约见[请求正文与参数](data-formats.md#请求正文与参数)和[数据来源](data-sources.md)。
+
 ## 投资者体验改版
 
 [原始评审](investor-review-2026-12-14.md) → [产品需求和 UI 决策](investor-requirements.md) → [总验收及个股实测](investor-acceptance.md)。专项结果见[组合与持仓](investor-portfolio-implementation.md)、[选股与全球市场](investor-markets-implementation.md)、[复盘与账户](investor-journal-implementation.md)。

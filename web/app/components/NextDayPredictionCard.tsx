@@ -373,10 +373,6 @@ function PredictionRecomputeStatus() {
   );
 }
 
-function predictionSliceKey(snapshot: RealtimeSnapshot | null): string {
-  return snapshot ? `${snapshot.code}:${snapshot.date}:${snapshot.time.slice(0, 5)}:${snapshot.marketStatus}` : "";
-}
-
 function researchPosture(action: string): string {
   return ({
     "持有观察": "方向证据偏正向",
@@ -397,18 +393,8 @@ function researchSummary(action: string): string {
   } as Record<string, string>)[action] ?? "当前证据尚不足以形成稳定方向，需要继续观察。";
 }
 
-function nextDayPropsEqual(previous: Props, next: Props): boolean {
-  return previous.candles === next.candles
-    && previous.benchmarkCandles === next.benchmarkCandles
-    && previous.benchmarkName === next.benchmarkName
-    && previous.newsItems === next.newsItems
-    && predictionSliceKey(previous.realtimeSnapshot) === predictionSliceKey(next.realtimeSnapshot)
-    && previous.market === next.market
-    && previous.stockName === next.stockName
-    && previous.onInspectDate === next.onInspectDate;
-}
-
-export default memo(NextDayPredictionCard, nextDayPropsEqual);
+// Replacements within a minute can change both OHLCV and quote eligibility.
+export default memo(NextDayPredictionCard);
 
 function ModeSwitch({ mode, onChange, targets }: { targets: Record<PredictionMode, string>; mode: PredictionMode; onChange: (mode: PredictionMode) => void }) {
   return (
@@ -453,6 +439,7 @@ function signedNumber(value: number, digits = 2): string {
 
 function formatPrice(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return "—";
+  if (value < 1) return value < 0.0001 ? "<0.0001" : value.toFixed(4);
   return value >= 1000 ? value.toLocaleString("zh-CN", { maximumFractionDigits: 2 }) : value.toFixed(value >= 10 ? 2 : 3);
 }
 

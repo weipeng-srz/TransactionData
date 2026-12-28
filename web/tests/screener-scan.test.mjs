@@ -4,9 +4,10 @@ import { setImmediate } from "node:timers/promises";
 import { GET } from "../app/api/screener/route.ts";
 import { candidateStage, hasTradingBarrier, isSpecialTreatment, isStarBoard } from "../app/lib/screenerAssessment.ts";
 import { parseScanBatch, readScanStream } from "../app/lib/screenerScan.ts";
+import { previousEquitySessions } from "../app/lib/equitySessions.ts";
 
-const history = Array.from({ length: 35 }, (_, index) => ({
-  day: new Date(Date.UTC(2026, 8, index + 1)).toISOString().slice(0, 10),
+const history = previousEquitySessions("CN", "2026-10-09", 35).reverse().map(day => ({
+  day,
   open: 12, high: 12.5, low: 11, close: 12.1, volume: 1e7,
 }));
 const quotes = Array.from({ length: 100 }, (_, index) => {
@@ -255,4 +256,22 @@ test("US reads the movers sample only, discloses a missing page, and handles exp
   })), new AbortController().signal, () => {});
   assert.deepEqual(second.opportunities.map((item) => item.symbol).sort(), additional.sort());
   assert.ok(second.opportunities.every((item) => item.qualityTier === "expanded"));
+});
+
+test("malformed or unbounded scanner events cannot advance progress or deliver a result", async () => {
+  for (const raw of [
+    '{"progress":{"stage":"行情分页","completed":17,"total":4}}\n',
+    '{"result":{"market":"XX"}}\n', '{"progress":{"stage":"?"},"result":{"market":"CN"}}\n', 'null\n', '12\n',
+    Uint8Array.from([123, 34, 0xFF, 34, 125, 10]), new Uint8Array(12 * 1024 * 1024 + 1),
+  ]) {
+    let cancelled = false;
+    const response = new Response(new ReadableStream({
+      start(controller) { controller.enqueue(typeof raw === "string" ? new TextEncoder().encode(raw) : raw); },
+      cancel() { cancelled = true; },
+    }));
+    const events = [];
+    await assert.rejects(readScanStream(response, new AbortController().signal, event => events.push(event)));
+    assert.deepEqual(events, []);
+    assert.ok(cancelled);
+  }
 });

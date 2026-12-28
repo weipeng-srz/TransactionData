@@ -26,6 +26,10 @@ function strings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(item => typeof item === "string");
 }
 
+function count(value: number) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
 // Both a cached snapshot and a streamed response can be incomplete. Validate
 // the fields used by the table and the detail drawer before adopting either.
 export function isValidScreenerFeed(value: unknown, market: ScreenerMarket): value is ScreenerFeed {
@@ -41,13 +45,18 @@ export function isValidScreenerFeed(value: unknown, market: ScreenerMarket): val
     || !Array.isArray(feed.structure.stats) || !feed.structure.stats.every(item => item && typeof item.label === "string")
     || !Array.isArray(feed.strategyEvidence) || (feed.strategyEvidence.length && !validItems(feed.strategyEvidence))
     || typeof feed.diagnostics?.incomplete !== "boolean" || !strings(feed.diagnostics.warnings)
-    || ![feed.diagnostics.universeCount, feed.diagnostics.scannedCount, feed.diagnostics.analyzedCount,
-      feed.diagnostics.qualityCount, feed.diagnostics.prefilterCount].every(n => Number.isInteger(n) && n >= 0)) return false;
-  const sample = feed.diagnostics.sampling;
+  ) return false;
+  const d = feed.diagnostics;
+  if (![d.universeCount, d.scannedCount, d.analyzedCount, d.qualityCount, d.expandedQualityCount, d.prefilterCount,
+    d.failedHistoryCount, d.requestedPageCount, d.failedPageCount].every(count)
+    || d.analyzedCount !== feed.opportunities.length || d.analyzedCount + d.failedHistoryCount !== d.prefilterCount
+    || d.prefilterCount > d.scannedCount || d.qualityCount > d.scannedCount || d.expandedQualityCount > d.scannedCount
+    || d.failedPageCount > d.requestedPageCount || (!d.incomplete && (d.failedPageCount || d.failedHistoryCount))) return false;
+  const sample = d.sampling;
   if (sample && (!Number.isSafeInteger(sample.cap) || sample.cap <= 0
-    || !Array.isArray(sample.excluded) || !sample.excluded.every(g => g && strings(g.symbols))
-    || !Array.isArray(sample.groups) || !sample.groups.every(Boolean) || !strings(sample.shortHistory)
-    || !strings(sample.failedHistory) || !strings(sample.basisExcluded) || (sample.requested && !strings(sample.requested)))) return false;
+    || !Array.isArray(sample.excluded) || !sample.excluded.every(g => g && strings(g.symbols) && g.count === g.symbols.length)
+    || !Array.isArray(sample.groups) || !sample.groups.every(g => g && count(g.count)) || !strings(sample.shortHistory)
+    || !strings(sample.failedHistory) || !strings(sample.basisExcluded) || (sample.requested != null && !strings(sample.requested)))) return false;
   const seen = new Set<string>();
   for (const stock of feed.opportunities) {
     if (!stock || stock.market !== market || typeof stock.symbol !== "string"
@@ -56,7 +65,7 @@ export function isValidScreenerFeed(value: unknown, market: ScreenerMarket): val
       || seen.has(stock.symbol) || typeof stock.name !== "string" || !stock.audit || !stock.plan || !stock.chart
       || !strings(stock.chart.dates) || !Array.isArray(stock.chart.prices) || !Array.isArray(stock.chart.volumes)
       || stock.chart.dates.length !== stock.chart.prices.length || stock.chart.dates.length !== stock.chart.volumes.length
-      || !stock.chart.prices.every(Number.isFinite) || !stock.chart.volumes.every(Number.isFinite)
+      || !stock.chart.prices.every(n => Number.isFinite(n) && n > 0) || !stock.chart.volumes.every(n => Number.isFinite(n) && n >= 0)
       || !strings(stock.strategies) || !strings(stock.themes) || !strings(stock.reasons) || !strings(stock.risks)
       || (stock.riskEvidence && !Array.isArray(stock.riskEvidence.factors))
       || (stock.researchScore && (!Array.isArray(stock.researchScore.dimensions) || !stock.researchScore.dimensions.every(Boolean)))
@@ -65,6 +74,14 @@ export function isValidScreenerFeed(value: unknown, market: ScreenerMarket): val
         stock.plan.stopPrice, stock.plan.watchLow, stock.plan.watchHigh, stock.plan.rewardRisk].every(Number.isFinite)
       || stock.price <= 0) return false;
     seen.add(stock.symbol);
+  }
+  if (sample) {
+    const failed = [...sample.shortHistory, ...sample.failedHistory, ...sample.basisExcluded];
+    if (failed.length !== d.failedHistoryCount) return false;
+    for (const code of failed) {
+      if (seen.has(code)) return false;
+      seen.add(code);
+    }
   }
   return true;
 }

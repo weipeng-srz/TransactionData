@@ -3,7 +3,7 @@
 import { useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { useJournalCheck } from "./useJournalCheck";
 import { accountStorage, subscribeAccountStorage } from "../../lib/accountStorage";
-import { JOURNAL_STORAGE_KEY, priceChange, readJournal, type JournalMarket, type ReviewEntry } from "../../lib/tradingJournal";
+import { JOURNAL_STORAGE_KEY, canCompareReviewQuote, priceChange, readJournal, type JournalMarket, type ReviewEntry } from "../../lib/tradingJournal";
 import { useReviewQuotes } from "./useReviewQuotes";
 import styles from "./StockReviewEntry.module.css";
 
@@ -74,7 +74,7 @@ export default function StockReviewEntry({ code, name, market, active, researchT
       </div>
       {quoteError && <p className={styles.notice} role="status">{quoteError}</p>}
       <div className={styles.records}>{entries.slice(0, 6).map((entry) => {
-        const comparable = entry.date <= today && quote?.asOfDate && quote.asOfDate >= entry.date;
+        const comparable = canCompareReviewQuote(entry, quote, today);
         const change = comparable ? priceChange(entry.operationPrice, quote?.price ?? null) : null;
         return <article className={styles.record} key={entry.id}>
           <div className={styles.recordHeading}><div className={styles.meta}><time dateTime={entry.date}>{entry.date}</time><span>{operationLabels[entry.operation]}</span><span data-complete={entry.status === "complete"}>{entry.status === "complete" ? "已完成" : "草稿"}</span></div><a aria-label={`编辑${entry.title || "未命名复盘"}`} href={`/review?entry=${encodeURIComponent(entry.id)}`}>编辑</a></div>
@@ -85,7 +85,7 @@ export default function StockReviewEntry({ code, name, market, active, researchT
             <div><dt>操作后标的涨跌</dt><dd data-direction={change ? change.percent > 0 ? "up" : change.percent < 0 ? "down" : "" : ""}>{change ? `${signed(change.percent)}%` : "—"}</dd>{change && <small>{signed(change.amount, 4)} {market === "US" ? "USD" : "CNY"}</small>}</div>
           </dl>
           {entry.quoteTime && <p className={styles.quoteTime}>观察报价 · {entry.quoteTime}</p>}
-          {quote && !comparable && <p className={styles.quoteTime}>行情日期不足以计算操作后涨跌</p>}
+          {quote && !comparable && <p className={styles.quoteTime}>{entry.quoteTime ? "行情时点不足以验证观察后涨跌" : "行情日期不足以计算操作后涨跌"}</p>}
           {entry.lesson ? <p className={styles.lesson}><span>复盘结论</span>{entry.lesson}</p> :
             entry.thesis && entry.thesis !== entry.title && <p className={styles.lesson}><span>决策依据</span>{entry.thesis}</p>}
           {entry.nextAction && <p className={styles.next}><span>下一步</span>{entry.nextAction}</p>}

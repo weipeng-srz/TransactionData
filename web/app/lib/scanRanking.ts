@@ -1,5 +1,12 @@
 import { validStrategySamples, summarizeStrategySamples, type StrategySamples } from "./strategyEvidence.ts";
-import type { ScreenerFeed, ScreenerOpportunity } from "./screenerTypes.ts";
+import type { ScreenerFeed, ScreenerOpportunity, ScreenerSampling } from "./screenerTypes.ts";
+
+export function historyWarnings(sampling?: ScreenerSampling) {
+  const warnings: string[] = [];
+  if (sampling?.shortHistory.length) warnings.push(`${sampling.shortHistory.length} 只候选日 K 历史不足，已排除`);
+  if (sampling?.failedHistory.length) warnings.push(`${sampling.failedHistory.length} 只候选日 K 历史数据获取或校验失败，已排除`);
+  return warnings;
+}
 
 export function rankPhaseOpportunities(opportunities: ScreenerOpportunity[]): ScreenerOpportunity[] {
   const ranked = opportunities.map((item) => ({
@@ -146,8 +153,7 @@ export function mergeRound(current: ScreenerFeed, next: ScreenerFeed): ScreenerF
     { label: "补充评分", count: prefilterCount - sampling.groups.filter(g => g.label !== "补充评分").reduce((n, g) => n + g.count, 0) }];
   // Page coverage is fixed for this round. Recompute history errors after retries.
   const warnings = [...(a.quoteWarnings ?? a.warnings)];
-  const missing = sampling.shortHistory.length + sampling.failedHistory.length;
-  if (missing) warnings.push(`${missing} 只候选历史数据不足或获取失败，已排除`);
+  warnings.push(...historyWarnings(sampling));
   if (sampling.basisExcluded.length) warnings.push(`价格口径待核验，未评分 ${sampling.basisExcluded.join("、")}`);
   if (sampling.researchTimedOut) warnings.push("八维研究超时，仅展示已完成的评分");
   const incomplete = warnings.length > 0;

@@ -85,3 +85,13 @@ export function authDestination(next: string): string {
     default: return url.searchParams.has("stock") ? "个股研究" : "使用研究工作台";
   }
 }
+
+// Shared by registration and account settings. Keep validation on submit too.
+export function passwordHint(password: string, confirmation: string) {
+  if (!password) return "8–128 个字符，同时包含英文字母和数字。";
+  const reason = passwordValidationMessage(password);
+  if (reason) return reason;
+  if (!confirmation) return "密码格式符合要求，请再次输入确认。";
+  if (password === confirmation) return "两次密码输入一致。";
+  return password.startsWith(confirmation) ? "请继续输入确认密码。" : "两次输入的密码不一致。";
+}

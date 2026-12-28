@@ -1,5 +1,7 @@
 /** Versioned, local-first journal. Invalid backups fail as a whole; history is never truncated. */
 import { cnStockCodePattern, usStockSymbolPattern } from "./security.ts";
+import { equitySessionClose } from "./equitySessions.ts";
+import { accountDataMaxBytes } from "./accountData.ts";
 
 export const JOURNAL_STORAGE_KEY = "trendsight.trading-journal.v1";
 const MAX_ENTRIES = 10_000;
@@ -447,6 +449,22 @@ function finite(value: number): number | null {
 }
 
 /** Underlying stock movement since the recorded operation, regardless of trade direction. */
+// Journal dates use Beijing time. A timed observation records the original
+// exchange clock, which can still be on the preceding day in New York.
+export function canCompareReviewQuote(entry: Pick<ReviewEntry, "date" | "market" | "quoteTime">,
+  quote: { asOfDate: string; asOfTime?: string; dailyClose?: boolean } | undefined, today: string) {
+  if (!quote?.asOfDate || entry.date > today) return false;
+  if (!entry.quoteTime) return quote.asOfDate >= entry.date;
+  const source = entry.quoteTime.match(/^(\d{4}-\d{2}-\d{2}) ((?:[01]\d|2[0-3]):[0-5]\d)(?::([0-5]\d))? (北京时间|美东时间)(?: · 延时报价)?$/);
+  if (!source || !validDate(source[1]) || source[4] !== (entry.market === "US" ? "美东时间" : "北京时间")) return false;
+  const [, day, minute, second = "00"] = source;
+  if (day !== entry.date && !(entry.market === "US"
+    && Date.parse(entry.date) - Date.parse(day) === 86_400_000)) return false;
+  if (quote.asOfDate !== day) return quote.asOfDate > day;
+  const time = quote.dailyClose ? equitySessionClose(entry.market, day) : quote.asOfTime;
+  return !!time && time >= minute + ":" + second;
+}
+
 export function priceChange(operationPrice: number | null, latestPrice: number | null): { amount: number; percent: number } | null {
   if (!positive(operationPrice) || !positive(latestPrice)) return null;
   const amount = latestPrice - operationPrice;
@@ -535,23 +553,36 @@ export function tradeGroup(entry: ReviewEntry): TradeGroup | null {
   return tradeMetrics(entry).netPnl !== null ? "closed" : "incomplete";
 }
 
-export function evaluatedCheck(check: RuleCheck, ruleId?: string, version?: number): boolean {
+export function evaluatedCheck(check: RuleCheck, ruleId?: string, version?: number, currentRule?: TradingRule): boolean {
   return (check.result === "followed" || check.result === "broken")
     && (ruleId === undefined || ruleId === check.ruleId)
-    && (version === undefined || version === check.ruleVersion);
+    && (version === undefined || version === check.ruleVersion)
+    && (!currentRule || version !== currentRule.version || sameRuleText(check, currentRule));
 }
 
-export function ruleStats(ruleId: string, entries: ReviewEntry[], version?: number): { followed: number; broken: number; sampleCount: number; executionRate: number | null } {
-  const checks = entries.filter((entry) => entry.status === "complete").flatMap((entry) => entry.ruleChecks).filter((check) => evaluatedCheck(check, ruleId, version));
+function sameRuleText(check: RuleCheck, rule: TradingRule) {
+  return check.title === rule.title && check.condition === rule.condition && check.action === rule.action
+    && check.invalidation === rule.invalidation;
+}
+
+export function ruleStats(ruleId: string, entries: ReviewEntry[], version?: number, currentRule?: TradingRule): { followed: number; broken: number; sampleCount: number; executionRate: number | null } {
+  const checks = entries.filter((entry) => entry.status === "complete").flatMap((entry) => entry.ruleChecks).filter((check) => evaluatedCheck(check, ruleId, version, currentRule));
   const followed = checks.filter((check) => check.result === "followed").length;
   const broken = checks.filter((check) => check.result === "broken").length;
   const sampleCount = followed + broken;
   return { followed, broken, sampleCount, executionRate: sampleCount ? followed / sampleCount * 100 : null };
 }
 
+// Imports may reorder keys or omit v1's later strategyId field. Preserve the
+// actual saved key order for optimistic editing and only normalize for equality.
+function comparisonValue(item: unknown) {
+  return JSON.stringify(item, (_, value) => value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+}
+
 /** Additive import: conflicts are reported and local copies retained, never overwritten. */
 export function mergeJournal(current: JournalState, incoming: JournalState): {
-  state: JournalState; addedEntries: number; addedRules: number; addedStrategies: number; conflicts: string[];
+  state: JournalState; addedEntries: number; addedRules: number; addedStrategies: number; conflicts: string[]; divergentChecks: number; overLimit: boolean;
 } {
   const local = parseJournal(current);
   const imported = parseJournal(incoming);
@@ -562,7 +593,7 @@ export function mergeJournal(current: JournalState, incoming: JournalState): {
     for (const item of added) {
       const match = index.get(item.id);
       if (!match) result.push(item);
-      else if (JSON.stringify(match) !== JSON.stringify(item)) conflicts.push(`${label}「${item.title || item.name || item.id}」与当前账户版本不同，已保留当前账户版本`);
+      else if (comparisonValue(match) !== comparisonValue(item)) conflicts.push(`${label}「${item.title || item.name || item.id}」与当前账户版本不同，已保留当前账户版本`);
     }
     return result;
   }
@@ -570,7 +601,16 @@ export function mergeJournal(current: JournalState, incoming: JournalState): {
   const rules = merge(local.rules, imported.rules, "规则");
   const strategies = merge(local.strategies, imported.strategies, "策略");
   const state = parseJournal({ version: 1, entries, rules, strategies });
+  const byId = new Map(rules.map(rule => [rule.id, rule]));
+  let divergentChecks = 0;
+  for (const entry of entries.slice(local.entries.length)) {
+    for (const check of entry.ruleChecks) {
+      const rule = byId.get(check.ruleId);
+      if (rule?.version === check.ruleVersion && !sameRuleText(check, rule)) divergentChecks++;
+    }
+  }
   return {
+    divergentChecks, overLimit: new TextEncoder().encode(JSON.stringify(state)).byteLength > accountDataMaxBytes,
     state, addedEntries: entries.length - local.entries.length, addedRules: rules.length - local.rules.length,
     addedStrategies: strategies.length - local.strategies.length, conflicts,
   };

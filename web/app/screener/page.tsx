@@ -362,6 +362,12 @@ export default function ScreenerPage() {
   const isRefreshing = loadingMarket === market;
   const postClose = round?.snapshotKind === "post-close";
   const coverage = feed && scoringCoverage(feed, market === "CN" && scope !== "all");
+  const diagnostics = feed?.diagnostics;
+  const pageCount = diagnostics?.requestedPageCount ?? 0;
+  const failedPages = diagnostics?.failedPageCount;
+  const hasPageCount = Number.isInteger(pageCount) && pageCount > 0 && failedPages != null
+    && Number.isInteger(failedPages) && failedPages >= 0 && failedPages <= pageCount;
+  const hasSampleCount = diagnostics && diagnostics.prefilterCount > 0 && diagnostics.analyzedCount <= diagnostics.prefilterCount;
   const historicalQuotes = showingPrevious || mixedTimes || isRefreshing || stale || postClose || Boolean(feed?.diagnostics.roundUnavailable);
   const quoteScope = mixedTimes ? "断点续扫 · 报价跨时点，仅供回看" : isRefreshing ? "刷新中 · 保留上次快照"
     : stale ? "历史版本 · 报价已过期" : showingPrevious ? "历史快照"
@@ -746,7 +752,7 @@ export default function ScreenerPage() {
           {partComplete && attemptedFeed && !activeBatch ? <div className={styles.refreshError} role="status"><div>
             <strong>{stalePartial ? error ? "本次刷新失败 · 显示上次部分结果" : "显示上次部分结果" : scoringFailed ? attemptedFeed.diagnostics.sampling?.basisExcluded?.length ? "报价已读取 · 暂无可评分日 K" : "报价已读取 · 日 K 评分全部失败" : "本次扫描部分完成"}</strong>
             <span>{screenerSnapshotStamp(attemptedFeed)}{stalePartial && error ? ` · ${error}` : ""}</span>
-            <span>{attemptedFeed.diagnostics.warnings.join("；")}</span>
+            <span>{attemptedFeed.diagnostics.warnings.join("。")}</span>
             {previousFeed ? <span>上次成功 {screenerSnapshotStamp(previousFeed)}</span> : null}
           </div>
             {previousFeed ? <button type="button" onClick={() => { setPreviousMarket(viewPrevious ? null : market); setEvidenceMethod(null); }}>{viewPrevious ? "看部分结果" : "看上次成功结果"}</button> : null}
@@ -764,10 +770,18 @@ export default function ScreenerPage() {
                 <span>已评分 <b>{coverageCount(feed.diagnostics.analyzedCount)}</b></span>
                 <span>未评分 <b>{coverageCount(feed.diagnostics.scannedCount - feed.diagnostics.analyzedCount)}</b></span>
               </span>
-              {coverage && <span>已读报价评分率 {coverage.global}</span>}
+              {hasPageCount && <span className={styles.scanRatio}>
+                报价页 {pageCount - failedPages}/{pageCount}
+                <progress aria-label="已读取行情分页" max={pageCount} value={pageCount - failedPages} />
+              </span>}
+              {hasSampleCount && <span className={styles.scanRatio}>
+                入样后评分 {diagnostics.analyzedCount}/{diagnostics.prefilterCount}
+                <progress aria-label="入样后已评分证券" max={diagnostics.prefilterCount} value={diagnostics.analyzedCount} />
+              </span>}
               {coverage?.balanced && (market === "US" || scope !== "all") && <span>{market === "US" ? "有效候选" : "沪深主板"} {coverage.scored}/{coverage.total}（{coverage.coverage}）</span>}
               <span className={styles.scanMore}>采集说明与未入选原因</span>
             </summary>
+            {coverage && <span>已读报价评分率 {coverage.global}，包含未通过预筛和超出样本限额的证券。</span>}
             <strong>读取报价 {coverageCount(feed.diagnostics.scannedCount)} → 实际日 K 评分 {coverageCount(feed.diagnostics.analyzedCount)} → 当前筛后候选 {visibleStocks.length}</strong>
             <span>{activeBatch ? "按本轮已评分证券统一排名，未评分证券不参与排名。两市策略证据按同轮累计，市场概览保留首批口径。" : market === "CN" ? "A 股从涨停池、趋势和建仓观察预筛后择样。排名范围为评分样本。" : "美股从新浪涨幅榜按质量档和预评分择样。评分使用常规盘日 K，分钟信号未覆盖。"}</span>
             <span>{activeBatch ? "累计送评 " : "预筛入样 "}{coverageCount(feed.diagnostics.prefilterCount)} · 其余已读报价因预筛条件或样本限额未入样 · 入样后因日 K 不足、口径待核验或拉取失败 {coverageCount(feed.diagnostics.failedHistoryCount)}</span>
@@ -802,7 +816,11 @@ export default function ScreenerPage() {
                     {strategyTabs[market].map((tab) => {
                       const count = filteredStocks.filter((stock) => matchesStrategy(stock, tab)).length;
                       const raw = marketStocks.filter((stock) => matchesStrategy(stock, tab)).length;
-                      return <button key={tab} className={strategy === tab ? styles.activeTab : ""} type="button" aria-pressed={strategy === tab} title={`策略原始 ${raw} 只，筛后 ${count} 只`} onClick={() => { setStrategy(tab); setMobileVisibleStockCount(4); }}>{tab === "今日精选" ? featuredLabel : tab}<small>{count}</small></button>;
+                      return <button key={tab} className={strategy === tab ? styles.activeTab : ""} type="button" aria-pressed={strategy === tab}
+                        title={`策略原始 ${raw} 只，筛后 ${count} 只`} onClick={() => { setStrategy(tab); setMobileVisibleStockCount(4); }}>
+                        {tab === "今日精选" ? featuredLabel : tab}
+                        <small aria-label={`筛后 ${count} 只，原始 ${raw} 只`}>{count}{raw !== count && `/${raw}`}</small>
+                      </button>;
                     })}
                   </div>
                 </div>
@@ -1016,7 +1034,7 @@ export default function ScreenerPage() {
           <details className={styles.marketContext}>
             <summary><strong>市场背景与策略建议</strong><span>{activeBatch && "首批概览 · "}{legacyUS ? "待核实" : feed.snapshot.mood} · {primaryIndex}</span></summary>
           <section className={styles.marketStrip} aria-label={`${market === "CN" ? "A股" : "美股"}市场概览`}>
-            {!legacyUS ? <article className={styles.sentimentMetric}><span>市场情绪</span><strong><i />{feed.snapshot.mood}</strong><div className={styles.sentimentBar}><i style={{ width: `${feed.snapshot.moodScore}%` }} /></div></article> : null}
+            {!legacyUS ? <article className={styles.sentimentMetric} data-mood={feed.snapshot.mood}><span>市场情绪 · {feed.snapshot.moodScore}/100</span><strong><i />{feed.snapshot.mood}</strong><div className={styles.sentimentBar}><i style={{ width: `${feed.snapshot.moodScore}%` }} /></div></article> : null}
             <article><span>核心指数</span><strong>{primaryIndex}</strong><small>{legacyUS ? "请刷新后查看" : feed.snapshot.secondary}</small></article>
             <article><span>{feed.snapshot.breadthLabel}</span><strong>{feed.snapshot.breadthValue}</strong><small>{feed.snapshot.breadthCaption}</small></article>
             <article><span>强势信号</span><strong>{feed.snapshot.event}</strong><small>{feed.snapshot.liquidity}</small></article>

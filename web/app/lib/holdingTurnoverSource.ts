@@ -1,3 +1,5 @@
+import { providerOk, readProviderText } from "./boundedText.ts";
+import { matchesCnSeries, parseCnStockCode } from "./cnMarketValidation.ts";
 import { getHoldingDailySession } from "./equitySessions.ts";
 import { compareHoldingTurnover, parseTurnoverBar, sameClockReturn, type HoldingTurnoverReading, type HoldingTurnoverReport, type IndustryReturn, type TurnoverBar } from "./holdingTurnover.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
@@ -19,8 +21,8 @@ const stockTurnovers = new Map<string, CacheEntry<HoldingTurnoverReading>>();
 const industries = new Map<string, CacheEntry<Industry | null>>();
 const indexHistories = new Map<string, CacheEntry<TurnoverBar[]>>();
 
-async function sourceText(endpoint: string, params: Record<string, string>, referer: string): Promise<string> {
-  const deadline = createRequestDeadline(undefined, 6_000);
+async function sourceText(endpoint: string, params: Record<string, string>, referer: string, signal?: AbortSignal): Promise<string> {
+  const deadline = createRequestDeadline(signal, 6_000);
   const url = new URL(endpoint);
   url.search = new URLSearchParams(params).toString();
   try {
@@ -29,20 +31,20 @@ async function sourceText(endpoint: string, params: Record<string, string>, refe
         headers: { Referer: referer, Accept: "*/*", "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)" },
         signal: deadline.signal,
       });
-      if (!response.ok) throw new Error(`行情源请求失败（HTTP ${response.status}）`);
-      const text = await response.text();
-      if (text.length > 768 * 1024) throw new Error("行情源响应过大");
-      return text;
+      if (!providerOk(response)) throw new Error(`行情源请求失败（HTTP ${response.status}）`);
+      return readProviderText(response, 768 * 1024, deadline.signal);
     });
   } finally {
     deadline.dispose();
   }
 }
 
-async function cacheRequest<T>(cache: Map<string, CacheEntry<T>>, key: string, ttl: number, run: () => Promise<T>, cacheable?: (value: T) => boolean): Promise<T> {
+async function cacheRequest<T>(cache: Map<string, CacheEntry<T>>, key: string, ttl: number, run: () => Promise<T>, cacheable?: (value: T) => boolean, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
   const cached = cache.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
   const value = await run();
+  signal?.throwIfAborted();
   if (cacheable && !cacheable(value)) return value;
   if (cache.size >= maximumCacheEntries && !cache.has(key)) {
     const first = cache.keys().next().value;
@@ -59,28 +61,32 @@ function parseBars(values: readonly unknown[], fields: (value: unknown) => [unkn
   });
 }
 
-async function fetchStockBars(code: string, limit: number): Promise<TurnoverBar[]> {
+async function fetchStockBars(code: string, limit: number, signal?: AbortSignal): Promise<TurnoverBar[]> {
   const symbol = `${code.startsWith("6") ? "sh" : "sz"}${code}`;
-  const text = await sourceText(sinaKline, { symbol, scale: "5", ma: "no", datalen: String(limit) }, "https://finance.sina.com.cn/");
+  const text = await sourceText(sinaKline, { symbol, scale: "5", ma: "no", datalen: String(limit) }, "https://finance.sina.com.cn/", signal);
   const start = text.indexOf("[");
   const end = text.lastIndexOf("]");
   if (start < 0 || end <= start) throw new Error("新浪未返回五分钟行情");
   const payload = JSON.parse(text.slice(start, end + 1));
   if (!Array.isArray(payload)) throw new Error("新浪五分钟行情格式异常");
+  if (payload.some(row => !row || typeof row !== "object" || !matchesCnSeries(row, symbol))) {
+    throw new Error("五分钟行情与证券代码不匹配");
+  }
   return parseBars(payload, (raw) => {
     const row = raw as Record<string, unknown> | null;
     return [row?.day, row?.close, row?.amount, row?.volume];
   });
 }
 
-function fetchIndexBars(security: Security, date: string, time: string): Promise<TurnoverBar[]> {
+async function fetchIndexBars(security: Security, date: string, time: string, signal?: AbortSignal): Promise<TurnoverBar[]> {
   let incomplete: TurnoverBar[] | undefined;
-  return Promise.any(eastmoneyTrendsHosts.map(async (host) => {
+  const mirrors = createRequestDeadline(signal, 6_000);
+  const load = async (host: string) => {
     const text = await sourceText(host + eastmoneyTrends, {
       secid: `90.${security.code}`,
       fields1: "f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13", fields2: "f51,f52,f53,f54,f55,f56,f57,f58",
       ut: "bd1d9ddb04089700cf9c27f6f7426281", ndays: "2", iscr: "0", iscca: "0",
-    }, "https://quote.eastmoney.com/");
+    }, "https://quote.eastmoney.com/", mirrors.signal);
     const { rc, data } = JSON.parse(text) as { rc?: number; data?: { code?: unknown; trends?: unknown } };
     if ((rc !== undefined && rc !== 0) || data?.code !== security.code || !Array.isArray(data.trends) || !data.trends.length) {
       throw new Error("东方财富未返回对应行业指数");
@@ -92,30 +98,37 @@ function fetchIndexBars(security: Security, date: string, time: string): Promise
     if (sameClockReturn(bars, date, time) != null) return bars;
     incomplete = bars;
     throw new Error("行业指数缺少同刻价格或前收");
-  })).catch((reason) => {
+  };
+  try {
+    return await Promise.any(eastmoneyTrendsHosts.map(load));
+  } catch (reason) {
+    signal?.throwIfAborted();
     // Preserve a normal missing observation when neither mirror has the
     // requested cutoff. Only a failure of both feeds is a transport error.
     if (incomplete) return incomplete;
     throw reason;
-  });
+  } finally {
+    mirrors.cancel();
+    mirrors.dispose();
+  }
 }
 
-async function directoryRows(filter: string, columns: string, size: number): Promise<Record<string, unknown>[]> {
+async function directoryRows(filter: string, columns: string, size: number, signal?: AbortSignal): Promise<Record<string, unknown>[]> {
   const text = await sourceText(eastmoneyDirectory, {
     reportName: "RPT_F10_ORG_BASICINFO", filter, columns, pageNumber: "1", pageSize: String(size),
-  }, "https://data.eastmoney.com/");
+  }, "https://data.eastmoney.com/", signal);
   const payload = JSON.parse(text) as { success?: boolean; result?: { data?: Record<string, unknown>[] } };
   if (!payload.success || !Array.isArray(payload.result?.data)) throw new Error("东方财富行业目录不可用");
   return payload.result.data;
 }
 
-async function fetchIndustry(code: string): Promise<Industry | null> {
+async function fetchIndustry(code: string, signal?: AbortSignal): Promise<Industry | null> {
   const exchange = code.startsWith("6") ? "SH" : "SZ";
   const securityCode = `${code}.${exchange}`;
   const [profile] = await directoryRows(
     `(SECUCODE="${securityCode}")`,
     "SECUCODE,BOARD_CODE_BK_2LEVEL,BOARD_NAME_2LEVEL,BOARD_CODE_BK_3LEVEL,BOARD_NAME_3LEVEL",
-    1,
+    1, signal,
   );
   if (!profile) return null;
   if (profile.SECUCODE !== securityCode) throw new Error("东方财富行业目录证券代码不匹配");
@@ -128,13 +141,13 @@ async function fetchIndustry(code: string): Promise<Industry | null> {
   const rows = await directoryRows(
     `(${field}="${peerBoard}")`,
     `SECURITY_CODE,SECURITY_NAME_ABBR,${field}`,
-    12,
+    12, signal,
   );
   const peers = new Map<string, Security>();
   for (const row of rows) {
     const peerCode = String(row.SECURITY_CODE ?? "");
     const peerName = String(row.SECURITY_NAME_ABBR ?? "").trim();
-    if (row[field] === peerBoard && peerCode !== code && /^[036]\d{5}$/.test(peerCode) && peerName && !/^\*?ST/i.test(peerName)) {
+    if (row[field] === peerBoard && peerCode !== code && /^[036]\d{5}$/.test(peerCode) && parseCnStockCode(peerCode) && peerName && !/^\*?ST/i.test(peerName)) {
       peers.set(peerCode, { code: peerCode, name: peerName });
     }
   }
@@ -142,7 +155,7 @@ async function fetchIndustry(code: string): Promise<Industry | null> {
   return { board: { code: boardCode, name: boardName }, peers: [...peers.values()].slice(0, 4), peerBasis };
 }
 
-export function fetchHoldingTurnover(code: string, now = new Date()): Promise<HoldingTurnoverReading> {
+export function fetchHoldingTurnover(code: string, now = new Date(), signal?: AbortSignal): Promise<HoldingTurnoverReading> {
   const session = getHoldingDailySession("CN", now);
   const date = session?.date ?? "";
   const latest = session && session.date === session.localDate ? session.localTime.slice(0, 5) : "15:00";
@@ -152,9 +165,10 @@ export function fetchHoldingTurnover(code: string, now = new Date()): Promise<Ho
     if (!session || latest < "09:35") return base;
     const symbol = `${code.startsWith("6") ? "sh" : "sz"}${code}`;
     const [bars, capital] = await Promise.allSettled([
-      fetchStockBars(code, 1023),
-      sourceText(`https://qt.gtimg.cn/q=${symbol}`, {}, "https://gu.qq.com/").then((body) => parseTencentMarketProfile(body, code)),
+      fetchStockBars(code, 1023, signal),
+      sourceText(`https://qt.gtimg.cn/q=${symbol}`, {}, "https://gu.qq.com/", signal).then((body) => parseTencentMarketProfile(body, code)),
     ]);
+    signal?.throwIfAborted();
     const profile = capital.status === "fulfilled" && capital.value?.date === date && capital.value.time
       && (date < session.localDate || capital.value.time <= session.localTime) ? capital.value : null;
     const profileError = profile ? "" : capital.status === "rejected"
@@ -164,17 +178,18 @@ export function fetchHoldingTurnover(code: string, now = new Date()): Promise<Ho
     if (bars.status === "fulfilled") return { ...base, profile, profileError, turnover };
     const turnoverError = bars.reason?.name === "TimeoutError" ? "同刻量额请求超时" : "同刻量额拉取失败";
     return { ...base, profile, profileError, turnover, turnoverFailed: true, turnoverError };
-  }, (reading) => !reading.turnoverFailed && !reading.turnover.delayed && !reading.profileError);
+  }, (reading) => !reading.turnoverFailed && !reading.turnover.delayed && !reading.profileError, signal);
 }
 
-async function gatherTurnoverReport(code: string, now: Date): Promise<HoldingTurnoverReport> {
+async function gatherTurnoverReport(code: string, now: Date, signal?: AbortSignal): Promise<HoldingTurnoverReport> {
   const [reading, directory] = await Promise.all([
-    fetchHoldingTurnover(code, now),
-    cacheRequest(industries, code, profileTtl, () => fetchIndustry(code)).then(
+    fetchHoldingTurnover(code, now, signal),
+    cacheRequest(industries, code, profileTtl, () => fetchIndustry(code, signal), Boolean, signal).then(
       (industry) => ({ industry, failed: false }),
       () => ({ industry: null, failed: true }),
     ),
   ]);
+  signal?.throwIfAborted();
   const { turnover } = reading;
   const { industry } = directory;
   const result: HoldingTurnoverReport = {
@@ -188,21 +203,22 @@ async function gatherTurnoverReport(code: string, now: Date): Promise<HoldingTur
   };
   const [index, ...peers] = await Promise.allSettled([
     cacheRequest(indexHistories, `${industry.board.code}:${turnover.date}:${turnover.time}`, historyTtl,
-      () => fetchIndexBars(industry.board, turnover.date, turnover.time),
-      bars => sameClockReturn(bars, turnover.date, turnover.time) != null)
+      () => fetchIndexBars(industry.board, turnover.date, turnover.time, signal),
+      bars => sameClockReturn(bars, turnover.date, turnover.time) != null, signal)
       .then((bars) => toReturn(industry.board, bars)),
-    ...industry.peers.map((peer) => fetchStockBars(peer.code, 100).then((bars) => toReturn(peer, bars))),
+    ...industry.peers.map((peer) => fetchStockBars(peer.code, 100, signal).then((bars) => toReturn(peer, bars))),
   ]);
+  signal?.throwIfAborted();
   result.industry = index.status === "fulfilled" ? index.value : null;
   result.industryFailed = index.status === "rejected";
   result.peers = peers.flatMap((peer) => peer.status === "fulfilled" && peer.value ? [peer.value] : []).slice(0, 3);
   return result;
 }
 
-export function fetchHoldingTurnoverReport(code: string, now = new Date()): Promise<HoldingTurnoverReport> {
+export function fetchHoldingTurnoverReport(code: string, now = new Date(), signal?: AbortSignal): Promise<HoldingTurnoverReport> {
   const session = getHoldingDailySession("CN", now);
   const timeBucket = Math.floor(now.valueOf() / historyTtl);
-  return cacheRequest(histories, `${code}:${session?.date ?? ""}:${timeBucket}`, historyTtl, () => gatherTurnoverReport(code, now),
+  return cacheRequest(histories, `${code}:${session?.date ?? ""}:${timeBucket}`, historyTtl, () => gatherTurnoverReport(code, now, signal),
     (report) => !report.turnoverFailed && !report.turnover.delayed && !report.profileError && !report.industryFailed
-      && (!report.industryName || !report.turnover.time || report.industry != null));
+      && (!report.industryName || !report.turnover.time || report.industry != null), signal);
 }

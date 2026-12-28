@@ -37,7 +37,7 @@
 .movers small, .movers p { font-size: 12px; color: var(--apple-secondary); font-weight: 400; }
 .movers a {
   display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) 5.5em auto;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) 5.5em auto;
   gap: 10px;
   align-items: center;
   min-height: 40px;
@@ -47,7 +47,8 @@
   border-radius: 6px;
 }
 .movers a:hover { background: var(--apple-fill); }
-.indexName { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
+.indexName { display: grid; gap: 2px; padding-block: 5px; }
+.indexName small { font-variant-numeric: tabular-nums; }
 .movers a > span { overflow-wrap: anywhere; }
 .movers a > span:last-child { color: var(--apple-secondary); font-size: 18px; }
 .movers a > div { background: var(--apple-fill); border-radius: 4px; }
@@ -86,7 +87,7 @@
   .movers, .highlights { grid-template-columns: minmax(0, 1fr); }
   .movers { gap: 0; margin-bottom: 12px; }
   .movers > div + div { border-inline-start: none; border-top: 1px solid var(--apple-border); }
-  .movers a { min-height: 44px; gap: 6px; font-size: 13px; }
+  .movers a { grid-template-columns: minmax(0, 1fr) minmax(0, .32fr) 5em auto; min-height: 44px; gap: 6px; font-size: 13px; }
   .highlights a { padding: 16px; }
   .highlights strong { font-size: 23px; }
 }

@@ -150,3 +150,20 @@ test("account history prioritizes pending changes and backs up only confirmed ve
   assert.equal(pendingOnly.button("备份全部已确认数据").disabled, true);
   assert.equal(pendingOnly.button("备份已确认版").disabled, true);
 });
+
+test("registration and password changes guide confirmation without submitting credentials", () => {
+  for (const [component, name, index] of [["AuthForm", "password", 0], ["AccountProfile", "newPassword", 1]]) {
+    const ui = screen(component, { props: { mode: "register" } });
+    ui.edit(name, "short", index);
+    assert.match(ui.html(), /密码需要 8–128 个字符/);
+    ui.edit(name, "longpassword9", index);
+    assert.match(ui.html(), /格式符合要求/);
+    ui.edit(name + "Confirmation", "longpass", index);
+    assert.match(ui.html(), /继续输入确认密码/);
+    ui.edit(name + "Confirmation", "longpassword8", index);
+    assert.match(ui.html(), /密码不一致/);
+    ui.edit(name + "Confirmation", "longpassword9", index);
+    assert.match(ui.html(), /两次密码输入一致/);
+    assert.deepEqual(ui.requests, []);
+  }
+});

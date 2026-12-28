@@ -592,3 +592,18 @@ test("late results from a retained portfolio cannot navigate back or write after
     }
   }
 });
+
+test("guest market shortcuts scope the existing search while the keyboard shortcut keeps the scope", () => {
+  const harness = bannerHarness({ user: null });
+  const filter = () => harness.find(node => node.props?.["aria-label"] === "搜索市场").props.value;
+  for (const market of ["US", "CN"]) {
+    harness.window.dispatchEvent({ type: "trendsight:open-search", detail: { market } });
+    harness.settle();
+    assert.equal(filter(), market);
+    assert.equal(harness.header()["data-search-open"], true);
+  }
+  harness.window.dispatchEvent({ type: "trendsight:open-search", detail: { market: "OTHER" } });
+  harness.settle();
+  assert.equal(filter(), "CN");
+  harness.unmount();
+});

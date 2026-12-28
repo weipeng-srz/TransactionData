@@ -16,6 +16,17 @@ export function getKlineWheelIntent({
   return "page";
 }
 
+// React delegates wheel events passively. Cancel browser motion on the chart
+// itself, then let the React handler update the range with its current state.
+export function bindKlineWheelGuard(element: HTMLElement | null) {
+  if (!element) return;
+  const guard = (event: WheelEvent) => {
+    if (event.cancelable && getKlineWheelIntent(event) !== "page") event.preventDefault();
+  };
+  element.addEventListener("wheel", guard, { passive: false });
+  return () => element.removeEventListener("wheel", guard);
+}
+
 export function resolveKlineDragIntent(deltaX: number, deltaY: number, threshold = 8): KlineDragIntent {
   const horizontalDistance = Math.abs(deltaX);
   const verticalDistance = Math.abs(deltaY);

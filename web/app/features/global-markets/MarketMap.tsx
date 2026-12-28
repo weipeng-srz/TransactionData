@@ -2,7 +2,7 @@ import { useState, type CSSProperties } from "react";
 import { projectRobinsonPoint } from "../../lib/robinsonProjection";
 import { compactIndexName, signedPercent, tone } from "./format";
 
-type MappedMarket = { id: string; city: string; name: string; longitude: number; latitude: number; changePct?: number; time: string; status: string; issue?: string };
+type MappedMarket = { id: string; city: string; name: string; longitude: number; latitude: number; changePct?: number; time: string; stamp?: string; status: string; issue?: string };
 
 const mapLabelOffsets: Record<string, { x: number; y: number }> = {
   dow: { x: -100, y: 12 },
@@ -42,6 +42,7 @@ export default function MarketMap({ mappedMarkets, loading }: { mappedMarkets: M
                     onFocus={() => setActive(market.id)} onPointerEnter={() => setActive(market.id)} onClick={() => setActive(market.id)}>
                     <article className={tone(market.changePct)}>
                       <span><strong>{market.city} · {compactIndexName(market.name)}</strong><small>{market.time ? `当地采集 ${market.time} · ` : ""}{market.status}</small>
+                        {market.stamp && <small>{market.stamp}</small>}
                         {market.issue && <small className="global-quote-warning">{market.issue}</small>}
                       </span>
                       <b>{changeLabel}</b>
@@ -51,12 +52,12 @@ export default function MarketMap({ mappedMarkets, loading }: { mappedMarkets: M
               })}
             </div>
           </div>
-          <footer><span>时间为各地采集时间 · 选择指数查看来源</span><span>最近现货涨跌幅 · 不含延长时段代理</span></footer>
+          <footer><span>悬停查看现货时间 · 选择指数查看来源</span><span>最近现货涨跌幅 · 不含延长时段代理</span></footer>
         </section>
   );
 }
 
-function MarketMapMarker({ id, city, name, longitude, latitude, changePct, active, onActivate, status, time, issue }: MappedMarket & { active: boolean; onActivate: () => void }) {
+function MarketMapMarker({ id, city, name, longitude, latitude, changePct, active, onActivate, status, time, stamp, issue }: MappedMarket & { active: boolean; onActivate: () => void }) {
   const projected = projectRobinsonPoint(longitude, latitude);
   const offset = mapLabelOffsets[id] ?? { x: 14, y: -18 };
   const style = {
@@ -70,8 +71,9 @@ function MarketMapMarker({ id, city, name, longitude, latitude, changePct, activ
   return (
     <div className={`global-map-marker ${tone(changePct)}`} style={style} data-map-id={id}>
       <a className="global-marker-label" data-active={active} href={`#quote-${id}`} onFocus={onActivate} onPointerEnter={onActivate} onClick={onActivate}
-        aria-label={[`${city}，${name}`, `现货${changeLabel}`, time && `当地采集 ${time}`, status, issue, "前往区域行情"].filter(Boolean).join("，")}>
-        <small>{city} · {issue ? "待核验" : status}</small>
+        title={[stamp, time && `当地采集 ${time}`, status, issue].filter(Boolean).join(" · ")}
+        aria-label={[`${city}，${name}`, `现货${changeLabel}`, stamp, time && `当地采集 ${time}`, status, issue, "前往区域行情"].filter(Boolean).join("，")}>
+        <small>{city} · {issue ? "待核验" : changePct == null ? "缺失" : "现货"}</small>
         <span className="global-marker-desktop-value"><strong>{compactIndexName(name)}</strong><b>{changePct == null ? "—" : changeLabel}</b></span>
         <span className="global-marker-mobile-value"><strong>{mapTickerLabels[id] ?? compactIndexName(name)}</strong><b>{changePct == null ? "—" : changeLabel}</b></span>
       </a>

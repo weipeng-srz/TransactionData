@@ -1,3 +1,4 @@
+import { providerOk, readProviderText } from "./boundedText.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { isUSStockSymbol, normalizeUSSymbol } from "./security.ts";
 import { fetchEastmoneyStockNews, formatPublication, parseSinaNewsList, type StockNewsFallbackItem } from "./stockNewsFallback.ts";
@@ -131,9 +132,8 @@ async function fetchSinaNews(code: string, name: string, signal: AbortSignal): P
     headers: { Accept: "application/json", Referer: "https://search.sina.com.cn/", "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)" },
     signal,
   });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const body = await response.text();
-  if (new TextEncoder().encode(body).byteLength > maxResponseBytes) throw new Error("响应超过安全上限");
+  if (!providerOk(response)) throw new Error(`HTTP ${response.status}`);
+  const body = await readProviderText(response, maxResponseBytes, signal);
   return parseSinaNewsList(JSON.parse(body));
 }
 
@@ -144,9 +144,9 @@ async function fetchYahooNews(code: string, signal: AbortSignal): Promise<StockN
     headers: { Accept: "application/rss+xml, application/xml", "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)" },
     signal,
   });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const body = await response.text();
-  if (new TextEncoder().encode(body).byteLength > maxResponseBytes || !/<rss\b/i.test(body)
+  if (!providerOk(response)) throw new Error(`HTTP ${response.status}`);
+  const body = await readProviderText(response, maxResponseBytes, signal);
+  if (!/<rss\b/i.test(body)
     || !/<channel\b[^>]*>/i.test(body) || !/<\/channel>\s*<\/rss>/i.test(body)) throw new Error("Yahoo Finance 资讯格式异常");
   // Only read Yahoo's four text fields. Do not resolve XML entities or follow links.
   const entries = body.split(/<item\b[^>]*>/i).slice(1, 101);

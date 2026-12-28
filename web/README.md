@@ -37,6 +37,16 @@ pnpm dev
 
 [CI](../.github/workflows/ci.yml) 执行依赖安装、lint 和 `pnpm test`。单跑 `rendered-html` 须先构建。验证范围与研究脚本副作用见[验证指南](../docs/ai/verification.md)。
 
+## 路由与数据完整性检查
+
+从 `web/` 运行 `pnpm test` 即可构建并执行所有用例。单独验收入口时先执行 `pnpm build`，然后运行以下命令。入口矩阵导入 `dist/server/index.js`，只执行测试命令可能误测旧构建。
+
+```sh
+node --experimental-strip-types --test tests/api-endpoint-matrix.test.mjs tests/api-request-integrity.test.mjs tests/api-route-contracts.test.mjs
+```
+
+新增页面或路由须同步[入口矩阵](tests/api-endpoint-matrix.test.mjs)，核对 GET、写入方法和访问边界。股票请求、认证、账户、研究、时间线和遥测的限制见[接口契约](../docs/data-formats.md#请求正文与参数)。[财报复用](../docs/data-sources.md#财报复用与估值时点)仅保存公开资料，不影响个人数据版本。验收方法见[验证指南](../docs/ai/verification.md#跨页面与接口验收)。
+
 ## 目录导航
 
 | 目录 / 文件 | 职责 |

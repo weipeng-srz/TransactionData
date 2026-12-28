@@ -66,12 +66,18 @@ function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead =
     "./lib/telemetry": { reportTelemetry() {} },
   };
   const exports = {};
+  let download;
+  class DownloadURL extends URL {
+    static createObjectURL(blob) { download = blob; return "blob:download"; }
+    static revokeObjectURL() {}
+  }
   vm.runInNewContext(compiled, {
     exports, window, document: {
+      createElement: () => ({ click() {} }),
       title: "", hidden: false, addEventListener() {}, removeEventListener() {},
       getElementById: () => ({ focus() {}, scrollIntoView() {} }),
     },
-    URL, URLSearchParams, AbortController, DOMException, Error, Number, Date, performance,
+    URL: DownloadURL, Blob, URLSearchParams, AbortController, DOMException, Error, Number, Date, performance,
     requestAnimationFrame: window.requestAnimationFrame, cancelAnimationFrame() {},
     fetch: async (endpoint, options) => {
       requests.push({ endpoint, options });
@@ -94,10 +100,45 @@ function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead =
   const unmount = () => { for (const slot of slots) if (slot?.callback) slot.cleanup?.(); };
   const nodes = (node) => !node || typeof node !== "object" ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
   const find = (name) => nodes(output).find((node) => (node.type?.displayName ?? node.type?.name) === name);
+  const exportCsv = () => {
+    download = undefined;
+    nodes(output).find(node => node.props?.["aria-label"] === "导出当前周期K线").props.onClick();
+    return download?.text();
+  };
   const text = () => JSON.stringify(output, (key, value) => typeof value === "function" ? undefined : value);
   render();
-  return { settle, replayEffects, unmount, requests, writes, find, text };
+  return { settle, replayEffects, unmount, requests, writes, find, text, exportCsv };
 }
+
+test("daily export marks estimates and never uses a filtered or nonexistent previous close", async context => {
+  context.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-28T05:00:00Z") });
+  const dates = ["2026-12-18", "2026-12-20", "2026-12-21", "2026-12-22"];
+  const history = [
+    "#META,股票代码=600000,价格口径=前复权,成交数据级别=HTTPS日K聚合行情,成交金额口径=典型价格×成交量代理,采集时间=2026-12-25T12:01:00Z",
+    ...dates.map(date => `#DAY,交易日期=${date},前复权因子=1`),
+    "交易日期,成交时间,股票代码,成交价格(元),成交量(股),成交金额估算(元),数据级别",
+    ...dates.flatMap((date, index) => ["09:30:00", "10:30:00", "14:00:00", "15:00:00"].map(time => {
+      const volume = index === 3 ? 0 : 100;
+      const price = [10, 20, 11, 12][index];
+      return [date, time, "600000", price, volume, price * volume, "HTTPS日K聚合行情"].join(",");
+    })),
+  ].join("\n");
+  const page = harness({ query: "?stock=600000&tab=market", fetchImpl(endpoint) {
+    if (endpoint.includes("lookup")) return jsonResponse({ code: "600000", name: "样本", market: "CN" });
+    if (endpoint.includes("financials")) return jsonResponse({ error: "missing" });
+    return textResponse(endpoint.includes("news") ? "股票代码,情绪倾向,新闻标题,原文链接,情绪得分" : history);
+  } });
+  context.after(page.unmount);
+  await page.settle();
+  const [header, first, next, last, extra] = (await page.exportCsv()).split("\n").map(line => line.split(","));
+  assert.equal(header.at(-1), "成交额口径");
+  assert.equal(first.at(-1), "估算");
+  assert.equal(next[0], "2026-12-21");
+  for (const row of [first, next]) assert.deepEqual(row.slice(6, 8), ["", ""]);
+  assert.deepEqual(last.slice(5, 8), ["", "1.000", "9.091"]);
+  assert.equal(extra, undefined);
+  assert.match(page.text(), /元 · 估算/);
+});
 
 test("recent queries persist after render and ordinary stock links do not announce shared restoration", async (context) => {
   const page = harness(); context.after(page.unmount);
@@ -216,6 +257,7 @@ test("failed stock refresh retains portfolio quote for display only, then retrie
   const header = () => page.find("./components/StockWorkspaceHeader").props;
   assert.match(header().price, /209/);
   assert.match(header().status, /过期快照/);
+  assert.equal(header().dayRange, null);
   assert.match(page.text(), /"realtimeSnapshot":null/);
   intervals.get(3000)();
   await page.settle();
@@ -226,6 +268,7 @@ test("failed stock refresh retains portfolio quote for display only, then retrie
   await page.settle();
   assert.match(header().price, /211/);
   assert.match(header().status, /过期快照/);
+  assert.equal(header().dayRange, null);
   assert.equal(intervals.has(3000), true);
 });
 

@@ -131,7 +131,9 @@ export function describePortfolioFeeds(quote: PortfolioQuote | undefined, market
       finality: reason + " · " + review.reason, updatedAt: history?.updatedAt ?? "" };
     minuteStatus = { ...minuteStatus, finality: "沿用收盘核验，暂停新增分钟判断" };
   }
-  return { quote: quoteStatus, minute: minuteStatus, daily: dailyStatus, retained };
+  const waitingForClose = Boolean(session && !review.postClose && !review.conflict
+    && dailyStatus.state === "pending" && !quote?.dailyHistoryRetained && quote?.dailyFetch === "ready");
+  return { quote: quoteStatus, minute: minuteStatus, daily: dailyStatus, retained, waitingForClose };
 }
 
 export type PortfolioRetryTarget = "daily" | "realtime";
@@ -147,8 +149,9 @@ export function portfolioFeedAvailability(quote: PortfolioQuote | undefined, fee
   const minute = quote?.minuteFetch?.status === "ready" && !!quote.minuteSignals?.count
     && !quote.minuteSignals.minuteIssue && feeds.minute.state !== "delayed";
   const retryDaily = !!quote?.dailyFetch && quote.dailyFetch !== "idle" && quote.dailyFetch !== "loading"
-    && (!daily || feeds.daily.state === "pending");
-  const retryRealtime = !!quote?.realtimeFetch && quote.realtimeFetch !== "loading" && (!direct || !minute);
+    && (!daily || (feeds.daily.state === "pending" && !feeds.waitingForClose));
+  const retryRealtime = !!quote?.realtimeFetch && quote.realtimeFetch !== "loading"
+    && (!direct || (!minute && feeds.minute.state !== "not-covered"));
   return { direct, daily, minute, retryDaily, retryRealtime };
 }
 

@@ -354,7 +354,7 @@ test("the exchange directory is optional even when its response body ignores can
   let reads = 0;
   t.mock.method(globalThis, "fetch", async () => {
     reads++;
-    return { ok: true, json: () => new Promise(() => {}) };
+    return new Response(new ReadableStream());
   });
   const candidates = [{ code: "AAPL", market: "US", currency: "USD", name: "Apple" }];
   const pending = isolated(candidates);

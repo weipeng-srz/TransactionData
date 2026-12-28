@@ -10,7 +10,7 @@ type Props = {
   venues: string[];
   pendingCalendars?: number;
   retained: boolean;
-  rankedMoves: { id: string; name: string; changePct: number; status?: string }[];
+  rankedMoves: { id: string; name: string; changePct: number; stamp: string; status?: string }[];
   missingMoves: { id: string; name: string }[];
   staleMoves: { id: string; name: string }[];
   shanghaiQuote?: GlobalIndexQuote;
@@ -38,9 +38,9 @@ function Movers({ rankedMoves }: Pick<Props, "rankedMoves">) {
       const rows = rankedMoves.filter(({ changePct }) => index === 0 ? changePct > 0 : changePct < 0).slice(0, 3);
       return <div key={title}>
         <h2>{title}<small>最近现货快照</small></h2>
-        {rows.length ? rows.map(({ id, name, changePct, status }) => (
-          <a key={id} href={`#quote-${id}`}>
-            <span className={styles.indexName}>{name}{status && <small>{status}</small>}</span>
+        {rows.length ? rows.map(({ id, name, changePct, status, stamp }) => (
+          <a key={id} href={`#quote-${id}`} title={status && `采集时段 · ${status}`}>
+            <span className={styles.indexName}>{name}<small>{status === "报价待核验" && "报价待核验 · "}{stamp}</small></span>
             <div aria-hidden="true"><i className={tone(changePct)} style={{ width: `${Math.abs(changePct) / peak * 100}%` }} /></div>
             <strong className={tone(changePct)}>{signedPercent(changePct)}</strong>
             <span aria-hidden="true">›</span>
@@ -65,7 +65,7 @@ export default function MarketOverview({ loading, hasMarketData, open, snapshot,
         empty={empty ?? (venues.length ? undefined : pendingCalendars ? "暂无已核实开市的交易所" : "暂无开市交易所")} />
       <Breadth label="跨市场最近快照" values={snapshot} empty={empty} />
       <article><span>开市交易所 · 去重</span><strong>{hasMarketData ? venues.length : "—"}</strong><small>{empty ?? (venues.join("、") || (pendingCalendars ? "部分日历待核验" : "常规时段内暂无开市"))}</small></article>
-      <article><span>波动焦点 · 现货</span><strong className={tone(leader?.changePct)}>{leader ? signedPercent(leader.changePct) : "—"}</strong><small>{leader ? [leader.name, leader.status].filter(Boolean).join(" · ") : unavailable}</small></article>
+      <article><span>波动焦点 · 现货</span><strong className={tone(leader?.changePct)}>{leader ? signedPercent(leader.changePct) : "—"}</strong><small>{leader ? [leader.name, leader.status === "报价待核验" ? leader.status : leader.stamp].filter(Boolean).join(" · ") : unavailable}</small></article>
       <article><span>覆盖指数 · 可用 / 全部</span><strong>{hasMarketData ? snapshot.available : "—"} / {snapshot.available + snapshot.missing}</strong><small>仅计现货 · 不含延长时段代理</small></article>
     </div>
     {hasMarketData && issues.length > 0 && <details className={styles.gaps}>
@@ -92,6 +92,6 @@ export default function MarketOverview({ loading, hasMarketData, open, snapshot,
         <small>查看 VIX 日 K 与计算口径 →</small>
       </a>
     </div>
-    <p className={styles.note}>{pendingCalendars > 0 && `${pendingCalendars} 个指数的日历待核验，已排除在开市统计外。`}开市广度按当地日历和常规时段计算，计入平盘，排除休市、缺失及待核验的报价。快照与涨跌榜保留最近现货，时段按采集时间标注。沪深跨市指数覆盖上海与深圳，美股覆盖纽交所与纳斯达克。临时停市和特殊时段以交易所公告为准。</p>
+    <p className={styles.note}>{pendingCalendars > 0 && `${pendingCalendars} 个指数的日历待核验，已排除在开市统计外。`}开市广度按当地日历和常规时段计算，计入平盘，排除休市、缺失及待核验的报价。快照与涨跌榜保留最近现货，时间沿用行情源标注。沪深跨市指数覆盖上海与深圳，美股覆盖纽交所与纳斯达克。临时停市和特殊时段以交易所公告为准。</p>
   </section>;
 }

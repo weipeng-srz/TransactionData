@@ -204,10 +204,21 @@ export function resolveUSMarketPhase(now: Date): USMarketPhase {
   return "盘后";
 }
 
-function parsePayloads(body: string): Map<string, string> {
+// One response may contain a symbol more than once. Do not let ordering
+// choose its price, even if a third row repeats one of the conflicting rows.
+export function parsePayloads(body: string): Map<string, string> {
   const payloads = new Map<string, string>();
-  const pattern = /var hq_str_([^=]+)="([\s\S]*?)";/g;
-  for (const match of body.matchAll(pattern)) payloads.set(match[1], match[2]);
+  const conflicts = new Set<string>();
+  const pattern = /var hq_str_([\w$]+)="([^"\r\n]*)";/g;
+  for (const [, symbol, payload] of body.matchAll(pattern)) {
+    if (conflicts.has(symbol)) continue;
+    if (payloads.has(symbol) && payloads.get(symbol) !== payload) {
+      conflicts.add(symbol);
+      payloads.delete(symbol);
+    } else {
+      payloads.set(symbol, payload);
+    }
+  }
   return payloads;
 }
 
@@ -217,7 +228,7 @@ function parseCashQuote(payload: string | undefined) {
   const price = finiteNumber(fields[1]);
   const changePct = finiteNumber(fields[2]);
   const previousClose = finiteNumber(fields[26]);
-  if (!fields[2] || price == null || price <= 0 || changePct == null) return null;
+  if (!fields[2] || price == null || price <= 0 || changePct == null || changePct <= -100) return null;
   return { price, changePct, previousClose: previousClose && previousClose > 0 ? previousClose : null, updatedAt: fields[25] || fields[3] || "" };
 }
 

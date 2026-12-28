@@ -480,3 +480,70 @@ test("observations hide empty trade metrics and explain when automatic pricing i
   assert.equal(quick.props.entry.operationPrice, null);
   assert.equal(quick.props.entry.quoteTime, undefined);
 });
+
+test("changing the stock after quick observation drops the captured price, source time and previous name", () => {
+  const entry = validEntry({ operationPrice: null });
+  const harness = editor(entry);
+  Object.assign(harness.props, { quickStart: true, observationDate: entry.date, quote: { price: 1500, updatedAt: "2026-10-13 15:00 北京时间" } });
+  button(harness.render(), "快速观察").props.onClick();
+  button(harness.render(), "完整填写").props.onClick();
+  assert.equal(harness.props.entry.operationPrice, 1500);
+  field(harness.render(), "股票代码").props.onChange({ target: { value: "000001" } });
+  const updated = harness.props.entry;
+  assert.equal(updated.code, "000001");
+  assert.equal(updated.name, "");
+  assert.equal(updated.quoteTime, undefined);
+  assert.equal(updated.operationPrice, null);
+  assert.equal(journal.priceChange(updated.operationPrice, 15), null);
+  harness.render().props.onSubmit({ preventDefault() {} });
+  assert.deepEqual(harness.saved, []);
+  assert.equal(harness.focused.at(-1).field, "operationPrice");
+  assert.equal(updated.thesis, entry.thesis);
+  assert.equal(entry.name, "贵州茅台");
+});
+
+test("changing market or date invalidates automatic observations without erasing manual prices", () => {
+  const observation = validEntry({ kind: "observation", operation: "observe", operationPrice: 1500, quoteTime: "2026-10-13 15:00 北京时间" });
+  for (const [label, value] of [["交易市场", "US"], ["操作 / 观察日期", "2026-10-12"]]) {
+    const harness = editor(observation);
+    field(harness.render(), label).props.onChange({ target: { value } });
+    assert.equal(harness.props.entry.operationPrice, null);
+    assert.equal(harness.props.entry.quoteTime, undefined);
+    assert.equal(harness.props.entry.name, label === "交易市场" ? "" : observation.name);
+  }
+  const manual = editor(observation);
+  field(manual.render(), "股票代码").props.onChange({ target: { value: observation.code } });
+  assert.equal(manual.props.entry.quoteTime, observation.quoteTime);
+  field(manual.render(), "操作时价格（元）").props.onChange({ target: { value: "18.75" } });
+  assert.equal(manual.props.entry.quoteTime, undefined);
+  field(manual.render(), "股票代码").props.onChange({ target: { value: "000001" } });
+  assert.equal(manual.props.entry.operationPrice, 18.75);
+  assert.equal(manual.props.entry.entryPrice, observation.entryPrice);
+  assert.equal(manual.props.entry.name, "");
+});
+
+test("an observation hides execution-only fields without trapping invalid values, and switching back can restore the trade", () => {
+  const harness = editor(validEntry({ quantity: 0, fees: -1, operation: "reduce" }));
+  const change = value => field(harness.render(), "记录类型").props.onChange({ target: { value } });
+  change("observation");
+  assert.equal(harness.props.entry.quantity, null);
+  assert.equal(harness.props.entry.fees, null);
+  assert.equal(harness.props.entry.entryPrice, null);
+  assert.equal(harness.props.entry.entryDate, "");
+  assert.deepEqual(journal.validateReviewEntry(harness.props.entry, false), []);
+  change("trade");
+  assert.equal(harness.props.entry.quantity, 0);
+  assert.equal(harness.props.entry.fees, -1);
+  assert.equal(harness.props.entry.operation, "reduce");
+  change("observation");
+  field(harness.render(), "股票代码").props.onChange({ target: { value: "000001" } });
+  change("trade");
+  assert.equal(harness.props.entry.quantity, null);
+});
+
+test("converting a quote-based observation to a trade requires a manual execution price", () => {
+  const harness = editor(validEntry({ kind: "observation", operation: "observe", quoteTime: "2026-10-13 15:00 北京时间" }));
+  field(harness.render(), "记录类型").props.onChange({ target: { value: "trade" } });
+  assert.equal(harness.props.entry.operationPrice, null);
+  assert.equal(harness.props.entry.quoteTime, undefined);
+});

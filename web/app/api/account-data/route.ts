@@ -1,3 +1,4 @@
+import { hasDuplicateParameters, readRequestBody } from "../../lib/requestBody.ts";
 import { and, eq } from "drizzle-orm";
 import { getDb } from "../../../db/index.ts";
 import { accountData } from "../../../db/accountSchema.ts";
@@ -14,34 +15,6 @@ const maxEnvelopeBytes = 4096;
 // A one-byte control character can become six bytes in the outer JSON string.
 const maxWireBytes = 6 * accountDataMaxBytes + maxEnvelopeBytes;
 
-async function readAccountRequest(request: Request) {
-  if (Number(request.headers.get("Content-Length")) > maxWireBytes) return null;
-  const reader = request.body?.getReader();
-  if (!reader) return { raw: "", bytes: 0 };
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let bytes = 0;
-  let raw = "";
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      bytes += value?.byteLength ?? 0;
-      if (bytes > maxWireBytes) {
-        void reader.cancel().catch(() => {});
-        return null;
-      }
-      try {
-        raw += decoder.decode(value, { stream: !done });
-      } catch {
-        // Invalid UTF-8 must follow the malformed JSON path, never replace
-        // bytes in a saved draft. Transport errors still propagate as 503.
-        void reader.cancel().catch(() => {});
-        return { raw: "", bytes };
-      }
-      if (done) return { raw, bytes };
-    }
-  } finally { reader.releaseLock(); }
-}
-
 export function createAccountDataHandlers(overrides: Partial<Dependencies> = {}) {
   const dependencies = { ...defaults, ...overrides };
   async function GET(request: Request) {
@@ -49,6 +22,7 @@ export function createAccountDataHandlers(overrides: Partial<Dependencies> = {})
       const userId = await dependencies.identifyUser(request);
       if (!userId) return error("请先登录", 401, "UNAUTHENTICATED");
       const params = new URL(request.url).searchParams;
+      if (hasDuplicateParameters(params)) return error("账户数据查询参数重复", 400, "INVALID_ACCOUNT_DATA");
       const expected = params.get("userId");
       if (expected && expected !== userId) return error("登录账号已变化，请重新加载", 401, "ACCOUNT_CHANGED");
       const key = params.get("key");
@@ -68,7 +42,7 @@ export function createAccountDataHandlers(overrides: Partial<Dependencies> = {})
     try {
       const userId = await dependencies.identifyUser(request);
       if (!userId) return error("请先登录", 401, "UNAUTHENTICATED");
-      const payload = await readAccountRequest(request);
+      const payload = await readRequestBody(request, maxWireBytes, 30_000);
       if (!payload) return error("账户数据超过保存上限", 413, "PAYLOAD_TOO_LARGE");
       let input: AccountDataWrite;
       try { input = JSON.parse(payload.raw); } catch { return error("请求格式无效", 400, "INVALID_ACCOUNT_DATA"); }

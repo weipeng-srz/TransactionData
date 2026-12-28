@@ -175,3 +175,24 @@ test("one slow or failed symbol cannot hold up every subsequent portfolio batch"
   await pending;
   assert.equal(started.length, 5);
 });
+
+test("during an active session a successful prior daily history waits for the close without an erroneous retry", () => {
+  const previous = "2026-12-04";
+  const quote = {
+    status: "ready", dailyFetch: "ready", dailyHistory: { ...history, dataAt: previous, observedAt: date + " 10:00:00",
+      bars: new Map([[previous, { ...bar, date: previous }]]) },
+    price: 98, date, source: "test", time: "10:00:00", realtimeFetch: "ready", fetchedAt: date + "T02:00:01Z",
+    minuteFetch: { status: "ready" }, minuteSignals: { date, count: 30, lastTime: "10:00", closed: false },
+  };
+  const item = (at, input = quote) => summarizePortfolioFeeds([stocks[0]], { "600000": input }, new Date(at)).items[0];
+  for (const time of ["02:00", "04:15", "06:59"]) {
+    const current = item(date + "T" + time + ":00Z");
+    assert.equal(current.daily, true);
+    assert.equal(current.retryDaily, false);
+    assert.equal(current.feeds.waitingForClose, true);
+    assert.equal(current.feeds.daily.state, "pending");
+  }
+  assert.equal(item(date + "T07:01:00Z").retryDaily, true);
+  assert.equal(item(date + "T02:00:01Z", { ...quote, dailyFetch: "error" }).retryDaily, true);
+  assert.equal(item(date + "T02:00:01Z", { ...quote, dailyHistoryRetained: true }).retryDaily, true);
+});

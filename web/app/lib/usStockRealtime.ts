@@ -1,3 +1,4 @@
+import { providerOk, readProviderText } from "./boundedText.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import type { RealtimeSnapshot } from "./realtimeMarket.ts";
 import { isUSStockSymbol, normalizeUSSymbol } from "./security.ts";
@@ -96,10 +97,9 @@ async function fetchUSRealtimeSnapshotInternal(code: string, signal?: AbortSigna
         },
         signal: deadline.signal,
       });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const bytes = await response.arrayBuffer();
-      if (bytes.byteLength > maxResponseBytes) throw new Error("响应超过安全上限");
-      return parseUSQuoteResponse(decodeText(bytes, "gbk"), code);
+      if (!providerOk(response)) throw new Error(`HTTP ${response.status}`);
+      const body = await readProviderText(response, maxResponseBytes, deadline.signal, "gbk");
+      return parseUSQuoteResponse(body, code);
     });
   } catch (quoteReason) {
     signal?.throwIfAborted();
@@ -200,7 +200,6 @@ function newYorkExchangeClock(now: Date): { date: string; time: string } {
   };
 }
 
-function decodeText(bytes: ArrayBuffer, encoding: "gbk" | "utf-8"): string { try { return new TextDecoder(encoding).decode(bytes); } catch { return new TextDecoder().decode(bytes); } }
 function positiveNumber(value: unknown): number { const parsed = finiteNumber(value); return parsed > 0 ? parsed : 0; }
 function nonNegativeNumber(value: unknown): number { const parsed = finiteNumber(value); return parsed >= 0 ? parsed : NaN; }
 function finiteNumber(value: unknown): number {

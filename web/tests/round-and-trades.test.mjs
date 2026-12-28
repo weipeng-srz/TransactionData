@@ -5,6 +5,7 @@ import { readScanStream } from "../app/lib/screenerScan.ts";
 import { closeCandidate, mainBoard, mergeRound, scoreQueue } from "../app/lib/scanRanking.ts";
 import { publicSnapshot } from "../app/features/screener/scanRecovery.ts";
 import { checkCandidate } from "../app/lib/candidateQuote.ts";
+import { previousEquitySessions } from "../app/lib/equitySessions.ts";
 import { recordTrade, attributeDay } from "../app/lib/holdingTrades.ts";
 import { parseHoldings, normalizeHolding } from "../app/lib/holdings.ts";
 import { sessionHoldingProfit, buildSessionProfits } from "../app/lib/quoteEvidence.ts";
@@ -83,8 +84,8 @@ test("54/56 quote pages survive two supplements; retries fetch only missing page
   let histories = 0;
   let missing = true;
   let countRequests = 0;
-  const history = Array.from({ length: 35 }, (_, i) => ({
-    day: new Date(Date.UTC(2026, 10, i + 20)).toISOString().slice(0, 10), open: 12, high: 12.5, low: 11, close: 12, volume: 1e7,
+  const history = previousEquitySessions("CN", "2026-12-25", 35).reverse().map(day => ({
+    day, open: 12, high: 12.5, low: 11, close: 12, volume: 1e7,
   }));
   t.mock.method(globalThis, "fetch", async input => {
     const url = new URL(input);
@@ -266,8 +267,9 @@ test("main board and US auto-scoring require complete pages, limit concurrency a
     tradeDate: date, source: "测试行情", snapshot: { moodScore: 50 }, brief: {}, themes: [],
     structure: { rows: [], stats: [] }, sourceLinks: [], strategyEvidence: [],
     diagnostics: { round: complete, modelVersion: "same", scannedCount: symbols.length, warnings: [], incomplete: false,
-      universeCount: symbols.length, qualityCount: symbols.length, analyzedCount: 0, prefilterCount: 0,
-      sampling: { cap: 2, groups: [], excluded: [{ eligible: true, symbols }], shortHistory: [], basisExcluded: [], failedHistory: [] } },
+      universeCount: symbols.length, qualityCount: symbols.length, expandedQualityCount: symbols.length,
+      analyzedCount: 0, prefilterCount: 0, failedHistoryCount: 0, failedPageCount: 0, requestedPageCount: 56,
+      sampling: { cap: 2, groups: [], excluded: [{ eligible: true, symbols, count: symbols.length }], shortHistory: [], basisExcluded: [], failedHistory: [] } },
   };
   const network = [], results = [], cleanup = [];
   let start;
@@ -291,7 +293,10 @@ test("main board and US auto-scoring require complete pages, limit concurrency a
       const requested = headers["X-TrendSight-Sample"].split(",");
       network.push({ requested, signal, complete: () => resolve({ ok: true, value: {
         ...base, diagnostics: { ...base.diagnostics, analyzedCount: requested.length, prefilterCount: requested.length,
-          sampling: { ...base.diagnostics.sampling, requested } },
+          sampling: { ...base.diagnostics.sampling, requested, excluded: base.diagnostics.sampling.excluded.map(group => {
+            const symbols = group.symbols.filter(symbol => !requested.includes(symbol));
+            return { ...group, symbols, count: symbols.length };
+          }) } },
         opportunities: requested.map(symbol => ({ symbol, name: symbol, market: base.market, currency: base.market === "US" ? "USD" : "CNY",
           strategies: [], themes: [], reasons: [], risks: [], score: 5, risk: 25, price: 10, change: 1, volumeRatio: 1, turnover: 2,
           plan: { stopPrice: 9, watchLow: 9.8, watchHigh: 10.2, rewardRisk: 2 }, audit: { lastBarDate: date },
@@ -328,7 +333,7 @@ test("main board and US auto-scoring require complete pages, limit concurrency a
   const eligible = ["AAA", "BBB", "CCC", "DDD", "EEE"];
   base.market = "US";
   base.diagnostics.expandedQualityCount = eligible.length;
-  base.diagnostics.sampling.excluded = [{ eligible: true, symbols: eligible }, { eligible: false, symbols: ["ZZZ"] }];
+  base.diagnostics.sampling.excluded = [{ eligible: true, symbols: eligible, count: eligible.length }, { eligible: false, symbols: ["ZZZ"], count: 1 }];
   await mount({ ...complete, completedPages: 12 }, false);
   assert.equal(network.length, 3);
   await mount(complete, false);

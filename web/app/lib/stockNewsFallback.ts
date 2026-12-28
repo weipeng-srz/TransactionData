@@ -1,3 +1,4 @@
+import { providerOk, readProviderText } from "./boundedText.ts";
 import { cnStockVenue, eastmoneyStockMarket, validMarketDay, validMarketTime } from "./cnMarketValidation.ts";
 
 const eastmoneyNewsEndpoint = "https://np-listapi.eastmoney.com/comm/web/getListInfo";
@@ -118,6 +119,7 @@ async function lookupUSQuoteId(code: string, signal?: AbortSignal): Promise<stri
 }
 
 async function fetchJsonText(endpoint: URL, referer: string, signal?: AbortSignal): Promise<string> {
+  const readSignal = signal ?? AbortSignal.timeout(14_000);
   const response = await fetch(endpoint, {
     cache: "no-store",
     headers: {
@@ -126,11 +128,10 @@ async function fetchJsonText(endpoint: URL, referer: string, signal?: AbortSigna
       Referer: referer,
       "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/128.0 Safari/537.36",
     },
-    signal: signal ?? AbortSignal.timeout(14_000),
+    signal: readSignal,
   });
-  if (!response.ok) throw new Error(`备用新闻源请求失败：HTTP ${response.status}`);
-  const body = await response.text();
-  if (new TextEncoder().encode(body).byteLength > maxResponseBytes) throw new Error("备用新闻响应超过安全上限");
+  if (!providerOk(response)) throw new Error(`备用新闻源请求失败：HTTP ${response.status}`);
+  const body = await readProviderText(response, maxResponseBytes, readSignal);
   return body;
 }
 

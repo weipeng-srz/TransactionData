@@ -787,4 +787,115 @@ test("insight coverage counts trades in the selected currency, excluding observa
   const noTrades = exports.MarketSamples({ entries: [observed, other], market: "CN" });
   assert.equal(nodes(noTrades, node => node.type === "progress").length, 0);
   assert.match(text(noTrades), /尚无交易记录/);
+  const loss = { ...closed, exitPrice: 97 };
+  const flat = { ...closed, fees: 100 };
+  let chosen;
+  const distribution = exports.MarketSamples({
+    entries: [closed, loss, flat, pending, observed, other], market: "CN", onShow: filter => { chosen = filter; },
+  });
+  for (const [index, outcome] of ["盈利", "亏损", "持平"].entries()) {
+    button(distribution, outcome + " 1 笔").props.onClick();
+    assert.match(chosen.label, new RegExp("A 股 .*" + outcome));
+    assert.deepEqual([closed, loss, flat, pending, observed, other].filter(chosen.matches), [[closed, loss, flat][index]]);
+  }
+});
+
+test("automatic observations use the exchange timestamp for ordering, including the New York afternoon", () => {
+  const item = validEntry({ date: "2026-10-13", quoteTime: "2026-10-13 14:30 北京时间" });
+  const earlier = { asOfDate: item.date, asOfTime: "10:15:00", price: 90, updatedAt: "10:15" };
+  const comparable = journal.canCompareReviewQuote;
+  assert.equal(comparable(item, earlier, item.date), false);
+  assert.equal(comparable(item, { ...earlier, asOfTime: undefined }, item.date), false);
+  assert.equal(comparable(item, { ...earlier, asOfTime: "14:31:00" }, item.date), true);
+  assert.equal(comparable(item, { ...earlier, asOfTime: undefined, dailyClose: true }, item.date), true);
+  const us = { ...item, market: "US", code: "AAPL", quoteTime: "2026-10-12 15:30:00 美东时间 · 延时报价" };
+  assert.equal(comparable(us, { ...earlier, asOfDate: "2026-10-12", asOfTime: "15:45:00" }, item.date), true);
+  assert.equal(comparable(us, { ...earlier, asOfDate: "2026-10-12", asOfTime: "15:10:00" }, item.date), false);
+  assert.equal(comparable({ ...us, quoteTime: "2026-10-11 15:30:00 美东时间" }, earlier, item.date), false);
+  assert.equal(comparable({ ...us, quoteTime: "2026-10-12 15:30 北京时间" }, earlier, item.date), false);
+  const storage = memoryStorage();
+  journal.saveJournal(storage, { ...journal.emptyJournal(), entries: [item] });
+  const harness = workspace(storage, undefined, true, { "CN:600519": earlier });
+  assert.doesNotMatch(text(harness.render()), /-10\.00%/);
+  assert.match(text(harness.render()), /行情时点早于观察|行情时点不足/);
+});
+
+test("unrestorable content never replaces a recoverable draft and a valid correction clears its error", async () => {
+  const storage = memoryStorage();
+  const harness = workspace(storage);
+  const item = validEntry();
+  journal.saveJournal(storage, { ...journal.emptyJournal(), entries: [item] });
+  button(harness.render(), "编辑").props.onClick();
+  const key = "trendsight.review-draft.v1";
+  editor(harness).props.onChange({ ...item, lesson: "可恢复" });
+  await harness.flushDraft();
+  const prior = storage.getItem(key);
+  assert.ok(prior);
+  for (const invalid of [{ tags: ["a".repeat(101)] }, { mistakes: Array.from({ length: 51 }, (_, i) => "m" + i) },
+    { thesis: "b".repeat(20001) }]) {
+    editor(harness).props.onChange({ ...item, ...invalid });
+    assert.match(text(await harness.flushDraft()), /未暂存/);
+    assert.equal(storage.getItem(key), prior);
+    assert.doesNotMatch(text(harness.render()), /编辑草稿已保存/);
+  }
+  editor(harness).props.onChange({ ...item, lesson: "已改好" });
+  await harness.flushDraft();
+  assert.doesNotMatch(text(harness.render()), /未暂存/);
+  assert.equal(JSON.parse(storage.getItem(key)).entry.lesson, "已改好");
+});
+
+test("undoing an edit clears only the exact draft this window saved", async () => {
+  for (const other of [false, true]) {
+    const storage = memoryStorage();
+    const original = validEntry();
+    journal.saveJournal(storage, { ...journal.emptyJournal(), entries: [original] });
+    const harness = workspace(storage), key = "trendsight.review-draft.v1";
+    button(harness.render(), "编辑").props.onClick();
+    editor(harness).props.onChange({ ...original, lesson: "撤销前" });
+    await harness.flushDraft();
+    assert.ok(storage.getItem(key));
+    const external = JSON.stringify({ entry: { ...original, lesson: "另一窗口" }, base: JSON.stringify(original) });
+    if (other) storage.setItem(key, external);
+    editor(harness).props.onChange(original);
+    await harness.flushDraft();
+    assert.equal(storage.getItem(key), other ? external : null);
+    harness.unmount();
+    const reopened = editor(workspace(storage));
+    assert.equal(reopened?.props.entry.lesson, other ? "另一窗口" : undefined);
+  }
+});
+
+test("a malformed editing draft leaves the saved-entry link and recovery after a storage update usable", () => {
+  const storage = memoryStorage();
+  const original = validEntry();
+  const state = { ...journal.emptyJournal(), entries: [original] };
+  journal.saveJournal(storage, state);
+  storage.setItem("trendsight.review-draft.v1", "{");
+  const link = workspace(storage, "https://example.test/review?entry=" + original.id);
+  assert.equal(editor(link)?.props.entry.id, original.id);
+  assert.equal(storage.getItem("trendsight.review-draft.v1"), "{");
+  storage.setItem(journal.JOURNAL_STORAGE_KEY, "{");
+  const failed = workspace(storage);
+  assert.match(text(failed.render()), /暂停写入/);
+  journal.saveJournal(storage, state);
+  failed.storageChanged();
+  assert.doesNotMatch(text(failed.render()), /暂停写入/);
+  assert.ok(button(failed.render(), "编辑"));
+});
+
+test("backup preview checks compact UTF-8 bytes and cannot offer to undo an already submitted merge", async () => {
+  const harness = workspace();
+  const file = nodes(harness.render(), node => node.type === "input" && node.props.type === "file")[0];
+  const load = async entries => {
+    const raw = JSON.stringify({ ...journal.emptyJournal(), entries });
+    await file.props.onChange({ target: { files: [{ name: "sample.json", size: Buffer.byteLength(raw), text: async () => raw }] } });
+  };
+  await load(Array.from({ length: 36 }, (_, i) => validEntry({ id: "entry" + i, thesis: "期".repeat(20000) })));
+  assert.match(text(harness.render()), /2 MiB/);
+  assert.doesNotMatch(text(harness.render()), /确认合并/);
+  await load([validEntry()]);
+  harness.setFlush(async () => { throw new Error("数据库确认超时"); });
+  await button(harness.render(), "确认合并").props.onClick();
+  assert.match(text(harness.render()), /不会撤回/);
+  assert.ok(button(harness.render(), "关闭预览"));
 });

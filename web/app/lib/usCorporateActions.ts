@@ -1,3 +1,4 @@
+import { providerOk, readProviderText } from "./boundedText.ts";
 import { actionReturn, exchangeCorrections, type CorporateAction } from "./corporateActions.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { previousEquitySessions } from "./equitySessions.ts";
@@ -42,9 +43,9 @@ export async function fetchUSActions(code: string, signal?: AbortSignal) {
     return await deadline.run(async () => {
       const response = await fetch("https://finance.sina.com.cn/us_stock/company/reinstatement/" + encodeURIComponent(code) + "_qfq.js",
         { signal: deadline.signal, headers: { Referer: "https://finance.sina.com.cn/" } });
-      if (!response.ok) return null;
-      const body = await response.text();
-      return body.length <= 512 * 1024 ? parseUSActions(body, code) : null;
+      if (!providerOk(response)) return null;
+      const body = await readProviderText(response, 512 * 1024, deadline.signal);
+      return parseUSActions(body, code);
     });
   } catch {
     return null;

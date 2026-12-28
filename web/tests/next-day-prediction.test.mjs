@@ -477,6 +477,7 @@ test("expanded prediction evidence exposes all selected neighbors and labels pro
   // The model retains its priors, but a zero-count rule has no observed return.
   dependencies["../lib/nextDayPrediction"].buildNextDayPrediction = () => ({
     ...report,
+    decisionSupport: { ...report.decisionSupport, expectedPrice: 0.0049, takeProfitReference: 0.0051, riskReference: 0.0048 },
     activeRules: [{ key: "zero", name: "无历史命中", tone: "risk", sampleSize: 0, upRate: 0.5, averageReturn: 0 }],
     modelValidation: { ...report.modelValidation, baselineAccuracy: null },
     externalContext: {
@@ -490,4 +491,10 @@ test("expanded prediction evidence exposes all selected neighbors and labels pro
   assert.match(missing, /无样本<\/td><td>—<\/td><td>—<\/td>/);
   assert.match(missing, /滚动基准准确率<\/span><strong>样本不足/);
   assert.match(missing, /基准日走势/);
+  assert.match(missing, /统计期望价<\/span><strong>0\.0049.*统计上沿观察位<\/span><strong>0\.0051.*统计下沿观察位<\/span><strong>0\.0048/);
+  const current = { realtimeSnapshot: { code: "TEST", date: "2026-12-23", time: "10:00:01", price: 0.0049 } };
+  const replaced = { realtimeSnapshot: { ...current.realtimeSnapshot, price: 0.0051, time: "10:00:08" } };
+  const compare = exports.default.compare ?? ((a, b) => Object.keys(a).every(key => Object.is(a[key], b[key])));
+  assert.equal(compare(current, replaced), false);
+  assert.equal(compare(current, { realtimeSnapshot: { ...current.realtimeSnapshot, quoteKind: "daily-bar" } }), false);
 });

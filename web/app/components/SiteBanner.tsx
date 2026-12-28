@@ -154,15 +154,26 @@ export default function SiteBanner({
         setMessage("");
       }
     };
+    const handleSearchRequest = (event: Event) => {
+      if (formRef.current?.closest("[hidden]")) return;
+      const market = (event as CustomEvent<{ market?: StockMarket }>).detail?.market;
+      if ((market === "CN" || market === "US") && !operationRef.current) {
+        dismissSuggestions();
+        setMarketFilter(market);
+        setMessage("");
+        setMessageIsError(false);
+      }
+      openSearch();
+    };
     window.addEventListener("keydown", handleShortcut);
-    window.addEventListener("trendsight:open-search", openSearch);
+    window.addEventListener("trendsight:open-search", handleSearchRequest);
     // The retained portfolio does not unmount on a stock route change.
     window.addEventListener(workspaceNavigationEvent, cancelSearch);
     window.addEventListener("popstate", cancelSearch);
     document.addEventListener("pointerdown", handleOutsidePointer);
     return () => {
       window.removeEventListener("keydown", handleShortcut);
-      window.removeEventListener("trendsight:open-search", openSearch);
+      window.removeEventListener("trendsight:open-search", handleSearchRequest);
       window.removeEventListener(workspaceNavigationEvent, cancelSearch);
       window.removeEventListener("popstate", cancelSearch);
       document.removeEventListener("pointerdown", handleOutsidePointer);

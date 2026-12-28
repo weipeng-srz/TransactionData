@@ -1,3 +1,4 @@
+import { hasDuplicateParameters } from "../../lib/requestBody.ts";
 import { fetchHoldingAnnouncements } from "../../lib/cninfoAnnouncements.ts";
 import { exchangeClock } from "../../lib/quoteEvidence.ts";
 import { parseStockRoute } from "../../lib/security.ts";
@@ -10,7 +11,7 @@ export function createHoldingAnnouncementsHandler(getFeed = fetchHoldingAnnounce
     const day = new Date(`${date}T00:00:00.000Z`);
     const current = now();
     const market = parseStockRoute(stockKey)?.market;
-    if (!market || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(day.getTime())
+    if (hasDuplicateParameters(params) || !market || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(day.getTime())
       || day.toISOString().slice(0, 10) !== date || date > exchangeClock(market, current).date) {
       return Response.json({ error: "证券或交易日无效" }, { status: 400, headers: { "Cache-Control": "no-store" } });
     }

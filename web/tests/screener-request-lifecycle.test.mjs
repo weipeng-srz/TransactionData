@@ -143,7 +143,7 @@ test("upstream body reads are bounded and retrying stops immediately on parent c
   context.mock.method(globalThis, "fetch", async (_input, init) => {
     calls += 1;
     signals.push(init.signal);
-    return { ok: true, text: () => new Promise(() => {}) };
+    return new Response(new ReadableStream());
   });
   await assert.rejects(fetchText("https://example.com/stalled-body", 1024), { name: "TimeoutError" });
   assert.equal(calls, 2);
@@ -277,7 +277,8 @@ test("category badges use the same default 60-point filter as their lists", asyn
   page.set("feeds", { US: { ...feed, opportunities: [stock] } });
   const findTab = (tree) => findElement(tree, (item) => item.type === "button" && elementText(item).startsWith("建仓观察"));
   const tab = findTab(page.render());
-  assert.equal(elementText(tab), "建仓观察0");
+  assert.equal(elementText(tab), "建仓观察0/1");
+  assert.equal(tab.props.title, "策略原始 1 只，筛后 0 只");
   tab.props.onClick();
   assert.equal(page.get("minimumScore"), 60);
   assert.match(elementText(page.render()), /当前快照筛选无候选/);
@@ -886,4 +887,38 @@ test("US next-batch control submits eligible symbols and the same round, then ra
   assert.deepEqual(results[0].opportunities.map(item => item.symbol), ["MSFT", "AAPL"]);
   assert.match(elementText(panel(results[0])), /已评分 2\/4 · 待评 0 · 失败 1/);
   assert.doesNotMatch(elementText(panel(first, true)), /评分下一批|重试失败日 K|连续评分/);
+});
+
+test("an oversized screening response cancels the source and never retries", async t => {
+  let calls = 0;
+  let cancelled = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array(1025)); },
+      cancel() { cancelled++; },
+    }));
+  });
+  await assert.rejects(fetchText("https://example.com/too-large", 1024), /安全上限/);
+  assert.equal(calls, 1);
+  assert.equal(cancelled, 1);
+});
+
+test("scan recovery reconciles displayed candidates with history failures and the page totals", async context => {
+  const feed = await pagePayload(context, "US");
+  const d = feed.diagnostics;
+  assert.equal(scanRecovery.isValidScreenerFeed(feed, "US"), true);
+  const invalid = [
+    { analyzedCount: d.analyzedCount + 1 },
+    { failedPageCount: d.requestedPageCount + 1 },
+    { prefilterCount: d.scannedCount + 1 },
+    { failedHistoryCount: -1 },
+    { sampling: { ...d.sampling, shortHistory: [feed.opportunities[0].symbol] } },
+    { sampling: { ...d.sampling, excluded: [{ symbols: ["TEST"], count: 2 }] } },
+  ];
+  for (const patch of invalid) {
+    const bad = { ...feed, diagnostics: { ...d, ...patch } };
+    assert.equal(scanRecovery.isValidScreenerFeed(bad, "US"), false);
+    assert.equal(scanRecovery.cachedScan(JSON.stringify(bad), "US", d.incomplete), null);
+  }
 });

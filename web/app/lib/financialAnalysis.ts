@@ -421,9 +421,10 @@ function averageNullable(left: number | null, right: number | null): number | nu
 export function isDisclosedReport(row: Row, today: string) {
   const date = toDate(row?.REPORT_DATE);
   if (!/^\d{4}-(03-31|06-30|09-30|12-31)$/.test(date) || date > today) return false;
-  if (row.CURRENCY && !["CNY", "RMB", "人民币", "人民币元"].includes(String(row.CURRENCY).trim().toUpperCase())) return false;
+  if (row.CURRENCY != null && row.CURRENCY !== ""
+    && (typeof row.CURRENCY !== "string" || !["CNY", "RMB", "人民币", "人民币元"].includes(row.CURRENCY.trim().toUpperCase()))) return false;
   const notice = toDate(row.NOTICE_DATE);
-  return !row.NOTICE_DATE || (notice >= date && notice <= today);
+  return row.NOTICE_DATE == null || row.NOTICE_DATE === "" || (notice >= date && notice <= today);
 }
 
 export function toDate(value: unknown): string {

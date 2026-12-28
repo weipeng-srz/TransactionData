@@ -33,6 +33,7 @@ export function validMarketTime(time: string) {
 export function matchesCnSeries(row: { symbol?: unknown; code?: unknown }, symbol: string) {
   return [row.symbol, row.code].every(value => {
     if (value === undefined) return true;
+    if (typeof value !== "string" && typeof value !== "number") return false;
     const id = String(value).trim().toLowerCase();
     return id === symbol || id === symbol.slice(2) || id === symbol.slice(2) + "." + symbol.slice(0, 2);
   });
