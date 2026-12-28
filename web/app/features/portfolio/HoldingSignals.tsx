@@ -45,7 +45,9 @@ function delayText(ms: number | null) {
 
 // A viewport observation is local to this mounted account timeline. It is
 // neither a human read receipt nor proof of visibility on another device.
-function TimelineVisibility({ id, market, visible }: { id: string; market: StockMarket; visible: Map<string, string> }) {
+function TimelineVisibility({ id, market, visible, notifiedAt }: {
+  id: string; market: StockMarket; visible: Map<string, string>; notifiedAt?: string | null;
+}) {
   const target = useRef<HTMLElement>(null);
   const [stamp, setStamp] = useState(() => visible.get(id));
   useEffect(() => {
@@ -66,7 +68,7 @@ function TimelineVisibility({ id, market, visible }: { id: string; market: Stock
     document.addEventListener("visibilitychange", observe);
     return () => { observer.disconnect(); document.removeEventListener("visibilitychange", observe); };
   }, [id, stamp, visible]);
-  return <small ref={target}>本页时间线首次可见 {stamp ? marketTime(market, stamp) : "未记录"} · 通知送达未知</small>;
+  return <small ref={target}>本页时间线首次可见 {stamp ? marketTime(market, stamp) : "未记录"} · 通知送达 {notifiedAt ? marketTime(market, notifiedAt) : "未知"}</small>;
 }
 
 function TimelineLatency({ records, historical }: { records: TimelineRecord[]; historical: TimelineRecord[] }) {
@@ -187,7 +189,7 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
           {" · "}距触发 {delayText(delivery.arrivalMs)}{delivery.retried ? " · 同步重传" : ""}
         </small> : null}
         {record.period === "1m" && record.firstConfirmedAt && <TimelineVisibility key={entry.timelineKey + record.firstConfirmedAt}
-          id={entry.timelineKey + "|" + record.firstConfirmedAt} market={marketOf(stock)} visible={visible} />}
+          id={entry.timelineKey + "|" + record.firstConfirmedAt} market={marketOf(stock)} visible={visible} notifiedAt={entry.notifiedAt} />}
         <SignalInspection signal={record} currency={currencyOf(stock)} source={source} annotation={annotation}
           minuteSeries={quote?.minuteSignals} minuteReview={reviewHoldingMinute(record, quote, marketOf(stock))} />
         <small>最新报价 {quote?.price != null && quote.price > 0
@@ -284,6 +286,7 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
       {failed ? <p role="status">时间线读取失败。<button type="button" className={styles.more} onClick={retry}>重试读取</button></p> : null}
       <div className={styles.controls}>
         <button type="button" aria-pressed={expandAll} onClick={() => { setExpandAll((open) => !open); setExpanded({}); }}>{expandAll ? "折叠同方向续发" : "展开全部"}</button>
+        {userId && <a download href={`/api/holding-signals?archive=1&userId=${encodeURIComponent(userId)}`}>下载全部原始信号与校验清单</a>}
         <button type="button" disabled={!page || exportState === "loading"} onClick={() => void download()}>{exportState === "loading" ? "正在导出…" : "导出筛选结果 CSV"}</button>
         <button type="button" disabled={!overview?.unread || busy || updating} onClick={() => void act("mark")}>全账户标记已读</button>
       </div>

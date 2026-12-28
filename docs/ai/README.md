@@ -5,7 +5,7 @@
 ## 一分钟项目上下文
 
 - 产品 **TrendSight**，仓库 **TransactionData**：面向 A 股与美股的市场研究工作台，包含组合观察、个股研究、选股、全球市场和交易复盘。
-- 唯一应用目录是 `web/`。UI/API 采用 Next.js App Router 约定，实际构建与运行链为 vinext → Vite → Cloudflare Worker；没有独立 Go/Python 后端。
+- 唯一应用目录是 `web/`。UI/API 采用 Next.js App Router 约定，实际构建与运行链为 vinext → Vite → Cloudflare Worker；可选的 Node 常驻调度程序通过本地 Worker 采集持仓。
 - UI 编排在 `web/app/page.tsx`、页面目录和 `components/` / `features/` / `hooks/`；领域计算和数据客户端在 `web/app/lib/`；API 在 `web/app/api/`。
 - 公共数据由服务端抓取和规范化，浏览器消费同域 API。账户、会话与个人数据进入 D1；schema 在 `web/db/`，迁移在 `web/drizzle/`。
 - `TickLens`、`ticklens.*` 和 `X-TickLens-*` 是代码中的历史命名/持久化标识。不要因为产品更名而直接批量替换存储键、缓存键或接口字段。
@@ -20,6 +20,7 @@
 | 启动、构建、D1 迁移、部署产物 | [Web README](../../web/README.md)、[验证指南](verification.md) | `web/package.json`、`web/vite.config.ts`、`web/scripts/migrate-local-d1.mjs` |
 | 手机交互、滚动 banner、触控验收 | [手机产品说明](../mobile-ux-product-spec.md)、[测试方案](../mobile-ux-test-plan.md)、[验收记录](../mobile-ux-acceptance.md) | `components/SiteBanner.tsx`、`lib/mobileNavigation.ts`、`app/mobile.css` |
 | 页面、导航、基础/专业视图、样式 | [代码地图](../code-map.md)、[架构](../architecture.md) | `web/app/page.tsx`、`web/app/hooks/useWorkspaceView.ts`、`web/app/layout.tsx` |
+| 关页盯盘、投递、历史快照、续评与 AI 只读接口 | [本机服务](../local-monitor.md)、[接口契约](../data-formats.md#本机盯盘接口)、[验证](verification.md#本地盯盘回归) | `scripts/monitor.mjs`、`worker/index.ts`、`monitorService.ts`、`signalArchive.ts`、`monitorScan.ts`、`signalOutbox.ts` |
 | 除息、持仓对账、信号可用时间、盘口回放、评分分批 | [工作流与验收](../market-workflows.md)、[领域约束](domain-invariants.md)、[验证指南](verification.md) | `corporateActions.ts`、`holdingReconciliation.ts`、`minuteReplay.ts`、`screenerScan.ts` |
 | 行情、实时轮询、K 线、成交明细 | [研究地图](../feature-research-map.md)、[数据格式](../data-formats.md)、[约束](domain-invariants.md) | `web/app/lib/market.ts`、`remoteMarket.ts`、`realtimeMarket.ts`、`dailyTrades.ts` |
 | 财务、新闻、上游失败与缓存 | [研究地图](../feature-research-map.md)、[数据来源](../data-sources.md)、[数据格式](../data-formats.md) | 对应 CN/US 数据客户端、API 与解析器 |

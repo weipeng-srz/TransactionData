@@ -57,6 +57,13 @@
       "when": 1798306128761,
       "tag": "0007_market_evidence",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1798390974445,
+      "tag": "0008_monitor",
+      "breakpoints": true
     }
   ]
 }

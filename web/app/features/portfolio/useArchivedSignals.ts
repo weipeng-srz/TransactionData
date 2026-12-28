@@ -1,3 +1,4 @@
+import { pollMarket } from "../../lib/marketCadence";
 import { useEffect, useState } from "react";
 import type { SignalRecord } from "../../lib/signalEvidence";
 import { withMinuteArchive } from "../../lib/minuteSignalContext";
@@ -25,8 +26,8 @@ export function useArchivedSignals(userId: string | undefined, market: StockMark
       finally { pending = false; }
     };
     void read();
-    const timer = window.setInterval(read, 15000);
-    return () => { controller.abort(); window.clearInterval(timer); };
+    const stop = pollMarket(window, [market], 15_000, read);
+    return () => { controller.abort(); stop(); };
   }, [key, market, code, date, enabled, userId]);
   const records = saved?.key === key ? saved.records : undefined;
   return {

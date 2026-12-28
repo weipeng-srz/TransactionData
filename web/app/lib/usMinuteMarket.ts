@@ -134,7 +134,7 @@ async function fetchEastmoneyTrends(id: string, signal: AbortSignal) {
   return { ...minutes, source: usMinuteSources.eastmoneyTrends };
 }
 
-async function fetchUSMinutes(code: string, source: "sina" | "eastmoney", signal: AbortSignal, allowTrendCheck: boolean, primary?: USMinuteResult) {
+async function fetchUSMinutes(code: string, source: "sina" | "eastmoney", signal: AbortSignal, primary?: USMinuteResult) {
   const deadline = createRequestDeadline(signal, 1900);
   try {
     return await deadline.run(async () => {
@@ -167,9 +167,7 @@ async function fetchUSMinutes(code: string, source: "sina" | "eastmoney", signal
       }
       const backup = await readProvider(url, deadline.signal)
         .then(body => parseEastmoneyUSMinutes(JSON.parse(body), id)).catch(() => undefined);
-      if (backup?.date || !allowTrendCheck) return backup;
-      deadline.signal.throwIfAborted();
-      return fetchEastmoneyTrends(id, deadline.signal);
+      return backup;
     });
   } finally {
     deadline.dispose();
@@ -237,13 +235,71 @@ function selectMinuteEvidence(primary: USMinuteResult, backup: USMinuteResult): 
   };
 }
 
+// Minline labels interval starts. Only the explicit volume field can explain
+// a missing interval. Its carried prices and the extra close slot are not bars.
+export function explainSinaZeros(body: string, code: string, primary: USMinuteResult) {
+  if (primary.source !== usMinuteSources.sina || (primary.code && primary.code !== code)) return primary;
+  const result = JSON.parse(body.slice(body.indexOf("{"), body.lastIndexOf("}") + 1));
+  const row = result?.minline_1?.[0];
+  if (!row || !Array.isArray(row.first_min) || row.first_min.length !== 5 || !Array.isArray(row.other_min)
+    || row.other_min.length > 390 || row.first_min[0] !== primary.date || row.first_min[1] !== "09:30:00"
+    || [row.symbol, row.code, result.symbol, result.code].some(id => id != null && normalizeUSSymbol(id) !== code)) return primary;
+  const slots = [row.first_min.slice(3), ...row.other_min];
+  const bars = new Map(primary.candles.map(bar => [bar.time, bar]));
+  const last = primary.candles.at(-1)?.time;
+  const through = last && usMinuteOffset(primary.date, last);
+  if (!through || slots.length < through || bars.size < 2) return primary;
+  const zero = new Set(primary.noTradeMinutes);
+  const before = zero.size;
+  let matches = 0, volumeDiff = 0;
+  for (let i = 0; i < through; i++) {
+    const item = slots[i];
+    if (!Array.isArray(item) || item.length !== 2) return primary;
+    const price = minuteNumber(item[0]), volume = minuteNumber(item[1]);
+    if (!Number.isSafeInteger(volume) || volume < 0 || !(price > 0 && Number.isFinite(price))) return primary;
+    const end = 571 + i;
+    const time = String(Math.floor(end / 60)).padStart(2, "0") + ":" + String(end % 60).padStart(2, "0");
+    const bar = bars.get(time);
+    if (bar) {
+      if (!volume || price.toFixed(4) !== bar.close.toFixed(4)) return { ...primary,
+        minuteBackupNote: "新浪分时 " + time + " 与分钟 K 不一致，未补入" };
+      if (volume !== bar.volume) volumeDiff++;
+      else matches++;
+    } else if (volume === 0) zero.add(time);
+    else if (zero.has(time)) return primary;
+  }
+  if (matches < 2 || zero.size === before) return primary;
+  return { ...primary, noTradeMinutes: [...zero].sort(),
+    minuteBackupNote: "新浪同日分时明确零量 " + (zero.size - before) + " 分钟，仅供查看"
+      + (volumeDiff ? " · " + volumeDiff + " 根有量分钟的成交量有差异，保留原 K" : "") };
+}
+
+async function checkSinaZeros(code: string, primary: USMinuteResult, signal: AbortSignal) {
+  const deadline = createRequestDeadline(signal, 1800);
+  try {
+    const url = new URL("https://stock.finance.sina.com.cn/usstock/api/jsonp.php/var%20_trendsight=/US_MinlineService.getMinline");
+    url.searchParams.set("symbol", code);
+    const body = await deadline.run(() => readProvider(url, deadline.signal));
+    return explainSinaZeros(body, code, primary);
+  } catch { return primary; }
+  finally { deadline.dispose(); }
+}
+
 export async function loadUSMinutes(code: string, signal: AbortSignal, quote?: Promise<RealtimeSnapshot>) {
   signal.throwIfAborted();
   const prior = completed.get(code);
   if (prior && reuseUSMinutes(prior, new Date())) return prior;
   let last: USMinuteResult | undefined;
   for (const source of ["sina", "eastmoney"] as const) {
-    const result = await fetchUSMinutes(code, source, signal, Boolean(last?.candles.length), last).catch(() => undefined);
+    let result = await fetchUSMinutes(code, source, signal, last).catch(() => undefined);
+    // A stalled K-line request must not consume the trend endpoint's deadline.
+    if (source === "eastmoney" && !result?.date && last?.candles.length) {
+      const fallback = createRequestDeadline(signal, 2500);
+      try {
+        result = await fallback.run(async () => fetchEastmoneyTrends(await eastmoneyId(code, fallback.signal), fallback.signal))
+          .catch(() => undefined);
+      } finally { fallback.dispose(); }
+    }
     signal.throwIfAborted();
     if (!result) {
       if (last) last = { ...last, minuteBackupNote: "东方财富备用分钟未取得或校验失败" };
@@ -259,6 +315,10 @@ export async function loadUSMinutes(code: string, signal: AbortSignal, quote?: P
     if (!snapshot || (snapshot.date === last.date && !minuteRefreshIssue({
       ...snapshot, minuteCandles: last.candles, minuteStatus: "ready", minuteFetchedAt: last.fetchedAt, minuteSource: last.source,
     }, "US"))) break;
+  }
+  if (last?.source === usMinuteSources.sina && last.candles.length >= 2 && hasMinuteGap(last.candles, "US")) {
+    last = await checkSinaZeros(code, last, signal);
+    signal.throwIfAborted();
   }
   if (last) last = { ...last, code };
   if (last && (last.candles.length || last.noTradeMinutes.length)) {

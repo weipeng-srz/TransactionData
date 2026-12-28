@@ -131,14 +131,14 @@ Web 页面通过同域 API 获取数据。历史行情、成交下载和新闻�
 
 选股页面另发 `Accept: application/x-ndjson`。每行一个 JSON 对象，`{ progress: { stage, completed?, total? } }` 之后以 `{ result }` 或 `{ error, code }` 结束。缓存命中可直接给结果，已开流后不能只凭 HTTP 200 判断成功，缺终态按失败处理。补充批次经 `X-TrendSight-Sample` 指定逗号分隔的唯一代码，A 股最多 36 个、美股最多 32 个，非法名单返回 400。流式响应不缓存，普通 JSON 仍按上段状态码处理。
 
-美股同轮的 `strategySamples` 依策略、证券、日期汇总。缺失、重复、未评分证券或非法收益值会使累计证据不可用。
+沪深与美股同轮的 `strategySamples` 依策略、证券、日期汇总。缺失、重复、未评分证券或非法收益值会使累计证据不可用。
 
 A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次在 `diagnostics.round` 中返回。补评发送 `X-TrendSight-Round: <token>` 和 `X-TrendSight-Sample`，复用本轮列表及市场背景，不重新采集报价页。A 股允许补评预筛以外的有效报价，美股限通过扩展门槛的证券。仅在请求代码、完成和排除明细、轮次、市场、模型、采集时间和覆盖均一致时合榜。美股还须同一评分日和扩展池数量。两市的个股日 K 和基准都截到本轮开始时已结束的交易日。去重后的数量少于来源目标时提示覆盖不足，完整分页不等于证券完整。无法保存轮次时 `diagnostics.roundUnavailable` 标示只读。两种令牌均从浏览器公开快照剔除。`plan.reference` 标记日 K 参考区间起止、根数、高点及本轮报价高点。
 
 `round` 沿用下述断点字段，另有可选的 `snapshotKind` 和 `freshUntil`。评分截止用 `expiresAt`，报价版本失效用 `freshUntil ?? expiresAt`，均从首次扫描起算。默认 5 分钟。A 股在原期限内保存全部报价页且有效报价数达到目标数的 80% 后，符合条件的轮次可补评至首次扫描后 2 小时或北京时间次日零点，以较早者为准。
 
 - `versioned` 为盘中版本。报价仍在 5 分钟失效，随后可继续按原版本评分和回看，不能交叉验证或留存。评分剔除采集日及之后的日 K。
-- `post-close` 为[固定盘后报价](data-sources.md#选股与跨市场报价)。这项标记只说明快照采集条件，逐股日 K 定稿与盘中候选核验仍需独立证据。
+- `post-close` 为[固定盘后报价](data-sources.md#选股与跨市场报价)。这项标记只说明快照采集条件，逐股日 K 定稿与盘中候选核验仍需独立证据。休市或开盘前取得上一交易日收盘快照时，须有同日参考数据、收盘时点报价且没有相悖的显式日期，结果仅供回看。
 
 主批的 `progress.checkpoint` 和可恢复的部分结果 `diagnostics.checkpoint` 可带 `{ token, startedAt, expiresAt, completedPages, totalPages }`。成功保存页数与已结束任务数分别计数。使用请求头 `X-TrendSight-Resume: <token>` 补缺页并重评候选日 K，限同会话、市场和当地日期，从首次扫描开始最多 5 分钟，延长评分期不延长补页期限。流式补充批不能同时携带 X-TrendSight-Resume，组合非法时返回 400。失效时返回 `SCREENER_CHECKPOINT_EXPIRED`，普通 JSON 为 410，已开流时读错误终态。续扫的 `diagnostics.resumedFrom` 为原批开始时刻，跨时点结果禁止按最新榜单留存。
 
@@ -288,3 +288,21 @@ A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次�
 - 财务所见表格采用当前区间和显示模式。原值 CSV 每行包含指标、数值、币种、单位、报告期末日、披露日、财政年度、财季、口径和字段。金额无缩写，比例按表内百分值，零保留，缺失留空。
 - 持仓导入显式市场、币种、货币符号冲突会拒绝对应行。信号 CSV 附带日期、市场、证券、方向、周期、状态、未读等筛选、时间与条数。首见时间缺失保留未知。
 - `ticklens.screener-research-pool.v1` 条目兼容可选 `renewedAt/hypothesis/invalidation/reviewDate/outcome`。交易复盘兼容可选 `quoteTime/followUps`。复盘恢复仍需通过领域校验。
+
+## 本机盯盘接口
+
+[Worker 入口](../web/worker/index.ts)仅在配置了独立服务身份时接受主机名为 `127.0.0.1` 的请求，拒绝 Cookie 和 Origin。服务应仅绑定回环地址。两个角色使用各自的 `Authorization: Bearer <token>`，响应均为 `private, no-store`。无配置或主机不符返回 404，凭据错误 401，方法错误 405，参数错误 400，存储或服务异常 503。账户来自服务配置，调用方不能指定其他账户。详见[部署和日常核验](local-monitor.md)。
+
+- `GET /api/ai/brief` 只用 reader，通过一次 D1 批读取得 `asOf`、`tradeDates`、`monitor`、`holdingsRevision`、`counts`、`holdings`、`signals`、`notices`、`candidates`。不启动扫描、不写库、不标已读。每只持仓按当前版本返回原币价格、实际价格来源、逐通道质量、日 K 和分钟末价、已有盘口、当日盈亏及已存覆盖。未采集或版本不匹配时 `snapshot=null`。采集时间异常、缺报价采集时间、超出两倍当前采集间隔（至少 60 秒）或盘中跨日时标记 `stale`。该标记不替代各通道的时点和价格检查。
+- `counts` 的分母为活跃持仓。排除过期快照后，`continuousMinutes` 计从 09:31 开始、通过连续性核验的序列，`minutes` 还要求分钟通道处于可用或已收盘状态，`signalEligible` 计本批能提交分钟观察的证券。后者可含零信号。估值、盘口及待确认批次数独立统计。
+- `valuations` 按网页同一复核视图中有效正价格计数。`quality.valuation` 为 verified 或 unavailable，`quality.dayProfit` 另有 provisional（待核验）。仅 verified 计入 `dayProfits` 和正式 `profit`。待核验原因见 `profitIssue`，`estimatedProfit` 可为空。不能使用 `rawPrice` 覆盖被隔离的收盘价。
+- `accountedMinutes` 统计截至本次分钟观察，必需时点均有成交或零量旁证的证券。`evidence.minuteCoverage` 列出日期、截止时间、预期时点、成交数、零量数、收盘竞价可省略时点、未知数和缺口。连续性、日 K 收盘核对、交易资格和成交量冲突另查。
+- 不传 `after` 时返回最近 100 条有修订的信号变更，按从旧到新排序，`olderOmitted` 提示前面仍有记录。传 `?after=0` 或 URL 编码的 `signals.next` 后正序续读最多 100 条，用 `hasMore` 判断是否继续。游标按变更修订、事件 ID 和链内下标排序。不同读取间的撤销、再确认均保留。无修订的老变更仍可在时间线核对。
+- `signals.history.records` 为全部信号 ID 数，等于至少一次带版本的 `versionedRecords` 加完全缺版本的 `missingRecords`。`mixedRecords` 为既有带版本又有未编号变更的 ID 数，已在前者内。`versionedChanges` 和 `missingChanges` 按变更条数统计。`complete=false` 时不能仅靠增量重建历史。`coverageGroups` 为实际保存的日线与分钟覆盖组，`minuteGroups` 是分钟记录和覆盖按证券、交易日合并后的组数，`unknownMinuteGroups` 表示其中缺覆盖记录的组数。
+- `GET /api/ai/history` 只用 reader。响应含 `manifest`、`page`、`next`，空库的页为 null。用 `?cursor=<next>` 续读至 null。各表按账户内唯一键排序，每页最多 100 行，原样保留 payload 和 changes 字符串。版本绑定账户、时间线起点、修订、已读水位及各表行数。每页在同一 D1 批次复核版本，变化返回 409。
+- `GET /api/ai/history?download=1` 和已登录的 `GET /api/holding-signals?archive=1&userId=<当前用户>` 共用 [NDJSON 导出](../web/app/lib/signalArchive.ts)。表顺序为记录、覆盖、序列、盘口和通知。清单含时间线水位。每页对 `{version,index,table,rows}` 按 JSON.stringify 字段顺序、UTF-8 编码计算 SHA-256。末行对 `{manifest,hashes}` 同法校验，hashes 按页序排列。中途发生漂移时终止并省略清单，拒绝残缺文件。未写入传输密钥或账户标识。
+- `triggeredAt` 为分钟结束，`firstConfirmedAt` 为保存的首次确认时点，`firstAvailableAt` 为初次变更入队时点，`observedAt/evaluatedAt/availableAt/receivedAt` 分别为本次变更观察、计算、入队和服务器接收时点。`notifiedAt` 仅取实际通知回执。缺证保持空值。通知可能晚于信号，`notices` 单列最近 100 条回执。通知只更新普通分页快照的版本，不改变信号修订、回放版本或已读水位。
+- `candidates` 每市场列出独立轮次前 12 名、源、交易日、参考报价、评分依据、模型、样本数、累计策略证据、进度与缺口。状态包括 not-collected、scoring、partial、ready、unavailable。失败可保留原批和原时间。跨时点、盘后回看、交易日不符、超过 5 分钟或采集异常标记过期。
+- `GET /api/ai/candidates?market=CN|US` 仅 reader，默认读当前版本。跟随 `batch.evidencePath` 可固定简报版本，`cursor` 依次传回 `next`。每页至多 36 行，含完整评分项、页内逐证券事件和当版累计策略统计。新批到达后旧版本索引保留 6 小时，版本不可用时重读简报。后台评分令牌不对外返回。
+- `POST /api/monitor/tick` 只接受 writer。无参数取调度计划，单参数 `stock` 仅处理账户已存持仓或其待投递批次，`scan` 只接受 CN/US，`notified` 配合 `X-Notice-Time` 记录事件首次通知的 UTC 时间。调度端不能提交任意持仓或改写账户数据。
+- 浏览器的 `POST /api/holding-signals` 沿用会话及同源校验。`{userId,transportKey:true}` 取得账户传输密钥。观察批次可附 `deliveryId`，成功返回 `{ok,userId,deliveryId,receivedAt}`。同 ID、同载荷重传沿用首次回执，重试标记不计入摘要。同 ID 异载荷拒绝，跨账户隔离。旧客户端不带 ID 时保留原处理方式。持久化批次收到匹配的回执后才能删除。

@@ -58,7 +58,7 @@ test("the rendered auction card never counts a forming 14:57 bar or republishes 
     market: "US", minutesStale: true, minuteIssue: "gap", load: { phase: "success" },
     minuteSignals: { candles: [{ ...bar("16:00", 250), close: .4774 }], count: 1, lastTime: "16:00", date: close.date },
   }));
-  assert.match(sparse, /15 秒更新报价/);
+  assert.match(sparse, /按交易时段更新报价/);
   assert.match(sparse, /缺失时段是否成交未知.*暂停分钟 B\/S/);
   assert.doesNotMatch(sparse, /3 秒自动重试|正在重试|收盘价冲突/);
   assert.doesNotMatch(paused, /已定稿|收盘 K 线已核对|尚无规则触发/);

@@ -1,0 +1,151 @@
+import { minuteCoverage } from "./minuteCoverage.ts";
+import { POST as cnRealtime } from "../api/realtime-market/route.ts";
+import { POST as usRealtime } from "../api/us-stock-realtime/route.ts";
+import { applyPortfolioSnapshot, currentMinuteSignals } from "../features/portfolio/quoteSnapshot.ts";
+import { reviewPortfolioPrices } from "../features/portfolio/reviewPrices.ts";
+import { describePortfolioFeeds } from "../features/portfolio/portfolioFeedStatus.ts";
+import { annotateMinuteObservation } from "../features/portfolio/holdingRowEvidence.ts";
+import type { PortfolioQuote } from "../features/portfolio/types.ts";
+import { createRealtimeFeed, type SharedRealtimeSnapshot } from "./realtimeFeed.ts";
+import { aggregateCandles, calculateIndicators, parseMarketCsv } from "./market.ts";
+import { fetchRemoteMarketCsv, normalizeRemoteMarketRequest } from "./remoteMarket.ts";
+import { fetchUSMarketCsv } from "./usStockMarket.ts";
+import { readHoldingDailyHistory } from "./holdingDailyLevels.ts";
+import { reviewDailyClose, reviewedDailyBars } from "./dailyCloseReview.ts";
+import { createRequestDeadline } from "./requestDeadline.ts";
+import { sharedDaily } from "./marketSnapshotCache.ts";
+import { marketCadence } from "./marketCadence.ts";
+import { equitySessionClose } from "./equitySessions.ts";
+import { hasQuotePrice, provisionalProfitReason, sessionHoldingProfit, staleTradingQuote } from "./quoteEvidence.ts";
+import { buildSignalObservation, type SignalObservation } from "./holdingSignalTimeline.ts";
+import { inspectDailySignals } from "./signalEvidence.ts";
+import { marketOf, stockStorageKey, type StockMarket } from "./security.ts";
+import type { StockHolding } from "./holdings.ts";
+
+export function monitorCadence(market: StockMarket, now: Date) {
+  return marketCadence(market, now);
+}
+
+const empty: PortfolioQuote = {
+  status: "idle", partial: false, candles: [], price: null, previousClose: null, change: null, changePct: null,
+  open: null, high: null, low: null, volume: null, amount: null, turnoverPct: null, date: "", time: "",
+  marketStatus: "", source: "", error: "", score: null, intent: null, predictionStatus: "idle", prediction: null,
+  newsItems: [], newsStatus: "idle", newsError: "", technicalSignal: null,
+};
+
+export function parseMonitorDaily(body: string, stock: StockHolding, now: Date) {
+  const market = marketOf(stock);
+  const dataset = parseMarketCsv(body);
+  if (dataset.skipped || dataset.codes.length !== 1 || dataset.codes[0] !== stock.code) throw new Error("日 K 证券或行不匹配");
+  const candles = aggregateCandles(dataset.rows, stock.code, "1d");
+  const source = (market === "US" ? "新浪美股" : "新浪公开行情") + " · " + dataset.dataLevel;
+  const history = readHoldingDailyHistory(dataset, stock.code, market, source, now.toISOString(), body);
+  if (!candles.length || history.priceBasis !== "不复权" || !history.observedAt || history.covered === false
+    || candles.some(bar => !history.bars.has(bar.date))) throw new Error("原始日 K 待核验");
+  return { history, candles, guides: calculateIndicators(candles).guidePoints };
+}
+
+type Daily = ReturnType<typeof parseMonitorDaily>;
+const dailyCache = new Map<string, { data: Daily; at: number; session: string }>();
+
+async function loadDaily(stock: StockHolding, signal: AbortSignal) {
+  const market = marketOf(stock);
+  const key = stockStorageKey(stock);
+  const now = new Date();
+  const { date, session, settling } = monitorCadence(market, now);
+  const stamp = date + session + settling;
+  const prior = dailyCache.get(key);
+  if (prior?.session === stamp && now.getTime() - prior.at < (settling ? 15_000 : 120_000)) return prior.data;
+  const input = { code: stock.code, days: 180, kind: "stock" };
+  const csv = await sharedDaily(market, input, signal, () => market === "CN"
+    ? fetchRemoteMarketCsv(normalizeRemoteMarketRequest(input)) : fetchUSMarketCsv(input, signal));
+  signal.throwIfAborted();
+  const data = parseMonitorDaily(csv, stock, new Date());
+  if (prior && (prior.data.history.dataAt > data.history.dataAt || prior.data.history.observedAt > data.history.observedAt))
+    throw new Error("日 K 倒退");
+  dailyCache.delete(key);
+  dailyCache.set(key, { data, at: now.getTime(), session: stamp });
+  if (dailyCache.size > 64) dailyCache.delete(dailyCache.keys().next().value!);
+  return data;
+}
+
+export function evaluateHolding(stock: StockHolding, snapshot: SharedRealtimeSnapshot | null, daily: Daily | null, now: Date) {
+  const key = stockStorageKey(stock), market = marketOf(stock);
+  const clock = monitorCadence(market, now);
+  const raw: PortfolioQuote = snapshot ? applyPortfolioSnapshot(empty, snapshot, market)
+    : { ...empty, status: "error", quoteRefreshFailed: true, realtimeFetch: "error" };
+  const quote = { ...raw, candles: daily?.candles ?? [], dailyHistory: daily?.history,
+    dailyFetch: daily ? "ready" as const : "error" as const };
+  const close = reviewDailyClose(daily?.history, quote, market, now);
+  const view = reviewPortfolioPrices({ [key]: quote }, { [key]: stock }, now)[key];
+  const feeds = describePortfolioFeeds(view, market, now);
+  const issues = [...new Set([view.priceReview?.issue, view.profitPending,
+    close.conflict || close.pendingUSClose ? close.reason : "", !daily ? "日 K 未取得" : "",
+    daily?.history.unverifiedDates?.length || daily?.history.adjustmentGap ? "历史价格口径待核验" : ""].filter(Boolean))];
+  const current = quote.date === clock.date && !!equitySessionClose(market, quote.date)
+    && quote.realtimeFetch === "ready" && !staleTradingQuote(quote, market, now);
+  const allowed = daily && current && !issues.length && !view.retainedClose && !view.quoteRefreshFailed;
+  const observations: SignalObservation[] = [];
+  const minutes = currentMinuteSignals(view);
+  const continuous = quote.minuteFetch?.status === "ready" && !!quote.minuteSignals?.count
+    && quote.minuteSignals.firstTime === "09:31" && !quote.minuteSignals.minuteIssue;
+  const minuteOK = continuous && (feeds.minute.state === "ready" || feeds.minute.state === "close");
+  if (allowed && minutes && minuteOK) {
+    const minute = buildSignalObservation(key, "1m", minutes);
+    if (minute) {
+      annotateMinuteObservation(minute, view, market);
+      if (view.book?.date === view.date) minute.book = view.book;
+      observations.push(minute);
+    }
+  }
+  if (daily && allowed && daily.history.dataAt === quote.date) {
+    const bars = reviewedDailyBars(daily.candles, daily.history, market, close);
+    const series = inspectDailySignals(bars, daily.guides, market, quote, daily.history.source, undefined, now, close.verified);
+    const observation = buildSignalObservation(key, "1d", series);
+    if (observation) observations.push(observation);
+  }
+  const profit = sessionHoldingProfit(stock, view);
+  const profitIssue = view.priceReview?.issue || provisionalProfitReason(view)
+    || (profit == null ? "缺少已核验的交易日盈亏依据" : undefined);
+  const last = quote.minuteCandles?.at(-1);
+  return {
+    observations,
+    snapshot: {
+      date: quote.date, time: quote.time, fetchedAt: quote.fetchedAt, price: view.price, rawPrice: quote.price,
+      previousClose: view.previousClose, changePct: view.changePct, volume: quote.volume, source: quote.source,
+      profit: profitIssue ? null : profit, estimatedProfit: profitIssue ? profit : null, profitIssue,
+      quality: {
+        valuation: hasQuotePrice(view) ? "verified" : "unavailable",
+        dayProfit: !hasQuotePrice(view) ? "unavailable" : profitIssue ? "provisional" : "verified",
+        minute: feeds.minute.state, continuous, book: view.book ? "observed" : "unavailable",
+        minuteSignal: observations.some(row => row.period === "1m"), dailySignal: observations.some(row => row.period === "1d"),
+        issues,
+      },
+      evidence: {
+        feeds, book: view.book, close: { verified: close.verified, conflict: close.conflict, reason: close.reason,
+          dailyPrice: daily?.history.bars.get(quote.date)?.close, minutePrice: last?.close },
+        minuteCoverage: minuteCoverage(market, snapshot),
+        minuteCount: quote.minuteSignals?.count ?? 0, firstMinute: quote.minuteSignals?.firstTime,
+        lastMinute: last?.time, minuteFetchedAt: quote.minuteFetchedAt,
+      },
+    },
+  };
+}
+
+export async function collectHolding(stock: StockHolding, signal: AbortSignal) {
+  // Invoke the same provider routes and feed validation without a loopback HTTP
+  // fetch. Never share an in-flight request across Worker execution contexts.
+  const feed = createRealtimeFeed(async (url, init) => {
+    const req = new Request("https://monitor.invalid" + String(url), init);
+    return marketOf(stock) === "US" ? usRealtime(req) : cnRealtime(req);
+  }, 18_000);
+  const deadline = createRequestDeadline(signal, 20_000);
+  try {
+    const [snapshot, daily] = await Promise.all([
+      feed.request(stock, deadline.signal).catch(() => null),
+      deadline.run(() => loadDaily(stock, deadline.signal)).catch(() => null),
+    ]);
+    signal.throwIfAborted();
+    return evaluateHolding(stock, snapshot, daily, new Date());
+  } finally { deadline.dispose(); }
+}

@@ -6,9 +6,9 @@ const portfolioSource = await readFile(new URL("../app/components/PortfolioHome.
 const pageSource = await readFile(new URL("../app/page.tsx", import.meta.url), "utf8");
 
 test("watchlist polls stock quotes and global market pulse", () => {
-  assert.match(portfolioSource, /setInterval\(\(\) => void refreshRealtimeQuotes\(\), 5_000\)/);
+  assert.match(portfolioSource, /pollMarket\(window, \[market\], 15_000, \(\) => void refreshRealtimeQuotes\(market\)\)/);
   assert.match(portfolioSource, /fetch\("\/api\/global-indexes"/);
-  assert.match(portfolioSource, /setInterval\(\(\) => void loadGlobalFeed\(true\), 10_000\)/);
+  assert.match(portfolioSource, /pollMarket\(window, \["CN", "US"\], 15_000, \(\) => void loadGlobalFeed\(true\)\)/);
   for (const id of ["shanghai", "chinext", "nasdaq", "a-share-fear", "us-vix"]) {
     assert.match(portfolioSource, new RegExp(`id === "${id}"`));
   }

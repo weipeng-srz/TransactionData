@@ -31,6 +31,7 @@ import { dailyRefreshDue, refreshStockDailyHistory, reviewDailyClose, reviewedDa
 import { describeQuote, exchangeClock } from "./lib/quoteEvidence";
 import { realtimeFeed, type RealtimeView } from "./lib/realtimeFeed";
 import { selectCloseProof, type CloseProof } from "./lib/closeContinuity";
+import { pollMarket } from "./lib/marketCadence";
 import { realtimePollDelay } from "./lib/minuteQuality";
 import { inspectDailySignals, inspectMinuteSignals, type MinuteSignalSeries } from "./lib/signalEvidence";
 import HoldingRiskSummary from "./components/HoldingRiskSummary";
@@ -546,14 +547,14 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     activeRealtime?.view.quoteStale, activeRealtime?.view.minutesStale);
   useEffect(() => {
     if (isDemo) return;
-    const timer = window.setInterval(() => { if (!document.hidden) void refreshRealtime(selectedCode, true); }, pollDelay);
+    const stop = pollMarket(window, [selectedMarket], pollDelay, () => { if (!document.hidden) void refreshRealtime(selectedCode, true); });
     const refreshWhenVisible = () => { if (!document.hidden) void refreshRealtime(selectedCode, true); };
     document.addEventListener("visibilitychange", refreshWhenVisible);
     return () => {
-      window.clearInterval(timer);
+      stop();
       document.removeEventListener("visibilitychange", refreshWhenVisible);
     };
-  }, [isDemo, pollDelay, refreshRealtime, selectedCode]);
+  }, [isDemo, pollDelay, refreshRealtime, selectedCode, selectedMarket]);
 
   // Shared links and restored defaults affect this view only.
   function changeViewMode(next: ViewMode) {
@@ -614,10 +615,10 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
         running = false;
       }
     };
-    const timer = window.setInterval(refresh, 15_000);
+    const stop = pollMarket(window, [selectedMarket], 15_000, refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
-      window.clearInterval(timer);
+      stop();
       document.removeEventListener("visibilitychange", refresh);
       controller.abort();
     };

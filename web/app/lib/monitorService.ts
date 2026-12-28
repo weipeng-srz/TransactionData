@@ -1,0 +1,78 @@
+import { candidatePage } from "./monitorScan.ts";
+import { signalArchive } from "./signalArchive.ts";
+import { monitorBrief, validCursor } from "./monitorBrief.ts";
+import { captureCandidates, capturePosition, planMonitor } from "./monitorStore.ts";
+import { parseStockRoute, stockStorageKey } from "./security.ts";
+
+type MonitorEnv = {
+  DB: D1Database;
+  MONITOR_ACCOUNT?: string;
+  MONITOR_WRITER_SHA256?: string;
+  MONITOR_READER_SHA256?: string;
+};
+
+const headers = { "Cache-Control": "private, no-store", Vary: "Authorization" };
+const reply = (body: unknown, status = 200) => Response.json(body, { status, headers });
+
+async function authorized(request: Request, expected?: string) {
+  const token = /^Bearer ([a-f0-9]{64})$/.exec(request.headers.get("Authorization") ?? "")?.[1];
+  if (!token || !expected || !/^[a-f0-9]{64}$/.test(expected)) return false;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("") === expected;
+}
+
+export async function monitorService(request: Request, env: MonitorEnv) {
+  const url = new URL(request.url);
+  const history = url.pathname === "/api/ai/history";
+  const candidates = url.pathname === "/api/ai/candidates";
+  const read = candidates || history || url.pathname === "/api/ai/brief";
+  const user = env.MONITOR_ACCOUNT;
+  if (!user || url.hostname !== "127.0.0.1" || (!read && url.pathname !== "/api/monitor/tick")
+    || env.MONITOR_READER_SHA256 === env.MONITOR_WRITER_SHA256) return reply({ error: "未启用" }, 404);
+  if (request.method !== (read ? "GET" : "POST")) return reply({ error: "请求方式无效" }, 405);
+  if (request.headers.has("Origin") || request.headers.has("Cookie") ||
+    !await authorized(request, read ? env.MONITOR_READER_SHA256 : env.MONITOR_WRITER_SHA256)) {
+    return reply({ error: "服务凭据无效" }, 401);
+  }
+  const db = env.DB;
+  const now = new Date();
+  const params = url.searchParams;
+  const bad = () => reply({ error: "请求参数无效" }, 400);
+  try {
+    if (candidates) {
+      const market = params.get("market"), cursor = params.get("cursor");
+      if ((market !== "CN" && market !== "US") || params.size !== 1 + Number(cursor !== null)
+        || (cursor !== null && !/^[a-f0-9-]{36}:[0-9]{1,6}$/.test(cursor))) return bad();
+      const result = await candidatePage(db, user, market, cursor);
+      return result ? reply(result) : reply({ error: "评分快照已变化或不可用" }, 409);
+    }
+    if (history) {
+      if (params.size === 1 && params.get("download") === "1") return await signalArchive(db, user, null, true);
+      if (params.size !== Number(params.has("cursor"))) return bad();
+      return await signalArchive(db, user, params.get("cursor"));
+    }
+    if (read) {
+      const after = params.get("after");
+      if (params.size !== Number(after !== null) || (after !== null && !validCursor(after))) return bad();
+      return reply(await monitorBrief(db, user, now, after));
+    }
+    if (!params.size) return reply(await planMonitor(db, user, now));
+    if (params.size !== 1) return bad();
+    const key = params.get("stock");
+    const scan = params.get("scan");
+    const notice = params.get("notified");
+    const stock = parseStockRoute(key);
+    if (key && stock && stockStorageKey(stock) === key) await capturePosition(db, user, key, request.signal);
+    else if (scan === "CN" || scan === "US") await captureCandidates(db, user, scan, request.signal);
+    else if (notice && notice.length < 100) {
+      const delivered = request.headers.get("X-Notice-Time") ?? "";
+      if (!Number.isFinite(Date.parse(delivered)) || new Date(delivered).toISOString() !== delivered
+        || Date.parse(delivered) > now.getTime()) return bad();
+      await db.prepare(`INSERT OR IGNORE INTO signal_notices (user_key,event_id,notified_at)
+        SELECT user_key,timeline_key,? FROM holding_signal_records WHERE user_key=? AND timeline_key=?
+        AND first_confirmed_at<=? AND period='1m'`).bind(delivered, user, notice, delivered).run();
+      if (!await db.prepare("SELECT 1 FROM signal_notices WHERE user_key=? AND event_id=?").bind(user, notice).first()) return bad();
+    } else return bad();
+    return reply({ ok: true });
+  } catch { return reply({ error: "盯盘服务暂不可用" }, 503); }
+}

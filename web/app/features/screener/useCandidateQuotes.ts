@@ -1,3 +1,4 @@
+import { pollMarket } from "../../lib/marketCadence";
 import { useEffect, useState } from "react";
 import { checkCandidate, type CandidateCheck } from "../../lib/candidateQuote";
 import { realtimeFeed } from "../../lib/realtimeFeed";
@@ -34,11 +35,11 @@ export function useCandidateQuotes(feed: ScreenerFeed | undefined, selected: Scr
       busy = false;
     }
     void verify();
-    const timer = window.setInterval(verify, 15000);
+    const stop = pollMarket(window, ["CN"], 15_000, verify);
     document.addEventListener("visibilitychange", verify);
     return () => {
       controller.abort();
-      window.clearInterval(timer);
+      stop();
       document.removeEventListener("visibilitychange", verify);
     };
   }, [feed, selected, historical]);

@@ -1,6 +1,7 @@
 /** Cloudflare Worker entry point for TrendSight. */
 import { handleImageOptimization, DEFAULT_DEVICE_SIZES, DEFAULT_IMAGE_SIZES } from "vinext/server/image-optimization";
 import handler from "vinext/server/app-router-entry";
+import { monitorService } from "../app/lib/monitorService";
 
 interface Env {
   ASSETS: Fetcher;
@@ -28,6 +29,9 @@ interface ExecutionContext {
 const worker = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === "/api/ai/candidates" || url.pathname === "/api/ai/history" || url.pathname === "/api/ai/brief" || url.pathname === "/api/monitor/tick") {
+      return monitorService(request, env);
+    }
 
     if (url.pathname === "/_vinext/image") {
       const allowedWidths = [...DEFAULT_DEVICE_SIZES, ...DEFAULT_IMAGE_SIZES];

@@ -35,11 +35,11 @@ function median(values: number[]): number {
 function round(value: number, digits: number): number { const factor = 10 ** digits; return Math.round(value * factor) / factor; }
 
 // A historical event belongs to exactly one scored security and trading date per strategy.
-export function validStrategySamples(samples: StrategySamples, scored: ReadonlySet<string>, through: string) {
+export function validStrategySamples(samples: StrategySamples, scored: ReadonlySet<string>, through: string, market: ScreenerMarket = "US") {
   if (!samples || typeof samples !== "object" || Array.isArray(samples)) return false;
   return Object.entries(samples).every(([name, events]) => {
     const seen = new Set<string>();
-    return ["Momentum", "突破新高", "Gap Up", "放量上涨", "强势股"].includes(name)
+    return (market === "CN" ? ["趋势突破", "放量上涨"] : ["Momentum", "突破新高", "Gap Up", "放量上涨", "强势股"]).includes(name)
       && Array.isArray(events) && events.every(event => {
         if (!event || !scored.has(event.security) || !/^\d{4}-\d\d-\d\d$/.test(event.date)
           || !Number.isFinite(Date.parse(event.date)) || !new Date(event.date).toISOString().startsWith(event.date)

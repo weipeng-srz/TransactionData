@@ -191,6 +191,7 @@ test("StrictMode effect replay restarts the initial request and cancelled late r
 });
 
 test("failed stock refresh retains portfolio quote for display only, then retries without a click", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-10-20T18:01:15Z") });
   const stock = { code: "AAPL", market: "US" };
   const snapshots = [209, null, 211, null];
   const realtimeFeed = libraries["./lib/realtimeFeed"].createRealtimeFeed(async () => {
@@ -221,7 +222,7 @@ test("failed stock refresh retains portfolio quote for display only, then retrie
   assert.match(header().price, /211/);
   assert.doesNotMatch(header().status, /过期快照/);
   assert.equal(intervals.has(3000), false);
-  intervals.get(1000)();
+  intervals.get(10_000)();
   await page.settle();
   assert.match(header().price, /211/);
   assert.match(header().status, /过期快照/);

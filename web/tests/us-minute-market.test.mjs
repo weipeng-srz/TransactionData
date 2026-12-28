@@ -92,7 +92,7 @@ test("historical gaps do not trigger fast quote retries or repeated minute downl
     assert.equal(realtimePollDelay("US", phase, true, true), 3_000);
   }
   assert.equal(realtimePollDelay("US", "交易中", false, true), 3_000);
-  assert.equal(realtimePollDelay("US", "交易中"), 1_000);
+  assert.equal(realtimePollDelay("US", "交易中"), 10_000);
   assert.equal(realtimePollDelay("CN", "已收盘", false, true), 3_000);
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-24T18:02:00Z") });
   let requests = 0;

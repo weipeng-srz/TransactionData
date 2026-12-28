@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createRequestDeadline } from "../../lib/requestDeadline.ts";
+import { createSignalOutbox } from "../../lib/signalOutbox.ts";
 import type {
   MinuteReplayPage, SignalObservation, SignalTimelineFilters, SignalTimelineOverview, SignalTimelinePage,
 } from "../../lib/holdingSignalTimeline";
@@ -52,6 +53,9 @@ export function useHoldingSignalTimeline(userId: string | undefined, observation
     const request = <T,>(query = "", payload?: object) =>
       signalRequest<T>(userId, abort.signal, query, payload);
     const pending: SignalObservation[] = [];
+    const outbox = typeof indexedDB !== "undefined" && globalThis.crypto?.subtle
+      ? createSignalOutbox(userId, payload => request("", payload), abort.signal) : null;
+    let dirty = !!outbox;
     const enqueued = new Map<string, { observedAt: string; signature: string }>();
     let present = new Set<string>();
     const encoder = new TextEncoder();
@@ -72,6 +76,10 @@ export function useHoldingSignalTimeline(userId: string | undefined, observation
       if (running) return running;
       running = (async () => {
         try {
+          if (outbox) {
+            dirty = false;
+            try { await outbox.drain(); } catch (error) { dirty = true; throw error; }
+          }
           while (pending.length && !abort.signal.aborted) {
             // Keep each series in observation order and bound the request size.
             const keys = new Set<string>();
@@ -100,7 +108,7 @@ export function useHoldingSignalTimeline(userId: string | undefined, observation
           scheduleFlush();
         } catch {
           reportError(true);
-          if (!abort.signal.aborted && pending.length && !timer && failures < 3) {
+          if (!abort.signal.aborted && (dirty || pending.length) && !timer && failures < 3) {
             timer = setTimeout(() => { timer = undefined; void flush(); }, 1000 * 2 ** failures++);
           }
         } finally {
@@ -111,7 +119,7 @@ export function useHoldingSignalTimeline(userId: string | undefined, observation
     }
 
     function scheduleFlush() {
-      if (!abort.signal.aborted && pending.length && !timer) {
+      if (!abort.signal.aborted && (dirty || pending.length) && !timer) {
         timer = setTimeout(() => { timer = undefined; void flush(); }, 100);
       }
     }
@@ -123,6 +131,7 @@ export function useHoldingSignalTimeline(userId: string | undefined, observation
     syncRef.current = {
       enqueue(next) {
         const availableAt = new Date().toISOString();
+        const additions: SignalObservation[] = [];
         const priorKeys = present;
         present = new Set(next.map(item => item.stockKey + ":" + item.period));
         for (const entry of next) {
@@ -133,8 +142,12 @@ export function useHoldingSignalTimeline(userId: string | undefined, observation
           const recovered = !!previous && entry.period === "1m" && !priorKeys.has(key);
           if (!recovered && previous?.signature === signature && Date.parse(entry.observedAt) - Date.parse(previous.observedAt) < 60_000) continue;
           enqueued.set(key, { observedAt: entry.observedAt, signature });
-          pending.push({ ...entry, availableAt, ...(recovered ? { recovered } : {}) });
+          additions.push({ ...entry, availableAt, ...(recovered ? { recovered } : {}) });
         }
+        if (outbox && additions.length) {
+          dirty = true;
+          void outbox.enqueue(additions).catch(() => reportError(true));
+        } else pending.push(...additions);
         scheduleFlush();
       },
       retry: flush,

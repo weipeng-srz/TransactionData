@@ -10,6 +10,7 @@ import ts from "typescript";
 import * as indexes from "../app/lib/globalIndexes.ts";
 import * as usIndexes from "../app/lib/usMarketIndexes.ts";
 import * as viewport from "../app/lib/klineViewport.ts";
+import * as cadence from "../app/lib/marketCadence.ts";
 import * as sessions from "../app/lib/equitySessions.ts";
 import * as deadlines from "../app/lib/requestDeadline.ts";
 import * as security from "../app/lib/security.ts";
@@ -43,7 +44,7 @@ function mount(context) {
     useEffect(fn) { effects.push(fn); }, useMemo(fn) { return fn(); }, useCallback(fn) { return fn; },
   };
   const modules = {
-    react: hooks, "react/jsx-runtime": jsx,
+    "../lib/marketCadence": cadence, react: hooks, "react/jsx-runtime": jsx,
     "../components/AppearanceProvider": { useAppearance: () => ({}) },
     "../components/SiteBanner": { default: ({ currentStockMarket, currentStockCode }) => `${currentStockMarket}:${currentStockCode}` },
     "../components/WorkspaceTabs": { WorkspacePanel: ({ view, children }) => view === active ? children : null, WorkspaceTabs: () => null },

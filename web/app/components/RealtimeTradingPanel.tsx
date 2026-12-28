@@ -104,8 +104,8 @@ export default function RealtimeTradingPanel({
   const { candidate, paused } = latestMinuteEvidence(recent, archived.latest, series?.date, unavailable);
   const decision = minuteDecision(candidate, series ?? undefined, market,
     candidate && series && !paused ? reviewMinuteSignal(candidate, series, market, minuteDaily) : null, paused);
-  const minuteCoverage = useMemo(() => market === "US" && snapshot && !quoteStale && issue
-    ? describeUSMinuteCoverage(snapshot) : undefined, [market, snapshot, quoteStale, issue]);
+  const minuteCoverage = useMemo(() => snapshot && !quoteStale && issue
+    ? market === "US" ? describeUSMinuteCoverage(snapshot) : snapshot.minuteBackupNote : undefined, [market, snapshot, quoteStale, issue]);
   const delay = realtimePollDelay(market, snapshot?.marketStatus, quoteStale, minutesStale);
   const pauseNotice = paused && <p role="status" className="realtime-export-info">{[
     !sourcePaused && (dailyFallback ? "日 K 备用价" : quote?.label),
@@ -130,7 +130,7 @@ export default function RealtimeTradingPanel({
   const chartStatus = quoteStale ? "过期快照" : signalPauseReason ? "待核验报价"
     : market === "US" && quote?.kind === "delayed" && !dailyFallback ? "常规盘" : quoteStatus;
   const live = quoteStatus === "交易中";
-  const refreshLabel = delay === 3_000 ? "3 秒自动重试" : delay === 1_000 ? "1 秒自动刷新" : "15 秒更新报价";
+  const refreshLabel = delay === 3_000 ? "按交易时段自动重试" : "按交易时段更新报价";
   const { code, name, date, previousClose, marketStatus } = snapshot ?? {};
   const snapshotKey = market === "CN" && snapshot ? `${snapshot.code}:${snapshot.date}` : "";
   const sameExport = download.requestKey === snapshotKey;

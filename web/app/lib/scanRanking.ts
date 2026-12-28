@@ -103,18 +103,18 @@ export function mergeRound(current: ScreenerFeed, next: ScreenerFeed): ScreenerF
     || failed.some(code => byCode.has(code)) || next.opportunities.some(item => item.market && item.market !== current.market))
     throw new Error("补充评分未能对账，保留原排名");
   let evidence = {};
-  if (current.market === "US") {
+  {
     // Recompute from events. Batch medians cannot be combined by averaging.
     if (current.strategySamples && next.strategySamples
-      && validStrategySamples(current.strategySamples, new Set(byCode.keys()), current.tradeDate)
-      && validStrategySamples(next.strategySamples, new Set(next.opportunities.map(item => item.symbol)), next.tradeDate)) {
+      && validStrategySamples(current.strategySamples, new Set(byCode.keys()), current.tradeDate, current.market)
+      && validStrategySamples(next.strategySamples, new Set(next.opportunities.map(item => item.symbol)), next.tradeDate, next.market)) {
       const strategySamples: StrategySamples = { ...current.strategySamples };
       for (const [strategy, events] of Object.entries(next.strategySamples)) {
         strategySamples[strategy] = [...(strategySamples[strategy] ?? []),
           ...events.filter(event => requested.has(event.security) && !byCode.has(event.security))]
           .sort((a, b) => a.security.localeCompare(b.security) || a.date.localeCompare(b.date));
       }
-      evidence = { strategySamples, strategyEvidence: summarizeStrategySamples("US", strategySamples) };
+      evidence = { strategySamples, strategyEvidence: summarizeStrategySamples(current.market, strategySamples) };
     } else evidence = { strategySamples: undefined, strategyEvidence: [] };
   }
   for (const item of next.opportunities) if (!byCode.has(item.symbol)) byCode.set(item.symbol, item);

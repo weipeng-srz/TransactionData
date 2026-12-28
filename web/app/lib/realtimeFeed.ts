@@ -48,7 +48,7 @@ async function fetchOnce(stock: Security, signal: AbortSignal, fetchImpl: typeof
   const cn = market === "CN";
   const response = await fetchImpl(cn ? "/api/realtime-market" : "/api/us-stock-realtime", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-TrendSight-Snapshot": "shared" },
     body: JSON.stringify({ code: stock.code, ...(cn ? { includeMinuteFallback: true } : {}) }),
     cache: "no-store",
     signal,

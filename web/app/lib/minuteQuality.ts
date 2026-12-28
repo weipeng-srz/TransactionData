@@ -93,7 +93,7 @@ export function describeUSMinuteCoverage(input: MinuteInput) {
 export function realtimePollDelay(market: StockMarket, status?: string, quoteStale = false, minutesStale = false) {
   if (quoteStale) return 3_000;
   if (market === "US" && status && ["盘后", "夜盘时段", "盘前", "休市", "最近收盘"].includes(status)) return 15_000;
-  return minutesStale ? 3_000 : status === "交易中" ? 1_000 : 15_000;
+  return minutesStale ? 3_000 : status === "交易中" ? 10_000 : 15_000;
 }
 
 // Both providers label minute ends. CN lunch is not a gap, and the closing

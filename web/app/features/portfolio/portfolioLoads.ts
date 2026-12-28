@@ -30,7 +30,7 @@ export async function requestPortfolioText(
         const retryable = daily && attempt === 0;
         try {
           const response = await request(endpoint, {
-            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+            method: "POST", headers: { "Content-Type": "application/json", ...(daily && { "X-TrendSight-Snapshot": "shared" }) }, body: JSON.stringify(payload),
             cache: "no-store", signal: deadline.signal,
           });
           if (response.ok) return await response.text();

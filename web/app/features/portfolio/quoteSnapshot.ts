@@ -99,7 +99,8 @@ export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: SharedRe
       status,
       updatedAt: minuteAt,
       source,
-      coverage: market === "US" && status !== "ready" ? describeUSMinuteCoverage(snapshot) ?? missingUSSession(snapshot) : undefined,
+      coverage: market === "US" && status !== "ready" ? describeUSMinuteCoverage(snapshot) ?? missingUSSession(snapshot)
+        : market === "CN" && !unavailable && status === "gap" ? snapshot.minuteBackupNote : undefined,
     },
   };
 }

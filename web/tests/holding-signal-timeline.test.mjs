@@ -260,6 +260,8 @@ test("migration restores a recorded confirmation and leaves a missing audit trai
       JSON.stringify({ ...signal("S", 3), label: "S3 已确认", source: "测试行情源" }), JSON.stringify(changes), utc("05:23"));
   }
   api.sqlite.exec(readFileSync(new URL("../drizzle/0006_holding_signal_review_times.sql", import.meta.url), "utf8"));
+  api.sqlite.exec(readFileSync(new URL("../drizzle/0007_market_evidence.sql", import.meta.url), "utf8"));
+  api.sqlite.exec(readFileSync(new URL("../drizzle/0008_monitor.sql", import.meta.url), "utf8"));
   api.at(utc("05:55"));
   await api.write([snapshot(utc("05:54"), [["13:10", signal("S", 3)], ["13:11", signal("S", 3)]])]);
   const { records } = await api.read();

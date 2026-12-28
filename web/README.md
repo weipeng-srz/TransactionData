@@ -80,11 +80,15 @@ node --experimental-strip-types --test tests/{auth-session-reliability,account-s
 
 浏览器用独立项目副本、本地测试账户和固定行情，按[页面与故障复验](../docs/ai/verification.md#页面与故障复验)检查失败前、失败时和恢复后的数据与操作。公开数据源抽样、浏览器模拟和线上验收分开记录。
 
+## 本地常驻盯盘
+
+[部署说明](../docs/local-monitor.md)覆盖 D1 迁移 0008、独立账户凭据、Worker 配置和 macOS LaunchAgent。先备份原 D1。配置后用 `node scripts/monitor.mjs --brief` 读取当前摘要，`node scripts/monitor.mjs --history` 读取原始信号首页，`node scripts/monitor.mjs --archive | node scripts/verify-signal-archive.mjs` 只读校验全量信号。`pnpm monitor --once` 发起一次到期采集并写库。持续调度才会逐批完成选股。不要对同一目录运行多个 Wrangler。生产构建不包含服务凭据，升级后需重新关联本机配置。新表见 [monitorSchema.ts](db/monitorSchema.ts)，恢复及隔离回归见 [monitor-service.test.mjs](tests/monitor-service.test.mjs)。
+
 ## 数据库与托管
 
 A 股选股支持同一轮连续评分，用户可在报价有效期内暂停或继续。使用 `node --experimental-strip-types --test tests/round-and-trades.test.mjs` 检查报价复用、累计排名、建仓盈亏、信号时效和独立监控。规则与记录按账户写入 `ticklens.price-monitors.v1`，可选成交流水沿用 `ticklens.holdings.v1`，无需 D1 表迁移。更新前的客户端无法保留新字段，请先刷新所有编辑窗口。
 
-持仓页展示逐只行情时点、按市场交易日的浮动盈亏和持仓信号。展开时间线可按周期、未读、方向反转与收盘确认筛选、分页及导出。首次确认和最近复核独立记录，采集覆盖按实际核验的 K 线计算。账本通过 `/api/holding-signals` 保存到 D1。每次读写限 15 秒，页面挂载期间未确认的观察留在内存队列，重试沿用原可用时刻。
+持仓页展示逐只行情时点、按市场交易日的浮动盈亏和持仓信号。展开时间线可按周期、未读、方向反转与收盘确认筛选、分页及导出。首次确认和最近复核独立记录，采集覆盖按实际核验的 K 线计算。账本通过 `/api/holding-signals` 保存到 D1。每次读写限 15 秒，可用时，未确认批次在当前浏览器中按账户加密暂存，重试沿用原可用时刻。
 
 持仓行展示前一交易日低点、前 10 日低点和前 20 日高点，并分别支持 ±2% 筛选。持仓可沿用个股详情缓存中的已核验历史日 K。盘中同刻量额与盘后全天成交量比分开显示。跨日盈亏分列，除息日派现与原始价、复权价分别核对。分钟回放可从账户读取历史变更，盘口 CSV 只在当前页面内处理。时间线中的单条信号可展开「公告与信号时间对照」。同行与公告覆盖有可核验数据的沪深 A 股。
 

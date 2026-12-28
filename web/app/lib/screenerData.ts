@@ -1136,11 +1136,15 @@ function roundHistory(market: ScreenerMarket, scan?: QuoteScan) {
 // case and preserve each missing date as unknown in the candidate evidence.
 function cnSnapshotKind(start: string, quotes: CNQuote[], dates: (string | undefined)[]) {
   const session = dailyReviewSession("CN", new Date(start));
-  if (!session || session.date !== session.localDate || quotes.some(q => q.tradeDate && q.tradeDate !== session.date)) return;
-  if (session.localTime <= session.closeTime) return "versioned";
+  if (!session || quotes.some(q => q.tradeDate && q.tradeDate !== session.date)) return;
+  // On a holiday or before the open, a dated prior session can only be
+  // replayed. The checkpoint still expires by the collection day's midnight.
+  const historical = session.date < session.localDate;
+  if (historical && !dates.includes(session.date)) return;
+  if (!historical && session.localTime <= session.closeTime) return "versioned";
   const dated = dates.includes(session.date) || quotes.every(q => q.tradeDate === session.date);
   if (dated && quotes.some(q => q.volume > 0 && q.capturedAt && /^15:[0-5]\d:[0-5]\d$/.test(q.tickTime)
-    && q.tickTime <= exchangeClock("CN", new Date(q.capturedAt)).time)) return "post-close";
+    && (historical || q.tickTime <= exchangeClock("CN", new Date(q.capturedAt)).time))) return "post-close";
 }
 
 async function buildCNFeed(signal: AbortSignal, report: ScanReporter, batch?: string[], scan?: QuoteScan): Promise<ScreenerFeed> {
@@ -1274,6 +1278,9 @@ async function buildCNFeed(signal: AbortSignal, report: ScanReporter, batch?: st
     ...limitPool.items.map(item => ({ symbol: item.code, name: item.sector, change: item.change })),
     ...yesterdayPool.items.map(item => ({ symbol: item.code, name: item.sector, change: item.change })),
   ], opportunities);
+  const strategySamples: StrategySamples = {};
+  const strategyEvidence = buildStrategyEvidence("CN", analyzedItems.map(item => item.rows),
+    analyzedItems.map(item => item.opportunity.symbol), strategySamples);
   const snapshot = buildCNSnapshot(comparable, limitPool, downPool, indexes, comparable.length === marketList.count);
 
   return {
@@ -1292,7 +1299,7 @@ async function buildCNFeed(signal: AbortSignal, report: ScanReporter, batch?: st
     opportunities,
     themes,
     structure: buildCNStructure(limitPool, yesterdayPool),
-    strategyEvidence: buildStrategyEvidence("CN", analyzedItems.map((item) => item.rows)),
+    strategyEvidence, strategySamples,
     diagnostics: {
       universeCount: marketList.count,
       scannedCount: quotes.length,

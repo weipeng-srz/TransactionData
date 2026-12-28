@@ -229,12 +229,15 @@ function materializeObservations(startedAt: string, observations: SignalObservat
   });
 }
 
-export async function saveSignalObservations(db: D1Database, user: string, observations: SignalObservation[]) {
+export async function saveSignalObservations(db: D1Database, user: string, observations: SignalObservation[],
+  receipt?: D1PreparedStatement) {
   const account = await db.prepare(accountQuery).bind(user).first<{ started_at: string }>();
   if (!account) throw new Error("Signal timeline has not been initialized");
   const updates = materializeObservations(account.started_at, observations);
   const books = observations.flatMap(row => row.book ? [row.book] : []);
   await db.batch([
+    // A duplicate receipt aborts the whole batch, including the revision bump.
+    ...(receipt ? [receipt] : []),
     db.prepare("UPDATE holding_signal_timelines SET revision = revision + 1 WHERE user_key = ?").bind(user),
     db.prepare(applyObservations).bind(user, JSON.stringify(updates)),
     ...(books.length ? [db.prepare(`INSERT OR IGNORE INTO holding_signal_books
@@ -331,6 +334,7 @@ export async function readMinuteReplayPage(
 }
 
 type StoredSignal = {
+  notified_at?: string | null;
   stock_key: string;
   period: TimelineSignal["period"];
   trade_date: string;
@@ -378,9 +382,11 @@ const statusQuery = `WITH totals AS (
     ELSE 'other' END AS kind FROM changeset
 )
 SELECT started_at, read_through, revision, totals.*,
+  (SELECT count(*) FROM signal_notices WHERE user_key = ?1) AS notice_count,
   (SELECT json_group_object(kind, n) FROM (SELECT kind, count(*) AS n FROM kinds GROUP BY kind)) AS counts
   FROM holding_signal_timelines t CROSS JOIN totals WHERE user_key = ?1`;
 type StoredTimelineStatus = {
+  notice_count: number;
   counts: string; started_at: string; read_through: number; revision: number; record_version: number;
   account_total: number; today_total: number; today_unread: number; unread: number; reviewed_at: string | null;
 };
@@ -390,7 +396,7 @@ function timelineStatus(row: unknown, tradeDates: SignalTimelineStatus["tradeDat
   const readThrough = account?.read_through ?? 0;
   return {
     startedAt: account?.started_at ?? "", readThrough, revision: account?.revision ?? 0,
-    version: `${account?.record_version ?? 0}:${readThrough}:${tradeDates.CN}:${tradeDates.US}`,
+    version: `${account?.record_version ?? 0}:${readThrough}:${tradeDates.CN}:${tradeDates.US}:${account?.notice_count ?? 0}`,
     reviewedAt: account?.reviewed_at ?? null,
     accountTotal: account?.account_total ?? 0, todayTotal: account?.today_total ?? 0, todayUnread: account?.today_unread ?? 0,
     unread: account?.unread ?? 0, tradeDates,
@@ -409,6 +415,7 @@ function deserializeSignal(row: StoredSignal): TimelineRecord {
   const reversal = side === "S" && row.prior_side === "B" ? "B→S" : side === "B" && row.prior_side === "S" ? "S→B" : "";
   return {
     stockKey: row.stock_key, timelineKey: row.timeline_key, revision: row.revision, source,
+    ...(row.notified_at ? { notifiedAt: row.notified_at } : {}),
     atClose: atClose && state === "confirmed" && (row.period === "1d"
       || row.bar_time === (row.stock_key.startsWith("US:") ? nextUSClose(row.trade_date) : "15:00")),
     reversal, sameDirection: side === row.prior_side, previousKey: row.prior_key,
@@ -459,7 +466,9 @@ export async function readSignalTimeline(
             OR (r.stock_key LIKE 'US:%' AND r.bar_time IN ('13:00', '16:00'))
             OR (r.stock_key NOT LIKE 'US:%' AND r.bar_time = '15:00'))))
     )
-    SELECT * FROM matching WHERE (?11 = '' OR timeline_key < ?11) ORDER BY timeline_key DESC LIMIT ?12`)
+    SELECT m.*, n.notified_at FROM matching m LEFT JOIN signal_notices n
+      ON n.user_key=m.user_key AND n.event_id=m.timeline_key
+      WHERE (?11 = '' OR timeline_key < ?11) ORDER BY timeline_key DESC LIMIT ?12`)
       .bind(...scope, filters.side, filters.state, filters.view, before, pageSize + 1),
     db.prepare(`SELECT r.*, (SELECT json_group_array(bar_time) FROM holding_signal_records s
       WHERE s.user_key = r.user_key AND s.stock_key = r.stock_key AND s.period = r.period AND s.trade_date = r.trade_date) AS events

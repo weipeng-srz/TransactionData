@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { pollMarket } from "../lib/marketCadence";
 import { useAppearance } from "../components/AppearanceProvider";
 import KlineViewportControls from "../components/KlineViewportControls";
 import SiteBanner from "../components/SiteBanner";
@@ -109,14 +110,14 @@ export default function GlobalMarketsPage() {
 
   useEffect(() => {
     const initialTimer = window.setTimeout(() => { void refresh(); }, 0);
-    const timer = window.setInterval(() => {
+    const stop = pollMarket(window, ["CN", "US"], 15_000, () => {
       if (document.visibilityState === "visible") void refresh(true);
-    }, 10_000);
+    });
     const handleVisibility = () => { if (document.visibilityState === "visible") void refresh(true); };
     document.addEventListener("visibilitychange", handleVisibility);
     return () => {
       window.clearTimeout(initialTimer);
-      window.clearInterval(timer);
+      stop();
       document.removeEventListener("visibilitychange", handleVisibility);
       requestRef.current?.abort();
     };
@@ -187,7 +188,7 @@ export default function GlobalMarketsPage() {
           <div className="global-heading-actions">
             <div className={`global-heading-status ${error || (hasMarketData && coverageIssue) ? "has-error" : ""}`}>
               <strong role="status"><i aria-hidden="true" />{feedStatus}</strong>
-              <small>{fetchedAt ? `采集 ${formatFetchedAt(fetchedAt)}（本地时间）· 每 10 秒刷新` : "可见页面每 10 秒自动刷新"}</small>
+              <small>{fetchedAt ? `采集 ${formatFetchedAt(fetchedAt)}（本地时间）· 按交易时段刷新` : "可见时按交易时段自动刷新"}</small>
             </div>
             <button
               className="global-mobile-refresh"

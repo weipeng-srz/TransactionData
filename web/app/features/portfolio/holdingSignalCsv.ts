@@ -45,7 +45,7 @@ export function exportHoldingSignalCsv(
         record.firstAvailableAt ?? "未知", record.withdrawnAt ?? "", record.invalidatedTime ?? "", record.recoveredAt ?? "",
         record.quality ?? "未知", record.confirmationSource === "recorded" && record.firstAvailableAt
           && delivery.availableAt && delivery.receivedAt && record.ruleVersion ? "齐全" : "缺证据",
-        delivery.evaluatedAt ?? "未知", visible.get(entry.timelineKey + "|" + record.firstConfirmedAt) ?? "未知", "未知", delivery.deliveryStatus,
+        delivery.evaluatedAt ?? "未知", visible.get(entry.timelineKey + "|" + record.firstConfirmedAt) ?? "未知", entry.notifiedAt ?? "未知", delivery.deliveryStatus,
         signalArrival(entry).historical ? "补录或迟到，仅供复盘" : delivery.arrivalMs == null ? "未知" : "120 秒内",
       ];
     }),

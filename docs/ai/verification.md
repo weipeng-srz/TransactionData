@@ -174,3 +174,13 @@ node --experimental-strip-types --test tests/desktop-workspace.test.mjs tests/si
 ## 完成记录
 
 最终说明改了什么、实际执行哪些验证、结果及未验证边界；不要把“已添加测试”写成“测试已通过”。功能/契约变化同步 [文档维护规则](documentation-maintenance.md) 指定的地图与专题页；命令或测试入口变化同步本页和 [Web README](../../web/README.md)。
+
+## 本地盯盘回归
+
+在 `web/` 执行 `node --experimental-strip-types --test tests/{monitor-service,holding-signal-reliability,holding-signal-timeline,minute-evidence-clock,us-close-evidence}.test.mjs`。检查新库和 0006 老记录升级、回执冲突、写入中断、清仓后恢复、同一修订跨页、通知和已读隔离。模拟不代表本机通知权限或交易时段上游可用。
+
+用[本地测试实例](../local-monitor.md)单独验证。先在独立目录的库副本上应用迁移 0008，再重复迁移。比较账户、持仓、信号、覆盖、盘口和已读版本。在 Chrome 测试账户取得传输密钥后断网，等 IndexedDB 事务提交，关闭页面并切换账户，检查原批次未被发送。重开原账户，模拟错误回执后再返回正确回执，核对原可用时间和单次修订。关闭页面观察调度心跳，重启 LaunchAgent 后核对队列及 `--brief` 增量。交易日对照[实盘核验](../market-workflows.md#关页盯盘核验)。不得将个人快照、凭据或真实会话写入测试夹具。
+
+对照 `--brief --after=0` 和 `--history` 分页，验证旧记录、混合变更、只读鉴权及不同账户隔离。运行 `node scripts/monitor.mjs --archive | node scripts/verify-signal-archive.mjs` 核对全量下载，另测截断、跨版本和修改过的文件被拒绝。在副本按市场重复运行 `--once`，核对每批评级、原采集时刻及正在续评时的旧版排名分页。检查沪深午休、美股半日市、显式零量与收盘冲突。页面生命周期测试见 [个股](../../web/tests/stock-page-lifecycle.test.mjs)和[全球市场](../../web/tests/global-market-view.test.mjs)。
+
+大样本检查要覆盖分页与续评同时进行的情况。用生成的多批报价、固定日期、策略事件和独立临时库，先评分再换新进程重读旧版。对照排名、事件数、图表及阶段明细，关注同时保留两版数据的内存峰值。

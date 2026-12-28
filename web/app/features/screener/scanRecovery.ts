@@ -88,8 +88,8 @@ export function evidenceSnapshot(feed?: ScreenerFeed): EvidenceSnapshot | null {
   if (!feed?.diagnostics || !validItems(feed.strategyEvidence)) return null;
   const { market, tradeDate, fetchedAt, source, strategyEvidence } = feed;
   const { incomplete, analyzedCount, modelVersion, resumedFrom } = feed.diagnostics;
-  if (market === "US" && feed.diagnostics.round && (!modelVersion || analyzedCount !== feed.opportunities.length
-    || !feed.strategySamples || !validStrategySamples(feed.strategySamples, new Set(feed.opportunities.map(item => item.symbol)), tradeDate))) return null;
+  if (feed.diagnostics.round && (!modelVersion || analyzedCount !== feed.opportunities.length
+    || !feed.strategySamples || !validStrategySamples(feed.strategySamples, new Set(feed.opportunities.map(item => item.symbol)), tradeDate, market))) return null;
   return { market, tradeDate, fetchedAt, source, strategyEvidence, incomplete, analyzedCount, modelVersion, resumedFrom };
 }
 

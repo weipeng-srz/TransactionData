@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { headers } from "next/headers";
 
 const title = "全球股指脉动 · TrendSight";
-const description = "在世界地图上实时查看美洲、欧洲与亚太主要股指，每 10 秒自动刷新。";
+const description = "在世界地图上实时查看美洲、欧洲与亚太主要股指，按交易时段自动刷新。";
 
 export async function generateMetadata(): Promise<Metadata> {
   const requestHeaders = await headers();

@@ -46,6 +46,7 @@ export type SignalObservation = SignalDelivery & {
 };
 
 export type TimelineRecord = {
+  notifiedAt?: string | null;
   stockKey: string;
   timelineKey: string;
   revision: number;

@@ -1,3 +1,4 @@
+import { signalArchive } from "../../lib/signalArchive.ts";
 import { getD1 } from "../../../db/index.ts";
 import { isSameOriginRequest } from "../../lib/authServer.ts";
 import {
@@ -11,6 +12,7 @@ import {
 } from "../../lib/holdingSignalStore.ts";
 import type { SignalTimelineFilters } from "../../lib/holdingSignalTimeline.ts";
 import { resolveUserKey } from "../../lib/serverIdentity.ts";
+import { deliverSignals, transportSecret } from "../../lib/signalDelivery.ts";
 
 const headers = { "Cache-Control": "private, no-store", Vary: "Cookie" };
 const error = (message: string, status: number) => Response.json({ error: message }, { status, headers });
@@ -50,6 +52,10 @@ export function createHoldingSignalHandlers({
       const filters = readFilters(params);
       if (!filters || before.length > 100 || version.length > 80) return error("时间线筛选或游标无效", 400);
       const db = await getDatabase();
+      if (params.has("archive")) {
+        if (params.size !== 2 || params.get("archive") !== "1") return error("全量快照不接受筛选条件", 400);
+        return await signalArchive(db, user, null, true);
+      }
       if (params.get("replay") === "1") {
         if (filters.period !== "1m" || filters.scope !== "all" || filters.view !== "all" || filters.market
           || filters.side || filters.stockKey || filters.state || !!before !== !!version || params.has("overview")) {
@@ -75,11 +81,21 @@ export function createHoldingSignalHandlers({
       if (!user) return error("请先登录", 401);
       const text = await request.text();
       if (new TextEncoder().encode(text).byteLength > maxBytes) return error("信号观察批次过大", 413);
-      let input: { userId?: string; observations?: unknown; readThrough?: number };
+      let input: { userId?: string; observations?: unknown; readThrough?: number; transportKey?: boolean; deliveryId?: string };
       try { input = JSON.parse(text); } catch { return error("请求格式无效", 400); }
       if (input?.userId !== user) return error("登录账号已变化，请重新加载", 401);
       const time = now();
       const marking = input.readThrough !== undefined;
+      if (input.transportKey !== undefined) {
+        if (input.transportKey !== true || marking || input.observations !== undefined || input.deliveryId !== undefined)
+          return error("投递密钥请求无效", 400);
+        return Response.json({ userId: user, secret: await transportSecret(await getDatabase(), user) }, { headers });
+      }
+      if (input.deliveryId !== undefined) {
+        if (marking || typeof input.deliveryId !== "string") return error("投递批次无效", 400);
+        const receipt = await deliverSignals(await getDatabase(), user, input.deliveryId, input.observations, time);
+        return receipt ? Response.json(receipt, { headers }) : error("批次内容无效或与原始投递不符", 400);
+      }
       const observations = marking ? [] : parseSignalObservations(input.observations, time);
       if (!observations || (marking && (!Number.isSafeInteger(input.readThrough) || input.readThrough! < 0))) {
         return error("时间线输入无效", 400);

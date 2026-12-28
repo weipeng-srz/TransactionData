@@ -1,3 +1,4 @@
+import { sharedDaily } from "../../lib/marketSnapshotCache.ts";
 import { fetchRemoteMarketCsv, normalizeRemoteMarketRequest } from "../../lib/remoteMarket.ts";
 
 export async function POST(request: Request) {
@@ -10,7 +11,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const csv = await fetchRemoteMarketCsv(payload);
+    const csv = await sharedDaily("CN", payload, request, () => fetchRemoteMarketCsv(payload));
     return new Response(csv, { headers: { "Content-Type": "text/csv; charset=utf-8", "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=900", "X-TickLens-Source": "sina-https-kline" } });
   } catch (reason) {
     return Response.json({ error: reason instanceof Error ? reason.message : "获取行情数据失败" }, { status: 502, headers: { "Cache-Control": "no-store" } });

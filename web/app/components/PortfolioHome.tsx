@@ -1,5 +1,6 @@
 "use client";
 
+import { pollMarket } from "../lib/marketCadence";
 import { accountStorage, getAccountStorageStatus, getConfirmedAccountEntry, refreshAccountStorageKey, subscribeAccountStorageChanges } from "../lib/accountStorage";
 import { benchmarkSignalBars } from "../lib/dailyFinality";
 import { dailyRefreshDue, reviewDailyClose, reviewedDailyBars } from "../lib/dailyCloseReview";
@@ -608,10 +609,10 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
     void loadQuote(stock, signal, target);
   };
 
-  const refreshRealtimeQuotes = useCallback(async () => {
+  const refreshRealtimeQuotes = useCallback(async (only?: StockMarket) => {
     if (!portfolioStocks.length || document.hidden) return;
     const requestedAt = Date.now();
-    await realtimePoller.refresh(portfolioStocks, {
+    await realtimePoller.refresh(only ? portfolioStocks.filter(stock => marketOf(stock) === only) : portfolioStocks, {
       onQuote: (stock, realtime) => {
         const key = stockStorageKey(stock);
         setQuotes((current) => {
@@ -687,15 +688,16 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
 
   useEffect(() => {
     if (!hydrated || portfolioStocks.length === 0) return;
-    const timer = window.setInterval(() => void refreshRealtimeQuotes(), 5_000);
+    const stops = [...new Set(portfolioStocks.map(stock => marketOf(stock)))].map(market =>
+      pollMarket(window, [market], 15_000, () => void refreshRealtimeQuotes(market)));
     const refreshWhenVisible = () => { if (!document.hidden) void refreshRealtimeQuotes(); };
     document.addEventListener("visibilitychange", refreshWhenVisible);
     return () => {
-      window.clearInterval(timer);
+      stops.forEach(stop => stop());
       document.removeEventListener("visibilitychange", refreshWhenVisible);
       realtimePoller.abort();
     };
-  }, [hydrated, realtimePoller, refreshRealtimeQuotes, portfolioStocks.length]);
+  }, [hydrated, realtimePoller, refreshRealtimeQuotes, portfolioStocks]);
 
   // The hidden portfolio stays mounted during stock research. Follow the inspected symbol's faster updates too.
   useEffect(() => {
@@ -749,10 +751,10 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
         running = false;
       }
     };
-    const timer = window.setInterval(refreshDaily, 15_000);
+    const stop = pollMarket(window, portfolioStocks.map(stock => marketOf(stock)), 15_000, refreshDaily);
     document.addEventListener("visibilitychange", refreshDaily);
     return () => {
-      window.clearInterval(timer);
+      stop();
       document.removeEventListener("visibilitychange", refreshDaily);
       controller.abort();
     };
@@ -761,12 +763,12 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
   useEffect(() => {
     if (!reviewActive) return;
     const initial = window.setTimeout(() => void loadGlobalFeed(), 0);
-    const timer = window.setInterval(() => void loadGlobalFeed(true), 10_000);
+    const stop = pollMarket(window, ["CN", "US"], 15_000, () => void loadGlobalFeed(true));
     const refreshWhenVisible = () => { if (!document.hidden) void loadGlobalFeed(true); };
     document.addEventListener("visibilitychange", refreshWhenVisible);
     return () => {
       window.clearTimeout(initial);
-      window.clearInterval(timer);
+      stop();
       document.removeEventListener("visibilitychange", refreshWhenVisible);
       globalRequestRef.current?.abort();
     };
@@ -1145,7 +1147,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
             <div>
               <h2>{workspaceView === "holdings" ? "我的持仓" : "我的自选股"}</h2>
               {workspaceView === "holdings" && holdingStocks.length ? <a className={styles.signalJump} href="#holding-signals">查看持仓信号与时间线</a> : null}
-              <span>{sortedWatchlist.length ? `${sortedWatchlist.length} 只股票 · 每 5 秒检查报价` : workspaceView === "holdings" ? "账户持仓独立保存，不受移除自选影响" : "搜索或添加股票，集中跟踪行情与研究结论"}</span>
+              <span>{sortedWatchlist.length ? `${sortedWatchlist.length} 只股票 · 按交易时段刷新报价` : workspaceView === "holdings" ? "账户持仓独立保存，不受移除自选影响" : "搜索或添加股票，集中跟踪行情与研究结论"}</span>
               {pageRefreshAt ? <span>页面刷新 <time dateTime={pageRefreshAt}>{new Date(pageRefreshAt).toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" })}</time> 北京时间</span> : null}
             </div>
             <div className={styles.listActions}>
@@ -1669,7 +1671,7 @@ function GlobalMarketPulse({ feed, onRetry }: { feed: GlobalFeedState; onRetry: 
         <div>
           <p>GLOBAL PULSE</p>
           <h2 id="global-market-title">全球市场脉动</h2>
-          <span>核心指数与风险温度 · 每 10 秒检查更新</span>
+          <span>核心指数与风险温度 · 按交易时段刷新</span>
         </div>
         <div>
           <span className={styles.globalUpdated}>{feed.data ? `采集 ${formatClock(feed.data.fetchedAt)} 本地时间` : feed.status === "loading" ? "正在连接全球行情" : "行情连接异常"}</span>

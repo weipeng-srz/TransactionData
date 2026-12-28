@@ -26,6 +26,7 @@
     "test": "pnpm run build && node --experimental-strip-types --test tests/*.test.mjs",
     "backtest:main-force-intent": "node --experimental-strip-types scripts/backtest-main-force-intent.mjs",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
+    "monitor": "node scripts/monitor.mjs",
     "db:generate": "drizzle-kit generate",
     "db:migrate:local": "node scripts/migrate-local-d1.mjs"
   },

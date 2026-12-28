@@ -121,7 +121,7 @@ export async function refreshStockDailyHistory(
   try {
     const csv = await deadline.run(async () => {
       const response = await request(endpoint, {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: { "Content-Type": "application/json", "X-TrendSight-Snapshot": "shared" },
         body: JSON.stringify(payload), signal: deadline.signal, cache: "no-store",
       });
       if (!response.ok) throw new Error("日 K 复核请求失败");

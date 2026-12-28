@@ -1,3 +1,5 @@
+import { checkCNMinuteEvidence } from "../../lib/cnMinuteEvidence.ts";
+import { sharedQuote } from "../../lib/marketSnapshotCache.ts";
 import { fetchPortfolioMinuteFallback, fetchRealtimeSnapshot, normalizeRealtimeRequest } from "../../lib/realtimeMarket.ts";
 
 export async function POST(request: Request) {
@@ -14,7 +16,8 @@ export async function POST(request: Request) {
   }
 
   try {
-    const snapshot = await fetchRealtimeSnapshot(code, request.signal);
+    const snapshot = await sharedQuote("CN", code, request, async () =>
+      checkCNMinuteEvidence(await fetchRealtimeSnapshot(code, request.signal), request.signal));
     return Response.json(snapshot, { headers: { "Cache-Control": "no-store", "X-TickLens-Source": "realtime-market-auto-fallback" } });
   } catch (reason) {
     if (includeMinuteFallback && !request.signal.aborted) {

@@ -415,13 +415,13 @@ export default function ScreenerPage() {
   })).filter((item) => item.count > 0) : [];
   const industryThemes = market === "US" ? (feed?.themes.filter((item) => !["股票", "ETF", "信托", "杠杆ETF"].includes(item.name)) ?? []) : (feed?.themes ?? []);
   const isLoading = loadingMarket === market && !feed;
-  const currentEvidence = evidenceSnapshot(market === "US" ? feed : primaryFeed);
-  const evidence = currentEvidence ?? (activeBatch || (market === "US" && feed?.diagnostics.round) ? null : lastEvidence[market]);
+  const currentEvidence = evidenceSnapshot(feed);
+  const evidence = currentEvidence ?? (activeBatch || feed?.diagnostics.round ? null : lastEvidence[market]);
   const historicalEvidence = Boolean(evidence && (!currentEvidence || historicalQuotes));
   const evidenceSource = evidence ? [
     market === "CN" ? "A 股" : "美股", `交易日 ${evidence.tradeDate || "未知"}`, formatScreenerTime(evidence.fetchedAt, market),
     evidence.source, evidence.resumedFrom && "续扫跨时点报价", evidence.incomplete && "部分扫描",
-    activeBatch && (market === "US" ? "同轮累计策略样本" : "首批策略样本"), `${evidence.analyzedCount} 只已评分`, evidence.modelVersion,
+    activeBatch && "同轮累计策略样本", `${evidence.analyzedCount} 只已评分`, evidence.modelVersion,
   ].filter(Boolean).join(" · ") : undefined;
   const detailedResults = professionalMode || showDetailedResults;
 
@@ -769,7 +769,7 @@ export default function ScreenerPage() {
               <span className={styles.scanMore}>采集说明与未入选原因</span>
             </summary>
             <strong>读取报价 {coverageCount(feed.diagnostics.scannedCount)} → 实际日 K 评分 {coverageCount(feed.diagnostics.analyzedCount)} → 当前筛后候选 {visibleStocks.length}</strong>
-            <span>{activeBatch ? "按本轮已评分证券统一排名，未评分证券不参与排名。美股策略证据按同轮累计，A 股策略证据与两市概览保留首批口径。" : market === "CN" ? "A 股从涨停池、趋势和建仓观察预筛后择样。排名范围为评分样本。" : "美股从新浪涨幅榜按质量档和预评分择样。评分使用常规盘日 K，分钟信号未覆盖。"}</span>
+            <span>{activeBatch ? "按本轮已评分证券统一排名，未评分证券不参与排名。两市策略证据按同轮累计，市场概览保留首批口径。" : market === "CN" ? "A 股从涨停池、趋势和建仓观察预筛后择样。排名范围为评分样本。" : "美股从新浪涨幅榜按质量档和预评分择样。评分使用常规盘日 K，分钟信号未覆盖。"}</span>
             <span>{activeBatch ? "累计送评 " : "预筛入样 "}{coverageCount(feed.diagnostics.prefilterCount)} · 其余已读报价因预筛条件或样本限额未入样 · 入样后因日 K 不足、口径待核验或拉取失败 {coverageCount(feed.diagnostics.failedHistoryCount)}</span>
             {market === "CN" && <span>北交所 · 已读取 {coverageCount(feed.diagnostics.beijingCount)} 只 · 已评分 {coverageCount(beijingScored)} 只。可加入研究观察池，暂未覆盖实时核验、自选和完整个股分析。</span>}
             <ScanDetails key={market} feed={feed} visible={visibleStocks} />
@@ -786,7 +786,7 @@ export default function ScreenerPage() {
             mainOnly={market === "CN" && scope !== "all"} closed={closed} first={primaryFeed} current={feed}
             page={activeBatch?.page ?? 0} onResult={(result, page) => {
               setBatches(current => ({ ...current, [market]: { first: primaryFeed, result, page } }));
-              const evidence = market === "US" && evidenceSnapshot(result);
+              const evidence = evidenceSnapshot(result);
               if (evidence) {
                 setLastEvidence(rememberLatest(evidence));
                 void writeCachedText(evidenceCache, { market }, JSON.stringify(evidence));

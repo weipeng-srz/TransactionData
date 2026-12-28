@@ -1,0 +1,171 @@
+import { holdingsStorageKey, readPositionBook } from "./holdings.ts";
+import { marketOf, stockStorageKey, type StockMarket } from "./security.ts";
+import { collectHolding, monitorCadence } from "./monitorMarket.ts";
+import { parseSignalObservations } from "./holdingSignalStore.ts";
+import { deliverSignals } from "./signalDelivery.ts";
+import { validReceipt } from "./signalReceipt.ts";
+import { advanceScan } from "./monitorScan.ts";
+import type { ScreenerFeed } from "./screenerTypes.ts";
+import { createRequestDeadline } from "./requestDeadline.ts";
+
+export type MonitorRow = { key: string; captured_at: string; revision: number; payload: string; delivery_id: string | null };
+export type PositionRow = { value: string | null; revision: number };
+
+async function positions(db: D1Database, user: string) {
+  const account = await db.prepare("SELECT value,revision FROM account_data WHERE user_key=? AND key=?")
+    .bind(user, holdingsStorageKey).first<PositionRow>();
+  return { revision: account?.revision ?? 0, stocks: readPositionBook(account?.value ?? null).active };
+}
+
+export async function drainMonitor(db: D1Database, user: string, key: string, original?: string) {
+  const row = await db.prepare("SELECT delivery_id,pending FROM monitor_snapshots WHERE user_key=? AND key=? AND pending IS NOT NULL")
+    .bind(user, key).first<{ delivery_id: string; pending: string }>();
+  if (!row) return;
+  const receipt = await deliverSignals(db, user, row.delivery_id, JSON.parse(row.pending), new Date().toISOString(),
+    row.delivery_id !== original);
+  if (!validReceipt(receipt, user, row.delivery_id)) throw new Error("待投递信号未获确认");
+  await db.prepare("UPDATE monitor_snapshots SET pending=NULL,delivery_id=NULL WHERE user_key=? AND key=? AND delivery_id=?")
+    .bind(user, key, row.delivery_id).run();
+}
+
+export async function capturePosition(db: D1Database, user: string, key: string, signal: AbortSignal, collect = collectHolding) {
+  // Removed positions can still have a pre-removal delivery awaiting its receipt.
+  await drainMonitor(db, user, key);
+  const { revision, stocks } = await positions(db, user);
+  const stock = stocks.find(item => stockStorageKey(item) === key);
+  if (!stock) return;
+  const prior = await db.prepare("SELECT payload,captured_at FROM monitor_snapshots WHERE user_key=? AND key=?")
+    .bind(user, key).first<{ payload: string; captured_at: string }>();
+  const previous = prior && JSON.parse(prior.payload);
+  const { observations, snapshot } = await collect(stock, signal);
+  const now = new Date().toISOString();
+  const watermark = previous?.watermark;
+  const sameDay = watermark?.date === snapshot.date;
+  const regressed = watermark && snapshot.date && (snapshot.date < watermark.date || (sameDay &&
+    (snapshot.time < watermark.time || (snapshot.fetchedAt ?? "") < watermark.fetchedAt)));
+  const minuteBack = sameDay && (snapshot.evidence.lastMinute && snapshot.evidence.lastMinute < watermark.lastMinute
+    || snapshot.evidence.minuteFetchedAt && snapshot.evidence.minuteFetchedAt < watermark.minuteFetchedAt);
+  if (regressed) {
+    snapshot.quality.issues.push("报价时点倒退");
+    snapshot.quality.minuteSignal = snapshot.quality.dailySignal = false;
+    snapshot.quality.valuation = snapshot.quality.dayProfit = "unavailable";
+    snapshot.profitIssue = "报价时点倒退";
+    snapshot.estimatedProfit = snapshot.profit = snapshot.price = null;
+    observations.length = 0;
+  } else if (minuteBack) {
+    snapshot.quality.issues.push("分钟时点倒退");
+    snapshot.quality.minute = "delayed";
+    snapshot.quality.minuteSignal = snapshot.quality.continuous = false;
+  }
+  const advance = !minuteBack && snapshot.quality.continuous;
+  const next = regressed || !snapshot.fetchedAt ? watermark : {
+    date: snapshot.date, time: snapshot.time, fetchedAt: snapshot.fetchedAt,
+    lastMinute: advance ? snapshot.evidence.lastMinute : sameDay ? watermark.lastMinute : undefined,
+    minuteFetchedAt: advance ? snapshot.evidence.minuteFetchedAt : sameDay ? watermark.minuteFetchedAt : undefined,
+  };
+  const batch = observations.filter(entry => !minuteBack || entry.period !== "1m").map(entry => ({ ...entry, availableAt: now,
+    recovered: entry.period === "1m" && !!previous && !previous.quality.minuteSignal && previous.date === snapshot.date }));
+  if (!parseSignalObservations(batch, now)) throw new Error("采集证据无效");
+  const id = batch.length ? crypto.randomUUID() : undefined;
+  // Compare both versions in the write itself. A late response cannot overwrite
+  // a newer observation, a pending delivery or a changed position book.
+  await db.prepare(`INSERT INTO monitor_snapshots(user_key,key,revision,captured_at,payload,pending,delivery_id)
+    SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE EXISTS
+      (SELECT 1 FROM account_data WHERE user_key=?1 AND key=?8 AND revision=?3)
+    ON CONFLICT(user_key,key) DO UPDATE SET revision=excluded.revision,captured_at=excluded.captured_at,
+      payload=excluded.payload,pending=excluded.pending,delivery_id=excluded.delivery_id
+    WHERE monitor_snapshots.pending IS NULL AND monitor_snapshots.captured_at=?9`)
+    .bind(user, key, revision, now, JSON.stringify({ ...snapshot, watermark: next }), id ? JSON.stringify(batch) : null, id ?? null,
+      holdingsStorageKey, prior?.captured_at ?? "").run();
+  if (id) await drainMonitor(db, user, key, id);
+}
+
+export function candidateEvidence(feed: ScreenerFeed) {
+  const { diagnostics: d } = feed;
+  return {
+    market: feed.market, tradeDate: feed.tradeDate, fetchedAt: feed.fetchedAt, source: feed.source,
+    model: d.modelVersion, scanned: d.scannedCount, scored: d.analyzedCount, incomplete: d.incomplete,
+    eligible: feed.market === "US" ? d.expandedQualityCount : d.scannedCount,
+    failed: d.sampling?.failedHistory.length, excluded: d.sampling && d.sampling.shortHistory.length + d.sampling.basisExcluded.length,
+    startedAt: d.round?.startedAt, expiresAt: d.round?.expiresAt, snapshotKind: d.round?.snapshotKind,
+    resumed: !!d.resumedFrom, completedPages: d.round?.completedPages, totalPages: d.round?.totalPages,
+    warnings: d.warnings, strategyEvidence: feed.strategyEvidence,
+    rows: feed.opportunities.slice(0, 12).map(({ symbol, name, score, strategies, risk, reasons, risks,
+      quoteEvidence, price, currency, scoreContributions, factorScores }) =>
+      ({ symbol, name, score, strategies, risk, reasons, risks, quoteEvidence, price, currency, scoreContributions, factorScores })),
+  };
+}
+
+export async function captureCandidates(db: D1Database, user: string, market: StockMarket, signal: AbortSignal) {
+  const deadline = createRequestDeadline(signal, 25_000);
+  const key = "scan-" + market;
+  const at = new Date().toISOString();
+  const row = await db.prepare("SELECT payload,captured_at FROM monitor_snapshots WHERE user_key=? AND key=?")
+    .bind(user, key).first<MonitorRow>();
+  const prior = row && JSON.parse(row.payload);
+  let result;
+  try {
+    const clock = monitorCadence(market, new Date());
+    const progress = clock.active && !prior?.startedActive ? undefined : prior?.progress;
+    const scan = await deadline.run(() => advanceScan(db, user, market, deadline.signal, progress));
+    const batch = candidateEvidence(scan.feed);
+    result = { status: scan.progress ? "scoring" : scan.pending || batch.incomplete ? "partial" : "ready",
+      progress: scan.progress, parts: scan.parts, startedActive: monitorCadence(market, new Date(batch.fetchedAt)).active,
+      batch: { ...batch, pending: scan.pending, version: scan.version, batches: scan.parts.length,
+        incomplete: !!scan.progress || !!scan.pending || batch.incomplete,
+        evidenceRecords: scan.feed.opportunities.length, evidencePath: "/api/ai/candidates?market=" + market + "&cursor=" + scan.version + ":0" } };
+  } catch {
+    const failures = (prior?.failures ?? 0) + 1;
+    result = { ...prior, status: "unavailable", failures, progress: failures < 3 ? prior?.progress : undefined,
+      batch: prior?.batch ?? null };
+  } finally { deadline.dispose(); }
+  await db.prepare(`INSERT INTO monitor_snapshots(user_key,key,revision,captured_at,payload) VALUES (?,?,0,?,?)
+    ON CONFLICT(user_key,key) DO UPDATE SET captured_at=excluded.captured_at,payload=excluded.payload
+    WHERE monitor_snapshots.captured_at=?`).bind(user, key, at, JSON.stringify(result), row?.captured_at ?? "").run();
+}
+
+export async function planMonitor(db: D1Database, user: string, now: Date) {
+  const { revision, stocks } = await positions(db, user);
+  const current = await db.prepare(`SELECT key,revision,captured_at,delivery_id,
+    CASE WHEN key LIKE 'scan-%' THEN json_object('continuing',json_type(payload,'$.progress')='object',
+    'active',payload->>'startedActive','status',payload->>'status','stamp',payload->>'$.batch.fetchedAt','version',payload->>'$.batch.version')
+    ELSE json_type(payload,'$.quality.dayProfit') END AS payload FROM monitor_snapshots WHERE user_key=?`)
+    .bind(user).all<MonitorRow>();
+  const saved = new Map(current.results?.map(row => [row.key, row]));
+  const previous = saved.get("heartbeat");
+  if (!previous || now.valueOf() - Date.parse(previous.captured_at) >= 30_000) {
+    await db.prepare(`INSERT INTO monitor_snapshots(user_key,key,revision,captured_at,payload) VALUES (?,'heartbeat',0,?,'{}')
+      ON CONFLICT(user_key,key) DO UPDATE SET captured_at=excluded.captured_at
+      WHERE monitor_snapshots.captured_at<excluded.captured_at`).bind(user, now.toISOString()).run();
+  }
+  const due = new Set([...saved.values()].filter(row => row.delivery_id).map(row => row.key));
+  for (const stock of stocks) {
+    const key = stockStorageKey(stock), row = saved.get(key);
+    const elapsed = now.getTime() - Date.parse(row?.captured_at ?? "");
+    if (!row || !row.payload || row.revision !== revision || elapsed >= monitorCadence(marketOf(stock), now).interval) due.add(key);
+  }
+  const scans = (["CN", "US"] as const).filter(market => {
+    const row = saved.get("scan-" + market);
+    if (!row) return true;
+    const state = JSON.parse(row.payload);
+    const elapsed = now.getTime() - Date.parse(row.captured_at);
+    if (state.status === "unavailable") return elapsed >= (state.continuing ? 15_000 : 120_000);
+    if (state.continuing || !state.version) return true;
+    const active = monitorCadence(market, now).active;
+    if (active && !state.active) return true;
+    const interval = active ? 15 * 60_000 : 6 * 3600_000;
+    return now.getTime() - Date.parse(state.stamp ?? row.captured_at) >= interval;
+  });
+  const since = new Date(now.getTime() - 120_000).toISOString();
+  const notices = await db.prepare(`SELECT r.timeline_key AS id,r.stock_key AS stock,r.bar_time AS time,
+    r.payload->>'label' AS label FROM holding_signal_records r
+    LEFT JOIN signal_notices n ON n.user_key=r.user_key AND n.event_id=r.timeline_key
+    WHERE r.user_key=?1 AND r.period='1m' AND r.first_confirmed_at >= ?2 AND r.first_confirmed_at <= ?3
+      AND r.payload->>'state'='confirmed' AND r.payload->>'invalidatedTime' IS NULL AND n.event_id IS NULL
+      AND EXISTS (SELECT 1 FROM json_each(r.changes) c WHERE c.value->>'at'=r.first_confirmed_at
+        AND c.value->>'barEndAt' >= ?2 AND c.value->>'barEndAt' <= r.first_confirmed_at
+        AND c.value->>'backfill' IS NULL AND c.value->>'receivedAt' <= ?3 AND c.value->>'to'=r.payload->>'label')
+    ORDER BY r.first_confirmed_at LIMIT 50`).bind(user, since, now.toISOString()).all<{ id: string; stock: string }>();
+  const active = new Set(stocks.map(stockStorageKey));
+  return { due: [...due], scans, notices: notices.results?.filter(item => active.has(item.stock)) ?? [] };
+}
