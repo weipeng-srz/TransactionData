@@ -103,7 +103,7 @@ test("screener follows the shared segmented controls, data cards, and touch feed
   assert.match(styleSource, /\.tradeDate button \{[\s\S]*min-height: 32px;[\s\S]*border-radius: 999px;[\s\S]*background: var\(--apple-surface\)/);
   assert.match(styleSource, /\.tradeDate button:hover:not\(:disabled\)/);
   assert.match(styleSource, /\.tradeDate button:disabled \{[\s\S]*background: var\(--apple-fill\)/);
-  assert.match(styleSource, /\.page :where\(button, a, select, input\):focus-visible/);
+  assert.match(styleSource, /\.page :where\(button, a, input\):focus-visible/);
   assert.match(styleSource, /\.page button:not\(:disabled\):active/);
   assert.match(styleSource, /@media \(max-width: 760px\)[\s\S]*\.rowAction \{ width: 44px; height: 44px; \}/);
 });

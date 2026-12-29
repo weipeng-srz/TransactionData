@@ -10,6 +10,7 @@ import type { ScreenerFeed } from "./screenerTypes.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { rechecksCnClose } from "./quoteEvidence.ts";
 import { planTurnovers } from "./monitorTurnover.ts";
+import { closeDate } from "./monitorEarnings.ts";
 
 export type MonitorRow = { key: string; captured_at: string; revision: number; payload: string; delivery_id: string | null };
 export type PositionRow = { value: string | null; revision: number };
@@ -37,11 +38,12 @@ export async function capturePosition(db: D1Database, user: string, key: string,
   const { revision, stocks } = await positions(db, user);
   const stock = stocks.find(item => stockStorageKey(item) === key);
   if (!stock) return;
-  const prior = await db.prepare("SELECT payload,captured_at FROM monitor_snapshots WHERE user_key=? AND key=?")
-    .bind(user, key).first<{ payload: string; captured_at: string }>();
+  const prior = await db.prepare("SELECT payload,captured_at,revision FROM monitor_snapshots WHERE user_key=? AND key=?")
+    .bind(user, key).first<MonitorRow>();
   const previous = prior && JSON.parse(prior.payload);
   const { observations, snapshot } = await collect(stock, signal, previous?.watermark);
   const now = new Date().toISOString();
+  const priorClose = prior?.revision === revision ? previous?.earnings : undefined;
   const watermark = previous?.watermark;
   const sameDay = !!watermark && watermark.date === snapshot.date;
   const rechecked = sameDay && rechecksCnClose(watermark.time, { ...snapshot, crossCheck: snapshot.evidence.crossCheck });
@@ -56,6 +58,7 @@ export async function capturePosition(db: D1Database, user: string, key: string,
     snapshot.quality.valuation = snapshot.quality.dayProfit = "unavailable";
     snapshot.profitIssue = "报价时点倒退";
     snapshot.estimatedProfit = snapshot.profit = snapshot.price = null;
+    snapshot.evidence.distribution = undefined;
     observations.length = 0;
   } else if (minuteBack) {
     snapshot.quality.issues.push("分钟时点倒退");
@@ -63,6 +66,11 @@ export async function capturePosition(db: D1Database, user: string, key: string,
     snapshot.quality.minuteSignal = snapshot.quality.continuous = false;
   }
   const advance = !minuteBack && snapshot.quality.continuous;
+  // Keep the actual verification timestamps during transient errors. A newly
+  // observed dispute replaces the pair, even if the latest price is blocked.
+  if (regressed || !snapshot.earnings) {
+    snapshot.earnings = priorClose?.date === closeDate(marketOf(stock), new Date(now)) ? priorClose : undefined;
+  }
   const next = regressed || !snapshot.fetchedAt ? watermark : {
     date: snapshot.date, time: snapshot.time, fetchedAt: snapshot.fetchedAt,
     ...(snapshot.evidence.crossCheck?.status === "conflict" ? { crossCheck: snapshot.evidence.crossCheck, quoteKind: snapshot.quoteKind } : {}),
@@ -181,7 +189,8 @@ export async function planMonitor(db: D1Database, user: string, now: Date) {
     .bind(user).all<MonitorRow>();
   const saved = new Map(current.results?.map(row => [row.key, row]));
   const previous = saved.get("heartbeat");
-  if (!previous || now.valueOf() - Date.parse(previous.captured_at) >= 30_000) {
+  const heartbeatDue = !previous || now.valueOf() - Date.parse(previous.captured_at) >= 30_000;
+  if (heartbeatDue) {
     await db.prepare(`INSERT INTO monitor_snapshots(user_key,key,revision,captured_at,payload) VALUES (?,'heartbeat',0,?,'{}')
       ON CONFLICT(user_key,key) DO UPDATE SET captured_at=excluded.captured_at
       WHERE monitor_snapshots.captured_at<excluded.captured_at`).bind(user, now.toISOString()).run();
@@ -222,15 +231,18 @@ export async function planMonitor(db: D1Database, user: string, now: Date) {
     WHERE r.user_key=?1 AND r.period='1m' AND r.first_confirmed_at >= ?2 AND r.first_confirmed_at <= ?3
       AND r.payload->>'state'='confirmed' AND r.payload->>'invalidatedTime' IS NULL AND n.event_id IS NULL
       AND r.payload->>'side' IN ('B','S')
+      AND r.changes->>'$[0].from' = '' AND r.changes->>'$[0].backfill' IS NULL
       AND EXISTS (SELECT 1 FROM json_each(r.changes) c WHERE c.value->>'at'=r.first_confirmed_at
         AND c.value->>'barEndAt' >= ?2 AND c.value->>'barEndAt' <= r.first_confirmed_at
-        AND c.value->>'backfill' IS NULL AND c.value->>'receivedAt' <= ?3
+        AND c.value->>'backfill' IS NULL AND c.value->>'availableAt'>=r.first_confirmed_at
+        AND c.value->>'availableAt'<=c.value->>'receivedAt' AND c.value->>'receivedAt' <= ?3
         AND substr(c.value->>'to',1,1)=r.payload->>'side' AND c.value->>'to' GLOB '[BS][0-9]* 已确认'
         AND NOT EXISTS (SELECT 1 FROM json_each(r.changes) later WHERE later.key>c.key
           AND (substr(later.value->>'to',1,1) IS NOT r.payload->>'side'
             OR later.value->>'to' NOT GLOB '[BS][0-9]* 已确认' OR later.value->>'invalidatedTime' IS NOT NULL)))
     ORDER BY r.first_confirmed_at LIMIT 50`).bind(user, since, now.toISOString()).all<{ id: string; stock: string }>();
   const active = new Set(stocks.map(stockStorageKey));
-  return { due: [...due], scans, turnovers: planTurnovers(stocks, revision, saved, now),
+  const closes = heartbeatDue ? (["CN", "US"] as const).filter(market => closeDate(market, now)) : [];
+  return { due: [...due], scans, closes, turnovers: planTurnovers(stocks, revision, saved, now),
     notices: notices.results?.filter(item => active.has(item.stock)) ?? [] };
 }

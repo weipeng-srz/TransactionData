@@ -5,6 +5,7 @@ const eastmoneyNewsEndpoint = "https://np-listapi.eastmoney.com/comm/web/getList
 const eastmoneyLookupEndpoint = "https://searchapi.eastmoney.com/api/suggest/get";
 const eastmoneyLookupToken = "D43BF722C8E33BDC906FB84D85E326E8";
 const maxResponseBytes = 4 * 1024 * 1024;
+const newsCandidateLimit = 100;
 
 export type StockNewsFallbackItem = {
   title: string;
@@ -14,11 +15,17 @@ export type StockNewsFallbackItem = {
   publishedAt: number | null;
 };
 
+const publicationFormats = {
+  "Asia/Shanghai": new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "medium", hourCycle: "h23" }),
+  "America/New_York": new Intl.DateTimeFormat("sv-SE", { timeZone: "America/New_York", dateStyle: "short", timeStyle: "medium", hourCycle: "h23" }),
+};
+
 /** Preserve the source precision so e.g. 15:00:00.123 does not enter the 15:00 close. */
 export function formatPublication(value: number | null, timeZone: "Asia/Shanghai" | "America/New_York"): string {
   if (value == null) return "";
   const date = new Date(value);
-  const local = date.toLocaleString("sv-SE", { timeZone, hour12: false }).replace("T", " ");
+  if (!Number.isFinite(date.getTime())) return "";
+  const local = publicationFormats[timeZone].format(date);
   const ms = date.getUTCMilliseconds();
   return ms === 0 ? local : local + "." + String(ms).padStart(3, "0");
 }
@@ -33,7 +40,8 @@ export function parseSinaNewsList(payload: unknown): StockNewsFallbackItem[] {
     try {
       if (!["http:", "https:"].includes(new URL(item.url).protocol)) return [];
     } catch { return []; }
-    const ctime = typeof item.ctime === "string" || typeof item.ctime === "number" ? Number(item.ctime) : NaN;
+    const ctime = typeof item.ctime === "number" ? item.ctime
+      : typeof item.ctime === "string" && /^\d+$/.test(item.ctime.trim()) ? Number(item.ctime) : NaN;
     return [{
       title: item.title,
       summary: String(item.searchSummary ?? item.intro ?? ""),
@@ -49,7 +57,6 @@ export function parseSinaNewsList(payload: unknown): StockNewsFallbackItem[] {
 export async function fetchEastmoneyStockNews(
   code: string,
   market: "CN" | "US",
-  limit: number,
   signal?: AbortSignal,
 ): Promise<StockNewsFallbackItem[]> {
   const quoteId = market === "CN" ? `${eastmoneyStockMarket(code)}.${code}` : await lookupUSQuoteId(code, signal);
@@ -58,7 +65,9 @@ export async function fetchEastmoneyStockNews(
   endpoint.searchParams.set("client", "web");
   endpoint.searchParams.set("mTypeAndCode", quoteId);
   endpoint.searchParams.set("type", "1");
-  endpoint.searchParams.set("pageSize", String(Math.min(100, Math.max(20, limit * 3))));
+  // Sector stories often fill the first rows. A small preview must search
+  // the same candidate window as the full view before filtering by security.
+  endpoint.searchParams.set("pageSize", String(newsCandidateLimit));
 
   const body = await fetchJsonText(endpoint, market === "CN"
     ? `https://quote.eastmoney.com/${cnStockVenue(code)}${code}.html`
@@ -74,7 +83,7 @@ export async function fetchEastmoneyStockNews(
     throw new Error("备用新闻源未返回有效列表");
   }
 
-  const items = result.data.list.flatMap((raw) => {
+  const items = result.data.list.slice(0, newsCandidateLimit).flatMap((raw) => {
     if (!raw || typeof raw !== "object") return [];
     const item = raw as Record<string, unknown>;
     const title = typeof item.Art_Title === "string" ? item.Art_Title.trim() : "";
@@ -147,7 +156,8 @@ function normalizeEastmoneyUrl(value: string): string {
 }
 
 function parseEastmoneyTime(value: unknown): number | null {
-  const match = String(value ?? "").trim().match(/^(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d:\d\d)(?:(\.\d{1,3})0*)?(Z|[+-]\d\d:?\d\d)?$/);
+  if (typeof value !== "string") return null;
+  const match = value.trim().match(/^(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d:\d\d)(?:(\.\d{1,3})0*)?(Z|[+-]\d\d:?\d\d)?$/);
   if (!match) return null;
   const [, date, clock, fraction = "", zone] = match;
   // Date.parse normalizes e.g. 29 February in a non-leap year to 1 March.

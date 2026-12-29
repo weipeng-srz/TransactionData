@@ -129,7 +129,7 @@ test("a fallback minute cannot retroactively confirm at the earlier primary quot
   const then = new Date("2026-12-17T06:31:59.000Z");
   context.mock.timers.enable({ apis: ["Date"], now: then });
   const primary = Array(33).fill("");
-  Object.assign(primary, { 1: "12", 2: "13", 3: "12", 30: "2026-12-17", 31: "14:31:59" });
+  Object.assign(primary, { 1: "12", 2: "13", 3: "12", 4: 12, 5: 12, 8: 100, 9: 1200, 30: "2026-12-17", 31: "14:31:59" });
   const secondary = Array(40).fill("");
   Object.assign(secondary, { 3: "12", 4: "13", 30: "20261217143200" });
   context.mock.method(globalThis, "fetch", async (input) => {
@@ -159,7 +159,7 @@ test("a quote arriving after close must not also shift the earlier 15:00 minute 
   const then = new Date("2026-12-17T06:59:59.000Z");
   context.mock.timers.enable({ apis: ["Date"], now: then });
   const primary = Array(33).fill("");
-  Object.assign(primary, { 1: "12", 2: "13", 3: "12", 30: "2026-12-17", 31: "15:00:00" });
+  Object.assign(primary, { 1: "12", 2: "13", 3: "12", 4: 12, 5: 12, 8: 100, 9: 1200, 30: "2026-12-17", 31: "15:00:00" });
   context.mock.method(globalThis, "fetch", async (input) => {
     if (new URL(input).hostname === "hq.sinajs.cn") {
       await new Promise((resolve) => setImmediate(resolve));
@@ -262,7 +262,7 @@ test("failed, empty, regressed and incomplete minutes keep one same-session char
 
 test("empty or gapped CN primary can use a complete Eastmoney series independently of Tencent", async (t) => {
   const fields = Array(33).fill("");
-  Object.assign(fields, { 1: "12", 2: "13", 3: "12", 30: first.date, 31: "14:32:01" });
+  Object.assign(fields, { 1: "12", 2: "13", 3: "12", 4: 12, 5: 12, 8: 30000, 9: 360000, 30: first.date, 31: "14:32:01" });
   let primary = [];
   const hosts = [];
   t.mock.method(globalThis, "fetch", async (input) => {

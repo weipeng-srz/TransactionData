@@ -100,20 +100,24 @@ export function sumPivot(rows: readonly PivotRow[]) {
     shares, count: rows.length, coverage: total ? (buy + sell) / total : null };
 }
 
+export function pivotFileError(reason: string, index: number, name?: string) {
+  return new Error(name == null ? reason : `第 ${index + 1} 份「${name || "未命名文件"}」 · ${reason}`);
+}
+
 // A refresh replaces an entire version. Provider sequence numbers can change across replicas.
-export function mergePivotFiles(previous: readonly PivotFile[], incoming: readonly PivotFile[]) {
+export function mergePivotFiles(previous: readonly PivotFile[], incoming: readonly PivotFile[], importNames?: readonly string[]) {
   if (!incoming.length) throw new Error("没有可读取的明细");
   const example = incoming[0].origin === "模拟样本";
   const next = previous.filter(f => (f.origin === "模拟样本") === example);
-  for (const file of incoming) {
-    if ((file.origin === "模拟样本") !== example) throw new Error("样本与实际行情不能混合");
+  for (const [position, file] of incoming.entries()) {
+    if ((file.origin === "模拟样本") !== example) throw pivotFileError("样本与实际行情不能混合", position, importNames?.[position]);
     const index = next.findIndex(f => f.id === file.id);
     if (index < 0) next.push(file);
     else {
       const old = next[index];
       if (file.last < old.last || (Number.isFinite(Date.parse(old.captured)) &&
           (!Number.isFinite(Date.parse(file.captured)) || Date.parse(file.captured) < Date.parse(old.captured)))) {
-        throw new Error(file.id + " 截止或采集时间倒退，请先移除旧版本再单独查看");
+        throw pivotFileError(file.id + " 截止或采集时间倒退，请先移除旧版本再单独查看", position, importNames?.[position]);
       }
       if (old.status === "过期快照" && !hasNewTradeEvidence(old, file)) continue;
       next[index] = file;

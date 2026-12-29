@@ -64,7 +64,7 @@ function bannerHarness({ mobile = true, scrollY = 0, user = { displayName: "测�
   };
   document.addEventListener = addListener;
   document.removeEventListener = removeListener;
-  document.querySelectorAll = () => modalOpen ? [{ getClientRects: () => [1] }] : [];
+  document.querySelectorAll = selector => modalOpen && selector.includes(modalOpen) ? [{ getClientRects: () => [1] }] : [];
   const changed = (previous, deps) => !previous || deps.some((value, index) => !Object.is(value, previous.deps[index]));
   const hooks = {
     useState(initial) {
@@ -99,6 +99,7 @@ function bannerHarness({ mobile = true, scrollY = 0, user = { displayName: "测�
       return fetchStock ? fetchStock(url, options) : { ok: true, json: async () => url.includes("us-stock") ? { code: "AAPL", name: "Apple", market: "US" } : { code: "600519", name: "贵州茅台", market: "CN" } };
     },
     require(name) {
+      if (name === "./AppSelect") return { AppSelect: "AppSelect", SelectOption: "SelectOption" };
       if (name === "react") return hooks;
       if (name === "react/jsx-runtime") return jsxRuntime;
       if (name === "next/link") return { default: "a" };
@@ -222,9 +223,11 @@ test("search shortcuts respect IME and active modal, and custom open-search focu
   const harness = bannerHarness();
   harness.key("k", { ctrlKey: true, isComposing: true });
   assert.equal(harness.header()["data-search-open"], false);
-  harness.setModal(true);
-  harness.key("k", { metaKey: true });
-  assert.equal(harness.header()["data-search-open"], false);
+  for (const modal of ['[aria-modal="true"]', 'dialog[open]']) {
+    harness.setModal(modal);
+    harness.key("k", { metaKey: true });
+    assert.equal(harness.header()["data-search-open"], false);
+  }
   harness.setModal(false);
   assert.equal(harness.key("k", { ctrlKey: true }).defaultPrevented, true);
   assert.equal(harness.header()["data-search-open"], true);

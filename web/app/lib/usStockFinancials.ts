@@ -38,7 +38,8 @@ type SecCompanyFacts = {
 };
 type PeriodSeed = { fiscalYear: number; quarter: number; fp: string; reportDate: string; noticeDate: string; accn: string };
 
-let tickerCache: { expiresAt: number; value: Map<string, SecTicker> } | null = null;
+let tickerCache: { startedAt: number; order: number; value: Map<string, SecTicker> } | null = null;
+let directoryOrder = 0;
 
 type FilingSummary = {
   periods: FinancialAnalysisPeriod[];
@@ -480,9 +481,14 @@ function multiple(a: number | null, b: number | null): number | null { return a 
 
 async function fetchSecTickers(signal?: AbortSignal): Promise<Map<string, SecTicker>> {
   signal?.throwIfAborted();
-  if (tickerCache && tickerCache.expiresAt > Date.now()) return tickerCache.value;
+  const startedAt = Date.now();
+  if (tickerCache && startedAt >= tickerCache.startedAt && startedAt - tickerCache.startedAt < cacheLifetimeMs) return tickerCache.value;
+  const order = ++directoryOrder;
   const directory = await fetchSecJson<Record<string, SecTicker>>(tickerEndpoint, signal);
   signal?.throwIfAborted();
+  // A slower directory request must not restore an obsolete ticker → CIK
+  // mapping, including when both requests started in the same millisecond.
+  if (tickerCache && tickerCache.order > order) return tickerCache.value;
   const value = new Map<string, SecTicker>();
   const ambiguous = new Set<string>();
   for (const item of Object.values(directory ?? {})) {
@@ -495,7 +501,7 @@ async function fetchSecTickers(signal?: AbortSignal): Promise<Map<string, SecTic
     } else value.set(symbol, item);
   }
   if (!value.size) throw new Error("SEC 公司代码目录暂不可用");
-  tickerCache = { value, expiresAt: Date.now() + cacheLifetimeMs };
+  tickerCache = { value, startedAt, order };
   return value;
 }
 

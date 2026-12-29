@@ -18,7 +18,7 @@ import {
 } from "../lib/klineViewport";
 import type { RealtimeMinuteCandle, RealtimeSnapshot } from "../lib/realtimeMarket";
 import type { RealtimeGuidePoint } from "../lib/realtimeSignals";
-import { formatGuide, guideSymbol } from "../lib/market";
+import { calculateMacd, formatGuide, guideSymbol } from "../lib/market";
 import { inspectMinuteSignals, type MinuteSignalSeries } from "../lib/signalEvidence";
 import { describeUSMinuteCoverage, minuteIssueText, realtimePollDelay, type MinuteIssue } from "../lib/minuteQuality";
 import { describeQuote, exchangeClock } from "../lib/quoteEvidence";
@@ -36,6 +36,7 @@ import type { StockMarket } from "../lib/security";
 import {
   CN_CLOSING_AUCTION_START_MINUTE,
   CN_TRADING_MINUTES,
+  clockMinuteOfDay,
   cnClosingAuction,
   cnTradingMinuteOffset,
   cnTradingMinutePhase,
@@ -55,12 +56,15 @@ type RealtimeChartQuote = {
 };
 type MinuteChartEntry = {
   candle: RealtimeMinuteCandle;
-  guide: RealtimeGuidePoint | null;
   index: number;
-  minuteOffset: number | null;
+  minuteOffset: number;
+  dif: number;
+  dea: number;
+  hist: number;
 };
 
 export default function RealtimeTradingPanel({
+  appearance,
   userId, snapshot,
   load,
   market = "CN",
@@ -73,6 +77,7 @@ export default function RealtimeTradingPanel({
   lastDailyDate,
   onRefresh,
 }: {
+  appearance?: "light" | "dark";
   userId?: string;
   snapshot: RealtimeSnapshot | null;
   load: LoadState;
@@ -268,6 +273,8 @@ export default function RealtimeTradingPanel({
               </details> : paused ? null : <p>{(series.evaluatedBars?.length ?? 0) > 1 ? "已覆盖的分钟 K 线尚无规则触发" : "分钟 K 线不足，等待后续数据"}</p>}
               <MinuteCandlestickChart
                 key={`${snapshot.code}-${snapshot.date}`}
+                appearance={appearance}
+                paused={paused}
                 candles={series.candles}
                 cnReview={cnReview}
                 previousClose={priceReview?.result?.reference ?? snapshot.previousClose}
@@ -319,6 +326,8 @@ export default function RealtimeTradingPanel({
 }
 
 function MinuteCandlestickChart({
+  appearance,
+  paused,
   candles,
   cnReview,
   previousClose,
@@ -327,6 +336,8 @@ function MinuteCandlestickChart({
   quote: rawQuote,
   market,
 }: {
+  appearance?: "light" | "dark";
+  paused: boolean;
   candles: RealtimeMinuteCandle[];
   cnReview: CnMinuteReview;
   previousClose: number;
@@ -350,29 +361,31 @@ function MinuteCandlestickChart({
     intent: KlineDragIntent;
   } | null>(null);
   const previousTotalRef = useRef(candles.length);
-  const [size, setSize] = useState({ width: 960, height: 360 });
+  const [size, setSize] = useState({ width: 960, height: 580 });
   const [selection, setHover] = useState<HoverPoint | null>(null);
   const [range, setRange] = useState(() => rangeForLatest(candles.length, 120));
   const [isDragging, setIsDragging] = useState(false);
   const fixedCnSession = market === "CN";
   useEffect(() => fixedCnSession ? undefined : bindKlineWheelGuard(canvasRef.current), [fixedCnSession]);
   const priceDigits = !fixedCnSession && quote.price < 1 ? 4 : 3;
-  const visibleEntries = useMemo<MinuteChartEntry[]>(() => {
-    if (fixedCnSession) {
-      return candles.flatMap((candle, index) => {
-        const minuteOffset = cnTradingMinuteOffset(candle.time);
-        return minuteOffset == null ? [] : [{ candle, guide: guidePoints[index] ?? null, index, minuteOffset }];
-      });
-    }
-    return candles.slice(range.from, range.to + 1).map((candle, localIndex) => {
-      const index = range.from + localIndex;
-      return { candle, guide: guidePoints[index] ?? null, index, minuteOffset: null };
+  // Seed EMA once from today's observed closes, before applying the US
+  // viewport. Display-only observations must never feed the B/S analysis.
+  const sessionEntries = useMemo<MinuteChartEntry[]>(() => {
+    const entries = candles.flatMap((candle, index) => {
+      const minuteOffset = fixedCnSession ? cnTradingMinuteOffset(candle.time) : clockMinuteOfDay(candle.time);
+      return minuteOffset == null || !Number.isFinite(candle.close) || candle.close <= 0
+        ? [] : [{ candle, index, minuteOffset }];
     });
-  }, [candles, fixedCnSession, guidePoints, range.from, range.to]);
+    const { macdDif, macdDea, macdHist } = calculateMacd(entries.map(({ candle }) => candle.close));
+    return entries.map((entry, i) => ({ ...entry, dif: macdDif[i], dea: macdDea[i], hist: macdHist[i] }));
+  }, [candles, fixedCnSession]);
+  const visibleEntries = useMemo(() => fixedCnSession ? sessionEntries :
+    sessionEntries.filter(({ index }) => index >= range.from && index <= range.to),
+  [fixedCnSession, range.from, range.to, sessionEntries]);
   const visibleCandles = useMemo(() => visibleEntries.map((entry) => entry.candle), [visibleEntries]);
-  const visibleGuides = useMemo(() => visibleEntries.map((entry) => entry.guide), [visibleEntries]);
+  const visibleGuides = useMemo(() => visibleEntries.map(({ index }) => guidePoints[index]), [visibleEntries, guidePoints]);
   const sessionMinuteOffsets = useMemo(
-    () => fixedCnSession ? visibleEntries.map((entry) => entry.minuteOffset ?? 0) : undefined,
+    () => ({ fixedCnSession, offsets: visibleEntries.map((entry) => entry.minuteOffset) }),
     [fixedCnSession, visibleEntries],
   );
   const plot = useMemo(
@@ -394,6 +407,7 @@ function MinuteCandlestickChart({
   }, [plot, selection, visibleEntries]);
   const hoveredCandle = hover ? candles[hover.index] : null;
   const hoveredGuide = hover ? guidePoints[hover.index] : null;
+  const macdEntry = hover ? visibleEntries[hover.localIndex] : selection ? undefined : visibleEntries.at(-1);
   const closingAuction = useMemo(
     () => cnClosingAuction(fixedCnSession ? candles : [], cnReview.closed, cnReview.stale),
     [candles, cnReview.closed, cnReview.stale, fixedCnSession],
@@ -457,7 +471,7 @@ function MinuteCandlestickChart({
       return;
     }
 
-    const { left, right, top, priceBottom, volumeTop, bottom, plotWidth, min, max, x, y } = plot;
+    const { left, right, top, priceBottom, volumeTop, volumeBottom, bottom, plotWidth, min, max, x, y } = plot;
     const plotRight = left + plotWidth;
     if (fixedCnSession) {
       context.save();
@@ -502,6 +516,8 @@ function MinuteCandlestickChart({
     context.moveTo(plotRight + 0.5, top);
     context.lineTo(plotRight + 0.5, priceBottom);
     context.stroke();
+    const quoteY = Math.max(top + 10, Math.min(priceBottom - 10, y(quote.price)));
+    const showQuoteBadge = !hover || Math.abs(hover.y - quoteY) >= 22;
     for (let step = 0; step <= 4; step += 1) {
       const lineY = top + ((priceBottom - top) / 4) * step;
       const tickPrice = max - ((max - min) / 4) * step;
@@ -510,6 +526,7 @@ function MinuteCandlestickChart({
       context.moveTo(left, lineY + 0.5);
       context.lineTo(left + plotWidth, lineY + 0.5);
       context.stroke();
+      if ((showQuoteBadge && Math.abs(lineY - quoteY) < 18) || (hover && Math.abs(lineY - hover.y) < 18)) continue;
       context.fillStyle = text;
       context.textAlign = "right";
       context.fillText(tickPrice.toFixed(priceDigits), left - 13, lineY + 4);
@@ -534,7 +551,6 @@ function MinuteCandlestickChart({
     context.fillText(referenceLabel + " · 0.00%", plotRight - 8, previousY - 6);
 
     const quoteColor = quote.change === 0 ? text : quote.change > 0 ? up : down;
-    const quoteY = Math.max(top + 10, Math.min(priceBottom - 10, y(quote.price)));
     context.strokeStyle = quoteColor;
     context.globalAlpha = 0.5;
     context.setLineDash([2, 4]);
@@ -545,27 +561,29 @@ function MinuteCandlestickChart({
     context.setLineDash([]);
     context.globalAlpha = 1;
 
-    const quoteLeftBadgeX = 7;
-    const quoteLeftBadgeWidth = left - 17;
-    const quoteRightBadgeX = plotRight + 8;
-    const quoteRightBadgeWidth = right - 16;
-    context.fillStyle = surface;
-    context.fillRect(quoteLeftBadgeX, quoteY - 10, quoteLeftBadgeWidth, 20);
-    context.fillRect(quoteRightBadgeX, quoteY - 10, quoteRightBadgeWidth, 20);
-    context.strokeStyle = quoteColor;
-    context.globalAlpha = 0.62;
-    context.strokeRect(quoteLeftBadgeX + 0.5, quoteY - 9.5, quoteLeftBadgeWidth - 1, 19);
-    context.strokeRect(quoteRightBadgeX + 0.5, quoteY - 9.5, quoteRightBadgeWidth - 1, 19);
-    context.globalAlpha = 1;
-    context.fillStyle = quoteColor;
-    context.font = "700 10px ui-monospace, Menlo, monospace";
-    context.textAlign = "right";
-    context.fillText(quote.price.toFixed(priceDigits), quoteLeftBadgeX + quoteLeftBadgeWidth - 7, quoteY + 4);
-    context.textAlign = "left";
-    context.fillText(`${quote.changePct > 0 ? "+" : ""}${quote.changePct.toFixed(2)}%`, quoteRightBadgeX + 7, quoteY + 4);
+    if (showQuoteBadge) {
+      const quoteLeftBadgeX = 7;
+      const quoteLeftBadgeWidth = left - 17;
+      const quoteRightBadgeX = plotRight + 8;
+      const quoteRightBadgeWidth = right - 16;
+      context.fillStyle = surface;
+      context.fillRect(quoteLeftBadgeX, quoteY - 10, quoteLeftBadgeWidth, 20);
+      context.fillRect(quoteRightBadgeX, quoteY - 10, quoteRightBadgeWidth, 20);
+      context.strokeStyle = quoteColor;
+      context.globalAlpha = 0.62;
+      context.strokeRect(quoteLeftBadgeX + 0.5, quoteY - 9.5, quoteLeftBadgeWidth - 1, 19);
+      context.strokeRect(quoteRightBadgeX + 0.5, quoteY - 9.5, quoteRightBadgeWidth - 1, 19);
+      context.globalAlpha = 1;
+      context.fillStyle = quoteColor;
+      context.font = "700 10px ui-monospace, Menlo, monospace";
+      context.textAlign = "right";
+      context.fillText(quote.price.toFixed(priceDigits), quoteLeftBadgeX + quoteLeftBadgeWidth - 7, quoteY + 4);
+      context.textAlign = "left";
+      context.fillText(`${quote.changePct > 0 ? "+" : ""}${quote.changePct.toFixed(2)}%`, quoteRightBadgeX + 7, quoteY + 4);
+    }
 
-    const candleStep = fixedCnSession ? plotWidth / CN_TRADING_MINUTES : plotWidth / visibleCandles.length;
-    const candleWidth = Math.max(fixedCnSession ? 0.72 : 1.2, Math.min(9, candleStep * (fixedCnSession ? 0.74 : 0.64)));
+    const candleStep = plot.minuteWidth;
+    const candleWidth = Math.min(candleStep, 9, Math.max(0.72, candleStep * (fixedCnSession ? 0.74 : 0.64)));
     visibleCandles.forEach((item, index) => {
       const color = item.close >= item.open ? up : down;
       const candleX = x(index);
@@ -589,7 +607,7 @@ function MinuteCandlestickChart({
       context.beginPath();
       visibleCandles.forEach((item, index) => {
         // Keep missing minute intervals blank even when the remaining data is displayed.
-        if (index && sessionMinuteOffsets && sessionMinuteOffsets[index] === sessionMinuteOffsets[index - 1] + 1) context.lineTo(x(index), y(item.close));
+        if (index && visibleEntries[index].minuteOffset === visibleEntries[index - 1].minuteOffset + 1) context.lineTo(x(index), y(item.close));
         else context.moveTo(x(index), y(item.close));
       });
       context.stroke();
@@ -598,9 +616,12 @@ function MinuteCandlestickChart({
 
     const maxVolume = Math.max(...visibleCandles.map((item) => item.volume), 1);
     visibleCandles.forEach((item, index) => {
-      const height = (item.volume / maxVolume) * (bottom - volumeTop);
+      const height = (item.volume / maxVolume) * (volumeBottom - volumeTop);
       context.fillStyle = item.close >= item.open ? `${up}99` : `${down}99`;
-      context.fillRect(x(index) - candleWidth / 2, bottom - height, candleWidth, height);
+      context.fillRect(x(index) - candleWidth / 2, volumeBottom - height, candleWidth, height);
+    });
+    drawMinuteMacd(context, visibleEntries, plot, candleWidth, {
+      text, grid, up, down, dif: appearance === "dark" ? "#ffc162" : "#af6900", dea: appearance === "dark" ? "#85b0ff" : "#2454d6",
     });
 
     visibleGuides.forEach((guide, index) => {
@@ -640,9 +661,12 @@ function MinuteCandlestickChart({
       });
     } else {
       const labelCount = Math.min(5, visibleCandles.length, Math.max(1, Math.floor(plotWidth / 45)));
+      let previousLabel = -Infinity;
       for (let tick = 0; tick < labelCount; tick++) {
         const index = Math.round(tick * (visibleCandles.length - 1) / Math.max(1, labelCount - 1));
+        if (x(index) - previousLabel < 44) continue;
         context.fillText(visibleCandles[index].time, x(index), size.height - 6);
+        previousLabel = x(index);
       }
     }
 
@@ -652,6 +676,8 @@ function MinuteCandlestickChart({
       context.setLineDash([3, 4]);
       context.beginPath();
       context.moveTo(hover.x, top);
+      context.lineTo(hover.x, volumeBottom);
+      context.moveTo(hover.x, plot.macdTop);
       context.lineTo(hover.x, bottom);
       context.moveTo(left, hover.y);
       context.lineTo(left + plotWidth, hover.y);
@@ -677,7 +703,7 @@ function MinuteCandlestickChart({
       context.textAlign = "left";
       context.fillText(`${hoverChangePct > 0 ? "+" : ""}${hoverChangePct.toFixed(2)}%`, rightBadgeX + 7, hover.y + 4);
     }
-  }, [fixedCnSession, hover, market, plot, previousClose, priceDigits, quote.change, quote.changePct, quote.price, referenceLabel, sessionMinuteOffsets, size, visibleCandles, visibleEntries, visibleGuides]);
+  }, [appearance, fixedCnSession, hover, market, plot, previousClose, priceDigits, quote.change, quote.changePct, quote.price, referenceLabel, size, visibleCandles, visibleEntries, visibleGuides]);
 
   const pointFromIndex = (index: number): HoverPoint => {
     return { time: candles[index].time };
@@ -688,15 +714,17 @@ function MinuteCandlestickChart({
     const rect = event.currentTarget.getBoundingClientRect();
     const pointerX = (event.clientX - rect.left) * (size.width / Math.max(rect.width, 1));
     const pointerY = (event.clientY - rect.top) * (size.height / Math.max(rect.height, 1));
-    const localIndex = fixedCnSession
-      ? visibleEntries.reduce((closest, _entry, index) => Math.abs(plot.x(index) - pointerX) < Math.abs(plot.x(closest) - pointerX) ? index : closest, 0)
-      : Math.max(0, Math.min(visibleCandles.length - 1, Math.floor(((pointerX - plot.left) / Math.max(plot.plotWidth, 1)) * visibleCandles.length)));
-    if (pointerX < plot.left || pointerX > plot.left + plot.plotWidth
-      || (fixedCnSession && Math.abs(plot.x(localIndex) - pointerX) > plot.plotWidth / CN_TRADING_MINUTES / 2 + 0.001)) {
+    const localIndex = visibleEntries.reduce((closest, _entry, index) =>
+      Math.abs(plot.x(index) - pointerX) < Math.abs(plot.x(closest) - pointerX) ? index : closest, 0);
+    if (pointerX < plot.left || pointerX > plot.left + plot.plotWidth) {
       setHover(null);
       return;
     }
-    setHover({ time: visibleEntries[localIndex].candle.time, pointerY });
+    if (Math.abs(plot.x(localIndex) - pointerX) > plot.minuteWidth / 2 + 0.001) {
+      setHover({ time: plot.timeAt(pointerX) });
+      return;
+    }
+    setHover({ time: visibleEntries[localIndex].candle.time, pointerY: pointerY <= plot.priceBottom ? pointerY : undefined });
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLCanvasElement>) => {
@@ -723,18 +751,21 @@ function MinuteCandlestickChart({
   const hoveredChange = hoveredCandle ? hoveredCandle.close - previous : 0;
   const hoveredChangePct = hoveredCandle && previous > 0 ? (hoveredChange / previous) * 100 : 0;
   const quoteDirection = quote.change === 0 ? "" : quote.change > 0 ? "is-up" : "is-down";
+  const widePrices = hoveredCandle && [hoveredCandle.open, hoveredCandle.high, hoveredCandle.low, hoveredCandle.close]
+    .some(price => quotePrice(price, market).length >= 8);
 
   return (
     <div className="realtime-chart-frame">
-      <div className={`realtime-canvas-wrap ${fixedCnSession ? "is-fixed-session" : ""} ${isDragging ? "is-dragging" : ""}`} ref={wrapRef}>
-        <div
-          className="realtime-chart-quote"
-          aria-label={`最新价 ${quote.price.toFixed(priceDigits)}，涨跌 ${quote.change >= 0 ? "+" : ""}${quote.change.toFixed(priceDigits)}，涨跌幅 ${quote.changePct >= 0 ? "+" : ""}${quote.changePct.toFixed(2)}%`}
-        >
-          <span>{quote.marketStatus}{quote.time && ` · ${quote.time}`}{priceReview?.result ? " · 复权" : priceReview?.issue ? " · 原始" : ""}</span>
-          <strong className={quoteDirection}>{quote.price.toFixed(priceDigits)}</strong>
-          <em className={quoteDirection}>{quote.change >= 0 ? "+" : ""}{quote.change.toFixed(priceDigits)} · {quote.changePct >= 0 ? "+" : ""}{quote.changePct.toFixed(2)}%</em>
-        </div>
+      <div
+        className="realtime-chart-quote"
+        aria-label={`最新价 ${quote.price.toFixed(priceDigits)}，涨跌 ${quote.change >= 0 ? "+" : ""}${quote.change.toFixed(priceDigits)}，涨跌幅 ${quote.changePct >= 0 ? "+" : ""}${quote.changePct.toFixed(2)}%`}
+      >
+        <span>{quote.marketStatus}{quote.time && ` · ${quote.time}`}{priceReview?.result ? " · 复权" : priceReview?.issue ? " · 原始" : ""}</span>
+        <strong className={quoteDirection}>{quote.price.toFixed(priceDigits)}</strong>
+        <em className={quoteDirection}>{quote.change >= 0 ? "+" : ""}{quote.change.toFixed(priceDigits)} · {quote.changePct >= 0 ? "+" : ""}{quote.changePct.toFixed(2)}%</em>
+      </div>
+      <div className="realtime-chart-inspection">
+        <div className={`realtime-canvas-wrap ${fixedCnSession ? "is-fixed-session" : ""} ${isDragging ? "is-dragging" : ""}`} ref={wrapRef}>
         <canvas
         ref={canvasRef}
         role="img"
@@ -851,13 +882,27 @@ function MinuteCandlestickChart({
         onFocus={() => { if (!hover && visibleEntries.length) setHover(pointFromIndex(visibleEntries.at(-1)?.index ?? 0)); }}
         onKeyDown={handleKeyDown}
         />
+        {visibleEntries.length > 0 && (
+          <div className="minute-macd-legend" data-compact={size.width < 620} data-tight={size.width < 390}
+            style={{ top: plot.volumeBottom + 6, height: plot.macdTop - plot.volumeBottom - 12 }}>
+            <div><strong>MACD (12,26,9)</strong><span>当日初始化{paused ? " · 仅供查看" : ""}</span></div>
+            <div role="status" aria-label="分钟 MACD" aria-atomic="true">
+              <time>{macdEntry?.candle.time ?? selection?.time}</time>
+              <span className="minute-dif">DIF <b>{macdNumber(macdEntry?.dif)}</b></span>
+              <span className="minute-dea">DEA <b>{macdNumber(macdEntry?.dea)}</b></span>
+              <span className={macdEntry && macdEntry.hist > 0 ? "is-up" : macdEntry && macdEntry.hist < 0 ? "is-down" : ""}>柱 <b>{macdNumber(macdEntry?.hist)}</b></span>
+            </div>
+          </div>
+        )}
+        </div>
         {hover && hoveredCandle ? (
           <div
             className="realtime-hover-card"
+            data-wide-prices={widePrices}
             role="status"
-            style={{
-              ...(hover.x < size.width / 2 ? { right: size.width < 368 ? 8 : 90 } : { left: 8 }),
-              top: Math.min(size.height - 230, Math.max(plot.top + 8, hover.y - 48)),
+            style={plot.plotWidth < 540 ? { position: "static", margin: "8px auto", boxShadow: "none" } : {
+              ...(hover.x < plot.left + plot.plotWidth / 2 ? { right: plot.right + 8 } : { left: plot.left + 8 }),
+              top: Math.max(plot.top + 8, Math.min(plot.volumeBottom - 274, hover.y - 48)),
             }}
           >
             <header><strong>{hoveredCandle.time}</strong><span className={hoveredChange ? hoveredChange > 0 ? "is-up" : "is-down" : ""}>较{hover.index > 0 ? "前根" : referenceLabel} {hoveredChange > 0 ? "+" : ""}{hoveredChange.toFixed(priceDigits)} · {hoveredChangePct > 0 ? "+" : ""}{hoveredChangePct.toFixed(2)}%</span></header>
@@ -917,33 +962,99 @@ function calculatePlot(
   previousClose: number,
   currentPrice: number,
   size: { width: number; height: number },
-  sessionMinuteOffsets?: number[],
+  sessionMinuteOffsets: { fixedCnSession: boolean; offsets: number[] },
 ) {
   const mobileWidth = size.width <= 520;
-  const stackedHeader = size.width < 360;
-  const fixedSession = Array.isArray(sessionMinuteOffsets);
-  const left = mobileWidth ? 58 : 72;
+  const { fixedCnSession, offsets } = sessionMinuteOffsets;
+  const high = Math.max(previousClose, currentPrice, ...candles.map((item) => item.high));
+  const left = Math.max(mobileWidth ? 58 : 72, high.toFixed(3).length * 6 + 28);
   const right = mobileWidth ? 64 : 82;
-  const top = fixedSession ? 78 : stackedHeader ? 142 : 74;
-  const priceBottom = Math.round(size.height * 0.76);
-  const volumeTop = priceBottom + 22;
+  const top = 20;
   const bottom = size.height - 28;
+  const macdTop = bottom - Math.min(148, Math.round(size.height * 0.2));
+  const volumeBottom = macdTop - (size.width < 390 ? 88 : size.width < 620 ? 66 : 44);
+  const volumeTop = volumeBottom - Math.round(size.height * 0.11);
+  const priceBottom = volumeTop - 22;
   const plotWidth = Math.max(1, size.width - left - right);
   let min = Math.min(previousClose, currentPrice, ...candles.map((item) => item.low));
-  let max = Math.max(previousClose, currentPrice, ...candles.map((item) => item.high));
+  let max = high;
   if (!Number.isFinite(min) || !Number.isFinite(max)) { min = previousClose * 0.99; max = previousClose * 1.01; }
   const padding = Math.max((max - min) * 0.1, max * 0.002);
   min -= padding;
   max += padding;
-  const x = (index: number) => {
-    if (!fixedSession) return left + ((index + 0.5) / Math.max(candles.length, 1)) * plotWidth;
-    const halfMinute = plotWidth / CN_TRADING_MINUTES / 2;
-    const raw = left + ((sessionMinuteOffsets[index] ?? 0) / CN_TRADING_MINUTES) * plotWidth;
-    // Centre each bar inside its interval, left of its end label.
-    return Math.max(left + halfMinute, Math.min(left + plotWidth - halfMinute, raw - halfMinute));
+  // A minute is an interval ending at its timestamp. CN has a fixed trading
+  // day; US zoom changes the endpoints but must not compress missing minutes.
+  const first = fixedCnSession ? 1 : offsets[0] ?? 0;
+  const slots = fixedCnSession ? CN_TRADING_MINUTES : Math.max(1, (offsets.at(-1) ?? first) - first + 1);
+  const minuteWidth = plotWidth / slots;
+  const x = (index: number) => left + Math.max(0.5, Math.min(slots - 0.5, offsets[index] - first + 0.5)) * minuteWidth;
+  const timeAt = (coordinate: number) => {
+    const slot = first + Math.min(slots - 1, Math.floor((coordinate - left) / minuteWidth));
+    const minute = fixedCnSession ? slot + 570 + (slot > 120 ? 90 : 0) : slot;
+    return `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
   };
   const y = (price: number) => top + ((max - price) / Math.max(max - min, 0.0001)) * (priceBottom - top);
-  return { left, right, top, priceBottom, volumeTop, bottom, plotWidth, min, max, x, y };
+  return { left, right, top, priceBottom, volumeTop, volumeBottom, macdTop, bottom, plotWidth, minuteWidth, min, max, x, y, timeAt };
+}
+
+function macdNumber(value?: number) {
+  if (value == null || !Number.isFinite(value)) return "—";
+  const absolute = Math.abs(value);
+  return absolute > 0 && absolute < 0.001 ? value.toPrecision(3) : value.toFixed(4);
+}
+
+function drawMinuteMacd(
+  context: CanvasRenderingContext2D,
+  entries: MinuteChartEntry[],
+  { x, left, plotWidth, macdTop, bottom }: ReturnType<typeof calculatePlot>,
+  barWidth: number,
+  colors: { up: string; down: string; text: string; grid: string; dif: string; dea: string },
+) {
+  const peak = Math.max(...entries.flatMap(({ dif, dea, hist }) => [Math.abs(dif), Math.abs(dea), Math.abs(hist)]));
+  const zero = (macdTop + bottom) / 2;
+  const y = (value: number) => zero - (value / (peak || 1)) * (zero - macdTop - 5);
+  context.save();
+  context.font = "11px ui-monospace, Menlo, monospace";
+  context.textAlign = "right";
+  context.fillStyle = colors.text;
+  context.fillText("0", left - 12, zero + 4);
+  context.strokeStyle = colors.grid;
+  context.lineWidth = 1;
+  context.beginPath();
+  context.moveTo(left, zero);
+  context.lineTo(left + plotWidth, zero);
+  context.stroke();
+  if (Number.isFinite(peak) && peak > 0) {
+    for (const value of [peak, -peak]) {
+      context.fillText(macdNumber(value), left - 12, y(value) + 4, left - 16);
+    }
+    context.globalAlpha = 0.68;
+    entries.forEach(({ hist }, index) => {
+      if (hist === 0) return;
+      const end = y(hist);
+      context.fillStyle = hist > 0 ? colors.up : colors.down;
+      context.fillRect(x(index) - barWidth / 2, Math.min(zero, end), barWidth, Math.abs(end - zero));
+    });
+    context.globalAlpha = 1;
+    for (const line of ["dif", "dea"] as const) {
+      context.strokeStyle = colors[line];
+      context.lineWidth = 1.5;
+      context.beginPath();
+      entries.forEach((entry, index) => {
+        const value = y(entry[line]);
+        if (index && entry.minuteOffset === entries[index - 1].minuteOffset + 1) context.lineTo(x(index), value);
+        else {
+          context.moveTo(x(index), value);
+          if (entries[index + 1]?.minuteOffset !== entry.minuteOffset + 1) {
+            // A lone observed minute still has a value, but no line across the gap.
+            context.arc(x(index), value, 0.75, 0, Math.PI * 2);
+          }
+        }
+      });
+      context.stroke();
+    }
+  }
+  context.restore();
 }
 
 function summarizeMinuteWindow(candles: RealtimeMinuteCandle[]) {

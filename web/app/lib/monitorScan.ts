@@ -3,6 +3,10 @@ import { usScoreEvidence } from "./screenerSession.ts";
 import { mainBoard, mergeRound, scoreQueue, scoringCoverage } from "./scanRanking.ts";
 import { readScan, writeScan } from "./scanPersistence.ts";
 import { validStrategySamples } from "./strategyEvidence.ts";
+import { POST as cnRealtime } from "../api/realtime-market/route.ts";
+import { createRealtimeFeed } from "./realtimeFeed.ts";
+import { refreshFinalists } from "./candidateRefresh.ts";
+import { candidateSnapshotIssue } from "./screenerAssessment.ts";
 import type { ScreenerFeed, ScreenerMarket, ScreenerOpportunity } from "./screenerTypes.ts";
 
 type Progress = { parts: string[]; retried: string[]; repairs: number; expiresAt: string };
@@ -138,28 +142,35 @@ export async function advanceScan(db: D1Database, user: string, market: Screener
   return { feed, progress, parts, pending: pending.length, version: part };
 }
 
-export async function candidatePage(db: D1Database, user: string, market: ScreenerMarket, cursor: string | null) {
+export async function candidatePage(db: D1Database, user: string, market: ScreenerMarket, cursor: string | null,
+  refresh?: AbortSignal) {
   const row = await db.prepare("SELECT payload FROM monitor_snapshots WHERE user_key=? AND key=?")
     .bind(user, "scan-" + market).first<{ payload: string }>();
   const saved = row && JSON.parse(row.payload);
   const version: string | undefined = cursor?.split(":")[0] ?? saved?.batch?.version;
   if (!version || !saved) return null;
   const scope = await scanScope(user, market);
-  const parts: string[] | undefined = version === saved.batch?.version ? saved.parts
+  const parts: string[] | undefined = !refresh && version === saved.batch?.version ? saved.parts
     : await readScan<string[]>(scope + version + "/parts", db);
   if (!parts || parts.at(-1) !== version) return null;
   const offset = cursor ? Number(cursor.split(":")[1]) : 0;
   // Hold one historical read per market separately from the advancing writer.
   const cached = completed.get(scope + "read");
-  const ranking = cached?.version === version ? cached : await restore(db, scope, market, parts);
+  const ranking = cached?.version === version ? cached : await restore(db, scope, market, parts, refresh);
   const { feed } = ranking;
   if (offset > 0 && (offset >= feed.opportunities.length || offset % 36 !== 0)) return null;
+  if (refresh && (offset !== 0 || market !== "CN" || feed.diagnostics.modelVersion !== screenerModelVersion
+    || feed.diagnostics.resumedFrom || feed.diagnostics.roundUnavailable)) return null;
   if (completed.get(scope)?.version !== version) remember(scope + "read", ranking);
   const rows = await detailRows(db, scope, ranking, offset);
   const symbols = new Set(rows.map(item => item.symbol));
   const strategySamples = Object.fromEntries(Object.entries(feed.strategySamples!).map(([key, events]) =>
     [key, events.filter(event => symbols.has(event.security))]));
+  const finalists = refresh ? await refreshFinalists(rows, feed.tradeDate, refresh,
+    createRealtimeFeed(async (path, init) => cnRealtime(new Request("https://monitor.invalid" + path, init))).request) : undefined;
   return { market, version, fetchedAt: feed.fetchedAt, tradeDate: feed.tradeDate, model: feed.diagnostics.modelVersion,
+    priceBasis: "rows.price 为评分时点原价", quoteIssue: candidateSnapshotIssue(feed, new Date()),
+    ...(finalists && { finalists }),
     ...(market === "US" ? usScoreEvidence(feed.tradeDate, new Date()) : {}),
     total: feed.opportunities.length, rows, strategySamples, strategyEvidence: feed.strategyEvidence,
     rankStart: offset + 1, startedAt: feed.diagnostics.round?.startedAt, resumed: !!feed.diagnostics.resumedFrom,

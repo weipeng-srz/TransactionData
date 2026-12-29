@@ -190,8 +190,11 @@ test("optional verification respects the deadline, leaves original captures unto
 test("shared public quote cache does not replay a conflicting, unavailable or superseded observation", async t => {
   t.mock.timers.enable({ apis: ["Date"], now });
   const request = new Request("https://example.com", { headers: { "X-TrendSight-Snapshot": "shared" } });
-  const read = (load, req = request) => sharedQuote("CN", code, req, load);
-  const snapshot = status => ({ price: 12.12, minuteStatus: "ready", fetchedAt: new Date().toISOString(), crossCheck: { status } });
+  // Keep this cache independent from the route test's disputed 000001.
+  const symbol = "000002";
+  const read = (load, req = request) => sharedQuote("CN", symbol, req, load);
+  const snapshot = status => ({ code: symbol, date: day, time: a.time, price: 12.12,
+    minuteStatus: "ready", fetchedAt: new Date().toISOString(), crossCheck: { status } });
   const earlier = snapshot("matched");
   const gate = Promise.withResolvers();
   const lateRead = read(() => gate.promise);

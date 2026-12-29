@@ -96,7 +96,7 @@ export async function readMonitorRisk(db: D1Database, user: string, now: Date, s
   const windows = ([60, 120] as const).map(days => ({
     days,
     groups: buildPortfolioRisk(holdings, quotes, quotes, days, now).map(({ rows, excluded, ...group }) => ({
-      ...group, included: rows.length, scope: rows.length === group.total ? "full" : rows.length ? "partial" : "none",
+      ...group, included: rows.length,
       rows: rows.map(({ key, code, name, weight, varianceShare, retained }) =>
         ({ key, code, name, weight, varianceShare, retained, ...evidence(key) })),
       excluded: excluded.map(item => ({ ...item, reason: issues.get(item.key) ?? item.reason, ...evidence(item.key) })),

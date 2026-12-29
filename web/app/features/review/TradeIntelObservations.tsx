@@ -23,16 +23,18 @@ export default function TradeIntelObservations({ journal, userId, saving, onImpo
   const [limit, setLimit] = useState(pageSize);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [binding, setBinding] = useState("");
 
   useEffect(() => () => { request.current++; controller.current?.abort(); }, []);
 
   function clear() {
     request.current++;
     controller.current?.abort();
+    setBinding("");
     setSource(null); setSelected(new Set()); setError(""); setQuery(""); setLimit(pageSize); setLoading(false);
   }
 
-  async function readOnline() {
+  async function readOnline(checkOnly = false) {
     clear();
     const token = request.current;
     const abort = new AbortController();
@@ -40,7 +42,15 @@ export default function TradeIntelObservations({ journal, userId, saving, onImpo
     const timeout = setTimeout(() => abort.abort(), 15_000);
     setLoading(true);
     try {
-      const response = await fetch("/api/trade-intel", { cache: "no-store", redirect: "error", signal: abort.signal });
+      const response = await fetch("/api/trade-intel", { method: checkOnly ? "HEAD" : "GET", cache: "no-store", redirect: "error", signal: abort.signal });
+      if (token !== request.current) return;
+      if (checkOnly) {
+        if (response.status === 401) throw new Error("请先登录。");
+        if (response.status === 404) throw new Error("当前账户未启用在线联查。请核对 Worker 的 TRADE_INTEL_ACCOUNT 与 TRADE_INTEL_ORIGIN，或选择本机日志。");
+        if (response.status !== 204) throw new Error("无法确认绑定，请核对服务版本或稍后重试。");
+        setBinding("当前账户已绑定。尚未读取日志，点击「在线只读联查」可验证服务连接。");
+        return;
+      }
       const data = await response.json();
       if (token !== request.current) return;
       if (!response.ok) throw new Error(data.error || "在线联查失败");
@@ -102,7 +112,8 @@ export default function TradeIntelObservations({ journal, userId, saving, onImpo
       <code>{'{"id":"example-01","market":"US","code":"XYZ","date":"2026-10-20","action":"暂不买入","reason":"等待财报核实","nextAction":"复查收入增速","reviewDate":"2026-10-30"}'}</code>
     </details>
     <div className={styles.actions}>
-      <button type="button" onClick={readOnline} disabled={saving || loading}>在线只读联查</button>
+      <button type="button" onClick={() => readOnline(true)} disabled={saving || loading || !!source}>检查联查绑定</button>
+      <button type="button" onClick={() => readOnline()} disabled={saving || loading}>在线只读联查</button>
       <label>选择观察日志<input type="file" accept=".html,.htm,.json,.jsonl,.ndjson,application/json,text/html" disabled={saving}
         onChange={event => {
           const file = event.target.files?.[0];
@@ -112,6 +123,7 @@ export default function TradeIntelObservations({ journal, userId, saving, onImpo
       {loading && <span role="status">正在读取…</span>}
       {(loading || source || error) && <button type="button" disabled={saving} onClick={clear}>清除预览</button>}
     </div>
+    {binding && !source && !error && <p role="status">{binding}</p>}
     {error && <p role="alert">{error}</p>}
     {source && <>
       <p role="status">{source.name} · 共 {rows.length} 条

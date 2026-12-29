@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 206" fill="none">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#91bffd" stop-opacity=".52"/><stop offset="1" stop-color="#b2e4ff" stop-opacity=".12"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2=".14" y2="1">
+      <stop stop-color="#2957c6"/><stop offset="1" stop-color="#77b4f9"/>
+    </linearGradient>
+    <linearGradient id="river" x1=".1" y1=".1" x2="1" y2=".2">
+      <stop stop-color="#87c8ff" stop-opacity="0"/><stop offset="1" stop-color="#5b9ff0" stop-opacity=".53"/>
+    </linearGradient>
+    <pattern id="floors" width="3" height="4.5" patternUnits="userSpaceOnUse">
+      <path d="M0 0h3" stroke="#deefff" stroke-width="2"/>
+    </pattern>
+  </defs>
+  <circle cx="224" cy="126" r="111" fill="url(#sky)"/>
+  <circle cx="151" cy="84" r="35" fill="#ffcb80"/>
+  <path d="M67 79h40l6-5h34m124-33h29l7-4h40M79 90h7m-27 0h13m263-8h30" stroke="#88b5ef" stroke-linecap="round" opacity=".75"/>
+  <path d="M19 171v-12h13v-9h11v10h7v-24h12v15h6v-10h8v-20h11v16h11v-16h9v34h10v-15h22v-31h10v14h12v16h8V88h12v30h14v-11h12v17h13V95h18v19h20V78h14v13h14v25h13V93h22v24h12V65h18v67h8v-20h7v-23h14v82" fill="#abcfff" opacity=".59"/>
+  <path d="M42 171v-10h12v-5h15v-28h10v27h9v-20h16v29h46v-35h9v20h28v-26h15v18h126v-41h13v17h3V83h10l9 9v41h7v-27h10v65" fill="#699def" opacity=".67"/>
+  <!-- Oriental Pearl -->
+  <g stroke="#2758ba" stroke-linecap="round">
+    <path d="M128 19v57m-3-30h6m-6 8h6m-6 8h6" stroke-width="1.5"/>
+    <path d="M128 42v30m-3 8v40m6-40v40m-3 14v37m-6-43-26 43m38-43 26 43" stroke-width="4"/>
+    <path d="M128 119v-26m0 41v36m-7-39-18 40m32-40 18 40" stroke="#86bbfb" stroke-width="2"/>
+    <circle cx="128" cy="50" r="3" fill="#618ef0"/>
+    <circle cx="128" cy="75" r="10" fill="#4773da"/>
+    <circle cx="128" cy="127" r="15" fill="#3a68ca"/>
+  </g>
+  <path d="M123 67c-4 12 2 17 8 17-12 3-18-11-8-17m-1 46c-8 16 1 25 12 27-16 6-29-16-12-27" fill="#719feb"/>
+  <path d="M118 74h20m-19 4h18m-24 46h30m-30 4h30m-29 4h28" stroke="#c4eaff" stroke-width="2"/>
+  <!-- Shanghai World Financial Center, Jin Mao Tower and Shanghai Tower -->
+  <path fill="url(#glass)" fill-rule="evenodd" d="M249 36h24l8 135h-45zm5 6-5 15h20l-2-15z"/>
+  <path d="m249 36-5 135h-12l12-127zm22 8 10 127h6L274 51z" fill="#8ab9f5"/>
+  <path d="M258 61h13l5 105h-18z" fill="url(#floors)" opacity=".55"/>
+  <path d="M184 171v-50h5v-18h5V88h5V74h4V63h4V48h4v15h5v11h4v14h4v15h5v18h5v50" fill="url(#glass)"/>
+  <path d="M209 49V33m-24 90h48m-43-18h38m-34-16h30m-26-14h22m-17-11h13" stroke="#3566c8" stroke-width="2"/>
+  <path d="M207 66v104m6-104v104m-13-91v91m19-91v91m-25-60v60m31-60v60" stroke="#a6d3ff" stroke-width="2"/>
+  <path d="M277 171c-2-68 23-99 10-135l5-8 23-6c20 55 1 95 24 149" fill="url(#glass)"/>
+  <path d="M315 22c-7 47 21 82-19 149h-19c52-66 20-103 38-149Z" fill="#a0cbff"/>
+  <path d="M300 26c-1 23 13 92-22 141m34-139c-12 47 13 96-30 139" stroke="#6aa3f2" stroke-width="1.4"/>
+  <path d="M321 57c-3 58 3 77-13 113m-16-138c21 57-7 67-10 112" stroke="#bbddfc"/>
+  <!-- Bund riverfront -->
+  <path d="M46 171h35v-16h7v-10h7v26h57v-17h6v-11h17v8h14v-17h9v37h20v-23h6v-14h20v9h7v18h13v-13h7v-5h10v7h15v-16h22v17h7v-28h10v-4h9v20h21v-11h15v43" fill="#4879da"/>
+  <path d="M157 149h16v22h-16zm71-10h13v23h-13zm73-2h13v29h-13zm29-8h10v25h-10z" fill="url(#floors)" opacity=".8"/>
+  <path d="M84 171v-8h14l4-5h32l5 9h10v4h32v-10h22v-6h16v16h21v-8h8v-9h10v10h10v-7h35v14h12v-8h20v-11h5v-12h11v20h18v-9h11v20" fill="#2550ad"/>
+  <path d="M0 171h380v35H0z" fill="url(#river)"/>
+  <path d="M92 175h58m13 6h18m4-6h76m-29 13h29m13-8h58m10 6h31m-61 9h23m-220-8h32m68-6h36m-7 15h41" stroke="#5c91e0" stroke-width="2" opacity=".62"/>
+  <path d="M65 179h49m28 6h18m16 3h31m-9-11h35m16 6h51m39-5h35m-101 13h43m-93 7h30" stroke="#d7eeff" stroke-width="2" opacity=".8"/>
+</svg>

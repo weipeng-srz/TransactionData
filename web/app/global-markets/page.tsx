@@ -7,7 +7,7 @@ import KlineViewportControls from "../components/KlineViewportControls";
 import SiteBanner from "../components/SiteBanner";
 import { plotIndexFromPointer } from "../lib/chartInteraction";
 import { previousEquitySessions } from "../lib/equitySessions";
-import { analyzeShanghaiIndexHistory, summarizeIndexBreadth, GLOBAL_INDEXES, type ASharePressure, type FearGaugeCandle, type FearGaugeQuote, type GlobalIndexFeed, type GlobalIndexQuote, type GlobalRegion, type ShanghaiIndexCandle } from "../lib/globalIndexes";
+import { analyzeShanghaiIndexHistory, summarizeIndexBreadth, validSnapshot, GLOBAL_INDEXES, type ASharePressure, type FearGaugeCandle, type FearGaugeQuote, type GlobalIndexFeed, type GlobalIndexQuote, type GlobalRegion, type ShanghaiIndexCandle } from "../lib/globalIndexes";
 import {
   bindKlineWheelGuard,
   getKlineWheelIntent,
@@ -25,7 +25,10 @@ import { parseStockRoute } from "../lib/security";
 import { US_INDEXES, type USIndexSessionQuote, type USMarketPhase } from "../lib/usMarketIndexes";
 import { WorkspacePanel, WorkspaceTabs } from "../components/WorkspaceTabs";
 import { useWorkspaceView } from "../hooks/useWorkspaceView";
+import { workspaceAnchor } from "../lib/workspaceNavigation";
 import MarketMap from "../features/global-markets/MarketMap";
+import USIndexTrend from "../features/global-markets/USIndexTrend";
+import IndexMacd from "../features/global-markets/IndexMacd";
 import MarketOverview from "../features/global-markets/MarketOverview";
 import { fearTone, formatPrice, localCollectionTime, quoteClock, shanghaiHistorySource, shanghaiSource, signedPercent, tone } from "../features/global-markets/format";
 import styles from "../features/global-markets/GlobalWorkspace.module.css";
@@ -40,36 +43,15 @@ const globalAnchors = {
 } as const;
 const globalTabs = [
   { id: "overview", label: "市场概览" }, { id: "regions", label: "区域行情" },
-  { id: "trend", label: "上证趋势" }, { id: "map", label: "市场地图" },
+  { id: "trend", label: "指数趋势" }, { id: "map", label: "市场地图" },
 ] as const;
 
-type FeedState = "loading" | "live" | "refreshing" | "error";
+const trendKeys = ["shanghai", "sp500", "nasdaq", "dow"] as const;
+const trendLabels = { shanghai: "上证指数", sp500: "标普 500", nasdaq: "纳斯达克综合", dow: "道琼斯工业" };
+const trendAnchors = { "shanghai-index": "shanghai" } as const;
+const trendContext = { view: "trend" };
 
-// Adopt the snapshot atomically. A broken refresh must leave both the previous
-// prices and their collection time intact, including data in inactive tabs.
-function validSnapshot(data: GlobalIndexFeed) {
-  if (!Array.isArray(data?.quotes) || !Array.isArray(data.usQuotes) || !(data.quotes.length + data.usQuotes.length)
-    || typeof data.fetchedAt !== "string" || !Number.isFinite(Date.parse(data.fetchedAt))) return false;
-  const digits = (n?: number) => n == null || (Number.isInteger(n) && n >= 0 && n <= 100);
-  const candle = (row: FearGaugeCandle) => row && typeof row.date === "string"
-    && [row.open, row.high, row.low, row.close].every(n => Number.isFinite(n) && n > 0)
-    && row.high >= Math.max(row.open, row.close) && row.low <= Math.min(row.open, row.close);
-  if (!data.quotes.every(q => q && GLOBAL_INDEXES.some(d => d.id === q.id && d.timezone === q.timezone)
-    && Number.isFinite(q.price) && q.price > 0 && Number.isFinite(q.changePct) && digits(q.priceDigits)
-    && typeof q.date === "string" && typeof q.time === "string")
-    || !data.usQuotes.every(q => q && US_INDEXES.some(d => d.id === q.id)
-      && typeof q.cashUpdatedAt === "string" && Number.isFinite(q.cashPrice) && Number.isFinite(q.cashChangePct)
-      && (q.phaseChangePct == null || Number.isFinite(q.phaseChangePct)))) return false;
-  const ids = [...data.quotes, ...data.usQuotes].map(q => q.id);
-  return new Set(ids).size === ids.length
-    && (data.shanghaiHistory == null || (Array.isArray(data.shanghaiHistory)
-      && data.shanghaiHistory.every(row => candle(row) && digits(row.closeDigits) && Number.isFinite(row.amountCny))))
-    && (data.fearGauges == null || (Array.isArray(data.fearGauges) && data.fearGauges.every(g => g
-      && Number.isFinite(g.value) && (g.changePct == null || Number.isFinite(g.changePct))
-      && Array.isArray(g.components) && g.components.every(c => c && typeof c.label === "string" && typeof c.value === "string")
-      && Array.isArray(g.history) && g.history.every(candle))))
-    && (data.historyIssues == null || (Array.isArray(data.historyIssues) && data.historyIssues.every(item => typeof item === "string")));
-}
+type FeedState = "loading" | "live" | "refreshing" | "error";
 
 export default function GlobalMarketsPage() {
   const { appearance, toggleAppearance } = useAppearance();
@@ -84,7 +66,40 @@ export default function GlobalMarketsPage() {
   const [error, setError] = useState("");
   const [preservedStock, setPreservedStock] = useState<ReturnType<typeof parseStockRoute>>(null);
   const [globalView, setGlobalView] = useWorkspaceView(globalViews, "overview", "view", globalAnchors);
+  const [trend, setTrend] = useWorkspaceView(trendKeys, "shanghai", "index", trendAnchors, trendContext);
+  const usTrend = US_INDEXES.find(index => index.id === trend);
+  const [historyRefresh, setHistoryRefresh] = useState(0);
   const requestRef = useRef<AbortController | null>(null);
+  const pendingQuote = useRef("");
+  const firstSnapshotReady = Boolean(fetchedAt);
+
+  // The anchor initially targets an empty quote card. A late VIX chart and
+  // quote details can displace it. Do not compete with the reader or polling.
+  useEffect(() => {
+    if (!firstSnapshotReady) {
+      const id = workspaceAnchor(window.location.hash ?? "");
+      if (!id.startsWith("quote-") || !Object.hasOwn(globalAnchors, id)) return;
+      pendingQuote.current = id;
+      const cancel = () => { pendingQuote.current = ""; };
+      const events = ["wheel", "touchmove", "pointerdown", "keydown", "popstate", "hashchange"];
+      for (const name of events) window.addEventListener(name, cancel, { passive: true });
+      return () => { for (const name of events) window.removeEventListener(name, cancel); };
+    }
+    if (!pendingQuote.current) return;
+    const frame = window.requestAnimationFrame(() => {
+      const id = pendingQuote.current;
+      pendingQuote.current = "";
+      if (id !== workspaceAnchor(window.location.hash)) return;
+      const target = document.getElementById(id);
+      if (!target) return;
+      const rect = target.getBoundingClientRect();
+      const nav = document.getElementById("global-tab-regions")?.closest("nav");
+      if (rect.height && (rect.top < (nav?.getBoundingClientRect().bottom ?? 0) || rect.bottom > window.innerHeight)) {
+        target.scrollIntoView({ block: "center", behavior: "instant" });
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [firstSnapshotReady]);
 
   useEffect(() => {
     document.title = "全球市场 · TrendSight";
@@ -242,8 +257,14 @@ export default function GlobalMarketsPage() {
               className="global-mobile-refresh"
               type="button"
               disabled={loading}
-              onClick={() => void refresh()}
+              onClick={() => {
+                if (globalView === "trend" && usTrend) setHistoryRefresh(value => value + 1);
+                void refresh();
+              }}
             >
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" fill="none" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M20 10a8 8 0 0 0-14-3L4 10m0-6v6h6m-6 4a8 8 0 0 0 14 3l2-3m0 6v-6h-6" />
+              </svg>
               {loading ? "更新中…" : "刷新行情"}
             </button>
           </div>
@@ -273,7 +294,15 @@ export default function GlobalMarketsPage() {
         </WorkspacePanel>
 
         <WorkspacePanel id="global" view="trend" active={globalView}>
-          <ShanghaiIndexPanel quote={shanghaiQuote} key={`shanghai-${shanghaiHistory.length}`} candles={shanghaiHistory} feedState={feedState} onRetry={() => void refresh()} />
+          <div className={styles.trendSwitch} role="group" aria-label="选择指数">
+            {trendKeys.map(id => <button key={id} type="button" aria-pressed={trend === id}
+              onClick={() => setTrend(id)}>{trendLabels[id]}</button>)}
+          </div>
+          {usTrend ? <USIndexTrend key={usTrend.id} index={usTrend} active={globalView === "trend"} refresh={historyRefresh}>
+            {(candles, source) => <FearKlineChart key={usTrend.id + candles.at(-1)?.date} candles={candles} feedState="live"
+              onRetry={() => setHistoryRefresh(value => value + 1)}
+              instrument={{ id: usTrend.id, code: usTrend.code, name: usTrend.name, source }} />}
+          </USIndexTrend> : <ShanghaiIndexPanel quote={shanghaiQuote} key={`shanghai-${shanghaiHistory.length}`} candles={shanghaiHistory} feedState={feedState} onRetry={() => void refresh()} />}
         </WorkspacePanel>
 
         <WorkspacePanel id="global" view="map" active={globalView}>
@@ -321,10 +350,26 @@ function ChartGuide({ id, count }: { id: string; count: number }) {
     <span>日 K · {count} 个交易日</span>
     <details>
       <summary>图表操作与快捷键</summary>
-      <p>拖动平移 · Ctrl / ⌘ + 滚轮缩放 · 悬停或轻触查看单日 · 双击复位</p>
+      <p>拖动平移 · Ctrl / ⌘ + 滚轮缩放 · 悬停或轻触查看单日 · 再点同一日收起 · 双击复位</p>
       <p>← → 平移 · Enter 查看单日 · + / − 缩放 · 0 复位 · Esc 收起详情</p>
+      <p>日 K 与 MACD 同步定位。DIF 为 12 日和 26 日指数均线之差，DEA 为 DIF 的 9 日指数均线，柱为两线差值的两倍。前 25 根为初始化期。</p>
     </details>
   </div>;
+}
+
+// Track the actual plot width so the axis labels stay legible at every size.
+function useIndexStage(initialWidth: number) {
+  const [width, setWidth] = useState(initialWidth);
+  const ref = useCallback((element: HTMLDivElement | null) => {
+    if (!element) return;
+    const unbind = bindKlineWheelGuard(element);
+    const measure = () => { if (element.clientWidth) setWidth(Math.max(220, element.clientWidth)); };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => { observer.disconnect(); unbind?.(); };
+  }, []);
+  return { width, ref };
 }
 
 function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: GlobalIndexQuote; candles: ShanghaiIndexCandle[]; feedState: FeedState; onRetry: () => void }) {
@@ -343,7 +388,7 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
   const turnover = useMemo(() => turnoverWindows(candles), [candles]);
   const latest = candles.at(-1);
 
-  const width = 960;
+  const { width, ref } = useIndexStage(960);
   const height = 370;
   const padding = { top: 18, right: 72, bottom: 25, left: 10 };
   const plotWidth = width - padding.left - padding.right;
@@ -356,8 +401,8 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
   const minimum = Math.max(0, low - rangePadding);
   const maximum = high + rangePadding;
   const step = plotWidth / Math.max(1, visible.length);
-  const bodyWidth = Math.max(2.4, Math.min(9, step * .58));
-  const barWidth = Math.max(2.4, Math.min(10, step * .68));
+  const bodyWidth = Math.min(9, step * .58);
+  const barWidth = Math.min(10, step * .68);
   const priceY = (value: number) => padding.top + ((maximum - value) / Math.max(.001, maximum - minimum)) * priceHeight;
   const amountValues = visible.map((candle) => candle.amountCny / 100_000_000);
   const visibleOffset = range.from;
@@ -426,10 +471,10 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
           <ChartGuide id="shanghai-chart-guide" count={visible.length} />
           <div
             className={`global-shanghai-chart-stage ${isDragging ? "is-dragging" : ""}`}
-            ref={bindKlineWheelGuard}
+            ref={ref}
             tabIndex={0}
             aria-describedby="shanghai-chart-guide"
-            aria-label={`上证指数 K 线交互区，当前显示 ${visible.length} 根；按住 Ctrl 或 Command 并滚轮缩放，Shift 加滚轮或横向拖动平移，双击复位`}
+            aria-label={`上证指数 K 线、成交额和 MACD 交互区，当前显示 ${visible.length} 根。按住 Ctrl 或 Command 并滚轮缩放，Shift 加滚轮或横向拖动平移，双击复位`}
             style={{ touchAction: "pan-y pinch-zoom" }}
             onPointerDown={(event) => {
               if (event.pointerType === "mouse" && event.button !== 0) return;
@@ -447,7 +492,8 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
                 setHoverIndex(null);
               }
             }}
-            onPointerLeave={() => { if (!dragRef.current) setHoverIndex(null); }}
+            onPointerLeave={(event) => { if (event.pointerType !== "touch" && !dragRef.current) setHoverIndex(null); }}
+            onBlur={() => setHoverIndex(null)}
             onPointerMove={(event) => {
               const bounds = event.currentTarget.getBoundingClientRect();
               if (dragRef.current && visible.length) {
@@ -480,7 +526,8 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
               if (gesture?.intent === "pending") {
                 const bounds = event.currentTarget.getBoundingClientRect();
                 const pointerX = Math.max(0, Math.min(bounds.width, event.clientX - bounds.left));
-                setHoverIndex(plotIndexFromPointer({ pointerX, containerWidth: bounds.width, viewBoxWidth: width, plotLeft: padding.left, plotWidth, pointCount: visible.length }));
+                const next = plotIndexFromPointer({ pointerX, containerWidth: bounds.width, viewBoxWidth: width, plotLeft: padding.left, plotWidth, pointCount: visible.length });
+                setHoverIndex(current => current === next ? null : next);
               }
             }}
             onPointerCancel={() => { dragRef.current = null; setIsDragging(false); }}
@@ -550,7 +597,8 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
                 return (
                   <g key={position}>
                     <line className="fear-grid-line" x1={padding.left} x2={width - padding.right} y1={gridY} y2={gridY} />
-                    <text className="fear-axis-label" x={width - 5} y={gridY + 3} textAnchor="end">{label.toFixed(0)}</text>
+                    {(!visibleLatest || Math.abs(gridY - priceY(visibleLatest.close)) > 16) &&
+                      <text className="fear-axis-label" x={width - 5} y={gridY + 3} textAnchor="end">{label.toFixed(0)}</text>}
                   </g>
                 );
               })}
@@ -560,11 +608,13 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
               {visibleLatest ? (
                 <g className="kline-last-price">
                   <line x1={padding.left} x2={width - padding.right} y1={priceY(visibleLatest.close)} y2={priceY(visibleLatest.close)} />
-                  <text x={width - padding.right + 7} y={priceY(visibleLatest.close) + 3}>{visibleLatest.close.toFixed(2)}</text>
+                  <text x={width - 5} y={priceY(visibleLatest.close) + 3} textAnchor="end">{visibleLatest.close.toFixed(2)}</text>
                 </g>
               ) : null}
               <line className="shanghai-chart-divider" x1={padding.left} x2={width - padding.right} y1={amountTop - 16} y2={amountTop - 16} />
-              <text className="shanghai-chart-section-label" x={padding.left} y={amountTop - 22}>成交额 · 实心放量 / 斜纹缩量 / 虚线20日均额（含当日）</text>
+              <text className="shanghai-chart-section-label" x={padding.left} y={amountTop - 22}>
+                {width < 420 ? "成交额 · 实心放量 / 斜纹缩量" : "成交额 · 实心放量 / 斜纹缩量 / 虚线20日均额（含当日）"}
+              </text>
               <text className="fear-axis-label" x={width - 5} y={amountTop + 3} textAnchor="end">{maximumAmount.toFixed(0)}亿</text>
               <text className="fear-axis-label" x={width - 5} y={amountTop + amountHeight} textAnchor="end">0</text>
               {visible.map((candle, index) => {
@@ -593,6 +643,7 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
                 </g>
               ) : null}
             </svg>
+            <IndexMacd candles={candles} range={range} activeIndex={activeIndex} width={width} left={padding.left} right={padding.right} />
             {active ? (
               <div
                 className={`global-shanghai-tooltip ${activeX < width / 2 ? "is-edge-end" : "is-edge-start"}`}
@@ -661,6 +712,8 @@ function USMarketPanel({ quotes, staleOpenIds, fearGauge, feedState, onRetry, fe
               </div> : null}
               {usesProxy && <small className="global-us-quote-time">代理时间 {quote?.phaseUpdatedAt || "未知"}{quote?.phase === "夜盘" && quote.phaseUpdatedAt ? " 北京时间" : ""}</small>}
               {issue && <small className="global-quote-warning">{issue}{stale ? "，未计入开市广度" : ""}</small>}
+              {trendKeys.some(id => id === definition.id) && <a className={styles.trendLink}
+                aria-label={`查看${definition.name}日 K 与 MACD`} href={`/global-markets?view=trend&index=${definition.id}`}>日 K 与 MACD →</a>}
             </article>
           );
         })}
@@ -741,7 +794,17 @@ function FearGaugeCard({ gauge, pressure, market, feedState, onRetry }: { gauge?
   );
 }
 
-function FearKlineChart({ candles, feedState, onRetry }: { candles: FearGaugeCandle[]; feedState: FeedState; onRetry: () => void }) {
+const vixInstrument = { id: "vix", code: "VIX", name: "恐慌指数", source: "CBOE 官方日线 · 延时行情" };
+
+function FearKlineChart({ candles, feedState, onRetry, instrument = vixInstrument }: {
+  candles: FearGaugeCandle[];
+  feedState: FeedState;
+  onRetry: () => void;
+  instrument?: typeof vixInstrument;
+}) {
+  const isVix = instrument.id === "vix";
+  const title = isVix ? "CBOE VIX" : instrument.name;
+  const guideId = instrument.id + "-chart-guide";
   const [range, setRange] = useState<KlineRange>(() => rangeForLatest(candles.length, 60));
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -754,9 +817,9 @@ function FearKlineChart({ candles, feedState, onRetry }: { candles: FearGaugeCan
   } | null>(null);
   const visible = useMemo(() => candles.slice(range.from, range.to + 1), [candles, range]);
 
-  const width = 720;
-  const height = 210;
-  const padding = { top: 12, right: 52, bottom: 24, left: 8 };
+  const { width, ref } = useIndexStage(720);
+  const height = isVix ? 210 : 288;
+  const padding = { top: 12, right: isVix ? 56 : 72, bottom: 24, left: 8 };
   const plotWidth = width - padding.left - padding.right;
   const plotHeight = height - padding.top - padding.bottom;
   const low = visible.length ? Math.min(...visible.map((candle) => candle.low)) : 0;
@@ -765,7 +828,7 @@ function FearKlineChart({ candles, feedState, onRetry }: { candles: FearGaugeCan
   const minimum = Math.max(0, low - rangePadding);
   const maximum = high + rangePadding;
   const step = plotWidth / Math.max(1, visible.length);
-  const bodyWidth = Math.max(2.2, Math.min(8, step * .58));
+  const bodyWidth = Math.min(8, step * .58);
   const y = (value: number) => padding.top + ((maximum - value) / Math.max(.001, maximum - minimum)) * plotHeight;
   const activeIndex = hoverIndex == null || !visible.length ? null : Math.min(visible.length - 1, hoverIndex);
   const active = activeIndex == null ? undefined : visible[activeIndex];
@@ -773,23 +836,23 @@ function FearKlineChart({ candles, feedState, onRetry }: { candles: FearGaugeCan
   const visibleLatest = visible.at(-1);
 
   return (
-    <section className="global-fear-chart" aria-label="CBOE VIX 历史日 K">
+    <section className="global-fear-chart" data-index={instrument.id} aria-label={`${title} 历史日 K`}>
       <header>
-        <div><span>VIX DAILY</span><strong>恐慌指数日 K</strong></div>
+        <div><span>{instrument.code}</span><strong>{isVix ? "恐慌指数日 K" : "现货日 K"} · 点</strong></div>
         <div className="global-kline-actions">
-          <MarketPeriods label="VIX K线周期" total={candles.length} range={range} onChange={(next) => { setRange(next); setHoverIndex(null); }} />
+          <MarketPeriods label={`${instrument.code} K线周期`} total={candles.length} range={range} onChange={(next) => { setRange(next); setHoverIndex(null); }} />
           <KlineViewportControls className="is-inline is-apple is-compact" range={range} total={candles.length} minVisible={10} resetVisible={60} onRangeChange={(next) => { setRange(next); setHoverIndex(null); }} />
         </div>
       </header>
       {visible.length ? (
         <>
-          <ChartGuide id="vix-chart-guide" count={visible.length} />
+          <ChartGuide id={guideId} count={visible.length} />
           <div
             className={`global-fear-chart-stage ${isDragging ? "is-dragging" : ""}`}
-            ref={bindKlineWheelGuard}
+            ref={ref}
             tabIndex={0}
-            aria-describedby="vix-chart-guide"
-            aria-label={`VIX K 线交互区，当前显示 ${visible.length} 根；按住 Ctrl 或 Command 并滚轮缩放，Shift 加滚轮或横向拖动平移，双击复位`}
+            aria-describedby={guideId}
+            aria-label={`${instrument.code} K 线和 MACD 交互区，当前显示 ${visible.length} 根。按住 Ctrl 或 Command 并滚轮缩放，Shift 加滚轮或横向拖动平移，双击复位`}
             style={{ touchAction: "pan-y pinch-zoom" }}
             onPointerDown={(event) => {
               if (event.pointerType === "mouse" && event.button !== 0) return;
@@ -807,7 +870,8 @@ function FearKlineChart({ candles, feedState, onRetry }: { candles: FearGaugeCan
                 setHoverIndex(null);
               }
             }}
-            onPointerLeave={() => { if (!dragRef.current) setHoverIndex(null); }}
+            onPointerLeave={(event) => { if (event.pointerType !== "touch" && !dragRef.current) setHoverIndex(null); }}
+            onBlur={() => setHoverIndex(null)}
             onPointerMove={(event) => {
               const bounds = event.currentTarget.getBoundingClientRect();
               if (dragRef.current && visible.length) {
@@ -847,14 +911,15 @@ function FearKlineChart({ candles, feedState, onRetry }: { candles: FearGaugeCan
               if (gesture?.intent === "pending") {
                 const bounds = event.currentTarget.getBoundingClientRect();
                 const pointerX = Math.max(0, Math.min(bounds.width, event.clientX - bounds.left));
-                setHoverIndex(plotIndexFromPointer({
+                const next = plotIndexFromPointer({
                   pointerX,
                   containerWidth: bounds.width,
                   viewBoxWidth: width,
                   plotLeft: padding.left,
                   plotWidth,
                   pointCount: visible.length,
-                }));
+                });
+                setHoverIndex(current => current === next ? null : next);
               }
             }}
             onPointerCancel={() => { dragRef.current = null; setIsDragging(false); }}
@@ -912,14 +977,15 @@ function FearKlineChart({ candles, feedState, onRetry }: { candles: FearGaugeCan
               }
             }}
           >
-            <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={`VIX 最近 ${visible.length} 个交易日日 K`}>
+            <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={`${instrument.code} 最近 ${visible.length} 个交易日日 K`}>
               {[0, .5, 1].map((position) => {
                 const gridY = padding.top + position * plotHeight;
                 const label = maximum - position * (maximum - minimum);
                 return (
                   <g key={position}>
                     <line className="fear-grid-line" x1={padding.left} x2={width - padding.right} y1={gridY} y2={gridY} />
-                    <text className="fear-axis-label" x={width - 4} y={gridY + 3} textAnchor="end">{label.toFixed(1)}</text>
+                    {(!visibleLatest || Math.abs(gridY - y(visibleLatest.close)) > 16) &&
+                      <text className="fear-axis-label" x={width - 5} y={gridY + 3} textAnchor="end">{label.toFixed(isVix ? 1 : 0)}</text>}
                   </g>
                 );
               })}
@@ -929,7 +995,7 @@ function FearKlineChart({ candles, feedState, onRetry }: { candles: FearGaugeCan
               {visibleLatest ? (
                 <g className="kline-last-price">
                   <line x1={padding.left} x2={width - padding.right} y1={y(visibleLatest.close)} y2={y(visibleLatest.close)} />
-                  <text x={width - padding.right + 6} y={y(visibleLatest.close) + 3}>{visibleLatest.close.toFixed(2)}</text>
+                  <text x={width - 5} y={y(visibleLatest.close) + 3} textAnchor="end">{visibleLatest.close.toFixed(2)}</text>
                 </g>
               ) : null}
               {visible.map((candle, index) => {
@@ -951,6 +1017,7 @@ function FearKlineChart({ candles, feedState, onRetry }: { candles: FearGaugeCan
                 </g>
               ) : null}
             </svg>
+            <IndexMacd candles={candles} range={range} activeIndex={activeIndex} width={width} left={padding.left} right={padding.right} />
             {active ? (
               <div
                 className={`global-fear-tooltip ${activeX < width / 2 ? "is-edge-end" : "is-edge-start"}`}
@@ -962,12 +1029,12 @@ function FearKlineChart({ candles, feedState, onRetry }: { candles: FearGaugeCan
               </div>
             ) : null}
           </div>
-          <footer><span>{visible[0]?.date ?? "—"}</span><small>CBOE 官方日线 · 延时行情</small><span>{visible.at(-1)?.date ?? "—"}</span></footer>
+          <footer><span>{visible[0]?.date ?? "—"}</span><small>{instrument.source}</small><span>{visible.at(-1)?.date ?? "—"}</span></footer>
         </>
-      ) : <div className="global-fear-chart-empty" role="status">
+      ) : <div className="global-fear-chart-empty" role="status" aria-busy={feedState === "loading" || feedState === "refreshing"}>
         {feedState === "loading" || feedState === "refreshing" ? <span className="loading-spinner" aria-hidden="true" /> : null}
-        <strong>{feedState === "loading" || feedState === "refreshing" ? "正在加载 CBOE VIX 历史日线" : feedState === "error" ? "VIX 历史行情暂时无法加载" : "暂无可用的 VIX 历史日线"}</strong>
-        <p>历史日线准备就绪后会显示在这里；上方指标与现货指数独立展示。</p>
+        <strong>{feedState === "loading" || feedState === "refreshing" ? `正在加载 ${title} 历史日线` : feedState === "error" ? `${title} 历史行情暂时无法加载` : `暂无可用的 ${title} 历史日线`}</strong>
+        <p>{isVix ? "历史日线准备就绪后会显示在这里。上方指标与现货指数独立展示。" : "仅用现货指数日线计算 MACD，盘前盘后代理不参与。"}</p>
         <button type="button" disabled={feedState === "loading" || feedState === "refreshing"} onClick={onRetry}>{feedState === "loading" || feedState === "refreshing" ? "加载中…" : "重新加载行情"}</button>
       </div>}
     </section>

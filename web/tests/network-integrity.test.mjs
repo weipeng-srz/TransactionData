@@ -257,3 +257,22 @@ test("a newly opened portfolio inherits shared gaps and regressions before it ha
   assert.equal(holding.minuteFetch.status, "ready");
   assert.equal(observe(holding).bars.length, bars.length);
 });
+
+test("a browser cache hit must match the complete nested query and remain fresh when its body finishes", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-22T04:00:00Z") });
+  let stored, slow = false;
+  installCache(t, {
+    put: (_, response) => { stored = response; },
+    match: () => {
+      const item = stored.clone();
+      if (slow) item.text = async () => { t.mock.timers.tick(1001); return "late"; };
+      return item; // simulate an index collision
+    },
+  });
+  const query = { ...payload, filters: { scope: "spot", sources: ["A", "B"] } };
+  await writeCachedText(endpoint, query, "first");
+  assert.equal(await readCachedText(endpoint, { ...payload, filters: { scope: "history" } }), null);
+  assert.equal((await readCachedText(endpoint, { ...payload, filters: { sources: ["A", "B"], scope: "spot" } })).text, "first");
+  slow = true;
+  assert.equal(await readCachedText(endpoint, query, 1000), null);
+});

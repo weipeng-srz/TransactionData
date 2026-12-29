@@ -3,9 +3,10 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { previousEquitySessions } from "../app/lib/equitySessions.ts";
 import { holdingsStorageKey, maxHoldings } from "../app/lib/holdings.ts";
-import { evaluateHolding } from "../app/lib/monitorMarket.ts";
+import { evaluateHolding, parseMonitorDaily } from "../app/lib/monitorMarket.ts";
 import { readMonitorRisk } from "../app/lib/monitorRisk.ts";
 import { stockStorageKey } from "../app/lib/security.ts";
+import { fetchUSMarketCsv } from "../app/lib/usStockMarket.ts";
 
 const day = "2026-12-28";
 const now = new Date(day + "T22:00:00.000Z");
@@ -107,6 +108,108 @@ test("historical evidence and adjustment gaps affect only relevant windows and r
   assert.match(long.excluded[0].reason, /收盘价冲突/);
   assert.equal(long.dailyVolatility, null);
   assert.deepEqual(long.rows, []);
+});
+
+test("six of thirteen at 35.18% is a sample only, and missing SOXL is ranked by priced exposure", async t => {
+  const stocks = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "GGG", "HHH", "III", "JJJ", "KKK", "LLL", "SOXL"]
+    .map((code, index) => ({ ...position(code, "US"), shares: index === 12 ? 3482 : index === 0 ? 1018 : 500 }));
+  const { write, read } = fixture(t, stocks);
+  for (const [index, stock] of stocks.entries()) {
+    const sample = capture(stock);
+    if (index >= 6) sample.risk.history.bars.at(-20)[6] = null;
+    write(stock, sample);
+  }
+  for (const { groups: [us] } of (await read()).windows) {
+    assert.deepEqual([us.included, us.priced, us.total, us.scope, us.coverage], [6, 13, 13, "partial", 0.3518]);
+    assert.equal(us.dailyVolatility, null);
+    assert.ok(us.sampleDailyVolatility > 0);
+    assert.equal(us.excluded[0].code, "SOXL");
+    assert.equal(us.excluded[0].pricedWeight, 0.3482);
+    assert.match(us.excluded[0].reason, /因子/);
+    assert.match(us.warning, /不能代表全仓.*SOXL.*34.82%/);
+  }
+  // Rechecking a repaired name must restore its weight to the actual sample.
+  write(stocks.at(-1), capture(stocks.at(-1)));
+  for (const { groups: [us] } of (await read()).windows) {
+    assert.equal(us.included, 7);
+    assert.equal(us.coverage, 0.7);
+    assert.equal(us.rows.find(row => row.code === "SOXL").weight, 3482 / 7000);
+    assert.equal(us.dailyVolatility, null);
+  }
+});
+
+test("100% of priced value with a missing quote is never a full report", async t => {
+  const a = position("QQQ", "US"), b = position("SOXL", "US");
+  const { write, read } = fixture(t, [a, b]);
+  write(a, capture(a));
+  const [partial] = (await read()).windows[0].groups;
+  assert.deepEqual([partial.scope, partial.coverage, partial.unpriced], ["partial", 1, 1]);
+  assert.equal(partial.dailyVolatility, null);
+  assert.equal(partial.excluded[0].pricedWeight, null);
+  assert.match(partial.warning, /1 只市值未知/);
+  write(b, capture(b));
+  const [full] = (await read()).windows[0].groups;
+  assert.deepEqual([full.scope, full.unpriced, full.warning], ["full", 0, null]);
+  assert.equal(full.dailyVolatility, full.sampleDailyVolatility);
+  assert.ok(full.dailyVolatility > 0);
+});
+
+test("SOXL enters both risk windows only after corroborated history reaches a new capture", async t => {
+  const at = new Date("2026-12-29T10:15:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now: +at });
+  const stock = position("SOXL", "US");
+  const { write, read } = fixture(t, [stock]);
+  // The leading flat series is synthetic. The two recent sessions use the
+  // settlement case's raw fields to test factors, verification and snapshots together.
+  const bars = previousEquitySessions("US", day, 120).reverse().slice(0, -1)
+    .map(d => ({ d, o: "39.00", h: "39.00", l: "39.00", c: "39.00", v: 100 }));
+  bars.push({ d: "2026-12-24", o: "39.45", h: "40.60", l: "37.94", c: "38.84", v: 108280231 },
+    { d: day, o: "36.90", h: "40.20", l: "36.41", c: "39.64", v: 168371292 });
+  const quote = { date: day, code: stock.code, time: "16:00:00", open: 36.9, high: 40.205, low: 36.4104, price: 39.64,
+    previousClose: 38.77, volume: 168371292, source: "常规报价", quoteKind: "delayed",
+    fetchedAt: at.toISOString(), minuteStatus: "empty", minuteCandles: [] };
+  const listing = Object.assign(Array(36).fill(""), { 0: "200", 2: "SOXL.AM", 35: "USD" });
+  let corroborate = false;
+  t.mock.method(globalThis, "fetch", async input => {
+    const url = new URL(input);
+    if (url.pathname.endsWith("getDailyK")) return Response.json(bars);
+    if (url.pathname.endsWith("_qfq.js")) return new Response('var SOXL_qfq= {"total":1,"data":[{"d":"1900-01-01","f":"1","c":"0"}]}');
+    if (url.hostname === "qt.gtimg.cn") return new Response('v_usSOXL="' + listing.join("~") + '";');
+    if (corroborate && url.hostname === "push2his.eastmoney.com" && url.searchParams.get("fqt") === "0") {
+      return Response.json({ rc: 0, data: { code: stock.code, market: 107, decimal: 3, klines: [
+        "2026-12-24,39.450,38.770,40.600,37.940,114507153,4530806784.000",
+        "2026-12-28,36.900,39.640,40.205,36.410,168371308,6334251264.000",
+      ] } });
+    }
+    return new Response("", { status: 503 });
+  });
+  for (const expected of ["none", "full"]) {
+    corroborate = expected === "full";
+    const daily = parseMonitorDaily(await fetchUSMarketCsv({ code: stock.code }), stock, at);
+    const { snapshot } = evaluateHolding(stock, quote, daily, at);
+    write(stock, snapshot, { captureTime: at.toISOString() });
+    for (const { groups: [us] } of (await read("alice", at)).windows) {
+      assert.equal(us.scope, expected, JSON.stringify(us.excluded));
+      if (corroborate) {
+        assert.equal(us.rows[0].key, "US:SOXL");
+        assert.ok(us.dailyVolatility > 0);
+      } else {
+        assert.equal(us.dailyVolatility, null);
+        assert.match(us.excluded[0].reason, /前收|收盘/);
+      }
+    }
+  }
+  // A valid settlement proof must not resolve an unrelated historical jump.
+  // The November pair below lacks the independent adjusted series.
+  Object.assign(bars.find(bar => bar.d === "2026-11-20"), { o: "29.00", h: "29.00", l: "29.00", c: "29.00" });
+  const daily = parseMonitorDaily(await fetchUSMarketCsv({ code: stock.code }), stock, at);
+  const { snapshot } = evaluateHolding(stock, quote, daily, at);
+  assert.equal(snapshot.risk.verifiedCloseDate, day);
+  write(stock, snapshot, { captureTime: at.toISOString() });
+  for (const { groups: [us] } of (await read("alice", at)).windows) {
+    assert.equal(us.scope, "none");
+    assert.match(us.excluded[0].reason, /2026-11-23 权益或复权因子待核验/);
+  }
 });
 
 test("revision changes, incomplete upgrades, disputes, stale or impossible timestamps never revive risk", async t => {

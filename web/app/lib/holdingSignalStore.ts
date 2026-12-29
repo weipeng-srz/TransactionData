@@ -283,21 +283,44 @@ export async function markSignalTimelineRead(db: D1Database, user: string, throu
 
 const pageSize = 150;
 
+export type MinuteReplayFilters = {
+  date?: string | null;
+  stock?: string | null;
+  ruleVersion?: string | null;
+};
+
 // The account revision and append-only changes are written in the same D1 batch.
 // Older, unstamped changes precede every snapshot issued by this endpoint.
 export async function readMinuteReplayPage(
   db: D1Database, user: string, before: string, version: string,
+  filters: MinuteReplayFilters = {}, offset = 0,
 ): Promise<MinuteReplayPage | null> {
   const account = await db.prepare(accountQuery).bind(user).first<{ started_at: string; revision: number }>();
   const prefix = "m1." + (account ? Date.parse(account.started_at) : 0) + ".";
   const latest = account?.revision ?? 0;
   const revision = version ? Number(version.slice(prefix.length)) : latest;
   if (version && (version !== prefix + revision || !Number.isSafeInteger(revision) || revision < 0 || revision > latest)) return null;
-  const eligible = `user_key = ?1 AND period = '1m' AND
+  const args: (string | number)[] = [user, revision];
+  let eligible = `user_key = ?1 AND period = '1m' AND
     (revision <= ?2 OR coalesce(changes->>'$[0].revision', 0) <= ?2
       OR changes->>'$[0].from' <> '')`;
+  if (filters.date) eligible += ` AND trade_date = ?${args.push(filters.date)}`;
+  if (filters.stock) eligible += ` AND stock_key = ?${args.push(filters.stock)}`;
+  if (filters.ruleVersion) {
+    // Match monitorVersions: only the first observation identifies the rule.
+    // A later, versioned review must never promote an unversioned signal.
+    const rule = `CASE WHEN changes->>'$[0].from' = ''
+      AND typeof(changes->>'$[0].ruleVersion') = 'text'
+      AND length(trim(changes->>'$[0].ruleVersion')) BETWEEN 1 AND 128
+      AND lower(trim(changes->>'$[0].ruleVersion')) NOT IN ('unknown','未知')
+      THEN trim(changes->>'$[0].ruleVersion') END`;
+    eligible += filters.ruleVersion === "unknown" ? ` AND (${rule}) IS NULL`
+      : ` AND (${rule}) = ?${args.push(filters.ruleVersion)}`;
+  }
+  // Skip a previously consumed prefix only at a window boundary. Subsequent
+  // pages use the private timeline key, which never leaves the reader.
   const [count, page] = await db.batch([
-    db.prepare(`SELECT count(*) AS total FROM holding_signal_records WHERE ${eligible}`).bind(user, revision),
+    db.prepare(`SELECT count(*) AS total FROM holding_signal_records WHERE ${eligible}`).bind(...args),
     db.prepare(`SELECT stock_key, trade_date, bar_time, timeline_key, first_confirmed_at, changes,
         payload->>'state' AS state,
         CASE WHEN revision <= ?2 AND changes->>'$[#-1].revision' IS NOT NULL THEN json_object(
@@ -305,7 +328,8 @@ export async function readMinuteReplayPage(
           'score', payload->>'score', 'price', payload->>'price',
           'invalidatedTime', payload->>'invalidatedTime', 'observedAt', updated_at) END AS stored
         FROM holding_signal_records WHERE ${eligible}
-        AND timeline_key < ?3 ORDER BY timeline_key DESC LIMIT ?4`).bind(user, revision, before || "~", pageSize + 1),
+        AND timeline_key < ?${args.length + 1} ORDER BY timeline_key DESC
+        LIMIT ?${args.length + 2} OFFSET ?${args.length + 3}`).bind(...args, before || "~", pageSize + 1, offset),
   ]);
   const rows = page.results as (Pick<StoredSignal, "stock_key" | "trade_date" | "bar_time" | "timeline_key" | "first_confirmed_at" | "changes">
     & { state: TimelineSignal["state"]; stored: string | null })[];

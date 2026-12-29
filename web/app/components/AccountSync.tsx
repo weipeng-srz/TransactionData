@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useId, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   accountStorage, combineAccountJournal, compareAccountStorageKey, getAccountStorageStatus, getConfirmedAccountEntry,
   listAccountStorageKeys, subscribeAccountStorage, type AccountComparison,
@@ -34,8 +34,8 @@ export function AccountDifference({ local, server }: { local: unknown; server: u
   return differingFields(local, server).map((field) => <section key={field.name}>
     <strong>{field.name}</strong>
     <div className={styles.diffColumns}>
-      <div>本机<pre>{display(field.local)}</pre></div>
-      <div>服务器<pre>{display(field.server)}</pre></div>
+      <div>本机<pre tabIndex={0} role="group" aria-label={`本机 · ${field.name}`}>{display(field.local)}</pre></div>
+      <div>服务器<pre tabIndex={0} role="group" aria-label={`服务器 · ${field.name}`}>{display(field.server)}</pre></div>
     </div>
   </section>);
 }
@@ -52,14 +52,16 @@ function Comparison({ data, onError }: { data: AccountComparison; onError: (mess
   }
   return <div className={styles.comparison}>
     <p>本机编辑 {time(data.local.editedAt)} · 服务器保存 {time(data.server?.updatedAt)}（北京时间）</p>
-    <p>{changes.length} 项差异{overlaps ? `，其中 ${overlaps} 项双方都有修改。请先导出，重新加载后逐项核对。` : "，预览不会写入账户。"}</p>
+    {!changes.length
+      ? <p role="status">{data.server && data.server.revision > (data.base?.revision ?? 0) ? "服务器版本已更新，" : ""}内容相同（0 项差异）。请核对其他未保存的更改后再重新加载。</p>
+      : <p>{changes.length} 项差异{overlaps ? `，其中 ${overlaps} 项双方都有修改。请先导出，重新加载后逐项核对。` : "，预览不会写入账户。"}</p>}
     {changes.slice(0, limit).map((row, index) => <details key={index}>
       <summary>{row.label}</summary>
       <AccountDifference local={row.local} server={row.server} />
       <button type="button" onClick={() => backup(row.label, JSON.stringify(row, null, 2))}>导出此项对照</button>
     </details>)}
     {limit < changes.length && <button type="button" onClick={() => setLimit(limit + 10)}>查看更多差异</button>}
-    {combined && data.server && <button type="button" disabled={busy} onClick={() => void combine()}>合并双方独立修改并保存</button>}
+    {changes.length > 0 && combined && data.server && <button type="button" disabled={busy} onClick={() => void combine()}>合并双方独立修改并保存</button>}
   </div>;
 }
 
@@ -90,6 +92,25 @@ export function AccountConflicts() {
     <KeyConflict key={`${status.userId}/${key}/${editedAt}`} name={key} editedAt={editedAt} />);
 }
 
+export function AccountSyncNotice({ children }: { children: ReactNode }) {
+  const [expanded, setExpanded] = useState(true);
+  const detailsId = useId();
+  const status = useSyncExternalStore(subscribeAccountStorage, getAccountStorageStatus, getAccountStorageStatus);
+  const conflicts = status.pending && listAccountStorageKeys().filter((row) => row.conflict).length;
+  return <div className={`${styles.syncNotice} ${styles.syncPanel}`} role="alert">
+    <div className={styles.syncHeading}>
+      <strong>{conflicts ? `${conflicts} 类数据有版本冲突` : "账户数据未同步"}</strong>
+      <button type="button" aria-controls={detailsId} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {expanded ? "收起详情" : "展开详情"}
+      </button>
+    </div>
+    <div id={detailsId} hidden={!expanded} className={styles.syncBody}>
+      <AccountConflicts />
+      {children}
+    </div>
+  </div>;
+}
+
 export function AccountSyncHistory() {
   const status = useSyncExternalStore(subscribeAccountStorage, getAccountStorageStatus, getAccountStorageStatus);
   const rows = listAccountStorageKeys().map((row) => ({
@@ -110,7 +131,7 @@ export function AccountSyncHistory() {
           <strong>{label}</strong>
           <span className={error || conflict ? styles.errorText : undefined} data-state={state}>{state}</span>
         </div>
-        <div>{entry ? `${editedAt && entry.value === null ? "已删除 · " : ""}版本 ${entry.revision} · ${time(savedAt)}` : "暂无已确认版本"}</div>
+        <div>{entry ? `${editedAt && entry.value === null ? "已删除 · " : ""}服务器版本 ${entry.revision} · ${time(savedAt)}` : "暂无已确认版本"}</div>
         {editedAt && <div>本机编辑 · {time(editedAt)}</div>}
       </div>
       <button type="button" className={styles.secondaryButton} disabled={entry?.value == null}
@@ -124,7 +145,7 @@ export function AccountSyncHistory() {
       {!!rows.length && <p>仅备份本窗口已确认的服务器版本。文件含个人数据，请妥善保管。</p>}
     </div>
     {status.userId && <PositionRecovery key={status.userId} userId={status.userId} entries={entries} pending={status.pending > 0} />}
-    {!rows.length ? <p className={styles.helper}>当前账号暂无已保存的数据。</p> : <>
+    {!rows.length ? <p className={styles.emptyHistory}>暂无同步记录。保存自选、持仓或复盘后，可在这里查看版本和下载备份。</p> : <>
       <div className={styles.syncTools}>
         <div role="status">
           <strong>共 {rows.length} 类</strong> · 北京时间

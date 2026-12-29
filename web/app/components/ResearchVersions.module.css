@@ -24,7 +24,7 @@
   min-width: 0;
 }
 .toolbar { justify-content: space-between; }
-.toolbar button, .toolbar select {
+.toolbar button {
   max-width: 100%;
   min-width: 0;
   min-height: 34px;

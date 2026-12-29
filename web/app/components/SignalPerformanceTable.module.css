@@ -9,13 +9,14 @@
 .panel summary { cursor: pointer; font-weight: 650; }
 .panel p { color: var(--apple-secondary); margin-block: .5rem; }
 .controls { display: flex; gap: .75rem; flex-wrap: wrap; margin-block: .65rem; }
-.controls select {
+.controls [data-select] {
   font: inherit;
   border: 1px solid var(--apple-border);
   background: var(--apple-surface);
   color: inherit;
   margin-inline-start: .4rem;
-  padding: .35rem;
+  padding-block: .35rem;
+  padding-inline-start: .35rem;
   border-radius: .5rem;
 }
 .scroll { overflow-x: auto; }

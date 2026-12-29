@@ -10,7 +10,8 @@ import { inspectMinuteSignals } from "../app/lib/signalEvidence.ts";
 import { createRealtimeFeed } from "../app/lib/realtimeFeed.ts";
 import { missingUSSession, describeUSMinuteCoverage, realtimePollDelay } from "../app/lib/minuteQuality.ts";
 import { combineUSMinutes, loadUSMinutes, parseEastmoneyUSMinutes, parseSinaUSMinutes } from "../app/lib/usMinuteMarket.ts";
-import { extendedQuote, usDataAge, usMinuteSources } from "../app/lib/usMinuteSession.ts";
+import { currentExtendedQuote, extendedQuote, usDataAge, usMinuteSources } from "../app/lib/usMinuteSession.ts";
+import { fetchUSSessionTrade, parseUSSessionTrade } from "../app/lib/usSessionTrade.ts";
 import { parseUSQuoteResponse, usMarketStatus } from "../app/lib/usStockRealtime.ts";
 
 const date = "2026-12-21";
@@ -227,6 +228,77 @@ test("US regular price is isolated from the latest extended tick, including canc
   assert.equal(extendedQuote("AAPL", "2026-12-20", "21:00:00", 14, 3).session, "夜盘时段");
   assert.equal(extendedQuote("LNOK", date, "08:10:00", 14, 0).volumeVerified, false);
   assert.equal(extendedQuote("LNOK", date, "08:10:00", 14, 2).session, "盘前");
+});
+
+const venue = {
+  symbol: "SOXL", state: "active", trading_halted: false, last_non_reg_trade_price: "39.190000",
+  venue_last_non_reg_trade_time: "2026-12-29T09:16:00.123456789Z", updated_at: "2026-12-29T09:16:10Z",
+  last_trade_price: "39.640000", venue_last_trade_time: "2026-12-28T21:00:00Z",
+};
+
+test("SOXL premarket route and portfolio preserve both the regular close and the precise venue trade", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(venue.updated_at) });
+  const fields = Array(31).fill("0");
+  Object.assign(fields, { 0: "SOXL", 1: "39.64", 21: "40", 24: "Dec 28 06:10PM EST", 25: "Dec 28 04:00PM EST", 26: "38.77" });
+  let offline = false;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (String(url).includes("hq.sinajs.cn")) return new Response('var hq_str_gb_soxl="' + fields.join(",") + '";');
+    if (String(url) === "https://api.robinhood.com/quotes/?symbols=SOXL" && !offline) return Response.json({ results: [venue] });
+    return new Response("", { status: 503 });
+  });
+  const read = async () => (await POST(new Request("http://localhost/api/us-stock-realtime",
+    { method: "POST", body: JSON.stringify({ code: "SOXL" }) }))).json();
+  const snapshot = await read();
+  const stock = applyPortfolioSnapshot({ date: "" }, snapshot, "US");
+  assert.deepEqual([stock.price, stock.date, stock.time], [39.64, "2026-12-28", "16:00:00"]);
+  assert.equal(snapshot.usExtended.tradedAt, venue.venue_last_non_reg_trade_time);
+  const current = currentExtendedQuote(stock, false);
+  assert.deepEqual([current.session, current.price, current.ageSeconds, current.stale], ["盘前", 39.19, 9, false]);
+  assert.equal(current.fetchedAt, new Date().toISOString());
+  t.mock.timers.tick(112_000);
+  assert.equal(currentExtendedQuote(stock, false).stale, true);
+  offline = true;
+  const failed = await read();
+  assert.equal(failed.price, 39.64);
+  assert.equal(currentExtendedQuote(failed, false).price, null, "previous post-market print is not pre-market data");
+});
+
+test("US venue trades require an exact instrument and a valid same-session instant, even at midnight and early closes", () => {
+  const read = (tradedAt, now, patch = {}, code = "SOXL") => parseUSSessionTrade(
+    { results: [{ ...venue, venue_last_non_reg_trade_time: tradedAt, ...patch }] }, code, new Date(now));
+  for (const [at, captured, expected] of [
+    ["2026-12-29T04:59:59Z", "2026-12-29T05:00:10Z", "夜盘时段"],
+    ["2026-12-28T03:59:59Z", "2026-12-28T04:00:02Z", "夜盘时段"],
+    ["2026-07-01T08:00:01Z", "2026-07-01T08:00:02Z", "盘前"],
+    ["2026-12-24T18:00:01Z", "2026-12-24T18:01:20Z", "盘后"],
+    ["2026-12-24T18:00:00Z", "2026-12-24T18:00:04Z", undefined],
+    ["2026-12-24T22:00:01Z", "2026-12-24T22:00:02Z", undefined],
+    ["2026-12-29T08:59:59Z", "2026-12-29T09:00:01Z", undefined],
+    ["2026-12-29T09:00:03Z", "2026-12-29T09:00:01Z", undefined],
+    ["2026-12-28T05:01:00Z", "2026-12-29T05:01:00Z", undefined],
+  ]) assert.equal(read(at, captured)?.session, expected, at);
+  for (const patch of [{ symbol: "SOXS" }, { trading_halted: true }, { state: "inactive" }, { currency: "CAD" },
+    { last_non_reg_trade_price: "0" }, { last_non_reg_trade_price: null }, { venue_last_non_reg_trade_time: null },
+    { venue_last_non_reg_trade_time: "2026-12-29T09:16:00" }]) {
+    assert.equal(read(venue.venue_last_non_reg_trade_time, venue.updated_at, patch), undefined);
+  }
+  assert.equal(read("2026-12-21T10:00:00Z", "2026-12-21T10:00:01Z", { symbol: "LNOK" }, "LNOK"), undefined);
+  assert.equal(parseUSSessionTrade({ results: [venue, venue] }, "SOXL", new Date(venue.updated_at)), undefined);
+});
+
+test("no extended feed during regular hours, a hung venue cannot consume the regular quote budget", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse("2026-12-29T15:00:00Z") });
+  t.mock.method(globalThis, "fetch", () => new Promise(() => {}));
+  const read = () => fetchUSSessionTrade("SOXL", new AbortController().signal);
+  assert.equal(await read(), undefined);
+  assert.equal(fetch.mock.callCount(), 0);
+  t.mock.timers.tick(7 * 3600_000);
+  const pending = read();
+  await Promise.resolve();
+  assert.equal(fetch.mock.callCount(), 1);
+  t.mock.timers.tick(1501);
+  assert.equal(await pending, undefined);
+  assert.equal(fetch.mock.calls[0].arguments[1].signal.aborted, true);
 });
 
 test("US route combines independent feeds and keeps the quote on a minute outage", async (t) => {

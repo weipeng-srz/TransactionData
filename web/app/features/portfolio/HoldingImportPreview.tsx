@@ -8,7 +8,7 @@ import type { WatchlistStock } from "../../lib/watchlist";
 import styles from "./HoldingSignals.module.css";
 import preview from "./HoldingImportPreview.module.css";
 
-export default function HoldingImportPreview({ csv, filename, holdings, watchlist, revision, pending, busy, onCancel, onCommit }: {
+export default function HoldingImportPreview({ csv, filename, holdings, watchlist, revision, pending, busy, active = true, onCancel, onCommit }: {
   csv: HoldingsCsvImport;
   filename: string;
   holdings: StockHoldings;
@@ -16,12 +16,15 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
   revision: number;
   pending: boolean;
   busy: boolean;
+  active?: boolean;
   onCancel: () => void;
   onCommit: (changes: HoldingChanges) => Promise<void>;
 }) {
   const [selection, setSelection] = useState(() => previewSelection(csv, holdings));
   const [differencesOnly, setDifferencesOnly] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
+  // Preserve row choices across workspace tabs, never the final consent.
+  if (!active && acknowledged) setAcknowledged(false);
   const [error, setError] = useState("");
   const snapshot = useMemo(() => JSON.stringify([revision, holdings, watchlist]), [revision, holdings, watchlist]);
   const [base, setBase] = useState(snapshot);
@@ -31,13 +34,16 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
   const differences = plan.rows.filter(row => row.difference !== "一致");
   const matching = plan.rows.length - differences.length;
   const visibleRows = differencesOnly && !selection.alsoWatch ? differences : plan.rows;
-  const replaced = Object.keys(changes.updates).filter(key => holdings[key]?.trades && !changes.updates[key].trades);
+  const unexplained = Object.keys(changes.updates).filter(key => holdings[key]?.shares !== changes.updates[key].shares);
   const overwrites = plan.rows.filter(row => row.action === "更新").map(row => row.key);
   const unchanged = !plan.changeCount && !changes.watch.length;
   const needsReview = !unchanged && (plan.closed.length > 0 || overwrites.length > 0 || !coverage.complete);
-  const locked = pending || busy || stale;
+  const locked = !active || pending || busy || stale;
   const title = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { title.current?.focus(); }, []);
+  useEffect(() => {
+    title.current?.focus({ preventScroll: true });
+    title.current?.scrollIntoView({ block: "start" });
+  }, []);
 
   function toggle(group: "skipped" | "transfers" | "closeOnly", key: string) {
     const keys = selection[group];
@@ -58,7 +64,7 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
       <div><dt>一致</dt><dd>{matching}</dd></div>
       <div><dt>仅账户持有</dt><dd>{plan.absent.length}</dd></div>
     </dl>
-    <p>逐条勾选要新增或更新的记录。默认保留文件缺少的持仓，确认前仍按账户记录估算盈亏和风险。</p>
+    <p>逐条勾选要新增或更新的记录。默认保留文件缺少的持仓和已有成交流水。仅凭余额无法确认当日买卖，股数变化后请在持仓编辑中核对。</p>
     <table className={preview.coverage}>
       <caption>按当前选择预估 · 逐只核对证券、名称、股数和成本</caption>
       <thead><tr><th>市场</th><th>账户</th><th>文件有效</th><th>预计持仓</th><th>预计与文件一致</th></tr></thead>
@@ -98,7 +104,9 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
         <span>{marketOf(stock)} / {currencyOf(stock)} · {previous && difference === "更新" ? `账户 ${previous.shares} 股 × ${previous.cost} → ` : ""}
           文件 {holding.shares} 股 × {holding.cost}
           {previous && <small>账户来源 {holdingProvenance(previous)}
-            {difference === "更新" && ` · 股数差 ${holding.shares - previous.shares} 股 · 每股成本差 ${Number((holding.cost - previous.cost).toPrecision(10))}`}</small>}</span>
+            {difference === "更新" && ` · 股数差 ${holding.shares - previous.shares} 股 · 每股成本差 ${Number((holding.cost - previous.cost).toPrecision(10))}`}
+            {!!previous.trades?.length && ` · 保留 ${previous.trades.length} 笔成交`}</small>}
+          {previous?.shares !== holding.shares && <small>{previous ? "股数差待解释" : "隔夜股数待核对"}，导入当日暂停盈亏归因</small>}</span>
       </div>)}
       {plan.absent.length ? <>
         <h4>账户中另有 {plan.absent.length} 只，默认保留</h4>
@@ -134,7 +142,7 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
           {!coverage.complete && <span>确认仅提交已选项，导入后持仓仍未与 CSV 完整核对。</span>}
           {overwrites.length > 0 && <span>已逐项核对，确认更新 {overwrites.join("、")} 的账户记录。</span>}
           {plan.closed.length > 0 && <span>我已核实清仓 {plan.closed.length} 只，确认归档持仓及其流水（{plan.closed.join("、")}）</span>}
-          {replaced.length > 0 && <span>确认用 CSV 余额替换 {replaced.join("、")} 的持仓，原成交流水将移除。要保留流水，请取消勾选并在编辑持仓中录入成交。</span>}
+          {unexplained.length > 0 && <span>{unexplained.join("、")} 的余额将更新，保留已确认成交，未解释的股数不计入当日盈亏。</span>}
         </span>
       </label> : null}
     {changes.watch.length ? <p>自选与持仓分别保存。自选新增 {changes.watch.length} 只，服务器确认后才提交持仓。持仓冲突时保留已保存的自选。</p> : null}

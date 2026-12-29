@@ -1,4 +1,4 @@
-import { minuteChangeClock, minuteEpoch } from "./holdingSignalLatency.ts";
+import { minuteChangeClock, minuteEpoch, minuteTiming, summarizeConfirmationTimings } from "./holdingSignalLatency.ts";
 import type { MinuteReplayPage } from "./holdingSignalTimeline.ts";
 import type { compareMinuteEvents } from "./minuteConsistency.ts";
 import { isReplaySession, type ObservedBook, type ReplayEvent, type ReplayQuote } from "./minuteReplay.ts";
@@ -19,6 +19,7 @@ export function minuteForwardStats(selection: MinuteReplayPage, events: readonly
   audit: ReturnType<typeof compareMinuteEvents>, verifiedBooks: readonly ReplayQuote[]) {
   const current = group();
   const legacy = group();
+  const timings: Record<"current" | "legacy", ReturnType<typeof minuteTiming>[]> = { current: [], legacy: [] };
   let backfilled = 0;
   let latest = -Infinity;
   const statuses = new Map(audit.rows.map(row => [row.timelineKey, row.status]));
@@ -63,15 +64,17 @@ export function minuteForwardStats(selection: MinuteReplayPage, events: readonly
     const rule = initial?.ruleVersion?.trim();
     const versioned = rule && !/^(未知|unknown)$/i.test(rule) && first?.ruleVersion === rule;
     if (versioned) stats.versioned++;
-    if (initial?.from !== "" || !first || record.confirmationSource !== "recorded"
-      || record.firstConfirmedAt !== first.at || !Number.isFinite(Date.parse(first.at))) continue;
+    const recorded = initial?.from === "" && first && record.confirmationSource === "recorded"
+      && record.firstConfirmedAt === first.at && Number.isFinite(Date.parse(first.at));
+    const trigger = minuteEpoch(entry);
+    timings[stats === current ? "current" : "legacy"].push(minuteTiming(trigger, initial, recorded ? first : undefined));
+    if (!recorded || !first) continue;
     stats.recorded++;
     const clock = minuteChangeClock(first);
     const evaluation = Date.parse(first.evaluatedAt ?? "");
     if (clock.observed <= evaluation && evaluation <= clock.available) stats.evaluated++;
     if (clock.estimated) continue;
     stats.delivered++;
-    const trigger = minuteEpoch(entry);
     if (!Number.isFinite(trigger) || clock.observed < trigger) continue;
     if (clock.at - trigger > windowMs) { stats.late++; continue; }
     const event = firstEvents.get(timelineKey);
@@ -96,5 +99,6 @@ export function minuteForwardStats(selection: MinuteReplayPage, events: readonly
       && verified.has(bookKey(b, b.knownAt ?? b.receivedAt)))) stats.complete++;
   }
   return { captureVersion, asOf: Number.isFinite(latest) ? new Date(latest).toISOString() : null,
-    backfilled, current, legacy };
+    backfilled, current, legacy,
+    latency: { current: summarizeConfirmationTimings(timings.current), legacy: summarizeConfirmationTimings(timings.legacy) } };
 }

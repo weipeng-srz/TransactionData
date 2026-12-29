@@ -31,6 +31,8 @@ function validAccountEntry(entry: AccountDataEntry | undefined): entry is Accoun
 export function createAccountStorageClient(fetcher: Fetcher = (input, init) => fetch(input, init)) {
   let status: AccountStorageStatus = { userId: null, phase: "idle", pending: 0, error: null };
   let generation = 0;
+  let hydrated = false;
+  let reads = new AbortController();
   let entries = new Map<string, AccountDataEntry>();
   let pending = new Map<string, QueuedChange>();
   let active: Promise<void> | null = null;
@@ -46,6 +48,9 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
   }
   function clear() {
     generation += 1;
+    hydrated = false;
+    reads.abort();
+    reads = new AbortController();
     entries = new Map(); pending = new Map(); active = null; scheduled = false;
     unresolved.clear(); keyErrors.clear(); conflicts.clear();
     status = { userId: null, phase: "idle", pending: 0, error: null };
@@ -54,7 +59,9 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
   // Bound both the transport and body. A late response may not commit a value
   // or expire a session after this request has timed out.
   async function request(path: string, init: RequestInit, timeoutMs = 20_000): Promise<AccountResponse> {
-    const deadline = createRequestDeadline(undefined, timeoutMs);
+    // Reads from a previous session can stop immediately. A dispatched PUT
+    // may already have committed and still follows the receipt protocol.
+    const deadline = createRequestDeadline(init.method === "PUT" ? undefined : reads.signal, timeoutMs);
     try {
       const transport = fetcher(path, { ...init, credentials: "same-origin", cache: "no-store", signal: deadline.signal });
       return await deadline.run(async () => {
@@ -86,6 +93,7 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
         if (!validAccountEntry(entry) || entries.has(entry.key)) throw new Error("账户数据格式异常，请重试");
         entries.set(entry.key, entry);
       }
+      hydrated = true;
       publish("ready");
     } catch (reason) {
       if (epoch !== generation) return;
@@ -123,9 +131,11 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
   }
   async function refreshKey(key: string) {
     const { userId, phase } = status;
-    if (!userId || phase === "loading" || pending.has(key)) return;
+    if (!userId || !hydrated || phase === "loading" || pending.has(key)) return;
     const epoch = generation;
-    const entry = await readKey(key, userId, epoch);
+    const entry = await readKey(key, userId, epoch).catch(reason => {
+      if (epoch === generation) throw reason;
+    });
     // Account changes can run between readKey resolving and this continuation.
     if (epoch !== generation || status.userId !== userId || entry === undefined || pending.has(key)) return;
     if (!entry) return true;
@@ -142,6 +152,7 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
     // Guests can query stocks, but never create personal persistent data.
     if (!status.userId) return;
     if (status.phase === "loading") throw new Error("账户数据正在加载");
+    if (!hydrated) throw new Error("账户数据尚未加载成功，请重试同步");
     if (!isAccountDataKey(key)) throw new Error("不支持的账户数据类型");
     if (recompute && key !== "ticklens.recent-stocks.v1" && key !== "ticklens.portfolio-earnings.v1") {
       throw new Error("手动编辑需要核对版本，不能自动合并");

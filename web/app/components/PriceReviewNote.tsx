@@ -14,6 +14,8 @@ export default function PriceReviewNote({ review }: { review: PriceReview }) {
     {issue && <><strong>{issue}</strong>
       <div>{review.valuationBlocked ? "原始报价仅供核对，暂不计算持仓市值和成本浮盈。" : "市值和成本浮盈按原始报价估值。"}持仓当日总回报待核验，未计入交易日盈亏。</div>
     </>}
-    {action && <small>按除息前持有估算，未扣税费。实际到账以券商为准，成本浮盈不含分配。</small>}
+    {action && <small>按除息前持有估算，未扣税费。
+      {action.scheduledPayDate && <>发行人计划于 {action.scheduledPayDate} 发放，实际到账未核实，发放日不重复计入收益。</>}
+      实际到账以券商为准，成本浮盈不含分配。</small>}
   </div>;
 }

@@ -37,6 +37,7 @@ function mountBadge(mobile) {
     "../../lib/market": { formatNumber: value => String(value) },
     "../../lib/holdings": {}, "../../lib/security": {}, "../../lib/portfolioPresentation": {}, "../../lib/quoteEvidence": {},
     "../../lib/holdingDailyLevels": {}, "../../lib/holdingTrades": {},
+    "../../lib/usMinuteSession": {},
     "../../lib/portfolioPrediction": { buildPortfolioPredictionConclusion: () => ({ tone: "hold", action: "持有观察", mark: "B" }) },
     "./formatting": { probabilityPercent: value => `${value * 100}%`, signedPercent: value => `${value}%` },
     "./PortfolioStockList.module.css": { __esModule: true, default: new Proxy({}, { get: (_, key) => key }) },

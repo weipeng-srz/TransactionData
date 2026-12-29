@@ -32,3 +32,14 @@ export const signalNotices = sqliteTable("signal_notices", {
   eventId: text("event_id").notNull(),
   notifiedAt: text("notified_at").notNull(),
 }, table => [primaryKey({ columns: [table.userKey, table.eventId] })]);
+
+// One close observation per book revision. A later import must never change
+// the signature or the amount that was observed for an earlier position book.
+export const monitorEarnings = sqliteTable("monitor_earnings", {
+  userKey: owner(),
+  market: text("market").notNull(),
+  tradeDate: text("trade_date").notNull(),
+  holdingsRevision: integer("holdings_revision").notNull(),
+  calendarRevision: integer("calendar_revision").notNull(),
+  payload: text("payload").notNull(),
+}, table => [primaryKey({ columns: [table.userKey, table.market, table.tradeDate, table.holdingsRevision] })]);

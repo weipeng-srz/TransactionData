@@ -1,4 +1,6 @@
 import { minuteCoverage } from "./minuteCoverage.ts";
+import { closeEvidence } from "./monitorEarnings.ts";
+import { actionReturn, exchangeCorrections } from "./corporateActions.ts";
 import { parseCsvRecords } from "./csv.ts";
 import { monitorRiskEvidence } from "./monitorRisk.ts";
 import { captureMinuteBook, fetchDistributionDay, type DistributionDay } from "./minuteBookEvidence.ts";
@@ -18,16 +20,49 @@ import { reviewDailyClose, reviewedDailyBars } from "./dailyCloseReview.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { sharedDaily } from "./marketSnapshotCache.ts";
 import { marketCadence } from "./marketCadence.ts";
-import { equitySessionClose } from "./equitySessions.ts";
-import { hasQuotePrice, provisionalProfitReason, sessionHoldingProfit, staleTradingQuote, unresolvedQuoteConflict,
+import { isUSExtendedSession } from "./usMinuteSession.ts";
+import { fetchUSSessionTrade } from "./usSessionTrade.ts";
+import { equitySessionClose, previousEquitySessions } from "./equitySessions.ts";
+import { exchangeClock, hasQuotePrice, provisionalProfitReason, sessionHoldingProfit, staleTradingQuote, unresolvedQuoteConflict,
   type QuoteEvidence } from "./quoteEvidence.ts";
 import { buildSignalObservation, type SignalObservation } from "./holdingSignalTimeline.ts";
 import { inspectDailySignals } from "./signalEvidence.ts";
 import { marketOf, stockStorageKey, type StockMarket } from "./security.ts";
 import type { StockHolding } from "./holdings.ts";
+import { attributeDay, positionDayEvidence } from "./holdingTrades.ts";
 
 export function monitorCadence(market: StockMarket, now: Date) {
-  return marketCadence(market, now);
+  const clock = marketCadence(market, now);
+  return market === "US" && isUSExtendedSession(clock.session) ? { ...clock, interval: 60_000 } : clock;
+}
+
+// Preview the ex-date reference even if the regular quote still describes
+// yesterday. Never credit that distribution to yesterday or to the pay date.
+function distributionEvidence(stock: StockHolding, view: PortfolioQuote, now: Date, verifiedCloseDate: string, profitIncluded: boolean) {
+  const clock = exchangeClock("US", now);
+  const date = clock.time >= "20:00:00"
+    ? new Date(Date.parse(clock.date) + 86_400_000).toISOString().slice(0, 10) : clock.date;
+  const notices = exchangeCorrections(stock.code);
+  const event = notices.find(action => action.date === date)
+    ?? view.dailyHistory?.actions?.find(action => action.date === date)
+    ?? notices.find(action => action.scheduledPayDate === clock.date)
+    ?? view.priceReview?.action;
+  if (!event?.cash) return;
+  const previousSession = previousEquitySessions("US", event.date, 1)[0];
+  const review = view.priceReview?.action?.date === event.date && !view.priceReview.issue ? view.priceReview : undefined;
+  const priorVerified = verifiedCloseDate === previousSession && view.date === previousSession && !view.quoteRefreshFailed;
+  const raw = review?.rawPrevious ?? (priorVerified ? view.price : null);
+  const reference = raw && view.price && actionReturn(view.price, raw, event)?.reference;
+  const exDay = view.date === event.date;
+  const shares = exDay && profitIncluded && review?.result && raw && view.price
+    ? attributeDay(stock, event.date, view.price, raw, review.result.change)?.overnight : undefined;
+  return {
+    source: event.source, exDate: event.date, previousSession, rawPreviousClose: raw,
+    exReference: reference ? Number(reference.toFixed(10)) : null,
+    cashPerOldShare: event.cash, scheduledPayDate: event.scheduledPayDate ?? null, actualCashReceived: null,
+    eligibleOvernightShares: shares ?? null, theoreticalGrossCash: shares == null ? null : shares * event.cash,
+    includedInDayProfit: shares != null && shares > 0,
+  };
 }
 
 const empty: PortfolioQuote = {
@@ -120,25 +155,29 @@ export function evaluateHolding(stock: StockHolding, snapshot: SharedRealtimeSna
     const observation = buildSignalObservation(key, "1d", series);
     if (observation) observations.push(observation);
   }
-  const profit = sessionHoldingProfit(stock, view);
-  const profitIssue = view.priceReview?.issue || provisionalProfitReason(view)
+  const attribution = positionDayEvidence(stock, view.date);
+  const profit = attribution.issue ? null : sessionHoldingProfit(stock, view);
+  const profitIssue = view.priceReview?.issue || attribution.issue || provisionalProfitReason(view)
     || (profit == null ? "缺少已核验的交易日盈亏依据" : undefined);
   const last = quote.minuteCandles?.at(-1);
   return {
     observations,
     snapshot: {
       risk: monitorRiskEvidence(view),
+      earnings: closeEvidence(view, market, now),
       date: quote.date, time: quote.time, fetchedAt: quote.fetchedAt, price: view.price, rawPrice: quote.price, quoteKind: quote.quoteKind,
+      usExtended: quote.usExtended,
       previousClose: view.previousClose, changePct: view.changePct, volume: quote.volume, source: quote.source,
-      profit: profitIssue ? null : profit, estimatedProfit: profitIssue ? profit : null, profitIssue,
+      profit: profitIssue ? null : profit, estimatedProfit: profitIssue ? profit : null, profitIssue, attribution,
       quality: {
         valuation: hasQuotePrice(view) ? "verified" : "unavailable",
-        dayProfit: !hasQuotePrice(view) ? "unavailable" : profitIssue ? "provisional" : "verified",
+        dayProfit: !hasQuotePrice(view) || attribution.issue ? "unavailable" : profitIssue ? "provisional" : "verified",
         minute: feeds.minute.state, continuous, book: book ? "observed" : "unavailable",
         minuteSignal: observations.some(row => row.period === "1m"), dailySignal: observations.some(row => row.period === "1d"),
         issues,
       },
       evidence: {
+        distribution: market === "US" ? distributionEvidence(stock, view, now, close.verified ? close.date : "", !profitIssue) : undefined,
         feeds, book, crossCheck: quote.crossCheck, close: { verified: close.verified, conflict: close.conflict, reason: close.reason,
           dailyPrice: daily?.history.bars.get(quote.date)?.close, minutePrice: last?.close },
         minuteCoverage: minuteCoverage(market, snapshot),
@@ -163,7 +202,12 @@ export async function collectHolding(stock: StockHolding, signal: AbortSignal, w
       deadline.run(() => loadDaily(stock, deadline.signal)).catch(() => null),
       marketOf(stock) === "CN" ? fetchDistributionDay(deadline.signal).catch(() => undefined) : undefined,
     ]);
+    // If even the regular fallback failed there is no complete feed snapshot.
+    // Keep a venue trade independently, without inventing a valuation.
+    const trade = !snapshot && marketOf(stock) === "US" ? await fetchUSSessionTrade(stock.code, deadline.signal) : undefined;
     signal.throwIfAborted();
-    return evaluateHolding(stock, snapshot, daily, new Date(), watermark, distribution);
+    const result = evaluateHolding(stock, snapshot, daily, new Date(), watermark, distribution);
+    if (trade) result.snapshot.usExtended = trade;
+    return result;
   } finally { deadline.dispose(); }
 }

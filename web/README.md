@@ -2,7 +2,7 @@
 
 这里是应用根目录。产品概览与数据口径见 [仓库 README](../README.md)；AI 开始修改前读 [AGENTS.md](../AGENTS.md) 和 [上下文入口](../docs/ai/README.md)。查代码用 [代码地图](../docs/code-map.md)，理解运行链路用 [技术架构](../docs/architecture.md)。
 
-可选后台能力包括[关页盯盘](../docs/local-monitor.md)、[同版榜单](../docs/monitor-rankings.md)、[AI 研究读取](../docs/monitor-research.md)和[观察日志](../docs/trade-intel.md)。本机服务沿用迁移 0008。启用日志在线联查时，给本地 Worker 配置 `TRADE_INTEL_ACCOUNT` 与 `TRADE_INTEL_ORIGIN`，缺任一项默认关闭。不要在源码或客户端写入私网地址和账户标识。
+可选后台能力包括[关页盯盘](../docs/local-monitor.md)、[同版榜单](../docs/monitor-rankings.md)、[AI 研究读取](../docs/monitor-research.md)和[观察日志](../docs/trade-intel.md)。本机服务需完成迁移 0008 和 [0009](drizzle/0009_monitor_earnings.sql)。启用日志在线联查时，给本地 Worker 配置 `TRADE_INTEL_ACCOUNT` 与 `TRADE_INTEL_ORIGIN`，缺任一项默认关闭。不要在源码或客户端写入私网地址和账户标识。登录后用 `HEAD /api/trade-intel` 检查绑定，204 表示已绑定，实际读取日志用 GET。
 
 核对持仓、分时、盘口回放和选股请先读[操作与验收说明](../docs/market-workflows.md)。开发中可直接[按风险选择测试命令](../docs/ai/verification.md#按风险定向验证)或查看[浏览器验收步骤](../docs/ai/verification.md#浏览器准备)。
 
@@ -89,6 +89,8 @@ node --experimental-strip-types --test tests/api-endpoint-matrix.test.mjs tests/
 
 ### 故障恢复与数据截止回归
 
+在 `web/` 运行 `node --experimental-strip-types --test tests/{data-reliability,screener-session-cache}.test.mjs` 可检查组合并发、限流恢复、账户切换、全球指数和选股缓存。运行 `node --experimental-strip-types scripts/benchmark-public-data.mjs` 可离线复测指数和新闻计算，样本与口径见[补充验证](../docs/ai/verification.md#补充验证)。
+
 以下命令在 Bash 或 Zsh 中逐行运行，分别检查行情来源与收盘核验、行情降级与重试、选股和持仓恢复、账户切换与复盘写入。财务、新闻、全球市场等单项检查见[定向验证](../docs/ai/verification.md#按风险定向验证)。
 
 ```bash
@@ -102,11 +104,16 @@ node --experimental-strip-types --test tests/{auth-session-reliability,account-s
 
 ## 本地常驻盯盘
 
-[部署说明](../docs/local-monitor.md)覆盖 D1 迁移 0008、独立账户凭据、Worker 配置和 macOS LaunchAgent。先备份原 D1。配置后用 `node scripts/monitor.mjs --brief` 读取当前摘要，`node scripts/monitor.mjs --history` 读取原始信号首页，`node scripts/monitor.mjs --archive | node scripts/verify-signal-archive.mjs` 只读校验全量信号。`pnpm monitor --once` 发起一次到期采集并写库。持续调度才会逐批完成选股。不要对同一目录运行多个 Wrangler。生产构建不包含服务凭据，升级后需重新关联本机配置。新表见 [monitorSchema.ts](db/monitorSchema.ts)，恢复及隔离回归见 [monitor-service.test.mjs](tests/monitor-service.test.mjs)。
+[部署说明](../docs/local-monitor.md)覆盖 D1 迁移至 0009、独立账户凭据、Worker 配置和 macOS LaunchAgent。先备份原 D1。配置后用 `node scripts/monitor.mjs --brief` 读取当前摘要，`node scripts/monitor.mjs --history` 读取原始信号首页，`node scripts/monitor.mjs --archive | node scripts/verify-signal-archive.mjs` 只读校验全量信号。`pnpm monitor --once` 发起一次到期采集并写库，若有到期收盘任务也可能更新收益日历。持续调度才会逐批完成选股。不要对同一目录运行多个 Wrangler。生产构建不包含服务凭据，升级后需重新关联本机配置。新表见 [monitorSchema.ts](db/monitorSchema.ts)，恢复及隔离回归见 [monitor-service.test.mjs](tests/monitor-service.test.mjs)。
+
+- 美股简报用 `sessionQuote.tradedAt` 检查扩展时段末笔成交。常规估值与日收益分别核验。余额变化归因和除息口径见[接口字段](../docs/data-formats.md#本机盯盘接口)。
+- writer 在两市各自收盘后触发当日[定稿](app/lib/monitorEarnings.ts)，按持仓版本留档。reader 通过 `closeObservations` 检查归档，旧交易日缺口不以当前余额补写。
+- `node scripts/monitor.mjs --research --section=replay` 默认读取一个窗口，显式追加 `--all` 才续读并缓存同一范围的摘要。分窗不能推算全量胜率。风险 `scope=partial` 只代表纳入样本。L1 累计金额档有重叠，互斥统计见 `exclusiveTotals`。
+- 当日沪深榜单可通过 `batch.refreshPath` 单独刷新入围股量价、VWAP 和 5 分钟确认，保留评分批次原价和排名。
 
 ## 数据库与托管
 
-A 股选股支持同一轮连续评分，用户可在报价有效期内暂停或继续。使用 `node --experimental-strip-types --test tests/round-and-trades.test.mjs` 检查报价复用、累计排名、建仓盈亏、信号时效和独立监控。规则与记录按账户写入 `ticklens.price-monitors.v1`，可选成交流水沿用 `ticklens.holdings.v1`，无需 D1 表迁移。更新前的客户端无法保留新字段，请先刷新所有编辑窗口。
+A 股选股支持同一轮连续评分，用户可在报价有效期内暂停或继续。使用 `node --experimental-strip-types --test tests/round-and-trades.test.mjs` 检查报价复用、累计排名、建仓盈亏、信号时效和独立监控。规则与记录按账户写入 `ticklens.price-monitors.v1`，可选成交流水沿用 `ticklens.holdings.v1`，这两个键的扩展无需额外迁移。更新前的客户端无法保留新字段，请先刷新所有编辑窗口。
 
 个股分时与持仓行显示[多源报价状态](../docs/quote-trade-verification.md)，分时区另列沪深切片的核验结果。带核验字段的 L1 CSV 在统计和历史行情导入时都会复核。检查成交下载时应使用本地 Worker，验证重定向策略、实际响应和浏览器下载一致性。
 
@@ -125,6 +132,12 @@ A 股选股支持同一轮连续评分，用户可在报价有效期内暂停或
 不要提交 `.env*`、`.dev.vars*`、`.wrangler/`、`dist/` 或访问凭据。功能完成时在同一变更中 [同步相关文档](../docs/ai/documentation-maintenance.md)，记录新的入口、契约、限制和验证命令。
 
 ## 投资者工作流回归
+
+个股日 K 默认显示 MACD，分时按当日有效分钟计算。登录后打开 `/global-markets?view=trend&index=shanghai`，切换上证、标普 500、纳斯达克综合与道琼斯工业指数核对日线。VIX 仍在「区域行情」。[展开布局与 MACD 验证](../docs/ai/verification.md#展开布局与-macd)列出定向命令、触屏、键盘和长列表回位步骤。
+
+[30 项操作复验](../docs/frontend-followup-2026-12-29.md)涵盖历史导航、离开确认、跨窗口保存、预测分享和财务导出。个人资料调用 `PATCH /api/auth/profile` 时按修改字段提交 `expected` 原值。收到 `PROFILE_CONFLICT` 先核对当前资料，详见[同步契约](../docs/data-formats.md#个人数据同步契约)。该校验复用现有字段，无需新增迁移。
+
+修改顶栏、主题、图例或吸顶页签时，按[全站视觉与导航复验](../docs/ai/verification.md#全站视觉与导航复验)检查长列表、键盘、登录返回与缩放。八条路由的历史浏览器样本见[前端改版与验收](../docs/frontend-redesign-2026-12-29.md)。
 
 页面或共享导航改动按[桌面布局与交互](../docs/ai/verification.md#桌面布局与交互)检查正文宽度、吸顶页签、列表定位、数据卡裁切和横屏弹窗。手机交互参见[产品说明](../docs/mobile-ux-product-spec.md)与[测试方案](../docs/mobile-ux-test-plan.md)。`app/mobile.css` 在 `layout.tsx` 最后加载，限于 `max-width: 820px`。局部导航可运行 `node --experimental-strip-types --test tests/mobile-banner-behavior.test.mjs tests/mobile-layout.test.mjs tests/site-banner-layout.test.mjs`。
 

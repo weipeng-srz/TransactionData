@@ -5,7 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { authRequest, type AuthUser } from "../lib/authClient";
 import { requiresAccount } from "../lib/accessPolicy";
 import { clearAccountStorage, exportPendingAccountStorage, flushAccountStorage, getAccountStorageStatus, hydrateAccountStorage, listAccountStorageKeys, retryAccountStorage, subscribeAccountStorage } from "../lib/accountStorage";
-import { AccountConflicts } from "./AccountSync";
+import { AccountSyncNotice } from "./AccountSync";
 import styles from "./Auth.module.css";
 
 type AuthStatus = "loading" | "authenticated" | "guest" | "error";
@@ -110,12 +110,20 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
     logoutGenerationRef.current = generation;
     requestRef.current = null;
     try {
-      await flushAccountStorage();
+      try {
+        await flushAccountStorage();
+      } catch (reason) {
+        const state = getAccountStorageStatus();
+        if (state.userId !== userId || generation !== generationRef.current) throw reason;
+        throw Object.assign(new Error(reason instanceof Error ? reason.message : "工作台更改尚未保存。"), { code: "SYNC_REQUIRED" });
+      }
       const storage = getAccountStorageStatus();
       if (generation !== generationRef.current || userRef.current?.id !== userId || storage.userId !== userId) {
         throw new Error("登录账号已变化，已停止退出。");
       }
-      if (storage.pending || storage.phase !== "ready") throw new Error("还有更改未确认保存，请稍后再退出。");
+      if (storage.pending || storage.phase !== "ready") {
+        throw Object.assign(new Error("还有更改未确认保存，请稍后再退出。"), { code: "SYNC_REQUIRED" });
+      }
 
       // After the last acknowledgement, close the editor and its write queue
       // together. On an uncertain logout, recheck the cookie before reopening.
@@ -246,15 +254,14 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
       </div>
     </main> : <Fragment key={user?.id ?? "guest"}>{children}</Fragment>}
     {notice && !(user && (syncStatus === "error" || recoveries.has(user.id))) && <div className={styles.syncNotice} role="status"><span>{notice}</span><button type="button" onClick={() => setNotice(null)} aria-label="关闭提示">×</button></div>}
-    {user && syncStatus === "error" && <div className={styles.syncNotice} role="alert">
-      <AccountConflicts />
+    {user && syncStatus === "error" && <AccountSyncNotice key={`sync/${user.id}`}>
       <span>{syncError || "数据尚未保存到数据库，请重试。"}</span>
       {listAccountStorageKeys().some((item) => item.error && !item.conflict) && <button type="button" onClick={() => void retrySync().catch(() => {})}>重新同步</button>}
       {getAccountStorageStatus().pending > 0 && <>
         <button type="button" onClick={() => downloadBackup(exportPendingAccountStorage())}>下载未保存备份</button>
         <button type="button" onClick={() => void reloadRemote()}>放弃更改并重新加载</button>
       </>}
-    </div>}
+    </AccountSyncNotice>}
     {user && syncStatus !== "error" && recoveries.has(user.id) && <div className={styles.syncNotice} role="status"><span>此账号有一份未同步更改的临时备份，请在关闭页面前下载。</span><button type="button" onClick={() => downloadBackup(recoveries.get(user.id)!)}>下载备份</button><button type="button" onClick={() => setRecoveries((current) => { const next = new Map(current); next.delete(user.id); return next; })}>关闭</button></div>}
   </AuthContext.Provider>;
 

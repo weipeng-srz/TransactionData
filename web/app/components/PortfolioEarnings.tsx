@@ -65,9 +65,18 @@ export default function PortfolioEarnings({ holdings, recorder }: {
   return (
     <section className={styles.card} aria-labelledby="portfolio-earnings-title">
       <header className={styles.header}>
-        <div><p className={styles.eyebrow}>收益记录</p><h2 id="portfolio-earnings-title">持仓收益日历</h2><p>按市场和交易日记录浮动收益估算，月度合计只包含已记录日。</p></div>
+        <div>
+          <h2 id="portfolio-earnings-title">持仓收益日历</h2>
+          <p>{currency === "CNY" ? "北京时间 · 人民币" : "美东时间 · 美元"}　按交易日估算税费前收益，月度合计只包含完整记录日。</p>
+        </div>
         <div className={styles.currencyTabs} aria-label="收益统计币种">
-          {(["CNY", "USD"] as StockCurrency[]).map((item) => <button type="button" key={item} aria-pressed={currency === item} onClick={() => { setSelectedCurrency(item); chooseMonth(""); }}>{item === "CNY" ? "A 股 · CNY" : "美股 · USD"}</button>)}
+          {(["CNY", "USD"] as StockCurrency[]).map((item) => <button type="button" key={item} aria-pressed={currency === item} onClick={() => {
+            if (currency === item) return;
+            const localMonth = now ? earningsMarketDate(item, now).slice(0, 7) : "";
+            setSelectedCurrency(item);
+            setSelectedMonth(month < localMonth ? month : "");
+            setSelectedDate("");
+          }}>{item === "CNY" ? "A 股 · CNY" : "美股 · USD"}</button>)}
         </div>
       </header>
       <div className={styles.metrics}>
@@ -113,6 +122,12 @@ export default function PortfolioEarnings({ holdings, recorder }: {
               <button type="button" disabled={month === currentMonth} onClick={() => chooseMonth("")}>本月</button>
             </div>
           </div>
+          {month && !summary.rows.length && <div className={styles.noEntries} role="status">
+            <span>{currency === "USD" ? "美股" : "A 股"} {month} 暂无收益记录</span>
+            {months.length > 0 && <button type="button" onClick={() => chooseMonth(months[0].item)}>
+              查看最近有记录的月份 · {months[0].item}
+            </button>}
+          </div>}
           <div className={styles.calendar} role="list" aria-label={`${month}每日持仓收益估算`}>
             {["一", "二", "三", "四", "五", "六", "日"].map((day) => <span key={day} className={styles.weekday} aria-hidden="true">{day}</span>)}
             {earningsCalendar(month).map((cell, index) => {
@@ -123,10 +138,11 @@ export default function PortfolioEarnings({ holdings, recorder }: {
               const label = `${cell.date}，${row ? `${money(row.profit, currency)}，${kept ? "沿用快照，" : ""}${snapshotDetails(row)}` : future ? "尚未到来" : "未记录"}`;
               return <div key={cell.date} role="listitem">
                 <button type="button" className={`${styles.day} ${styles[tone(row?.profit)]}`} disabled={!row}
+                  data-pending={!!row && row.profit == null} aria-current={cell.date === today ? "date" : undefined}
                   data-today={cell.date === today} data-future={future} title={label} aria-label={label}
                   aria-pressed={selected?.date === cell.date} onClick={() => setSelectedDate(cell.date)}>
                   <span>{cell.day}{kept ? " 留" : row?.closeVerified && " ✓"}</span>
-                  <strong>{row?.profit != null ? calendarMoney(row.profit) : row ? "待核验" : "—"}</strong>
+                  {row && <strong>{row.profit != null ? calendarMoney(row.profit) : "待核验"}</strong>}
                 </button>
               </div>;
             })}
@@ -136,7 +152,7 @@ export default function PortfolioEarnings({ holdings, recorder }: {
             <span>{snapshotDetails(selected)}</span>
             {selected.priceIssueReason && <span className={styles.caution}>核验原因 · {selected.priceIssueReason}</span>}
           </div>}
-          <p className={styles.caption}>选择有记录的日期查看快照。✓ 表示快照当时全部持仓收盘核验通过，留表示本轮未复核、沿用上次完整金额。金额未扣税费。— 表示未记录。</p>
+          <p className={styles.caption}>选择有记录的日期查看快照。空白表示未记录，✓ 表示当时全部持仓收盘核验通过，留表示本轮未复核、沿用上次完整金额。</p>
         </div>
         <div className={styles.monthPanel}>
           <h3>月度收益</h3>
@@ -152,10 +168,50 @@ export default function PortfolioEarnings({ holdings, recorder }: {
               </button>
             )}</div>
           </> : <p className={styles.empty}>{positions ? "等待本市场当日有效行情。未观察的历史交易日不会回填。" : "添加本市场持仓后，将在有效行情到达时开始记录。"}</p>}
-          <div className={styles.extremes}><span>所选月最佳日 <strong className={styles[tone(summary.best?.profit)]}>{money(summary.best?.profit ?? null, currency)}</strong><small>{summary.best?.date ?? "暂无记录"}</small></span><span>所选月最弱日 <strong className={styles[tone(summary.worst?.profit)]}>{money(summary.worst?.profit ?? null, currency)}</strong><small>{summary.worst?.date ?? "暂无记录"}</small></span></div>
+          {summary.recordedDays > 0 ? (
+            <section className={styles.distribution} aria-label="所选月盈亏分布">
+              <h3>{month} · {summary.recordedDays} 个有效日</h3>
+              <div className={styles.segments} aria-hidden="true">
+                <span className={styles.positive} style={{ flex: summary.winningDays }} />
+                <span className={styles.flat} style={{ flex: summary.flatDays }} />
+                <span className={styles.negative} style={{ flex: summary.losingDays }} />
+              </div>
+              <div className={styles.legend}>
+                <span className={styles.positive}>盈利 {summary.winningDays} 日</span>
+                <span>持平 {summary.flatDays} 日</span>
+                <span className={styles.negative}>亏损 {summary.losingDays} 日</span>
+              </div>
+              <div className={styles.extremes}>
+                <span>所选月最佳日 <strong className={styles[tone(summary.best?.profit)]}>{money(summary.best?.profit ?? null, currency)}</strong><small>{summary.best?.date ?? "暂无记录"}</small></span>
+                <span>所选月最弱日 <strong className={styles[tone(summary.worst?.profit)]}>{money(summary.worst?.profit ?? null, currency)}</strong><small>{summary.worst?.date ?? "暂无记录"}</small></span>
+              </div>
+            </section>
+          ) : months.length > 0 && (
+            <p className={styles.empty}>{month} 暂无完整收益记录。{summary.unavailableDays ? "选择待核验的日期，可查看未计入的原因。" : "可在上方选择有记录的月份。"}</p>
+          )}
         </div>
       </div>
-      <details className={styles.method}><summary>统计口径与记录范围</summary><p>日收益 = 隔夜股数 ×（最新价 + 每股派现 − 原始昨收价）+ 买入股数 × 最新价 − 买入额 + 卖出额 − 卖出股数 × 最新价。以昨收市值加当日买入额为基数，同日更新，历史日保留最后一次完整观察值，可能是盘中估算。月度与全部合计仅相加完整记录日。</p><p>日 K 缺失、延迟或收盘待核验时，持仓页的暂估金额不计入收益日历。刷新失败时保留上次完整观察及其报价时间。</p><p>拆合日、权益口径冲突或无流水的持仓变动不计入合计。含当日减仓影响，不重复加计相对成本的已实现盈亏，未扣手续费和税费，现金分配按除息日税前理论值估算，实际到账以券商为准。同一持仓的历史收盘若发现价格或权益冲突，会撤销当日金额并保留修订记录，重新核验通过后才能恢复。缺少观察的日期不回填。按上海和纽约交易日期分账，不进行汇率换算。记录按账户保存，清仓后保留历史。</p></details>
+      <details className={styles.method}>
+        <summary>统计口径与记录范围</summary>
+        <dl>
+          <div>
+            <dt>日收益与计算基数</dt>
+            <dd>日收益 = 隔夜股数 ×（最新价 + 每股派现 − 原始昨收价）+ 买入股数 × 最新价 − 买入额 + 卖出额 − 卖出股数 × 最新价。以昨收市值加当日买入额为基数。</dd>
+          </div>
+          <div>
+            <dt>记录与汇总</dt>
+            <dd>同日更新，历史日保留最后一次完整观察值，可能是盘中估算。月度与全部合计仅相加完整记录日。缺少观察的日期不回填。按上海和纽约交易日期分账，不进行汇率换算。记录按账户保存，清仓后保留历史。</dd>
+          </div>
+          <div>
+            <dt>暂估与核验</dt>
+            <dd>日 K 缺失、延迟或收盘待核验时，持仓页的暂估金额不计入收益日历。刷新失败时保留上次完整观察及其报价时间。同一持仓的历史收盘若发现价格或权益冲突，会撤销当日金额并保留修订记录，重新核验通过后才能恢复。</dd>
+          </div>
+          <div>
+            <dt>持仓变动与税费</dt>
+            <dd>拆合日、权益口径冲突或无流水的持仓变动不计入合计。含当日减仓影响，不重复加计相对成本的已实现盈亏，未扣手续费和税费，现金分配按除息日税前理论值估算，实际到账以券商为准。</dd>
+          </div>
+        </dl>
+      </details>
     </section>
   );
 }

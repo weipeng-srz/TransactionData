@@ -204,6 +204,7 @@ test("collapsed signal summary distinguishes a failed delivery from an acknowled
   const modules = {
     react: await import("react"),
     "react/jsx-runtime": await import("react/jsx-runtime"),
+    "../../components/AppSelect": { AppSelect: "app-select", SelectOption: "select-option" },
     "../../lib/holdingSignalTimeline": await import("../app/lib/holdingSignalTimeline.ts"),
     "../../lib/quoteEvidence": await import("../app/lib/quoteEvidence.ts"),
     "../../lib/security": await import("../app/lib/security.ts"),

@@ -210,6 +210,7 @@ function panelComponent(react = React, storage = account) {
   vm.runInNewContext(code, { exports, Date, AbortController, require(name) {
     if (name === "react") return react;
     if (name === "react/jsx-runtime") return jsxRuntime;
+    if (name.endsWith("/AppSelect")) return { AppSelect: "app-select", SelectOption: "select-option" };
     return { candidateValidation: validation, candidateEvidence: evidence, accountStorage: storage, quoteEvidence: quote, screenerAssessment: assessment }[name.split("/").at(-1)] ?? { default: {} };
   } });
   return exports.default;

@@ -276,3 +276,50 @@ test("a newer Eastmoney cut with more volume waits for alignment, then uses a ma
   delete opts.batches;
   assert.equal((await analyze()).audit.parts[0].status, "冲突");
 });
+
+test("a retreat on the batch path preserves both raw reference times and the single retry, including on CSV re-read", async t => {
+  const calls = providers(t, { noTimeline: true, batches: trades,
+    quotes: [{}, { stamp: "20260817153102" }, { stamp: "20260817153108" }] });
+  const csv = await fetchDailyTradesCsv(req);
+  const record = analyzeLevelOneCsv(csv, req);
+  const audit = record.audit;
+  assert.equal(audit.mode, "常规段金额相符");
+  assert.equal(audit.before, "2026-08-17 15:31:05");
+  assert.equal(audit.end, "2026-08-17 15:31:08");
+  assert.equal(audit.clockRetry.original.time, "2026-08-17 15:31:02");
+  assert.equal(audit.clockRetry.retry.time, audit.end);
+  assert.equal(audit.clockRetry.recovered, true);
+  assert.ok(audit.beforeCheckedAt <= audit.clockRetry.original.capturedAt);
+  assert.ok(audit.clockRetry.original.capturedAt <= audit.clockRetry.retry.capturedAt);
+  assert.equal(audit.clockRetry.retry.capturedAt, audit.checkedAt);
+  assert.equal(calls.filter(c => c === "qt.gtimg.cn").length, 3);
+  assert.equal(calls.filter(c => c === "web.ifzq.gtimg.cn").length, 1);
+  assert.match(render("LevelOneFlow", { metadata: record }), /取数后首次快照 2026-08-17 15:31:02/);
+  for (const altered of [csv.replace("首次倒退快照时间=2026-08-17", "首次倒退快照时间=2026-08-16"),
+    csv.replace("倒退重试日额(元)=35000", "倒退重试日额(元)=35001"),
+    csv.replace("倒退重试采集时间=", "倒退重试采集时间=bad")]) {
+    const changed = analyzeLevelOneCsv(altered, req);
+    assert.equal(changed.audit.mode, "暂停");
+    assert.ok(changed.flow.exclusiveTotals.every(b => b.net === null));
+    assert.throws(() => parseMarketCsv(altered), /待核验/);
+  }
+});
+
+test("a second retreat, missing retry or cumulative contradiction cannot restore net, and a wrong-day retry fails closed", async t => {
+  for (const retry of [null, { stamp: "20260817153102" }, { stamp: "20260817153108", amount: 34999 },
+    { stamp: "20260818153108" }]) {
+    const calls = providers(t, { quotes: [{}, { stamp: "20260817153102" }, retry] });
+    if (retry?.stamp === "20260818153108") await assert.rejects(analyze(), /日期不符/);
+    else {
+      const record = await analyze();
+      assert.equal(record.audit.mode, "暂停");
+      assert.equal(record.audit.clockRetry.recovered, false);
+      assert.equal(record.audit.clockRetry.original.time, "2026-08-17 15:31:02");
+      assert.equal(record.audit.clockRetry.retry === null, retry === null);
+      assert.ok(record.flow.totals.concat(record.flow.exclusiveTotals).every(item => item.net === null));
+    }
+    assert.equal(calls.filter(c => c === "qt.gtimg.cn").length, 3);
+    assert.ok(!calls.includes("web.ifzq.gtimg.cn"));
+    globalThis.fetch.mock.restore();
+  }
+});

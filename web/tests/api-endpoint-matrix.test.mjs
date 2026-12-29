@@ -16,7 +16,7 @@ const auth = { me: "GET", profile: "PATCH", login: "POST", logout: "POST", regis
 const personal = {
   "account-data": "GET PUT", "research-state": "GET PUT", "holding-signals": "GET POST",
   "holding-announcements": "GET", "holding-turnover": "GET", "stock-disclosures": "GET",
-  "global-indexes": "GET", screener: "GET", "trade-intel": "GET",
+  "global-indexes": "GET", screener: "GET", "trade-intel": "GET HEAD",
 };
 const handlers = {
   ...Object.fromEntries(stocks.map(route => [route, "GET POST"])),
@@ -27,7 +27,7 @@ const service = { "ai/brief": "GET", "ai/history": "GET", "ai/candidates": "GET"
 
 function request(path, method = "GET", env = {}) {
   return worker.fetch(new Request("http://127.0.0.1/api/" + path, {
-    method, body: method === "GET" ? undefined : "{", headers: { "content-type": "application/json" },
+    method, body: method === "GET" || method === "HEAD" ? undefined : "{", headers: { "content-type": "application/json" },
   }), { ASSETS: { fetch: async () => new Response(null, { status: 404 }) }, ...env },
   { waitUntil() {}, passThroughOnException() {} });
 }
@@ -66,7 +66,7 @@ test("built Worker rejects invalid public input and all anonymous private verbs 
     for (const verb of methods.split(" ")) {
       const response = await request(path, verb);
       assert.equal(response.status, 401, path + " " + verb);
-      assert.equal((await response.json()).code, "AUTH_REQUIRED", path);
+      if (verb !== "HEAD") assert.equal((await response.json()).code, "AUTH_REQUIRED", path);
     }
   }
   assert.equal(network.mock.calls.length, 0);

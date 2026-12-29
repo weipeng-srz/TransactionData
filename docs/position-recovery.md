@@ -1,5 +1,15 @@
 # 持仓账本校验与恢复
 
+## 余额导入后怎样核对当日成交
+
+CSV 只提供持仓余额。导入预览会显示股数差和保留的成交笔数。即使余额与文件完全一致，仍要核对差额是否由已记录的交易解释。无流水的当日余额、无法解释的数量变化和早于最近交易的报价暂停当日盈亏归因。后续交易日可以用该余额作为隔夜仓估算，旧日缺口继续保留。
+
+1. 在持仓列表或个股页打开持仓编辑，核对「成交流水」和原始凭证。若余额尚未包含这笔买卖，使用加仓或减仓。
+2. 如果余额已包含一笔能完整解释差额的成交，选择「补录余额已含的成交」。核对显示的市场日期和方向，录入成交股数及原币单价。没有原流水时，还要独立确认前一交易日的持股数和平均成本。仅有一笔完整建仓且此前没有持仓时，选择「补录首次买入（整笔）」。
+3. 核实余额股数与成本保持不变后保存，并检查服务器回执。补录只解释对应变化，其他余额变动仍待核对。例如已核实隔夜 600 股、当日以 44.77 买入 200 股，现价 44.75、原始前收 44.22 且无派现时，税费前当日盈亏为 600 × (44.75 − 44.22) + 200 × (44.75 − 44.77) = 314 元。只看到 800 股时无法确定这个结果。
+
+若一项余额差涉及多笔交易、日期不符或已有更新的成交，不要按净差虚构成交。保留待核对状态，核查原账本和券商凭证。旧版本已移除的交易无法从余额自动恢复。补录不会用今天的余额回填历史收益。
+
 ## 遇到持仓异常时
 
 工作台仍会显示能读取的持仓，并暂停汇总、收益写入、持仓覆盖、CSV 操作和价格触发。先用“重新核对服务器”排除旧窗口未同步的情况。若仍提示异常，点击“导出原件与逐项修复”，或前往个人中心（`/account#data-heading`）的“数据同步与备份”。
@@ -26,7 +36,7 @@
 在 `web/` 使用 Node 22.13 及以上运行下列测试。测试只使用合成持仓、内存数据库和组件测试环境，不连接真实账户。
 
 ```bash
-node --experimental-strip-types --test tests/account-data.test.mjs tests/account-interface.test.mjs tests/position-recovery.test.mjs tests/holding-data-integrity.test.mjs
+node --experimental-strip-types --test tests/account-data.test.mjs tests/account-interface.test.mjs tests/position-recovery.test.mjs tests/holding-data-integrity.test.mjs tests/holding-reconciliation.test.mjs tests/portfolio-detail-experience.test.mjs
 ```
 
 [写入和并发回归](../web/tests/account-data.test.mjs)覆盖首次拒写、原内容与版本不变、旧格式兼容、删除版本、跨窗口冲突及修复确认。[恢复面板回归](../web/tests/position-recovery.test.mjs)覆盖原件导出、逐项勾选、取消、再次核对、原币统计、归档、交易流水、超额持仓和不可解析的替换件。

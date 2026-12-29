@@ -190,21 +190,60 @@ export function summarizeIndexBreadth(quotes: GlobalIndexQuote[], usQuotes: USIn
   return { venues: [...venues], open: countBreadth(open), snapshot: countBreadth(snapshot), statuses, staleOpenIds, nextCheckAt, pressure };
 }
 
+// Adopt the snapshot atomically. A broken refresh must leave both the previous
+// prices and their collection time intact, including data in inactive tabs.
+export function validSnapshot(data: GlobalIndexFeed) {
+  if (!Array.isArray(data?.quotes) || !Array.isArray(data.usQuotes) || !(data.quotes.length + data.usQuotes.length)
+    || typeof data.fetchedAt !== "string" || !Number.isFinite(Date.parse(data.fetchedAt))) return false;
+  const digits = (n?: number) => n == null || (Number.isInteger(n) && n >= 0 && n <= 100);
+  const candle = (row: FearGaugeCandle) => row && typeof row.date === "string"
+    && [row.open, row.high, row.low, row.close].every(n => Number.isFinite(n) && n > 0)
+    && row.high >= Math.max(row.open, row.close) && row.low <= Math.min(row.open, row.close);
+  if (!data.quotes.every(q => q && GLOBAL_INDEXES.some(d => d.id === q.id && d.timezone === q.timezone)
+    && Number.isFinite(q.price) && q.price > 0 && Number.isFinite(q.changePct) && digits(q.priceDigits)
+    && typeof q.date === "string" && typeof q.time === "string")
+    || !data.usQuotes.every(q => q && US_INDEXES.some(d => d.id === q.id)
+      && typeof q.cashUpdatedAt === "string" && Number.isFinite(q.cashPrice) && q.cashPrice! > 0 && Number.isFinite(q.cashChangePct)
+      && (q.phaseChangePct == null || Number.isFinite(q.phaseChangePct)))) return false;
+  const ids = [...data.quotes, ...data.usQuotes].map(q => q.id);
+  return new Set(ids).size === ids.length
+    && (data.shanghaiHistory == null || (Array.isArray(data.shanghaiHistory)
+      && data.shanghaiHistory.every(row => candle(row) && digits(row.closeDigits) && Number.isFinite(row.amountCny))))
+    && (data.fearGauges == null || (Array.isArray(data.fearGauges) && data.fearGauges.every(g => g
+      && Number.isFinite(g.value) && (g.changePct == null || Number.isFinite(g.changePct))
+      && Array.isArray(g.components) && g.components.every(c => c && typeof c.label === "string" && typeof c.value === "string")
+      && Array.isArray(g.history) && g.history.every(candle))))
+    && (data.historyIssues == null || (Array.isArray(data.historyIssues) && data.historyIssues.every(item => typeof item === "string")));
+}
+
 export async function fetchGlobalIndexFeed(now = new Date(), signal?: AbortSignal, { includeHistory = true }: { includeHistory?: boolean } = {}): Promise<GlobalIndexFeed> {
   signal?.throwIfAborted();
   const cashSymbols = GLOBAL_INDEXES.flatMap((item) => [item.symbol, detailedSymbol(item)].filter(Boolean));
   const symbols = [...new Set([...cashSymbols, ...US_QUOTE_SYMBOLS, "b_VIX"])].join(",");
-  const [body, vixHistory, shanghaiHistory] = await Promise.all([
-    fetchQuoteText(`${quoteEndpoint}${symbols}`, signal),
-    includeHistory ? fetchVixHistory(signal) : null,
-    includeHistory ? fetchShanghaiIndexHistory(now, signal) : null,
-  ]);
+  // Cancel optional work as soon as the required quote feed fails, including
+  // a successful HTTP response with insufficient usable rows.
+  const controller = new AbortController();
+  const forwardAbort = () => controller.abort(signal?.reason);
+  signal?.addEventListener("abort", forwardAbort, { once: true });
+  const scope = controller.signal;
+  const required = fetchQuoteText(`${quoteEndpoint}${symbols}`, scope).then(body => {
+    scope.throwIfAborted();
+    const quotes = parseGlobalIndexResponse(body, now);
+    const usQuotes = parseUSMarketResponse(body, now);
+    if (quotes.length < Math.ceil(GLOBAL_INDEXES.length / 2) && usQuotes.length < Math.ceil(US_INDEXES.length / 2)) {
+      throw new Error("全球行情服务暂未返回足够的有效指数");
+    }
+    return { body, quotes, usQuotes };
+  });
+  const [{ body, quotes, usQuotes }, vixHistory, shanghaiHistory] = await Promise.all([
+    required,
+    includeHistory ? fetchVixHistory(scope) : null,
+    includeHistory ? fetchShanghaiIndexHistory(now, scope) : null,
+  ]).finally(() => {
+    signal?.removeEventListener("abort", forwardAbort);
+    controller.abort();
+  });
   signal?.throwIfAborted();
-  const quotes = parseGlobalIndexResponse(body, now);
-  const usQuotes = parseUSMarketResponse(body, now);
-  if (quotes.length < Math.ceil(GLOBAL_INDEXES.length / 2) && usQuotes.length < Math.ceil(US_INDEXES.length / 2)) {
-    throw new Error("全球行情服务暂未返回足够的有效指数");
-  }
   const fearGauges = parseFearGaugeQuotes(body, quotes, now, vixHistory?.candles);
   const historyIssues = [vixHistory?.issue, shanghaiHistory?.issue].filter((issue): issue is string => Boolean(issue));
   return {
@@ -497,7 +536,9 @@ async function fetchVixHistory(signal?: AbortSignal): Promise<HistoryResult<Fear
       const candles = parseVixHistoryCsv(body).filter((candle) => candle.date <= today);
       checkHistoryCoverage(candles, vixHistoryCache?.candles);
       deadline.signal.throwIfAborted();
-      vixHistoryCache = { candles, expiresAt: now + vixHistoryCacheTtlMs };
+      if (!vixHistoryCache || vixHistoryCache.expiresAt <= now + vixHistoryCacheTtlMs) {
+        vixHistoryCache = { candles, expiresAt: now + vixHistoryCacheTtlMs };
+      }
       return { candles };
     });
   } catch {
@@ -527,7 +568,9 @@ async function fetchShanghaiIndexHistory(now: Date, signal?: AbortSignal): Promi
     const candles = (await fetchSohuIndexHistory(startDate, endDate, signal)).filter(isCompleted);
     checkHistoryCoverage(candles, shanghaiHistoryCache?.candles);
     signal?.throwIfAborted();
-    shanghaiHistoryCache = { candles, expiresAt: cacheNow + shanghaiHistoryCacheTtlMs };
+    if (!shanghaiHistoryCache || shanghaiHistoryCache.expiresAt <= cacheNow + shanghaiHistoryCacheTtlMs) {
+      shanghaiHistoryCache = { candles, expiresAt: cacheNow + shanghaiHistoryCacheTtlMs };
+    }
     return { candles };
   } catch {
     signal?.throwIfAborted();
@@ -622,8 +665,12 @@ function detailedSymbol(definition: GlobalIndexDefinition) {
 }
 
 function plausibleMove(price: number, change: number, changePct: number) {
-  // The two fields are rounded independently. A tiny move can round to 0%.
-  return price > change && changePct > -100 && change * changePct >= 0;
+  // The provider rounds points and percentages independently. A zero in
+  // either field is plausible only for a move below its display precision.
+  if (price <= change || changePct <= -100 || change * changePct < 0) return false;
+  if (!changePct) return Math.abs(change / (price - change) * 100) < 0.01;
+  if (!change) return Math.abs(price * changePct / (100 + changePct)) < 0.01;
+  return true;
 }
 
 function detailedIndexQuote(definition: GlobalIndexDefinition, payloads: Map<string, string>) {
@@ -749,12 +796,26 @@ async function fetchQuoteText(endpoint: string, signal?: AbortSignal): Promise<s
   }
 }
 
+// Only catalog timezones enter these maps. Format each actual instant so
+// daylight saving changes and the local midnight remain visible.
+const dateFormats = new Map<string, Intl.DateTimeFormat>();
+const timeFormats = new Map<string, Intl.DateTimeFormat>();
 function zonedDate(value: Date, timezone: string): string {
-  return new Intl.DateTimeFormat("sv-SE", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(value);
+  let format = dateFormats.get(timezone);
+  if (!format) {
+    format = new Intl.DateTimeFormat("sv-SE", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" });
+    dateFormats.set(timezone, format);
+  }
+  return format.format(value);
 }
 
 function zonedTime(value: Date, timezone: string): string {
-  return new Intl.DateTimeFormat("sv-SE", { timeZone: timezone, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(value);
+  let format = timeFormats.get(timezone);
+  if (!format) {
+    format = new Intl.DateTimeFormat("sv-SE", { timeZone: timezone, hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+    timeFormats.set(timezone, format);
+  }
+  return format.format(value);
 }
 
 function finiteNumber(value: unknown): number | null {

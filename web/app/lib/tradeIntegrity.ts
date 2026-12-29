@@ -42,6 +42,7 @@ export type TradeIntegrity = {
   reason: string;
   before: TradeReference | null;
   end: TradeReference | null;
+  clockRetry?: { original: TradeReference; retry: TradeReference | null; recovered: boolean };
   counterLag: boolean;
   sequence: string;
 };
@@ -147,7 +148,9 @@ export function tradeAuditCells(audit: TradeIntegrity): string[] {
   ];
   return ["核验源=腾讯行情快照", "净差口径=" + tradeNetMode(audit), "序号核验=" + audit.sequence,
     "核验说明=" + audit.reason, ...parts("常规段", audit.regular), ...parts("盘后段", audit.after),
-    ...stamps("取数前", audit.before), ...stamps("取数后", audit.end)];
+    ...stamps("取数前", audit.before), ...stamps("取数后", audit.end),
+    ...(audit.clockRetry ? ["倒退重试结果=" + (audit.clockRetry.recovered ? "已对齐" : "未对齐"),
+      ...stamps("首次倒退", audit.clockRetry.original), ...stamps("倒退重试", audit.clockRetry.retry)] : [])];
 }
 
 type TradeIssue = { message: string; row?: number };
@@ -156,6 +159,44 @@ function utcCapture(value = "") {
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value)
       || !validMarketDay(value.slice(0, 10)) || !validMarketTime(value.slice(11, 19))) return NaN;
   return Date.parse(value);
+}
+
+type Counter = Pick<TradeReference, "time" | "amount" | "after">;
+
+export function realignedTradeClock(before: Counter, original: Counter, retry: Counter) {
+  // After the close a replay of the initial snapshot cannot independently
+  // resolve a retreat. Require a later exchange stamp before certifying.
+  return original.time < before.time && retry.time >= before.time
+    && (before.time < "15:00:00" || retry.time > before.time)
+    && before.amount != null && retry.amount != null && retry.amount >= Math.max(before.amount, original.amount ?? 0)
+    && ((before.after == null && original.after == null)
+      || (retry.after != null && retry.after >= Math.max(before.after ?? 0, original.after ?? 0)));
+}
+
+function readClockRetry(values: Map<string, string>) {
+  if (![...values.keys()].some(key => /^(首次倒退|倒退重试)/.test(key))) return null;
+  const result = values.get("倒退重试结果");
+  const clock = (name: string) => ({
+    time: values.get(name + "快照时间") ?? "", capturedAt: values.get(name + "采集时间") ?? "",
+  });
+  const original = clock("首次倒退"), retry = clock("倒退重试");
+  const before = clock("取数前"), end = clock("取数后");
+  const valid = ({ time, capturedAt }: ReturnType<typeof clock>) => time.startsWith(values.get("交易日期") + " ")
+    && validMarketTime(time.slice(11)) && utcCapture(capturedAt) >= Date.parse(time.replace(" ", "T") + "+08:00");
+  const counter = (key: string): Counter => {
+    const amount = values.get(key + "日额(元)"), after = values.get(key + "盘后额(元)");
+    return { time: clock(key).time.slice(11), amount: amount ? Number(amount) : null, after: after ? Number(after) : null };
+  };
+  const attempted = retry.time || retry.capturedAt ? retry : null;
+  const final = counter("取数后"), refreshed = counter("倒退重试");
+  const aligned = result === "已对齐" && valid(original) && valid(retry)
+    && realignedTradeClock(counter("取数前"), counter("首次倒退"), refreshed)
+    && final.amount != null && refreshed.amount != null && final.amount >= refreshed.amount
+    && (refreshed.after == null || (final.after != null && final.after >= refreshed.after))
+    && utcCapture(original.capturedAt) >= utcCapture(before.capturedAt)
+    && utcCapture(retry.capturedAt) >= utcCapture(original.capturedAt)
+    && retry.time <= end.time && utcCapture(retry.capturedAt) <= utcCapture(end.capturedAt);
+  return { original, retry: attempted, recovered: aligned };
 }
 
 function checkTradeTimes(values: Map<string, string>, last: string): TradeIssue | null {
@@ -247,14 +288,17 @@ export function readTradeAudit(meta: string[], rows: string[][], expired = false
   const estimated = basis === "成交价×成交量估算";
   const basisConflict = (basis !== "上游成交额" && !estimated)
     || (mode === "仅观察" && parts[0].status !== (estimated ? "估算" : "盘中观察"));
+  const clockRetry = readClockRetry(values);
   const issue: TradeIssue | null = (estimated ? checkEstimatedAmounts(rows) : null)
     ?? checkTradeTimes(values, rows.at(-1)?.[1] ?? "")
+    ?? (clockRetry && !clockRetry.recovered ? { message: "快照倒退重试时点未对齐" } : null)
     ?? (basisConflict ? { message: "成交金额口径与核验状态不符" } : null);
   const stale = expired || values.get("快照状态") === "过期";
   const reason = [stale && ("过期快照 · " + (values.get("过期原因") || "刷新失败")), issue?.message, values.get("核验说明")]
     .filter(Boolean).join("。");
   return { mode: stale || issue ? "暂停" : mode, parts, source: values.get("核验源"), before: stamp("取数前"), end: stamp("取数后"),
-    checkedAt: values.get("取数后采集时间"), sequence: values.get("序号核验"), stale, issue, reason };
+    beforeCheckedAt: values.get("取数前采集时间"), checkedAt: values.get("取数后采集时间"), clockRetry,
+    sequence: values.get("序号核验"), stale, issue, reason };
 }
 
 type EvidenceVersion = { captured: string; audit: ReturnType<typeof readTradeAudit> };

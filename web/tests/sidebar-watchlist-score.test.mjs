@@ -52,7 +52,7 @@ test("calculates watchlist predictions and retains their evidence and appearance
 
 test("shows four decision-oriented prediction conclusions in every watchlist row", () => {
   assert.match(portfolioSource, /<span>明日预测结论<\/span>/);
-  assert.match(portfolioSource, /<option value="signal">证据状态<\/option>/);
+  assert.match(portfolioSource, /<SelectOption value="signal">证据状态<\/SelectOption>/);
   assert.match(portfolioSource, /buildPortfolioPredictionConclusion\(prediction\)/);
   assert.match(portfolioSource, /上涨 \{probabilityPercent\(prediction\.prediction\.upProbability\)\}/);
   assert.doesNotMatch(portfolioSource, /B\/S 建议|模型建议/);
@@ -65,7 +65,7 @@ test("shows four decision-oriented prediction conclusions in every watchlist row
 
 test("prioritizes decision data and labels estimated daily capital flow", () => {
   assert.match(portfolioSource, /<span>资金净流（本币）<\/span>/);
-  assert.match(portfolioSource, /<option value="capital">资金强度（百分比）<\/option>/);
+  assert.match(portfolioSource, /<SelectOption value="capital">资金强度（百分比）<\/SelectOption>/);
   assert.match(portfolioSource, /activeNetAmount/);
   assert.match(portfolioSource, /formatCapitalAmount\(intent\.activeNetAmount, currency\)/);
   assert.match(portfolioSource, /主动买卖估算/);

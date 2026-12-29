@@ -25,6 +25,7 @@ type RangeKey = "8q" | "12q" | "5y" | "10y";
 type DisplayMode = "absolute" | "yoy" | "qoq" | "ratio";
 type ProfitKey = "parentNetProfit" | "deductNetProfit";
 type MetricKey = keyof FinancialMetrics | keyof FinancialBalanceMetrics;
+type MetricSelection = { key: MetricKey; rowTop: number };
 
 type TableRow = {
   key: MetricKey;
@@ -78,7 +79,7 @@ function FinancialDashboard({ dataset, load, currency = "CNY" }: { dataset: Fina
   const [mode, setMode] = useState<FinancialViewMode>("single");
   const [preferredProfit, setProfitKey] = useState<ProfitKey>("deductNetProfit");
   const [displayMode, setDisplayMode] = useState<DisplayMode>("absolute");
-  const [expandedMetric, setExpandedMetric] = useState<MetricKey | null>(null);
+  const [expandedMetric, setExpandedMetric] = useState<MetricSelection | null>(null);
   const [detailExpanded, setDetailExpanded] = useState(false);
   const [financialView, setFinancialView] = useWorkspaceView(financialViews, "summary", "finance", financialAnchors, financialContext);
   const hasAnalysis = dataset.analysis.periods.length > 0;
@@ -113,7 +114,7 @@ function FinancialDashboard({ dataset, load, currency = "CNY" }: { dataset: Fina
   const advancedQuality = latest ? calculateAdvancedQuality(latest, dataset) : null;
   const amountUnit = currency === "USD" ? "USD" : "元";
   const comparisonLabel = { absolute: "绝对值", yoy: "同比", qoq: "环比", ratio: "占营收" }[displayMode];
-  const selectedRow = tableRows.find(row => row.key === expandedMetric);
+  const selectedRow = tableRows.find(row => row.key === expandedMetric?.key);
   const selectedSeries = selectedRow && expandedSeries(selectedRow, visiblePeriods, effectiveMode, displayMode);
   const activeMetric = selectedSeries?.values.some(value => value != null) ? selectedRow : undefined;
 
@@ -279,38 +280,53 @@ function FinancialDashboard({ dataset, load, currency = "CNY" }: { dataset: Fina
           <WorkspacePanel id="finance" view="details" active={financialView}>
             <section className={`finance-detail-card ${detailExpanded ? "is-expanded" : "is-collapsed"}`} id="finance-detail">
             <header>
-              <div><p className="eyebrow">FINANCIAL MATRIX</p><h4>详细财务指标对比</h4></div>
               <div>
-                <span>{detailExpanded ? "点击指标可展开趋势 · 悬停查看公式" : `${tableRows.length} 项指标 · ${visiblePeriods.length} 个报告期 · 按需加载`}</span>
-                {detailExpanded && <>
-                  <button type="button" onClick={() => exportFinancialCsv(dataset.name || dataset.code, visiblePeriods, effectiveMode, currency, displayMode)}>导出所见表格 CSV</button>
-                  <button type="button" onClick={() => exportFinancialCsv(dataset.name || dataset.code, visiblePeriods, effectiveMode, currency, "raw")}>导出原始数值 CSV</button>
-                </>}
+                <h4>详细财务指标对比</h4>
+                <p className={styles.exportBasis} id="finance-export-basis">
+                  {tableRows.length} 项指标 · {visiblePeriods.length} 个报告期 · {matrixBasisLabel(effectiveMode, displayMode, currency)}
+                </p>
+              </div>
+              <div>
                 <button
                   type="button"
                   aria-expanded={detailExpanded}
                   aria-controls="finance-detail-content"
                   onClick={() => {
-                    setDetailExpanded((current) => {
-                      if (current) setExpandedMetric(null);
-                      return !current;
-                    });
+                    if (detailExpanded) setExpandedMetric(null);
+                    setDetailExpanded(!detailExpanded);
                   }}
                 >
                   {detailExpanded ? "收起矩阵" : "展开矩阵"}
                 </button>
+                <button type="button" aria-describedby="finance-export-basis" onClick={() => exportFinancialCsv(dataset.name || dataset.code, visiblePeriods, effectiveMode, currency, displayMode)}>导出所见表格 CSV</button>
+                <button type="button" aria-describedby="finance-raw-basis" onClick={() => exportFinancialCsv(dataset.name || dataset.code, visiblePeriods, effectiveMode, currency, "raw")}>导出原始数值 CSV</button>
               </div>
             </header>
+            <p className={styles.exportHint} id="finance-raw-basis">
+              所见表格保留当前显示格式。原始数值按{modeLabel(effectiveMode)}和期末值导出，含单位与披露日，不套用同比、环比或占比。
+              {detailExpanded ? "点击指标可展开趋势，悬停查看公式。" : null}
+            </p>
             {detailExpanded ? (
               <div id="finance-detail-content">
                 {activeMetric && selectedSeries ? (
-                  <div id="finance-metric-trend" className="expanded-metric-chart" tabIndex={-1}>
+                  <div id="finance-metric-trend" className="expanded-metric-chart" role="group" aria-label={`${selectedSeries.label}趋势`} tabIndex={-1}>
                     <div>
                       <strong>{selectedSeries.label}</strong>
                       <small>{activeMetric.formula}</small>
                       <button type="button" onClick={() => {
                         setExpandedMetric(null);
-                        document.getElementById(`finance-metric-${activeMetric.key}`)?.focus();
+                        // Wait for the chart to leave the layout before restoring
+                        // the row. Focusing sooner scrolls by the removed height.
+                        requestAnimationFrame(() => {
+                          const button = document.getElementById(`finance-metric-${activeMetric.key}`);
+                          if (!button?.getClientRects().length) return;
+                          button.focus({ preventScroll: true });
+                          button.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+                          const previousTop = expandedMetric?.rowTop;
+                          if (previousTop != null && previousTop >= 0 && previousTop + button.offsetHeight <= window.innerHeight) {
+                            window.scrollBy({ top: button.getBoundingClientRect().top - previousTop, behavior: "instant" });
+                          }
+                        });
                       }}>收起</button>
                     </div>
                     <FinancialChart labels={labels} series={[selectedSeries]} leftUnit={metricUnit(activeMetric, displayMode, currency)} height={190} ariaLabel={`${selectedSeries.label}趋势`} />
@@ -330,17 +346,14 @@ function FinancialDashboard({ dataset, load, currency = "CNY" }: { dataset: Fina
                   资产负债指标使用期末值。表头悬停可查看实际截止日。
                 </p>
               </div>
-            ) : (
-              <button className="finance-detail-preview" type="button" aria-expanded="false" aria-controls="finance-detail-content" onClick={() => setDetailExpanded(true)}>
-                <span><strong>需要精确数值时再展开</strong><small>{tableRows.length} 项指标 · {visiblePeriods.length} 个报告期 · 支持导出与趋势展开</small></span>
-                <em>查看矩阵</em>
-                <i aria-hidden="true">⌄</i>
-              </button>
-            )}
+            ) : <div id="finance-detail-content" hidden />}
             </section>
 
             <section className="finance-conclusion-card" id="finance-conclusion">
-            <header><div><p className="eyebrow">TRACEABLE READOUT</p><h4>财报结论与后续关注</h4></div><span>单季度 · {latest.reportDate}</span></header>
+            <header>
+              <h4>财报结论与后续关注 <span className={styles.quarterBadge}>单季度</span></h4>
+              <span>{latest.reportDate} · 资产负债看期末，估值看 TTM</span>
+            </header>
             <div className="finance-conclusion-grid">
               {conclusions.map((item, index) => (
                 <article key={item.title}><span>{index + 1}</span><div><strong>{item.title}</strong><p>{item.body}</p><button type="button" onClick={() => {
@@ -640,13 +653,13 @@ function expandedSeries(row: TableRow, periods: FinancialAnalysisPeriod[], mode:
   return { key: row.key, label, values, color: "#63c7ff", kind: "line" };
 }
 
-function renderTableRows(rows: TableRow[], periods: FinancialAnalysisPeriod[], mode: FinancialViewMode, display: DisplayMode, expanded: MetricKey | null, setExpanded: (key: MetricKey | null) => void, currency: StockCurrency) {
+function renderTableRows(rows: TableRow[], periods: FinancialAnalysisPeriod[], mode: FinancialViewMode, display: DisplayMode, expanded: MetricKey | null, setExpanded: (selection: MetricSelection | null) => void, currency: StockCurrency) {
   let group = "";
   return rows.flatMap((row) => {
     const output: React.ReactNode[] = [];
     if (row.group !== group) {
       group = row.group;
-      output.push(<tr className="finance-table-group" key={`group-${group}`}><th colSpan={periods.length + 1}>{group}</th></tr>);
+      output.push(<tr className="finance-table-group" key={`group-${group}`}><th colSpan={periods.length + 1}><span>{group}</span></th></tr>);
     }
     const available = periods.some(period => tableValue(row, period, mode, display) != null);
     const open = expanded === row.key;
@@ -654,12 +667,12 @@ function renderTableRows(rows: TableRow[], periods: FinancialAnalysisPeriod[], m
       <th scope="row" title={row.formula}>
         <button id={`finance-metric-${row.key}`} type="button" disabled={!available} aria-expanded={open}
           aria-controls={open ? "finance-metric-trend" : undefined} title={available ? row.formula : "所选口径暂无可比数据"}
-          onClick={() => {
-            setExpanded(open ? null : row.key);
+          onClick={(event) => {
+            setExpanded(open ? null : { key: row.key, rowTop: event.currentTarget.getBoundingClientRect().top });
             if (!open) requestAnimationFrame(() => {
               const chart = document.getElementById("finance-metric-trend");
               chart?.focus({ preventScroll: true });
-              chart?.scrollIntoView({ block: "nearest" });
+              chart?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
             });
           }}>
           {row.label}<i>{available ? open ? "收起" : "↗" : "暂无"}</i>
@@ -811,8 +824,16 @@ function valuationVerdict(latest: FinancialAnalysisPeriod, dataset: FinancialDat
   return `PE TTM ${formatMultiple(pe)}，TTM 归母净利润同比 ${formatPercent(growthValue)}，当前估值需要后续盈利修复验证。`;
 }
 
+function matrixBasisLabel(mode: FinancialViewMode, display: DisplayMode, currency: StockCurrency) {
+  const comparison = { absolute: "绝对值", yoy: "同比", qoq: "环比", ratio: "占比" }[display];
+  return `${modeLabel(mode)} · ${comparison} · ${currency}`;
+}
+
 function exportFinancialCsv(name: string, periods: FinancialAnalysisPeriod[], mode: FinancialViewMode, currency: StockCurrency, display: DisplayMode | "raw") {
-  const rows = display === "raw" ? numericFinancialRows(periods, mode, currency, tableRows) : [["指标", ...periods.map(shortPeriodLabel)], ...tableRows.map((row) => [row.label, ...periods.map((period) => formatTableValue(row, period, mode, display, currency))])];
+  const rows = display === "raw" ? numericFinancialRows(periods, mode, currency, tableRows) : [
+    [`指标（${matrixBasisLabel(mode, display, currency)}，资产负债按期末）`, ...periods.map(period => `${shortPeriodLabel(period)} · ${period.reportDate}`)],
+    ...tableRows.map(row => [row.label, ...periods.map(period => formatTableValue(row, period, mode, display, currency))]),
+  ];
   const blob = new Blob(["\uFEFF", rows.map((row) => row.map(csvCell).join(",")).join("\n")], { type: "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");

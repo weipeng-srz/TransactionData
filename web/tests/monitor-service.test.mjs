@@ -113,6 +113,48 @@ test("notifications exclude backfill, invalidation, reversal and a withdrawn eve
   }
 });
 
+test("reader keeps the original confirmation trace across revisions and notice-only increments", async t => {
+  const { db, sql } = fixture(t);
+  async function observe(signal, stamp, evaluated, queued, received, retried = false) {
+    const input = { ...sample, observedAt: time(stamp), evaluatedAt: time(evaluated), availableAt: time(queued),
+      bars: [bar("09:31", null), { ...bar("09:32", signal), provisional: signal.state === "forming" }] };
+    assert.ok(await deliverSignals(db, "alice", crypto.randomUUID(), [input], time(received), retried));
+  }
+  await observe({ ...buy, state: "forming" }, "01:32:01", "01:32:02", "01:32:03", "01:32:04");
+  await observe(buy, "01:32:10", "01:32:11", "01:32:12", "01:32:14", true);
+  const read = after => monitorBrief(db, "alice", new Date(now), after);
+  const prior = await read("0");
+  const event = prior.signals.changes.at(-1);
+  assert.equal(prior.signals.changes[0].timing.firstConfirmedAt, null, "forming change cannot use later confirmation");
+  assert.equal(event.timing.firstSeenAt, time("01:32:01"));
+  assert.equal(event.timing.firstEvaluatedAt, time("01:32:02"));
+  assert.equal(event.timing.firstSeenToCalculationMs, 1000);
+  assert.equal(event.timing.retried, true);
+  assert.equal(event.timing.notifiedAt, null);
+  const writer = "e".repeat(64);
+  const env = { DB: db, MONITOR_ACCOUNT: "alice", MONITOR_WRITER_SHA256: createHash("sha256").update(writer).digest("hex") };
+  const acknowledge = stamp => monitorService(new Request(
+    "http://127.0.0.1/api/monitor/tick?notified=" + encodeURIComponent(event.eventId), {
+      method: "POST", headers: { Authorization: "Bearer " + writer, "X-Notice-Time": time(stamp) },
+    }), env);
+  assert.equal((await acknowledge("01:32:13")).status, 400, "before account receipt");
+  assert.equal((await acknowledge("01:32:15")).status, 200);
+  const notice = await read(prior.signals.next);
+  assert.equal(notice.signals.changes.length, 0);
+  assert.equal(notice.notices[0].eventId, event.eventId);
+  await observe({ ...buy, score: 5 }, "01:34:01", "01:34:02", "01:34:03", "01:34:04");
+  const latest = (await read(prior.signals.next)).signals.changes[0];
+  assert.equal(latest.retried, false);
+  assert.equal(latest.timing.retried, true);
+  assert.equal(latest.timing.status, "on-time");
+  assert.equal(latest.timing.evaluatedAt, time("01:32:11"));
+  assert.equal(latest.timing.triggerToReceiptMs, 14_000);
+  assert.equal(latest.timing.receiptToNoticeMs, 1000);
+  sql.exec("DELETE FROM signal_notices; UPDATE holding_signal_records SET changes=json_set(changes,'$[0].backfill','gap')");
+  assert.equal((await planMonitor(db, "alice", new Date(time("01:32:20")))).notices.length, 0);
+  assert.equal((await read("0")).signals.changes.at(-1).timing.status, "gap");
+});
+
 test("account-bound key and receipt, duplicate retry and payload substitution", async t => {
   const { db, sql } = fixture(t);
   let user = "alice";
@@ -251,6 +293,50 @@ test("the trading clock slows for lunch, US holidays and early closes and uses d
   assert.equal(interval("US", "2026-07-01T13:35:00Z"), 15000);
 });
 
+test("US reader measures the extended trade clock independently of captures and verified regular valuations", async t => {
+  const { db, sql } = fixture(t);
+  const stock = { ...position, code: "SOXL", market: "US", currency: "USD" };
+  const at = "2026-12-29T09:16:30.000Z";
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(at) });
+  sql.prepare("UPDATE account_data SET value=? WHERE user_key='alice'").run(JSON.stringify([stock]));
+  const quote = { code: "SOXL", date: "2026-12-28", time: "16:00:00", price: 39.64, previousClose: 38.77,
+    fetchedAt: at, source: "常规报价", quoteKind: "delayed", minuteCandles: [], minuteStatus: "error" };
+  const usExtended = { date: "2026-12-29", time: "04:16:00", session: "盘前", price: 39.19, source: "交易场所末笔",
+    volumeVerified: false, tradedAt: "2026-12-29T09:16:00.000Z", fetchedAt: "2026-12-29T09:16:20.000Z" };
+  const observe = async ext => {
+    await capturePosition(db, "alice", "US:SOXL", new AbortController().signal, async () =>
+      evaluateHolding(stock, { ...quote, fetchedAt: new Date().toISOString(), usExtended: ext }, null, new Date()));
+    return monitorBrief(db, "alice", new Date(), null);
+  };
+  const missing = await observe(undefined);
+  assert.equal(missing.counts.fresh, 0);
+  assert.equal(missing.counts.valuations, 1);
+  const reader = missing.holdings[0];
+  assert.equal(reader.marketSession, "盘前");
+  assert.equal(reader.session, "常规盘");
+  assert.equal(reader.sessionQuote.price, null);
+  assert.equal(reader.stale, true);
+  assert.equal(reader.captureStale, false);
+  const live = await observe(usExtended);
+  assert.equal(live.counts.extendedFresh, 1);
+  assert.equal(live.holdings[0].sessionQuote.price, 39.19);
+  assert.equal(live.holdings[0].sessionQuote.tradedAt, usExtended.tradedAt);
+  assert.equal(live.holdings[0].snapshot.price, 39.64);
+  assert.equal(live.holdings[0].snapshot.profit, null);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual((await planMonitor(db, "alice", new Date())).due, ["US:SOXL"]);
+  t.mock.timers.tick(31_000);
+  const late = await observe({ ...usExtended, fetchedAt: new Date().toISOString() });
+  assert.equal(late.holdings[0].sessionQuote.ageSeconds, 121);
+  assert.equal(late.holdings[0].stale, true);
+  assert.equal(late.holdings[0].regularStale, false);
+  assert.equal(late.counts.valuations, 1);
+  assert.equal(late.counts.extendedFresh, 0);
+  const unverified = await observe({ ...usExtended, time: "04:17:00", tradedAt: undefined, fetchedAt: new Date().toISOString() });
+  assert.equal(unverified.holdings[0].sessionQuote.tradedAt, null);
+  assert.equal(unverified.holdings[0].stale, true);
+});
+
 test("same-session entry uses actual purchase cost; a gap blocks minute signals but keeps valuation and book", () => {
   const previous = { date: "2026-12-18", open: 9, high: 10, low: 8, close: 10, volume: 10000 };
   const daily = { history: { code: key, priceBasis: "不复权", covered: true, dataAt: previous.date,
@@ -270,6 +356,37 @@ test("same-session entry uses actual purchase cost; a gap blocks minute signals 
   assert.equal(gap.snapshot.quality.book, "observed");
   assert.equal(gap.snapshot.quality.minuteSignal, false);
   assert.equal(gap.observations.length, 0);
+});
+
+test("reader rejects old and newly captured same-day balances without sacrificing the quote or inventing fills", async t => {
+  const { db, sql } = fixture(t);
+  const stock = { ...position, origin: "csv", shares: 800, updatedAt: now };
+  const previous = { date: "2026-12-18", open: 44, high: 45, low: 43, close: 44.22, volume: 10000 };
+  const daily = { history: { code: key, priceBasis: "不复权", covered: true, dataAt: previous.date,
+    observedAt: date + " 09:34:11", source: "fixture", bars: new Map([[previous.date, previous]]) }, candles: [previous], guides: [] };
+  const quote = { code: key, date, time: "09:34:10", fetchedAt: now, marketStatus: "交易中", price: 44.75, previousClose: 44.22,
+    volume: 500, open: 44, high: 45, low: 43, amount: 22000, change: .53, changePct: 1.2, source: "报价",
+    bids: [], asks: [], minuteStatus: "error", minuteCandles: [] };
+  const { snapshot } = evaluateHolding(stock, quote, daily, new Date(now));
+  assert.equal(snapshot.quality.valuation, "verified");
+  assert.equal(snapshot.quality.dayProfit, "unavailable");
+  assert.equal(snapshot.profit, null);
+  assert.equal(snapshot.estimatedProfit, null);
+  assert.equal(snapshot.attribution.unexplainedShares, null);
+  const confirmed = { ...stock, trades: [{ date, side: "buy", shares: 200, price: 44.77, before: 600, priorCost: 42 }] };
+  const filled = evaluateHolding(confirmed, quote, daily, new Date(now)).snapshot;
+  assert.equal(filled.quality.dayProfit, "verified");
+  assert.equal(filled.profit.toFixed(2), "314.00");
+  assert.equal(filled.attribution.bought, 200);
+  const legacy = { ...snapshot, attribution: undefined, quality: { ...snapshot.quality, dayProfit: "verified" }, profit: 424 };
+  sql.prepare("UPDATE account_data SET value=? WHERE user_key='alice' AND key=?").run(JSON.stringify([stock]), holdingsStorageKey);
+  sql.prepare("INSERT INTO monitor_snapshots(user_key,key,revision,captured_at,payload) SELECT user_key,?,revision,?,? FROM account_data WHERE user_key='alice' AND key=?")
+    .run(key, now, JSON.stringify(legacy), holdingsStorageKey);
+  const brief = await monitorBrief(db, "alice", new Date(now), null);
+  assert.equal(brief.counts.valuations, 1);
+  assert.equal(brief.counts.dayProfits, 0);
+  assert.equal(brief.holdings[0].snapshot.profit, null);
+  assert.equal(brief.holdings[0].snapshot.attribution.basis, "unexplained");
 });
 
 test("synthetic SOXL close dispute preserves minute evidence while blocking all signal issuance", () => {
@@ -832,4 +949,147 @@ test("forward replay freezes first evaluation and accepts subsequent monitor evi
   assert.deepEqual(await load(), fresh);
   assert.equal(sql.prepare("SELECT COUNT(*) n FROM holding_signal_books WHERE user_key='bob'").get().n, 0);
   assert.equal(sql.prepare("SELECT read_through FROM holding_signal_timelines WHERE user_key='alice'").get().read_through, 0);
+});
+
+test("an already stored CN ranking exposes a version-pinned finalist refresh without fetching from brief", async t => {
+  const { db, sql } = fixture(t);
+  const version = crypto.randomUUID();
+  const batch = { version, market: "CN", tradeDate: date, fetchedAt: time("06:45:00"), rows: [{ symbol: key, price: 10 }] };
+  const payload = JSON.stringify({ batch, status: "ready" });
+  sql.prepare("INSERT INTO monitor_snapshots(user_key,key,revision,captured_at,payload) VALUES (?,?,?,?,?)")
+    .run("alice", "scan-CN", 0, time("06:55:02"), payload);
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => { calls++; throw new Error("unexpected fetch"); });
+  const brief = async at => (await monitorBrief(db, "alice", new Date(at), null)).candidates.find(row => row.market === "CN");
+  const cn = await brief(time("06:55:03"));
+  assert.equal(cn.stale, true);
+  assert.equal(cn.batch.refreshPath, "/api/ai/candidates?market=CN&cursor=" + version + ":0&refresh=1");
+  assert.deepEqual(cn.batch.rows, batch.rows);
+  assert.equal((await brief("2026-12-22T01:33:00Z")).batch.refreshPath, undefined);
+  assert.equal(sql.prepare("SELECT payload FROM monitor_snapshots WHERE key='scan-CN'").get().payload, payload);
+  assert.equal(calls, 0);
+});
+
+function scheduledClose(t) {
+  const { db, sql } = fixture(t);
+  const day = "2026-12-28";
+  const stamp = day + "T07:05:00.000Z";
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(stamp) });
+  const prior = { date: "2026-12-25", open: 9, high: 10, low: 9, close: 10, volume: 4500 };
+  const candle = { date: day, open: 10, high: 11, low: 10, close: 11, volume: 5000, amount: 53000 };
+  const capture = async (status = "matched") => {
+    const at = new Date().toISOString();
+    const incoming = { ...candle, code: key, price: 11, change: 1, changePct: 10, previousClose: 10, source: "报价",
+      time: "15:00:00", fetchedAt: at, crossCheck: { status, detail: status },
+      minuteStatus: "error", minuteCandles: [], bids: [], asks: [] };
+    const daily = { history: { code: key, priceBasis: "不复权", covered: true, dataAt: day,
+      updatedAt: at, observedAt: day + " 15:02:00", source: "fixture",
+      bars: new Map([[prior.date, prior], [day,candle]]) }, candles: [prior, candle], guides: [] };
+    await capturePosition(db, "alice", key, new AbortController().signal, async (stock, _, watermark) =>
+      evaluateHolding(stock, status ? incoming : null, status ? daily : null, new Date(), watermark));
+  };
+  const calendar = () => sql.prepare("SELECT revision,value FROM account_data WHERE user_key='alice' AND key=?")
+    .get("ticklens.portfolio-earnings.v1");
+  const writer = "a".repeat(64);
+  const env = { DB: db, MONITOR_ACCOUNT: "alice", MONITOR_WRITER_SHA256: createHash("sha256").update(writer).digest("hex") };
+  const run = (query = "close=CN", token = writer) => monitorService(new Request("http://127.0.0.1/api/monitor/tick?" + query,
+    { method: "POST", headers: { Authorization: "Bearer " + token } }), env);
+  return { db, sql, calendar, run, capture, day, stamp };
+}
+
+test("independent close task uses the reviewed same-day pair, survives a failed capture, and archives by book version", async t => {
+  const { db, sql, run, capture, calendar, day, stamp } = scheduledClose(t);
+  assert.deepEqual((await planMonitor(db, "alice", new Date())).closes, ["CN"]);
+  assert.equal((await run("close=CN&date=2026-12-27")).status, 400);
+  assert.equal((await run("close=CN", "b".repeat(64))).status, 401);
+  assert.equal((await (await run()).json()).status, "pending");
+  await capture();
+  t.mock.timers.tick(1_000);
+  await capture(null);
+  const response = await (await run()).json();
+  assert.equal(response.status, "verified");
+  const row = JSON.parse(calendar().value).days[0];
+  assert.deepEqual([row.date, row.profit, row.holdingsRevision, row.closeVerified], [day, 100, 1, true]);
+  assert.deepEqual(row.closeTimes, [Date.parse(stamp)]);
+  assert.equal((await (await run()).json()).status, "unchanged");
+  assert.equal(calendar().revision, 1);
+  assert.equal((await monitorBrief(db, "bob", new Date(), null)).closeObservations.length, 0);
+  sql.prepare("UPDATE account_data SET revision=2,value=? WHERE user_key='alice' AND key=?")
+    .run(JSON.stringify([{ ...position, origin: "csv", shares: 800, updatedAt: stamp }]), holdingsStorageKey);
+  await capture();
+  assert.equal((await (await run()).json()).status, "holdings_changed");
+  const brief = await monitorBrief(db, "alice", new Date(), null);
+  assert.deepEqual(brief.closeObservations.map(r => [r.holdingsRevision, r.profit, r.verified]), [[2, null, 0], [1, 100, 1]]);
+  assert.equal(JSON.parse(calendar().value).days[0].profit, null);
+});
+
+test("a new dispute revokes the regular close, recovery needs new evidence, and next day's balance cannot fill a gap", async t => {
+  const { run, sql, capture, calendar } = scheduledClose(t);
+  await capture();
+  assert.equal((await (await run()).json()).status, "verified");
+  t.mock.timers.tick(1_000);
+  await capture("conflict");
+  assert.equal((await (await run()).json()).status, "incomplete_quotes");
+  const disputed = JSON.parse(calendar().value).days[0];
+  assert.equal(disputed.priceIssue, true);
+  assert.equal(disputed.profit, null);
+  assert.equal(disputed.corrections[0].profit, 100);
+  t.mock.timers.tick(1_000);
+  await capture();
+  assert.equal((await (await run()).json()).status, "verified");
+  assert.equal(JSON.parse(calendar().value).days[0].closeVersion, 2);
+  sql.prepare("DELETE FROM account_data WHERE key=?").run("ticklens.portfolio-earnings.v1");
+  t.mock.timers.tick(24*60*60_000);
+  assert.equal((await (await run()).json()).status, "pending");
+  assert.equal(calendar(), undefined);
+});
+
+test("closing observations recheck holdings, quote clocks and calendar revisions in the committing D1 transaction", async t => {
+  const { finalizeMonitorEarnings, closeDate } = await import("../app/lib/monitorEarnings.ts");
+  assert.equal(closeDate("US", new Date("2026-12-24T17:59:59Z")), null);
+  assert.equal(closeDate("US", new Date("2026-12-24T18:01:00Z")), "2026-12-24");
+  assert.equal(closeDate("US", new Date("2026-12-25T21:01:00Z")), null);
+  const { db, sql, capture, calendar } = scheduledClose(t);
+  await capture();
+  const original = db.batch;
+  for (const race of [
+    "UPDATE monitor_snapshots SET captured_at='2026-12-28T07:05:01.000Z' WHERE user_key='alice'",
+    "INSERT INTO account_data VALUES('alice','ticklens.portfolio-earnings.v1',null,3,'browser','2026-12-28T07:05:01.000Z')",
+    "UPDATE account_data SET revision=2 WHERE key='ticklens.holdings.v1'",
+  ]) {
+    t.mock.timers.tick(2_000);
+    let calls = 0;
+    db.batch = statements => {
+      if (++calls === 2) sql.exec(race);
+      return original(statements);
+    };
+    assert.equal((await finalizeMonitorEarnings(db, "alice", "CN", new Date())).status, "retry");
+    assert.equal(sql.prepare("SELECT count(*) n FROM monitor_earnings").get().n, 0);
+    assert.equal(calendar()?.value ?? null, null);
+  }
+});
+
+test("browser-first close, revocation and book replacement preserve the observed revision without rewriting the calendar", async t => {
+  const { db, sql, capture, run, calendar } = scheduledClose(t);
+  await capture();
+  assert.equal((await (await run()).json()).status, "verified");
+  const confirmed = calendar();
+  sql.exec("DELETE FROM monitor_earnings");
+  assert.equal((await (await run()).json()).status, "unchanged");
+  assert.deepEqual(calendar(), confirmed);
+  const read = async () => (await monitorBrief(db, "alice", new Date(), null)).closeObservations;
+  assert.equal((await read())[0].profit, 100);
+  t.mock.timers.tick(2000);
+  await capture("conflict");
+  assert.equal((await (await run()).json()).status, "incomplete_quotes");
+  const revoked = calendar();
+  sql.prepare("UPDATE monitor_earnings SET payload=?,calendar_revision=1").run(JSON.stringify(JSON.parse(confirmed.value).days[0]));
+  assert.equal((await (await run()).json()).status, "pending");
+  assert.deepEqual(calendar(), revoked);
+  assert.equal((await read())[0].profit, null);
+  sql.exec("DELETE FROM monitor_earnings");
+  sql.prepare("UPDATE account_data SET value=?,revision=revision+1 WHERE key=? AND user_key='alice'")
+    .run(JSON.stringify([{...position, shares: 200, updatedAt: new Date().toISOString() }]), holdingsStorageKey);
+  await run();
+  assert.deepEqual((await read()).map(r=>r.holdingsRevision), [2,1]);
 });

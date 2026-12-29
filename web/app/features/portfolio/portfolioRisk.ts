@@ -51,6 +51,11 @@ function riskSeries(
   if (history.dataAt < end || history.dataAt > session.date || !history.observedAt
     || history.observedAt < end + " " + equitySessionClose(market, end)
     || history.observedAt > session.localDate + " " + session.localTime) return "日 K 日期或采集时点待核验";
+  // Count observed bars only. A short source history cannot prove a listing date.
+  if (!history.bars.has(dates[0])) {
+    const available = dates.filter(date => history.bars.has(date));
+    return `日 K 历史不足，窗口内有 ${available.length}/${dates.length} 根，${dates[0]} 缺有效收盘`;
+  }
 
   // A retained mark still prices today's position. New evidence can veto a
   // historical return, but must never supply prices to patch the retained path.
@@ -122,7 +127,7 @@ export function buildPortfolioRisk(
     if (!group.length) return [];
     const session = dailyReviewSession(market, now);
     const dates = sampleDates(session, market, days);
-    const excluded: (Position & { reason: string })[] = [];
+    const excluded: (Position & { reason: string; value: number | null })[] = [];
     const inputs: RiskInput[] = [];
     let priced = 0, known = 0, included = 0;
     for (const [key, holding] of group) {
@@ -133,24 +138,38 @@ export function buildPortfolioRisk(
         ? "持仓身份或股数待核验" : markIssue(quote, code, market, session, now);
       const value = shares * (quote?.price ?? 0);
       if (issue || !session || !Number.isFinite(value) || value <= 0) {
-        excluded.push({ ...position, reason: issue || "市值待核验" });
+        excluded.push({ ...position, reason: issue || "市值待核验", value: null });
         continue;
       }
       known += value;
       priced++;
       const deviations = riskSeries(quote, market, session, dates, feedQuotes[key]?.dailyHistory);
       if (typeof deviations === "string") {
-        excluded.push({ ...position, reason: deviations });
+        excluded.push({ ...position, reason: deviations, value });
         continue;
       }
       included += value;
       inputs.push({ ...position, value, deviations, retained: Boolean(quote.retainedClose) });
     }
+    // Rank known gaps by exposure, never count an unpriced holding as zero.
+    // The shares and monetary values stay local to this calculation.
+    const gaps = excluded.sort((a, b) => (b.value ?? -1) - (a.value ?? -1))
+      .map(({ value, ...item }) => ({ ...item, pricedWeight: value === null ? null : value / known }));
+    const scope = !gaps.length ? "full" : inputs.length ? "partial" : "none";
+    const unpriced = group.length - priced;
+    const largest = gaps[0];
+    const warning = scope === "full" ? null : [
+      scope === "none" ? "暂无可比样本" : "仅分析已纳入持仓，样本波动率和贡献不能代表全仓",
+      largest?.pricedWeight != null && `有报价但未纳入的持仓中，${largest.code} 市值最大，占有效报价市值 ${(100 * largest.pricedWeight).toFixed(2)}%`,
+      unpriced > 0 && `${unpriced} 只市值未知，未计入覆盖率分母`,
+    ].filter(Boolean).join(" · ");
+    const { rows, dailyVolatility } = decompose(inputs, included, days);
     return [{
       market, currency: market === "US" ? "USD" as const : "CNY" as const,
-      total: group.length, priced, excluded, coverage: known > 0 ? included / known : null,
+      scope, warning, total: group.length, priced, unpriced, excluded: gaps,
+      coverage: known > 0 ? included / known : null,
       quoteDate: session?.date, first: dates[0], last: dates.at(-1), days: inputs.length ? days : 0,
-      ...decompose(inputs, included, days),
+      rows, sampleDailyVolatility: dailyVolatility, dailyVolatility: scope === "full" ? dailyVolatility : null,
     }];
   });
 }

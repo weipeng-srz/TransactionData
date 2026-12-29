@@ -106,3 +106,16 @@ test("provider OHLC days require four distinct observations, ordinary files keep
   }
   assert.equal(parseMarketCsv([header, rows[0]].join("\n")).rows.length, 1);
 });
+
+test("duplicate market columns and competing factor records cannot silently decide a price", () => {
+  const data = "2026-12-21,10:00,000001,10,100,1000";
+  const context = "#DAY,交易日期=2026-12-21,前复权因子=1";
+  const read = (...meta) => parseMarketCsv([...meta, header, data].join("\n"));
+  assert.throws(() => parseMarketCsv(header + ",成交价格(元)\n" + data + ",20"), /重复/);
+  assert.throws(() => read(context, context.replace("因子=1", "因子=2")), /重复/);
+  assert.throws(() => read(context + ",前复权因子=2"), /冲突/);
+  assert.throws(() => parseMarketCsv(header + "\n" + data.replace(",100,", ",1.2,")), /有效/);
+  const parsed = read(context.replace("因子=1", "因子=0x20") + ",流通A股本(股)=0x100");
+  assert.equal(parsed.rows[0].adjustmentFactor, undefined);
+  assert.equal(parsed.rows[0].listedAShares, undefined);
+});

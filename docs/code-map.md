@@ -68,6 +68,28 @@
 
 ## 行情、持仓与策略核验入口
 
+### 跨页面控件与本机盯盘
+
+[30 项前端复验](frontend-followup-2026-12-29.md)对应的交互入口如下。
+
+| 场景 | 实现入口 | 定向回归 |
+| --- | --- | --- |
+| 工作台后退、弹窗与账户切换 | [工作台](../web/app/components/PortfolioHome.tsx) → [历史条目与行偏移](../web/app/hooks/usePortfolioTabHistory.ts)、[监控编辑](../web/app/features/portfolio/PriceMonitors.tsx)、[复核分组](../web/app/components/PortfolioWorkbenchSummary.tsx) | [导航恢复](../web/tests/navigation-recovery.test.mjs)、[工作台交互状态](../web/tests/portfolio-interaction-state.test.mjs) |
+| 策略、资料离开与复盘标签 | [离开确认](../web/app/hooks/useUnsavedChanges.ts)、[标签与自定义失误](../web/app/features/review/reviewTags.ts)、[记录回执](../web/app/features/review/ReviewWorkspace.tsx) | [策略](../web/tests/review-strategies.test.mjs)、[编辑](../web/tests/review-editor.test.mjs)、[复盘工作区](../web/tests/review-workspace.test.mjs)、[个股复盘语义](../web/tests/stock-review-entry.test.mjs) |
+| 资料原值检查与同步差异 | [资料表单](../web/app/components/AccountProfile.tsx) → [客户端](../web/app/lib/authClient.ts) → [服务端](../web/app/lib/authServer.ts)，[内容比较](../web/app/lib/accountComparison.ts) | [资料并发](../web/tests/auth.test.mjs)、[同步](../web/tests/account-sync-reliability.test.mjs)、[表单](../web/tests/account-interface.test.mjs) |
+| 行情标注、暂评与导出 | [图表](../web/app/components/MarketChart.tsx)、[分钟图](../web/app/components/RealtimeTradingPanel.tsx)、[布局](../web/app/components/market-charts.css)、[研究评分](../web/app/components/StockScoreCard.tsx)、[财报](../web/app/components/FinancialDashboard.tsx) | [图表证据](../web/tests/stock-chart-evidence.test.mjs)、[请求状态](../web/tests/stock-page-lifecycle.test.mjs)、[财务报表](../web/tests/financial-dashboard.test.mjs) |
+| 分享和跨页定位 | [预测时点](../web/app/components/NextDayPredictionCard.tsx)、[公开参数](../web/app/lib/studyView.ts)、[选股](../web/app/screener/page.tsx)、[全球市场](../web/app/global-markets/page.tsx) | [预测](../web/tests/next-day-prediction.test.mjs)、[研究视图](../web/tests/investor-stock.test.mjs)、[选股状态](../web/tests/screener-request-lifecycle.test.mjs)、[地图定位](../web/tests/global-market-view.test.mjs) |
+
+| 范围 | 实现入口 | 回归 |
+|---|---|---|
+| 全站单选下拉 | [AppSelect 与 SelectOption](../web/app/components/AppSelect.tsx) · [弹层和焦点样式](../web/app/components/AppSelect.module.css) · [搜索市场](../web/app/components/SiteBanner.tsx) · [更多页签](../web/app/components/WorkspaceTabs.tsx) | [全站扫描与服务端渲染](../web/tests/app-select.test.mjs) · [复盘编辑](../web/tests/review-editor.test.mjs) |
+| F03 扩展时段与 L1 | [实际成交时刻](../web/app/lib/usSessionTrade.ts) → [时段归属](../web/app/lib/usMinuteSession.ts) · [快照补取](../web/app/lib/dailyTrades.ts) → [互斥金额档](../web/app/lib/levelOneFlow.ts) | [美股分钟](../web/tests/us-minute-market.test.mjs) · [L1 时序](../web/tests/trade-integrity.test.mjs) |
+| F07 收盘和权益 | [前收复核](../web/app/lib/usCloseEvidence.ts) · [权益事件](../web/app/lib/corporateActions.ts) · [历史跳空原始与复权记录](../web/app/lib/usGapArchive.ts) → [补充日线](../web/app/lib/usDailySupplement.ts) | [历史价格补证](../web/tests/us-historical-proof.test.mjs) · [历史跳空](../web/tests/us-gap-archive.test.mjs) · [权益事件](../web/tests/corporate-actions.test.mjs) |
+| F07 余额与日历 | [余额和成交](../web/app/lib/holdingTrades.ts) · [调度](../web/scripts/monitor.mjs) → [版本化收盘观察](../web/app/lib/monitorEarnings.ts) → [迁移 0009](../web/drizzle/0009_monitor_earnings.sql) | [对账](../web/tests/holding-reconciliation.test.mjs) · [隔离调度](../web/tests/monitor-service.test.mjs) |
+| F08 分钟时效和回放 | [证券采集队列](../web/scripts/monitor-stock-queue.mjs) · [时钟与迟到阶段](../web/app/lib/holdingSignalLatency.ts) · [按修订续读](../web/app/lib/monitorReplay.ts) | [端到端时钟](../web/tests/signal-latency.test.mjs) · [回放窗口](../web/tests/monitor-replay.test.mjs) |
+| F10 A 股入围刷新 | [页面行情](../web/app/features/screener/FinalistQuotes.tsx)和[后台榜单](../web/app/lib/monitorScan.ts) → [量价与五分钟确认](../web/app/lib/candidateRefresh.ts) | [原榜保留和入围刷新](../web/tests/monitor-rankings.test.mjs) |
+| F12 反向联查 | [账户绑定状态](../web/app/api/trade-intel/route.ts) → [复盘观察](../web/app/features/review/TradeIntelObservations.tsx) | [联查接口](../web/tests/trade-intel-route.test.mjs) |
+
 ### 复盘时点、广度与选股日期
 
 | 场景 | 实现 | 回归 |
@@ -84,6 +106,8 @@
 | --- | --- | --- |
 | F01/F03 个股顶部与登录回跳 | [工作区](../web/app/page.tsx) → [报价摘要](../web/app/components/StockWorkspaceHeader.tsx) / [扩展时段](../web/app/lib/usMinuteSession.ts) | [加载与回跳](../web/tests/stock-page-lifecycle.test.mjs)、[顶部报价与自选评分](../web/tests/sidebar-watchlist-score.test.mjs) |
 | F02/F03/F11 图表滚轮 | [视窗工具](../web/app/lib/klineViewport.ts)的 `bindKlineWheelGuard` 绑定在可缩放的日 K、美股分钟图、上证和 VIX 图上 | [修饰键与原生滚动](../web/tests/kline-interactions.test.mjs) |
+| F02/F03/F11 MACD | [共用计算](../web/app/lib/market.ts) → [日 K](../web/app/components/MarketChart.tsx)、[当日分钟](../web/app/components/RealtimeTradingPanel.tsx)、[指数副图](../web/app/features/global-markets/IndexMacd.tsx) | [公式和前缀](../web/tests/macd-series.test.mjs)、[图例与交互](../web/tests/stock-chart-evidence.test.mjs)、[指数布局](../web/tests/global-layout.test.mjs) |
+| F11 指数趋势 | [切换与区域入口](../web/app/global-markets/page.tsx) → [美股现货走势](../web/app/features/global-markets/USIndexTrend.tsx) → [历史参数](../web/app/api/global-indexes/route.ts) → [来源和交易日核验](../web/app/lib/usIndexHistory.ts) | [指数历史](../web/tests/us-index-history.test.mjs)、[正常行情与故障恢复](../web/tests/global-market-view.test.mjs) |
 | F02/F09 成交额与导出 | [个股页](../web/app/page.tsx)的 `chartDailyContexts` 统一页头、图表和导出的估算标记，`exportCandles` 按原始相邻行判断前收 | [导出回读](../web/tests/stock-page-lifecycle.test.mjs)、[悬浮明细](../web/tests/stock-chart-evidence.test.mjs) |
 | F12 快速观察换股 | [复盘编辑器](../web/app/features/review/ReviewEditor.tsx)的 `update` 按证券和日期核对自动报价 | [换股、改日与手填价格](../web/tests/review-editor.test.mjs) |
 | F01/F07 快速筛选、返回定位 | [关键位排除原因](../web/app/features/portfolio/holdingRowEvidence.ts)、[工作台位置](../web/app/lib/workspaceNavigation.ts)、[持仓列表](../web/app/features/portfolio/PortfolioStockList.tsx) | [排除计数与返回](../web/tests/holding-filter-navigation.test.mjs) |
@@ -237,6 +261,17 @@ ReviewWorkspace → readJournal(accountStorage) → 记录/策略/规则视图
 编辑草稿、已保存记录和历史规则快照分别处理；同页编辑冲突与数据库 revision 冲突也分别处理。详细行为见 [交易复盘说明](./trading-review.md)。
 
 ## 横切基础设施与易遗漏入口
+
+- [数据可靠性回归](../web/tests/data-reliability.test.mjs)覆盖[共享行情](../web/app/lib/realtimeFeed.ts)、[组合轮询](../web/app/lib/portfolioRealtimePoller.ts)、[全球指数](../web/app/lib/globalIndexes.ts)和[账户同步](../web/app/lib/accountStorage.ts)。[离线计算基准](../web/scripts/benchmark-public-data.mjs)测指数解析、广度和新闻时间格式化。
+- [选股市场时段](../web/app/lib/screenerSession.ts)同时约束[选股数据缓存](../web/app/lib/screenerData.ts)与[响应缓存](../web/app/api/screener/route.ts)，开盘及收盘边界见[两市回归](../web/tests/screener-session-cache.test.mjs)。
+
+[前端改版与验收](frontend-redesign-2026-12-29.md)列出八条路由的操作入口、跨页复验和样本范围。
+
+| 页面及控件 | 实现入口 | 回归重点 |
+| --- | --- | --- |
+| 访客和身份入口 | [市场入口](../web/app/components/GuestHome.tsx)、[上海](../web/public/shanghai.svg)和[纽约](../web/public/new-york.svg)插图、[品牌图标](../web/public/trendsight-mark.svg)、[登录注册](../web/app/components/AuthForm.tsx) | [首页与导航](../web/tests/site-banner-layout.test.mjs)、[站内返回与账户表单](../web/tests/account-interface.test.mjs) |
+| 数据层级与图例 | [颜色与字号](../web/app/apple-refinement.css)、[工作区布局](../web/app/experience.css)、[行情与图例](../web/app/components/market-charts.css)、[财务趋势](../web/app/components/FinancialChart.tsx) | [主题对比度](../web/tests/liquid-glass-style.test.mjs)、[逐根读数](../web/tests/daily-k-hover.test.mjs)、[报告期键盘切换](../web/tests/financial-dashboard.test.mjs) |
+| 成交透视表 | [表格外层](../web/app/features/trade-pivot/PerspectiveGrid.tsx)、[引擎与内置控件适配](../web/app/features/trade-pivot/perspectiveRuntime.ts) | [切片与筛选](../web/tests/trade-pivot.test.mjs)、[浏览器验证](ai/verification.md#研究工具验收) |
 
 | 任务 | 优先入口 | 回归关注 |
 | --- | --- | --- |

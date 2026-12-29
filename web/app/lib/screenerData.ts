@@ -1,7 +1,7 @@
 import { readBoundedText } from "./boundedText.ts";
 import { summarizeStrategySamples, type StrategySample, type StrategySamples } from "./strategyEvidence.ts";
 import { readScan, writeScan } from "./scanPersistence.ts";
-import { sameUSScoreSession, usScoreDate } from "./screenerSession.ts";
+import { sameScreenerSession, sameUSScoreSession, usScoreDate } from "./screenerSession.ts";
 import { historyWarnings, rankPhaseOpportunities } from "./scanRanking.ts";
 import { usIndexEvidence } from "./usMarketIndexes.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
@@ -204,10 +204,12 @@ export async function fetchScreenerFeed(market: ScreenerMarket, signal?: AbortSi
   const activeCache = () => {
     const entry = cache.get(market);
     if (!entry || (entry.owner && entry.owner !== scan?.owner)) return;
-    if (market === "US" && !sameUSScoreSession(entry.value.fetchedAt, new Date(Date.now()))) return;
+    const checkedAt = Date.now();
+    if (!sameScreenerSession(market, entry.value.fetchedAt, new Date(checkedAt))) return;
+    if (entry.value.delivery === "fallback" && checkedAt - Date.parse(entry.value.fetchedAt) > maxStaleFeedMs) return;
     const point = entry.value.diagnostics.checkpoint;
-    if (point && (Date.parse(point.expiresAt) <= now
-      || exchangeClock(market, new Date(point.startedAt)).date !== exchangeClock(market, new Date(now)).date)) return;
+    if (point && (Date.parse(point.expiresAt) <= checkedAt
+      || exchangeClock(market, new Date(point.startedAt)).date !== exchangeClock(market, new Date(checkedAt)).date)) return;
     return entry;
   };
   const cached = activeCache();
@@ -300,7 +302,9 @@ export async function fetchScreenerFeed(market: ScreenerMarket, signal?: AbortSi
     if (latest && latest !== cached && latest.expiresAt > Date.now()) return latest.value;
     const fallback = lastCompleted.get(market);
     const cachedAt = fallback ? Date.parse(fallback.fetchedAt) : Number.NaN;
-    if (!fallback || !Number.isFinite(cachedAt) || Date.now() - cachedAt > maxStaleFeedMs) throw reason;
+    const checkedAt = Date.now();
+    if (!fallback || !sameScreenerSession(market, fallback.fetchedAt, new Date(checkedAt))
+      || checkedAt - cachedAt > maxStaleFeedMs) throw reason;
     const value: ScreenerFeed = {
       ...fallback,
       delivery: "fallback",
@@ -353,7 +357,7 @@ export function parseCNListResponse(body: string): CNQuote[] {
     // exchange-prefixed symbol. Never join different securities across them.
     if (!venue || symbol !== venue + code
       || (rawDate && !tradeDate) || price == null || price <= 0 || change == null
-      || previousClose == null || previousClose <= 0 || volume == null || volume < 0
+      || previousClose == null || previousClose <= 0 || volume == null || !Number.isSafeInteger(volume) || volume < 0
       || amount == null || amount < 0 || turnover == null || turnover < 0
       || open == null || high == null || low == null || !validCnPrices(open, high, low, price)) return [];
     return [{
@@ -397,8 +401,13 @@ export function parseUSListResponse(body: string): { count: number; quotes: USQu
     const price = marketNumber(item.price);
     const change = marketNumber(item.chg);
     const volume = marketNumber(item.volume);
+    const open = positiveQuoteField(item.open);
+    const high = positiveQuoteField(item.high);
+    const low = positiveQuoteField(item.low);
     if (!/^[A-Z][A-Z0-9.-]{0,14}$/.test(symbol) || price == null || price <= 0 || change == null
-      || volume == null || volume < 0 || !Number.isFinite(price * volume)) return [];
+      || volume == null || !Number.isSafeInteger(volume) || volume < 0 || !Number.isFinite(price * volume)
+      || (high != null && high < Math.max(price, open ?? price))
+      || (low != null && low > Math.min(price, open ?? price))) return [];
     return [{
       symbol,
       name: String(item.cname ?? "").trim() || String(item.name ?? "").trim() || symbol,
@@ -409,9 +418,7 @@ export function parseUSListResponse(body: string): { count: number; quotes: USQu
       change,
       // The movers list is a filter. Missing OHLC is not a flat session.
       previousClose: positiveQuoteField(item.preclose),
-      open: positiveQuoteField(item.open),
-      high: positiveQuoteField(item.high),
-      low: positiveQuoteField(item.low),
+      open, high, low,
       volume,
       amount: price * volume,
       marketCap: positiveQuoteField(item.mktcap) ?? 0,
@@ -2252,7 +2259,7 @@ function historicalReturn(rows: DailyRow[], days: number): number | null {
 function average(values: number[]): number { return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0; }
 function round(value: number, digits: number): number { const factor = 10 ** digits; return Math.round(value * factor) / factor; }
 function clamp(value: number, minimum: number, maximum: number): number { return Math.min(maximum, Math.max(minimum, value)); }
-function finiteNumber(value: unknown): number { const parsed = Number(value); return Number.isFinite(parsed) ? parsed : 0; }
+function finiteNumber(value: unknown): number { return marketNumber(value) ?? 0; }
 function positiveNumber(value: unknown): number { const parsed = finiteNumber(value); return parsed > 0 ? parsed : 0; }
 function nonNegativeNumber(value: unknown): number { const parsed = finiteNumber(value); return parsed >= 0 ? parsed : 0; }
 function unique(values: string[]): string[] { return [...new Set(values)]; }

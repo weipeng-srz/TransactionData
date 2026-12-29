@@ -35,10 +35,32 @@
 
 未选文件时，[回放](../web/app/lib/minuteConsistency.ts)仅用完整后台盘口模拟相符的新增记录。缺权益或限价可用来观察后续中价路径。同日完整证据互相冲突则该日暂停模拟。查询窗口外的缺日会导致隔夜仓无法结算。选用[盘口 CSV](data-formats.md#分钟回放盘口-csv)后不混用账户盘口，亦不改变新增样本统计。
 
+## 只读回放的筛选和续读
+
+[本机 reader](monitor-research.md) 调用 `GET /api/ai/research?section=replay`，支持下列可组合筛选。先按同一账户修订筛选，再计数和取页。命令在仓库根目录运行。
+
+| 查询参数 | 命令参数 | 取值 |
+| --- | --- | --- |
+| `date` | `--date` | 交易所交易日，例如 `2026-12-21` |
+| `stock` | `--stock` | 六位沪深代码或 `US:SOXL` 形式的美股证券键 |
+| `ruleVersion` | `--rule-version` | 首次观测的规则版本，见[版本目录](monitor-versions.md)。`unknown` 表示无法确认首条规则，后续复核不能替代 |
+| `cursor` | `--cursor` | 上一窗返回的 `replay.window.next`，续读要沿用相同筛选。请用 URLSearchParams 编码 |
+
+```sh
+node web/scripts/monitor.mjs --research --section=replay --date=2026-12-21 --stock=600000
+node web/scripts/monitor.mjs --research --section=replay --rule-version=minute-bs/2026-12-25.1 --all
+node web/scripts/monitor.mjs --research --section=replay --all
+```
+
+- [数据库读取](../web/app/lib/holdingSignalStore.ts)按时间线键倒序，每页 150 根。单次[回放](../web/app/lib/monitorReplay.ts)读完当前页后检查预算，最多 5 页，累计盘口或变更达到 4,000 条即停。只保留同一修订可见的变更。后来已被覆盖的入库终态缺少独立证据时按未知处理。
+- `window.total` 是当前筛选命中数，`loaded` 是本窗读取数，`coverage` 是两者之比，零分母为 null。`offset` 为已跳过记录数，`through = offset + loaded`。按 `next` 续读，直到它为 null。最后一窗若缺少此前记录，`truncated` 仍为 true。游标绑定账户、筛选、修订、条数和进度。格式错误拒绝请求，换账户、筛选或时间线失效会让回放段返回不可用，应重新从首窗读取。
+- [本地命令](../web/scripts/monitor.mjs)的 `--all` 与 `--cursor` 互斥。多窗时逐窗保存后续摘要到 `$MONITOR_HOME/replay-windows.json`（默认目录 `~/.config/trendsight`，文件权限 0600），仅保存最近一组，无原始盘口、事件或凭据。每次在线重读首窗，通过 reader 凭据、服务地址和首窗游标核对缓存，匹配后只补缺窗。中断后重跑相同命令，修订、筛选或凭据改变以及缓存损坏时重新读取。普通命令和 Worker 均不写缓存。
+- 多窗输出 `replay.windows[]` 各自的核验和时效，`replay.reused` 为复用窗数，顶层 `replay.window` 只汇总读取进度。即使读取覆盖达到 100%，跨窗持仓、同批反向及冲突证据仍未联合核对。多窗、单窗截断或限定筛选均令 `simulation` 为 null，不可把分窗可用数、模拟成交或收益相加推算全策略胜率。
+
 ## 定向验证
 
 在 [web](../web/) 目录用 Node 22.13 以上运行。用例使用模拟行情、内存数据库和受控时钟，无需真实账户。
 
 ```bash
-node --experimental-strip-types --test tests/{minute-book-evidence,minute-forward-stats,minute-replay,minute-replay-ui,minute-consistency,holding-signal-timeline,monitor-service,remote-market}.test.mjs
+node --experimental-strip-types --test tests/{minute-book-evidence,minute-forward-stats,minute-replay,minute-replay-ui,minute-consistency,holding-signal-timeline,monitor-service,monitor-replay,remote-market}.test.mjs
 ```

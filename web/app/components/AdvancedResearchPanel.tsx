@@ -30,7 +30,7 @@ function AdvancedResearchPanel({ risk, factors, events, benchmarkName = "沪深3
                 <div className="factor-row" key={factor.key}>
                   <div><strong>{factor.label}</strong><span>{factor.evidence}</span></div>
                   <div className="factor-score">
-                    <span className="factor-track" aria-label={`${factor.label}评分 ${factor.score ?? "暂无"}`}><i style={{ width: `${factor.score ?? 0}%` }} /></span>
+                    <span className="factor-track" role="img" aria-label={`${factor.label}评分 ${factor.score ?? "暂无"}`}><i style={{ width: `${factor.score ?? 0}%` }} /></span>
                     <b>{factor.score ?? "—"}</b>
                   </div>
                 </div>

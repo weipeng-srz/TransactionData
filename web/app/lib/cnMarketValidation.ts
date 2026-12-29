@@ -44,7 +44,12 @@ export function validCnPrices(open: number, high: number, low: number, close: nu
 }
 
 export function marketNumber(value: unknown): number | null {
-  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?$/.test(text)) return null;
+  const n = Number(text);
+  // Nonzero values below the representable range must not become genuine zeros.
+  if (!Number.isFinite(n) || (n === 0 && /[1-9]/.test(text.split(/[Ee]/, 1)[0]))) return null;
+  return n;
 }

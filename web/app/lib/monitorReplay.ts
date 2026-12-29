@@ -1,4 +1,4 @@
-import { readMinuteReplayPage } from "./holdingSignalStore.ts";
+import { readMinuteReplayPage, type MinuteReplayFilters } from "./holdingSignalStore.ts";
 import type { MinuteReplayPage } from "./holdingSignalTimeline.ts";
 import { runVerifiedReplay } from "./minuteConsistency.ts";
 import { replayDefaults } from "./minuteReplay.ts";
@@ -24,14 +24,31 @@ function evidenceCoverage(group: ReturnType<typeof runVerifiedReplay>["forward"]
   };
 }
 
-export async function readMonitorReplay(db: D1Database, user: string, now: Date) {
-  const selection: MinuteReplayPage = { version: "", total: 0, records: [], books: [], next: null };
+export const replayCursor = /^m1\.\d{1,15}\.\d{1,15}:[1-9]\d{0,14}:[1-9]\d{0,14}:[a-f0-9]{64}$/;
+
+// The digest binds progress to this reader's account, snapshot and filters.
+// It is a consistency check, never a replacement for reader authentication.
+async function nextCursor(user: string, filters: MinuteReplayFilters, version: string, read: number, total: number) {
+  const key = JSON.stringify(["replay-v1", user, filters.date, filters.stock, filters.ruleVersion, version, read, total]);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+  const tag = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  return [version, read, total, tag].join(":");
+}
+
+export async function readMonitorReplay(db: D1Database, user: string, now: Date,
+  filters: MinuteReplayFilters & { cursor?: string | null } = {}) {
+  const { cursor } = filters;
+  const [version, offsetText, totalText] = cursor?.split(":") ?? [""];
+  const offset = Number(offsetText ?? 0), expected = Number(totalText ?? 0);
+  if (cursor && (!replayCursor.test(cursor) || offset >= expected
+    || cursor !== await nextCursor(user, filters, version, offset, expected))) throw new Error("分钟回放游标与查询不符");
+  const selection: MinuteReplayPage = { version, total: expected, records: [], books: [], next: null };
   let pages = 0;
   let changes = 0;
   let stopReason: "pages" | "books" | "changes" | null = null;
   do {
-    const page = await readMinuteReplayPage(db, user, selection.next ?? "", selection.version);
-    if (!page?.version || (pages && (page.version !== selection.version || page.total !== selection.total))) {
+    const page = await readMinuteReplayPage(db, user, selection.next ?? "", selection.version, filters, pages ? 0 : offset);
+    if (!page?.version || (selection.version && (page.version !== selection.version || page.total !== selection.total))) {
       throw new Error("分钟回放快照已变化");
     }
     if (!Number.isSafeInteger(page.total) || page.total < 0 || (!page.records.length && page.total > 0)) {
@@ -50,10 +67,10 @@ export async function readMonitorReplay(db: D1Database, user: string, now: Date)
     selection.next = page.next;
     pages++;
     if (page.next === null) {
-      if (selection.records.length !== page.total) throw new Error("分钟回放记录不全");
+      if (offset + selection.records.length !== page.total) throw new Error("分钟回放记录不全");
       break;
     }
-    if (!page.next || page.next !== prior || selection.records.length >= page.total) {
+    if (!page.next || page.next !== prior || offset + selection.records.length >= page.total) {
       throw new Error("分钟回放游标无效");
     }
     // A busy account can have many quotes or revisions for a single bar.
@@ -64,12 +81,15 @@ export async function readMonitorReplay(db: D1Database, user: string, now: Date)
 
   const replay = runVerifiedReplay(selection, [], replayDefaults);
   const { audit, forward, quoteSource, recordCount } = replay;
-  const truncated = stopReason !== null;
+  const truncated = offset > 0 || stopReason !== null;
+  const filtered = !!(filters.stock || filters.date || filters.ruleVersion);
+  const through = offset + recordCount;
   return {
     queriedAt: now.toISOString(), asOf: forward.asOf, version: selection.version,
     window: {
       pages, truncated, stopReason, total: selection.total, loaded: recordCount,
-      coverage: ratio(recordCount, selection.total),
+      coverage: ratio(recordCount, selection.total), filtered, offset, through,
+      next: stopReason ? await nextCursor(user, filters, selection.version, through, selection.total) : null,
       fromDate: selection.records.at(-1)?.record.date ?? null, toDate: selection.records[0]?.record.date ?? null,
     },
     audit: { ...audit.counts, duplicates: audit.duplicates, blockedSecurities: audit.blocked.size },
@@ -79,7 +99,7 @@ export async function readMonitorReplay(db: D1Database, user: string, now: Date)
     quoteSource,
     // With a missing prefix the starting position and prior conflicts are
     // unknown. Never report simulated fills based on an assumed empty book.
-    simulation: truncated || quoteSource !== "account" ? null : {
+    simulation: filtered || truncated || quoteSource !== "account" ? null : {
       config: { ...replayDefaults }, quotes: replay.quotes.length,
       buys: replay.rows.filter(row => row.fill && row.event.side === "B").length,
       sells: replay.rows.filter(row => row.fill && row.event.side === "S").length,

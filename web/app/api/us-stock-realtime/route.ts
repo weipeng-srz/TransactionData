@@ -4,6 +4,7 @@ import { getD1 } from "../../../db/index.ts";
 import { tryArchiveUSMinutes } from "../../lib/usMinuteArchive.ts";
 import { fetchUSRealtimeSnapshot, normalizeUSRealtimeRequest } from "../../lib/usStockRealtime.ts";
 import { combineUSMinutes, loadUSMinutes } from "../../lib/usMinuteMarket.ts";
+import { fetchUSSessionTrade } from "../../lib/usSessionTrade.ts";
 
 export async function POST(request: Request) {
   let code: string;
@@ -16,9 +17,11 @@ export async function POST(request: Request) {
   try {
     const snapshot = await sharedQuote("US", code, request, async () => {
       const pendingQuote = fetchUSRealtimeSnapshot(code, request.signal);
-      const [quote, minutes] = await Promise.all([pendingQuote, loadUSMinutes(code, request.signal, pendingQuote)]);
+      const [quote, minutes, sessionTrade] = await Promise.all([
+        pendingQuote, loadUSMinutes(code, request.signal, pendingQuote), fetchUSSessionTrade(code, request.signal),
+      ]);
       const archived = await tryArchiveUSMinutes(getD1, quote, minutes, request.signal);
-      return combineUSMinutes(quote, archived);
+      return combineUSMinutes(sessionTrade ? { ...quote, usExtended: sessionTrade } : quote, archived);
     });
     return Response.json(snapshot, { headers: { "Cache-Control": "no-store", "X-TrendSight-Market": "US" } });
   } catch (reason) {

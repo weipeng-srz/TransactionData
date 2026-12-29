@@ -4,7 +4,7 @@ import { createRequestDeadline } from "../../lib/requestDeadline.ts";
 import type { ScreenerMarket } from "../../lib/screenerTypes.ts";
 import { parseScanBatch, type ScanMessage } from "../../lib/screenerScan.ts";
 import { ExpiredScan } from "../../lib/screenerCheckpoint.ts";
-import { usScoreDate } from "../../lib/screenerSession.ts";
+import { sameScreenerSession, usScoreDate } from "../../lib/screenerSession.ts";
 import { monitorRankingResponse } from "./monitorRanking.ts";
 
 export async function GET(request: Request) {
@@ -33,10 +33,11 @@ export async function GET(request: Request) {
   try {
     const feed = await deadline.run(() => fetchScreenerFeed(market, deadline.signal, force, undefined, undefined, request));
     // The shared cache can serve this response for 60 s + 300 s. Do not let
-    // that window cross a US regular close, including early-closing sessions.
+    // that window cross a CN session boundary or a US regular close.
     const now = Date.now();
-    const dateSensitive = market === "US" && (feed.tradeDate !== usScoreDate(new Date(now))
-      || feed.tradeDate !== usScoreDate(new Date(now + 360_000)));
+    const dateSensitive = !sameScreenerSession(market, feed.fetchedAt, new Date(now))
+      || !sameScreenerSession(market, feed.fetchedAt, new Date(now + 360_000))
+      || (market === "US" && feed.tradeDate !== usScoreDate(new Date(now)));
     return Response.json(feed, {
       headers: {
         Vary: "Accept, X-TrendSight-Resume",

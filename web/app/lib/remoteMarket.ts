@@ -175,7 +175,7 @@ async function fetchKlines(symbol: string, days: number, signal?: AbortSignal) {
     if (!item || typeof item !== "object") throw new Error("日 K 记录不完整");
     const row = item as KlineRow;
     if (!matchesCnSeries(row, symbol)) throw new Error("日 K 证券代码不匹配");
-    const date = String(row.day ?? "");
+    const date = typeof row.day === "string" ? row.day : "";
     const open = finiteNumber(row.open);
     const high = finiteNumber(row.high);
     const low = finiteNumber(row.low);
@@ -229,7 +229,7 @@ export function parseTencentMarketProfile(body: string, expectedCode: string) {
   const fields = match[2].split("~");
   if (String(fields[2] ?? "").trim() !== expectedCode) return null;
   const timestamp = String(fields[30] ?? "").trim().match(/^(\d{4})(\d{2})(\d{2})(?:([01]\d|2[0-3])([0-5]\d)([0-5]\d))?$/);
-  const listedAShares = [fields[72], fields[76]].map(Number).find((value) => Number.isSafeInteger(value) && value > 0);
+  const listedAShares = [fields[72], fields[76]].map(finiteNumber).find(value => value != null && Number.isSafeInteger(value) && value > 0);
   if (!timestamp || !listedAShares) return null;
   const date = `${timestamp[1]}-${timestamp[2]}-${timestamp[3]}`;
   if (!validMarketDay(date) || equitySessionClose("CN", date) === null) return null;

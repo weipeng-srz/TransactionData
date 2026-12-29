@@ -7,9 +7,10 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import * as formatting from "../app/features/portfolio/formatting.ts";
+import { summarizePortfolioFeeds } from "../app/features/portfolio/portfolioFeedStatus.ts";
 import * as security from "../app/lib/security.ts";
 import * as workbench from "../app/lib/portfolioWorkbench.ts";
-import { parseFearGaugeQuotes, parseGlobalIndexResponse, summarizeIndexBreadth } from "../app/lib/globalIndexes.ts";
+import { parseFearGaugeQuotes, parseGlobalIndexResponse, summarizeIndexBreadth, validSnapshot } from "../app/lib/globalIndexes.ts";
 import { parseNewsCsv } from "../app/lib/news.ts";
 import { buildSessionProfits } from "../app/lib/quoteEvidence.ts";
 import { createRequestDeadline } from "../app/lib/requestDeadline.ts";
@@ -44,6 +45,23 @@ const appleQuote = { status: "ready", date: asOf, price: 110.23, previousClose: 
 const quotes = { "US:AAPL": { ...appleQuote, dailyFetch: "error" } };
 const digest = workbench.buildPortfolioWorkbenchDigest(stocks, holdings, quotes);
 const sessionProfits = buildSessionProfits(holdings, quotes, { CN: "", US: asOf });
+
+test("quote coverage keeps every security and its retries in a keyboard-accessible disclosure", () => {
+  const { QuoteCoverageSummary } = homeScope(["QuoteCoverageSummary"], { summarizePortfolioFeeds });
+  const sample = Array.from({ length: 49 }, (_, i) => ({ code: String(600000 + i), name: `测试股票 ${i}` }));
+  const failed = Object.fromEntries(sample.map(({ code }) => [code, {
+    status: "error", date: "", time: "", dailyFetch: "error", realtimeFetch: "error", minuteFetch: "error", candles: [],
+  }]));
+  const retried = [];
+  const tree = QuoteCoverageSummary({ stocks: sample, quotes: failed, onRetry: (stock, kind) => retried.push([stock.code, kind]) });
+  const markup = renderToStaticMarkup(tree);
+  assert.match(markup, /<details class="quoteCoverage"><summary>.*核对 49 只.*<\/summary>/);
+  assert.match(markup, /role="region" aria-label="逐只行情核对" tabindex="0"/i);
+  assert.equal((markup.match(/class="feedIssue"/g) ?? []).length, 49);
+  const find = node => Array.isArray(node) ? node.flatMap(find) : node?.props ? [node, ...find(node.props.children)] : [];
+  for (const button of find(tree).filter(node => node.props["aria-label"]?.startsWith("重试 600048 "))) button.props.onClick();
+  assert.deepEqual(retried, [["600048", "daily"], ["600048", "realtime"]]);
+});
 
 test("holding search narrows the chosen coverage group without changing the full-list counts", () => {
   function visible(holdingFilter, listQuery, listView = "holdings") {
@@ -92,6 +110,7 @@ test("a partially readable position book cannot be submitted to the earnings rec
 
 test("review KPIs lead to distinct panels and holding return has its own sign, separate from daily change", () => {
   const modules = {
+    "./AppSelect": { AppSelect: "app-select", SelectOption: "select-option" },
     "next/link": "a", "../lib/portfolioWorkbench": workbench, "../lib/security": security,
     "../features/portfolio/formatting": formatting, "../lib/requestDeadline": { createRequestDeadline },
     "../features/screener/useCandidateQuotes": { useCandidateQuotes: () => null },
@@ -236,11 +255,12 @@ test("the portfolio rejects news about a different security and retains its prev
 test("a slow global response survives the poll tick and an invalid or stalled refresh retains the valid snapshot", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let state, finish;
-  const snapshot = { quotes: [], usQuotes: [{ id: "nasdaq" }], fetchedAt: asOf + "T15:00:00Z" };
-  const bodies = [new Promise(resolve => { finish = resolve; }), {}, new Promise(() => {})];
+  const snapshot = { quotes: [], usQuotes: [{ id: "nasdaq", cashPrice: 101, cashChangePct: 1, cashUpdatedAt: "Dec 24 10:00AM EST" }],
+    fetchedAt: asOf + "T15:00:00Z" };
+  const bodies = [new Promise(resolve => { finish = resolve; }), { ...snapshot, usQuotes: [{ id: "nasdaq" }] }, new Promise(() => {})];
   const ref = { current: null };
   const { loadGlobalFeed } = homeScope(["loadGlobalFeed"], {
-    document: { hidden: false }, globalRequestRef: ref, AbortController, createRequestDeadline, Error,
+    document: { hidden: false }, globalRequestRef: ref, AbortController, createRequestDeadline, validSnapshot, Error,
     setGlobalFeed: update => { state = typeof update === "function" ? update(state) : update; },
     fetch: async () => ({ ok: true, json: () => bodies.shift() }),
   });

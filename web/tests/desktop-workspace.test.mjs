@@ -10,14 +10,15 @@ const compiled = ts.transpileModule(readComponent("WorkspaceTabs.tsx"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
 
-function workspace({ top = -240, desktop = true, sticky = true, hidden = false } = {}) {
+function workspace({ top = -240, nextTop = 138, desktop = true, sticky = true, hidden = false, connected = true, selected = "holdings" } = {}) {
   const events = [];
-  const nav = { getBoundingClientRect: () => ({ bottom: 138 }) };
-  const panel = { hidden, getBoundingClientRect: () => ({ top }) };
+  const nav = { isConnected: connected, getBoundingClientRect: () => ({ bottom: 138 }) };
+  const panel = { hidden, getAttribute: () => "work-tab-" + selected, getBoundingClientRect: () => ({ top }) };
   const imports = {
     react: { useState: () => [true, () => {}], useEffect() {} },
     "react/jsx-runtime": jsx,
     "./WorkspaceTabs.module.css": { default: {} },
+    "./AppSelect": { AppSelect: "AppSelect", SelectOption: "SelectOption" },
     "./WorkspaceTabIcon": { WorkspaceTabIcon: () => null },
     "./useWorkspaceTabIndicator": { useWorkspaceTabIndicator: () => ({
       scrollRef: { current: { parentElement: nav } }, trackRef: {}, indicatorRef: {},
@@ -28,6 +29,7 @@ function workspace({ top = -240, desktop = true, sticky = true, hidden = false }
     exports, require: name => imports[name],
     window: {
       matchMedia: () => ({ matches: desktop }),
+      requestAnimationFrame: callback => { top = nextTop; callback(); },
       scrollBy: options => events.push(["scroll", options.top, options.behavior]),
     },
     document: { getElementById: id => id === "work-panel-stocks" ? panel : { focus: options => events.push([id, options.preventScroll]) } },
@@ -38,7 +40,7 @@ function workspace({ top = -240, desktop = true, sticky = true, hidden = false }
   });
   const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node?.props ? [node, ...nodes(node.props.children)] : [];
   const elements = nodes(tree);
-  return { events, tabs: elements.filter(node => node.props.role === "tab"), more: elements.find(node => node.type === "select") };
+  return { events, tabs: elements.filter(node => node.props.role === "tab"), more: elements.find(node => node.type === "AppSelect") };
 }
 
 test("sticky desktop tabs align a scrolled shared panel below navigation by click, keyboard and overflow menu", () => {
@@ -54,8 +56,32 @@ test("sticky desktop tabs align a scrolled shared panel below navigation by clic
   assert.deepEqual(menu.events, expected);
 });
 
-test("reselecting a tab, visible or hidden panels, mobile and nested tabs preserve scroll position", () => {
-  for (const options of [{ top: 160 }, { hidden: true }, { desktop: false }, { sticky: false }]) {
+test("mobile sticky tabs reveal the first row after leaving a long panel, including via More", () => {
+  const expected = [["select", "holdings"], ["scroll", -378, "instant"]];
+  const mobile = workspace({ desktop: false });
+  mobile.tabs[1].props.onClick();
+  assert.deepEqual(mobile.events, expected);
+  const menu = workspace({ desktop: false });
+  menu.more.props.onChange({ target: { value: "holdings" } });
+  assert.deepEqual(menu.events, expected);
+  const keyboard = workspace({ desktop: false });
+  keyboard.tabs[0].props.onKeyDown({ key: "ArrowRight", preventDefault() {} });
+  assert.deepEqual(keyboard.events, [...expected, ["work-tab-holdings", true]]);
+});
+
+test("alignment follows the new panel geometry and skips stale navigation", () => {
+  const changed = workspace({ top: -1200, nextTop: 84 });
+  changed.tabs[1].props.onClick();
+  assert.deepEqual(changed.events, [["select", "holdings"], ["scroll", -1338, "instant"], ["scroll", -54, "instant"]]);
+  for (const opts of [{ nextTop: 144 }, { connected: false, nextTop: 0 }, { selected: "watchlist", nextTop: -500 }]) {
+    const { tabs, events } = workspace(opts);
+    tabs[1].props.onClick();
+    assert.deepEqual(events, [["select", "holdings"], ["scroll", -378, "instant"]]);
+  }
+});
+
+test("reselecting a tab, visible or hidden panels and nested tabs preserve scroll position", () => {
+  for (const options of [{ top: 160 }, { hidden: true }, { desktop: false, top: 160 }, { sticky: false }, { desktop: false, sticky: false }]) {
     const { tabs, events } = workspace(options);
     tabs[1].props.onClick();
     assert.deepEqual(events, [["select", "holdings"]]);
@@ -101,6 +127,7 @@ test("mobile tabs reserve only whole slots when clipped and reclaim the More men
     },
     "react/jsx-runtime": jsx,
     "./WorkspaceTabs.module.css": { default: {} },
+    "./AppSelect": { AppSelect: "AppSelect", SelectOption: "SelectOption" },
     "./WorkspaceTabIcon": { WorkspaceTabIcon: () => null },
     "./useWorkspaceTabIndicator": { useWorkspaceTabIndicator: () => ({ scrollRef, trackRef, indicatorRef: {} }) },
   };

@@ -10,11 +10,20 @@ import ts from "typescript";
 import { buildNextDayPrediction, preparePredictionInput } from "../app/lib/nextDayPrediction.ts";
 import { newsAtCutoff } from "../app/lib/predictionNews.ts";
 import { parseNewsCsv } from "../app/lib/news.ts";
+import * as study from "../app/lib/studyView.ts";
 
 const pageSource = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
 const cardSource = readFileSync(new URL("../app/components/NextDayPredictionCard.tsx", import.meta.url), "utf8");
 const globalStyles = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
 const appleRefinementStyles = readFileSync(new URL("../app/apple-refinement.css", import.meta.url), "utf8");
+const selects = {};
+const selectCode = ts.transpileModule(readFileSync(new URL("../app/components/AppSelect.tsx", import.meta.url), "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+}).outputText;
+vm.runInNewContext(selectCode, {
+  exports: selects,
+  require: name => ({ react: React, "react/jsx-runtime": jsx, "react-dom": {}, "./AppSelect.module.css": { default: {} } })[name],
+});
 
 function syntheticCandles(count = 320) {
   const candles = [];
@@ -338,6 +347,7 @@ test("a pending mode, window or neighbor change cannot expose an old slice or pr
   const dependencies = {
     react: { ...React, useDeferredValue: value => previous?.get(value) ?? value },
     "react/jsx-runtime": jsx,
+    "./AppSelect": selects,
     "../lib/nextDayPrediction": { buildNextDayPrediction, preparePredictionInput },
   };
   vm.runInNewContext(code, { exports, require: name => dependencies[name] });
@@ -351,7 +361,9 @@ test("a pending mode, window or neighbor change cannot expose an old slice or pr
     assert.match(pending, /aria-busy="true"/);
     assert.match(pending, /正在按新参数重新计算预测/);
     assert.match(pending, /选择预测时点/);
-    assert.equal((pending.match(/<select/g) ?? []).length, 2);
+    assert.equal((pending.match(/role="combobox"/g) ?? []).length, 2);
+    assert.match(pending, /126 个交易日（推荐）/);
+    assert.match(pending, />15 个</);
     assert.doesNotMatch(pending, /模型切片|方向概率与可靠性|预期收盘涨跌|至少需要 32 个/);
   }
   previous = undefined;
@@ -444,6 +456,61 @@ test("US news follows exchange time across DST and early closes, with no fallbac
   assert.equal(report.externalContext.news.itemCount, 1);
 });
 
+test("share preview identifies the prediction, excluded news filters and member sections before copying", () => {
+  const source = readFileSync(new URL("../app/components/StudyShare.tsx", import.meta.url), "utf8");
+  const code = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const exports = {};
+  const dependencies = { react: React, "react/jsx-runtime": jsx, "../lib/studyView": study };
+  vm.runInNewContext(code, {
+    exports, require: name => dependencies[name], navigator: {}, window: { location: { origin: "https://example.test" } },
+  });
+  const view = {
+    code: "600519", market: "CN", timeframe: "1d", range: { from: 0, to: 59 }, overlays: [], lowerIndicator: "VOL",
+    prediction: { mode: "today", target: "2026-06-30", asOf: "2026-06-29", cutoff: "close", window: 60, neighbors: 5 },
+    title: "私人标题", newsQuery: "私人关键词", newsFilter: "负面",
+  };
+  const render = tab => renderToStaticMarkup(React.createElement(exports.StudyShare, { view: { ...view, tab } }));
+  const models = render("models");
+  assert.match(models, /回看 2026-06-30 · 截至 2026-06-29 收盘/);
+  assert.match(models, /分析窗口 60 个交易日 · 相似日 5 个/);
+  assert.match(models, /模型与风险、交易复盘需登录/);
+  const news = render("news");
+  assert.match(news, /搜索词、情绪筛选和历史查询条件不会分享/);
+  assert.doesNotMatch(news, /私人标题|私人关键词|负面|prediction=/);
+});
+
+test("shared prediction renders the requested slice or asks before switching to the latest one", () => {
+  const code = ts.transpileModule(cardSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const exports = {};
+  const dependencies = {
+    react: React, "react/jsx-runtime": jsx, "./AppSelect": selects, "../lib/studyView": study,
+    "../lib/nextDayPrediction": { buildNextDayPrediction, preparePredictionInput },
+    "./NextDayPredictionCard.module.css": { default: {} },
+  };
+  vm.runInNewContext(code, { exports, require: name => dependencies[name] });
+  const candles = candlesEndingOn("2026-06-30");
+  const render = initialPrediction => renderToStaticMarkup(React.createElement(exports.default, {
+    candles, benchmarkCandles: [], newsItems: [], market: "CN", realtimeSnapshot: null, initialPrediction,
+  }));
+  const review = { mode: "today", target: "2026-06-30", asOf: "2026-06-29", cutoff: "close", window: 60, neighbors: 5 };
+  const html = render(review);
+  assert.match(html, /回看 2026-06-30上涨/);
+  assert.match(html, /模型切片 2026-06-29/);
+  assert.match(html, />60 个交易日</);
+  assert.match(html, />5 个</);
+  assert.match(render(undefined), /预测 2026-07-01上涨/);
+  for (const value of ["invalid", { ...review, target: "2026-06-29" }, { ...review, asOf: "2026-06-28" },
+    { ...review, mode: "tomorrow", target: "2026-07-01", asOf: "2026-06-30", cutoff: "partial-10:30:01" }]) {
+    const unavailable = render(value);
+    assert.match(unavailable, /查看最新预测/);
+    assert.doesNotMatch(unavailable, /上涨概率|模型强度/);
+  }
+});
+
 test("expanded prediction evidence exposes all selected neighbors and labels probability differences in points", () => {
   const code = ts.transpileModule(cardSource, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
@@ -457,6 +524,7 @@ test("expanded prediction evidence exposes all selected neighbors and labels pro
       },
     },
     "react/jsx-runtime": jsx,
+    "./AppSelect": selects,
     "../lib/nextDayPrediction": { buildNextDayPrediction, preparePredictionInput },
     "./NextDayPredictionCard.module.css": { default: {} },
   };

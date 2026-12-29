@@ -7,6 +7,8 @@ import { GET } from "../app/api/screener/route.ts";
 import { monitorRankingResponse } from "../app/api/screener/monitorRanking.ts";
 import { candidateEvidence, captureCandidates } from "../app/lib/monitorStore.ts";
 import { advanceScan } from "../app/lib/monitorScan.ts";
+import { monitorService } from "../app/lib/monitorService.ts";
+import { refreshFinalists } from "../app/lib/candidateRefresh.ts";
 import { readScan, writeScan } from "../app/lib/scanPersistence.ts";
 import { scoringCoverage } from "../app/lib/scanRanking.ts";
 import { scoreScreenerOpportunity, screenerModelVersion } from "../app/lib/screenerData.ts";
@@ -190,4 +192,103 @@ test("a 155-part 5568/5575 ranking retains 3186 main-board targets, versioned de
   assert.ok(await readScan(scope + parts[0], db));
   t.mock.timers.tick(6 * 3600000);
   assert.equal((await get(detail)).status, 404, "a warm cache cannot extend persistence");
+});
+
+const frozen = date + "T06:45:00.000Z";
+const live = date + "T06:56:10.000Z";
+const bars = Array.from({ length: 237 }, (_, i) => {
+  const minute = 571 + i + (i >= 120 ? 90 : 0);
+  return { time: String(Math.floor(minute / 60)).padStart(2, "0") + ":" + String(minute % 60).padStart(2, "0"),
+    open: 14, high: 14, low: 14, close: 14, volume: 100, amount: 1400 };
+});
+const quote = { code: "600000", date, time: "14:56:06", fetchedAt: live, marketStatus: "交易中", price: 14,
+  open: 13, low: 13, high: 14, amount: 27000000, volume: 2000000, minuteStatus: "ready", minuteCandles: bars };
+const finalist = { ...sample(), audit: { evaluationDate: date },
+  quoteEvidence: { tradeDate: date, capturedAt: frozen }, plan: { breakoutPrice: 13.8, reference: { through: "2026-12-25" } } };
+
+test("a 14:45 frozen ranking has separate price, VWAP and completed 5m evidence through the close", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(live) });
+  const one = async (overrides = {}, stock = finalist) => (await refreshFinalists([stock], date, signal,
+    async () => ({ ...quote, ...overrides })))[0];
+  const result = await one();
+  assert.equal(result.status, "live");
+  assert.equal(result.scorePrice, 13.3);
+  assert.equal(result.quote.vwap, 13.5);
+  assert.deepEqual(result.quote.closes, [{ time: "14:50", price: 14 }, { time: "14:55", price: 14 }]);
+  assert.equal(result.quote.confirmed, true);
+  assert.equal(result.quote.validUntil, date + "T06:57:00.000Z", "do not carry continuous-session quotes into the closing auction");
+  assert.equal((await one({ price: 13.7 })).quote.confirmed, false);
+  assert.equal((await one({ amount: 0 })).quote.vwap, null);
+  assert.equal((await one({ amount: 5000000 })).quote.vwap, null);
+  for (const change of [{ code: "600888" }, { date: "2026-12-25" }, { time: "14:54:10" }, { volume: 0 },
+    { crossCheck: { status: "conflict" } }, { quoteKind: "daily-bar" }]) assert.equal((await one(change)).quote, null);
+  for (const change of [{ minuteCandles: bars.slice(1) }, { minuteCandles: bars.slice(0, 235) },
+    { sharedMinuteIssue: "regressed" }, { minuteFetchedAt: frozen }]) {
+    const partial = await one(change);
+    assert.equal(partial.quote.price, 14);
+    assert.equal(partial.quote.confirmed, null, "missing minutes or a provisional 14:55 cannot confirm");
+  }
+  assert.equal((await one({}, { ...finalist, quoteEvidence: { capturedAt: live } })).quote.confirmed, null);
+  t.mock.timers.tick(3 * 3600000);
+  assert.equal((await one()).quote, null, "a late poll cannot turn 14:56 into the closing trade");
+  const closed = await one({ time: "15:00:00", fetchedAt: new Date().toISOString(),
+    minuteCandles: bars.concat({ ...bars[0], time: "15:00" }) });
+  assert.equal(closed.status, "close");
+  assert.equal(closed.quote.closes.at(-1).time, "14:55");
+  t.mock.timers.tick(24 * 3600000);
+  let calls = 0;
+  const nextDay = await refreshFinalists([finalist], date, signal, async () => { calls++; return quote; });
+  assert.equal(calls, 0);
+  assert.equal(nextDay[0].status, "unavailable");
+});
+
+test("reader explicitly refreshes only the first 12, never rescoring or rewriting the supplied version", async t => {
+  const { db, sql } = database(t);
+  const symbols = Array.from({ length: 30 }, (_, i) => String(600000 + i));
+  const feed = feedFor(symbols)();
+  feed.fetchedAt = frozen;
+  Object.assign(feed.diagnostics.round, { startedAt: frozen, freshUntil: date + "T06:50:00Z", expiresAt: date + "T08:45:00Z" });
+  feed.opportunities = feed.opportunities.map(stock => ({ ...stock, audit: { ...stock.audit, evaluationDate: date },
+    quoteEvidence: finalist.quoteEvidence, plan: { ...stock.plan, ...finalist.plan } }));
+  t.mock.timers.tick(Date.parse(live) - Date.parse(start));
+  await captureCandidates(db, "alice", "CN", signal, (...args) => advanceScan(...args, async () => feed));
+  const stored = () => sql.prepare("SELECT payload FROM monitor_snapshots WHERE key='scan-CN'").get().payload;
+  const before = stored();
+  const version = JSON.parse(before).batch.version;
+  const requested = new Set(), other = [];
+  t.mock.method(globalThis, "fetch", async input => {
+    const url = new URL(input);
+    if (url.hostname === "hq.sinajs.cn") {
+      const symbol = url.pathname.split("=")[1];
+      requested.add(symbol.slice(2));
+      const fields = ["ABC", 13, 12.9, 14, 14, 13, 0, 0, 2000000, 27000000, ...Array(20).fill(0), date, quote.time];
+      return new Response('var hq_str_' + symbol + '="' + fields.join(",") + '";');
+    }
+    if (url.pathname.includes("CN_MarketDataService.getKLineData"))
+      return Response.json(bars.map(bar => ({ ...bar, day: date + " " + bar.time + ":00" })));
+    if (url.hostname !== "qt.gtimg.cn") other.push(String(input));
+    return new Response("", { status: 404 });
+  });
+  const token = "f".repeat(64);
+  const env = { DB: db, MONITOR_ACCOUNT: "alice", MONITOR_READER_SHA256: createHash("sha256").update(token).digest("hex") };
+  const read = query => monitorService(new Request("http://127.0.0.1/api/ai/candidates?" + query,
+    { headers: { Authorization: "Bearer " + token } }), env);
+  const query = "market=CN&cursor=" + version + ":0";
+  const original = await (await read(query)).json();
+  assert.equal(original.finalists, undefined);
+  assert.match(original.quoteIssue, /过期/);
+  for (const invalid of ["market=US&refresh=1", query + "&refresh=0", query + "&refresh=1&refresh=1",
+    "market=CN&cursor=" + version + ":36&refresh=1"]) assert.equal((await read(invalid)).status, 400);
+  assert.equal(requested.size, 0);
+  const response = await read(query + "&refresh=1");
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.version, version);
+  assert.deepEqual(result.rows, original.rows);
+  assert.equal(result.total, 30);
+  assert.deepEqual(result.finalists.map(item => item.symbol), symbols.slice(0, 12));
+  assert.deepEqual([...requested].sort(), symbols.slice(0, 12));
+  assert.deepEqual(other, []);
+  assert.ok(result.finalists.every(item => item.quote?.vwap === 13.5 && item.quote.confirmed));
+  assert.equal(stored(), before);
 });

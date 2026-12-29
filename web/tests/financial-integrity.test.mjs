@@ -577,3 +577,30 @@ test("only complete CN reports are shared briefly on automatic loads and explici
   price = 30;
   assert.equal((await load()).snapshot.closePrice, 30);
 });
+
+test("an older SEC directory response cannot replace a newer issuer mapping in the same millisecond", async t => {
+  const { fetchUSFinancials } = await import("../app/lib/usStockFinancials.ts?directory-order");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-15T16:00:00Z") });
+  const blocked = Promise.withResolvers();
+  const directory = cik => Response.json({ 0: { ticker: "TEST", cik_str: cik } });
+  let calls = 0;
+  const issuers = [];
+  t.mock.method(globalThis, "fetch", async input => {
+    const url = new URL(input);
+    if (url.hostname === "www.sec.gov") return ++calls === 1 ? blocked.promise : directory(222);
+    if (url.hostname === "data.sec.gov") {
+      const cik = Number(url.pathname.match(/CIK(\d+)/)[1]);
+      issuers.push(cik);
+      return Response.json({ cik, ...facts([fact(2025, 1, cik)]) });
+    }
+    return new Response("", { status: 503 });
+  });
+  const read = () => fetchUSFinancials("TEST", undefined, { code: "TEST", price: 100, date: "2026-12-14" });
+  const slow = read();
+  await setImmediate();
+  const latest = await read();
+  blocked.resolve(directory(111));
+  for (const result of [latest, await slow, await read()]) assert.equal(result.analysis.periods[0].single.revenue, 222);
+  assert.equal(calls, 2);
+  assert.deepEqual(issuers, [222]);
+});

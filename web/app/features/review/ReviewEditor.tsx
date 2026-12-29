@@ -1,14 +1,18 @@
 "use client";
 
-import { cloneElement, useId, useRef, useState, type ReactElement, type InputHTMLAttributes } from "react";
+import { cloneElement, useId, useRef, useState, type AriaAttributes, type ReactElement } from "react";
+import { AppSelect, SelectOption } from "../../components/AppSelect";
 import { tradeMetrics, type ReviewEntry, type TradingRule, type TradingStrategy } from "../../lib/tradingJournal";
 import { stockRouteKey } from "../../lib/security";
 import { focusReviewError, reviewValidation, type ReviewFieldErrors } from "./reviewValidation";
+import { prepareReviewTags, type ReviewTagInputs } from "./reviewTags";
 import { currentObservationQuote, type ReviewQuote } from "./useReviewQuotes";
 import styles from "./ReviewEditor.module.css";
 
 type ReviewEditorProps = {
   entry: ReviewEntry;
+  tagInputs: ReviewTagInputs;
+  onTagInputsChange: (inputs: ReviewTagInputs) => void;
   rules: TradingRule[];
   strategies?: TradingStrategy[];
   onChange: (entry: ReviewEntry) => void;
@@ -28,14 +32,16 @@ type ReviewEditorProps = {
 const commonMistakes = ["追涨杀跌", "计划外交易", "未执行止损", "过早止盈", "仓位过重", "频繁交易", "忽视市场环境", "情绪化决策"];
 const emotions = ["平静", "自信", "犹豫", "焦虑", "贪婪", "恐惧", "懊悔", "冲动"];
 
+type FieldControlProps = AriaAttributes & { id?: string; name?: string; "data-field"?: string };
+
 function EditorField({ label, required, hint, children, wide = false, name, id, error }: {
-  label: string; required?: boolean; hint?: string; children: ReactElement<InputHTMLAttributes<HTMLInputElement>>; wide?: boolean;
+  label: string; required?: boolean; hint?: string; children: ReactElement<FieldControlProps>; wide?: boolean;
   name: string; id: string; error?: string;
 }) {
   const describedBy = [error && `${id}-error`, hint && `${id}-hint`].filter(Boolean).join(" ") || undefined;
   return <label className={`${styles.field} ${wide ? styles.wide : ""}`} htmlFor={id} data-field-name={name}>
     <span className={styles.label}>{label}<small data-required={Boolean(required)}>{required ? "必填" : "选填"}</small></span>
-    {cloneElement(children, { id, name, "data-field": name, "aria-required": required || undefined, "aria-invalid": error ? true : undefined, "aria-describedby": describedBy } as InputHTMLAttributes<HTMLInputElement>)}
+    {cloneElement(children, { id, name, "data-field": name, "aria-required": required || undefined, "aria-invalid": error ? true : undefined, "aria-describedby": describedBy })}
     {error && <span id={`${id}-error`} className={styles.fieldError}>{error}</span>}
     {hint && <span id={`${id}-hint`} className={styles.hint}>{hint}</span>}
   </label>;
@@ -53,16 +59,18 @@ function clearObservationQuote(draft: ReviewEntry, keepPrice = false) {
   delete draft.quoteRecordedAt;
 }
 
-export default function ReviewEditor({ entry, quickStart, observationDate, quote, unavailableQuoteTime, onQuickSave, rules, strategies = [], onChange, onSave, onCancel, onDeriveRule, onCreateRule, errors, saving = false }: ReviewEditorProps) {
+export default function ReviewEditor({ entry, tagInputs, onTagInputsChange, quickStart, observationDate, quote, unavailableQuoteTime, onQuickSave, rules, strategies = [], onChange, onSave, onCancel, onDeriveRule, onCreateRule, errors, saving = false }: ReviewEditorProps) {
   const id = useId();
   const [flow, setFlow] = useState<"choose" | "observation" | "trade" | "full">(quickStart ? "choose" : "full");
   const formRef = useRef<HTMLFormElement>(null);
   const [validationMode, setValidationMode] = useState<boolean | null>(null);
   const [nativeErrors, setNativeErrors] = useState<ReviewFieldErrors>({});
-  const [tagInput, setTagInput] = useState("");
-  const [mistakeInput, setMistakeInput] = useState("");
-  const [tagError, setTagError] = useState("");
-  const [mistakeError, setMistakeError] = useState("");
+  const { tagInput, mistakeInput } = tagInputs;
+  const prepared = prepareReviewTags(entry, tagInputs);
+  const [mistakeLimit, setMistakeLimit] = useState("");
+  const tagError = prepared.errors.tagInput;
+  const mistakeError = prepared.errors.mistakeInput || mistakeLimit;
+  const missingForRule = [!entry.lesson.trim() && "核心经验", !entry.nextAction.trim() && "下一次行动"].filter(Boolean);
   const [previousTrade, setPreviousTrade] = useState<ReviewEntry | null>(null);
   const [selectedRule, setSelectedRule] = useState("");
   const metrics = tradeMetrics(entry);
@@ -71,7 +79,7 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
   const reviewedRules = entry.ruleChecks.filter((check) => check.result !== "pending").length;
   const linkedStrategy = strategies.find((strategy) => strategy.id === entry.strategyId);
   const validation = reviewValidation(entry, validationMode ?? false);
-  const fieldErrors = validationMode === null ? {} : { ...validation.fields, ...nativeErrors };
+  const fieldErrors: ReviewFieldErrors = validationMode === null ? {} : { ...validation.fields, ...nativeErrors, ...prepared.errors };
   const errorCount = Object.keys(fieldErrors).length;
   const sections = [
     { anchor: "record", number: "01", title: "交易档案" },
@@ -93,8 +101,8 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
       if (control.validity.badInput) invalidInputs[control.dataset.field ?? ""] = "请输入有效的数字或日期";
     }
     setNativeErrors(invalidInputs);
-    const invalidFields = { ...next.fields, ...invalidInputs };
-    if (next.errors.length || Object.keys(invalidInputs).length) {
+    const invalidFields = { ...next.fields, ...invalidInputs, ...prepared.errors };
+    if (next.errors.length || Object.keys(invalidFields).length) {
       focusReviewError(formRef.current, invalidFields);
       return;
     }
@@ -137,35 +145,25 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
   }
 
   function addTag() {
-    const tags = tagInput.split(/[,，、\n]/).map((tag) => tag.trim()).filter(Boolean);
-    const next = [...new Set([...entry.tags, ...tags])];
-    if (next.length > 50 || tags.some(tag => tag.length > 100)) {
-      setTagError("最多 50 个标签，每个不超过 100 字。请缩短后再添加。");
-      return;
-    }
-    setTagError("");
-    if (tags.length) update("tags", next);
-    setTagInput("");
+    if (tagError) return focusReviewError(formRef.current, { tagInput: tagError });
+    update("tags", prepared.entry.tags);
+    onTagInputsChange({ ...tagInputs, tagInput: "" });
   }
 
   function toggleMistake(mistake: string) {
     if (!entry.mistakes.includes(mistake) && entry.mistakes.length >= 50) {
-      setMistakeError("最多 50 个失误标签，请先移除一项。");
+      setMistakeLimit("最多 50 个失误标签，请先移除一项。");
       return;
     }
-    setMistakeError("");
+    setMistakeLimit("");
     update("mistakes", entry.mistakes.includes(mistake) ? entry.mistakes.filter((item) => item !== mistake) : [...entry.mistakes, mistake]);
   }
 
   function addMistake() {
-    const mistake = mistakeInput.trim();
-    if (mistake.length > 100 || (!entry.mistakes.includes(mistake) && entry.mistakes.length >= 50)) {
-      setMistakeError("最多 50 个失误标签，每个不超过 100 字。请调整后再添加。");
-      return;
-    }
-    setMistakeError("");
-    if (mistake && !entry.mistakes.includes(mistake)) update("mistakes", [...entry.mistakes, mistake]);
-    setMistakeInput("");
+    if (prepared.errors.mistakeInput) return focusReviewError(formRef.current, { mistakeInput: prepared.errors.mistakeInput });
+    setMistakeLimit("");
+    update("mistakes", prepared.entry.mistakes);
+    onTagInputsChange({ ...tagInputs, mistakeInput: "" });
   }
 
   function addRule() {
@@ -257,7 +255,7 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
         {flow === "choose" ? <p className={styles.hint}>观察不计入盈亏。保存复盘不会改动持仓。</p> : <>
           <div className={styles.grid}>
             {!linked && <>
-              <label className={styles.field}>市场<select value={entry.market} onChange={(event) => update("market", event.target.value as ReviewEntry["market"])}><option value="CN">A 股</option><option value="US">美股</option></select></label>
+              <label className={styles.field}>市场<AppSelect value={entry.market} onChange={(event) => update("market", event.target.value as ReviewEntry["market"])}><SelectOption value="CN">A 股</SelectOption><SelectOption value="US">美股</SelectOption></AppSelect></label>
               <label className={styles.field}>股票代码{observation && "（选填）"}<input required={!observation} autoComplete="off" spellCheck={false} placeholder={entry.market === "US" ? "AAPL" : "600519"} value={entry.code} maxLength={10} onChange={(event) => update("code", event.target.value.toUpperCase().trim())} /></label>
             </>}
             <label className={styles.field}>{observation ? "观察日期" : "操作日期"}<input required type="date" value={entry.date} onChange={(event) => update("date", event.target.value)} /></label>
@@ -267,9 +265,9 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
                 unavailableQuoteTime ? `未取得当前交易时段内最近 2 分钟的有效报价，暂不填价。上次行情 · ${unavailableQuoteTime}` : "暂无报价，可先保存观察，稍后补价。"}</p>}
               <label className={`${styles.field} ${styles.wide}`}>一句话观察<textarea required rows={3} maxLength={20000} value={entry.thesis} onChange={(event) => update("thesis", event.target.value)} placeholder="我看到了什么，接下来验证什么？" /></label>
             </> : <>
-              <label className={styles.field}>成交类型<select value={entry.operation} disabled={entry.kind === "observation"} onChange={(event) => update("operation", event.target.value as ReviewEntry["operation"])}>
-                <option value="buy">买入</option><option value="sell">卖出</option><option value="add">加仓</option><option value="reduce">减仓</option>
-              </select></label>
+              <label className={styles.field}>成交类型<AppSelect value={entry.operation} disabled={entry.kind === "observation"} onChange={(event) => update("operation", event.target.value as ReviewEntry["operation"])}>
+                <SelectOption value="buy">买入</SelectOption><SelectOption value="sell">卖出</SelectOption><SelectOption value="add">加仓</SelectOption><SelectOption value="reduce">减仓</SelectOption>
+              </AppSelect></label>
               <label className={styles.field}>数量（股）<input required type="number" step="any" min="0" inputMode="decimal" value={entry.quantity ?? ""} onChange={(event) => update("quantity", numberValue(event.target.value))} /></label>
               <label className={styles.field}>本次成交价（{currency}）<input required type="number" step="any" min="0" inputMode="decimal" value={entry.operationPrice ?? ""} onChange={(event) => update("operationPrice", numberValue(event.target.value))} /></label>
             </>}
@@ -315,18 +313,22 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
       <div className={`${styles.grid} ${styles.recordGrid}`}>
         <EditorField {...field("title")} label="复盘标题" required wide><input value={entry.title} maxLength={160} onChange={(event) => update("title", event.target.value)} placeholder="例如：突破后回踩买入，是否按计划离场" autoComplete="off" /></EditorField>
         <EditorField {...field("date")} label="操作 / 观察日期" required><input type="date" value={entry.date} onChange={(event) => update("date", event.target.value)} /></EditorField>
-        <EditorField {...field("kind")} label="记录类型" required><select value={entry.kind} onChange={(event) => changeKind(event.target.value as ReviewEntry["kind"])}><option value="trade">交易复盘 · 有实际成交</option><option value="observation">观察复盘 · 尚未交易</option></select></EditorField>
-        <EditorField {...field("market")} label="交易市场" required><select value={entry.market} onChange={(event) => update("market", event.target.value as ReviewEntry["market"])}><option value="CN">沪深 A 股 · 人民币</option><option value="US">美股 · 美元</option></select></EditorField>
+        <EditorField {...field("kind")} label="记录类型" required><AppSelect value={entry.kind} onChange={(event) => changeKind(event.target.value as ReviewEntry["kind"])}><SelectOption value="trade">交易复盘 · 有实际成交</SelectOption><SelectOption value="observation">观察复盘 · 尚未交易</SelectOption></AppSelect></EditorField>
+        <EditorField {...field("market")} label="交易市场" required><AppSelect value={entry.market} onChange={(event) => update("market", event.target.value as ReviewEntry["market"])}><SelectOption value="CN">沪深 A 股 · 人民币</SelectOption><SelectOption value="US">美股 · 美元</SelectOption></AppSelect></EditorField>
         <EditorField {...field("code")} label="股票代码" required={entry.kind === "trade"}><input value={entry.code} onChange={(event) => update("code", event.target.value.toUpperCase())} placeholder={entry.market === "US" ? "AAPL" : "600519"} maxLength={20} autoComplete="off" spellCheck={false} /></EditorField>
         <EditorField {...field("name")} label="股票名称"><input value={entry.name} onChange={(event) => update("name", event.target.value)} placeholder="便于日后查找" maxLength={80} /></EditorField>
         <div className={styles.researchLink}>{entry.code.trim() ? <a href={`/?stock=${encodeURIComponent(stockRouteKey(entry))}&tab=overview`} target="_blank" rel="noreferrer">打开 {entry.name || entry.code} 股票研究 <span aria-hidden="true">↗</span></a> : <p>输入代码后可查看行情</p>}</div>
-        <EditorField {...field("operation")} label="本次操作" required><select value={entry.operation} disabled={entry.kind === "observation"} onChange={(event) => update("operation", event.target.value as ReviewEntry["operation"])}><option value="buy">买入</option><option value="sell">卖出</option><option value="add">加仓</option><option value="reduce">减仓</option>{(entry.kind === "observation" || entry.operation === "observe") && <option value="observe">观察</option>}</select></EditorField>
+        <EditorField {...field("operation")} label="本次操作" required><AppSelect value={entry.operation} disabled={entry.kind === "observation"} onChange={(event) => update("operation", event.target.value as ReviewEntry["operation"])}><SelectOption value="buy">买入</SelectOption><SelectOption value="sell">卖出</SelectOption><SelectOption value="add">加仓</SelectOption><SelectOption value="reduce">减仓</SelectOption>{(entry.kind === "observation" || entry.operation === "observe") && <SelectOption value="observe">观察</SelectOption>}</AppSelect></EditorField>
         <EditorField {...field("operationPrice")} label={`操作时价格（${currency}）`} required={entry.kind === "trade" || Boolean(entry.code.trim())} hint={entry.quoteTime ? `观察报价时点 · ${entry.quoteTime}` : "仅用于比较标的涨跌，盈亏按实际成交计算。"}><input type="number" min="0" step="any" inputMode="decimal" value={entry.operationPrice ?? ""} onChange={(event) => update("operationPrice", numberValue(event.target.value))} placeholder="记录当时成交价或观察价" /></EditorField>
         <EditorField {...field("marketContext")} label="市场背景" wide><textarea rows={3} value={entry.marketContext} onChange={(event) => update("marketContext", event.target.value)} placeholder="记录当时的市场走势、事件和风险" /></EditorField>
         <div className={`${styles.field} ${styles.wide}`}>
           <label className={styles.label} htmlFor={`${id}-tag`}>复盘标签<small>选填</small></label>
-          {tagError && tagInput && <p role="alert" className={styles.errors}>{tagError}</p>}
-          <div className={styles.inputRow}><input id={`${id}-tag`} name="tagInput" data-field="tagInput" value={tagInput} onChange={(event) => setTagInput(event.target.value)} placeholder="例如 趋势交易、财报、突破（逗号分隔）" onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addTag(); } }} /><button type="button" onClick={addTag} disabled={!tagInput.trim()}>添加标签</button></div>
+          {tagError && <p id={`${id}-tag-error`} role="alert" className={styles.errors}>{tagError}</p>}
+          <div className={styles.inputRow}><input id={`${id}-tag`} name="tagInput" data-field="tagInput" value={tagInput}
+            aria-invalid={Boolean(tagError)} aria-describedby={tagError ? `${id}-tag-error` : undefined}
+            onChange={(event) => onTagInputsChange({ ...tagInputs, tagInput: event.target.value })}
+            placeholder="例如 趋势交易、财报、突破（逗号分隔）" onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); addTag(); } }} />
+            <button type="button" onClick={addTag} disabled={!tagInput.trim()}>添加标签</button></div>
           {entry.tags.length > 0 && <div className={styles.chips}>{entry.tags.map((tag) => <button type="button" key={tag} className={styles.tag} onClick={() => update("tags", entry.tags.filter((item) => item !== tag))} aria-label={`移除标签 ${tag}`}>{tag}<span aria-hidden="true">×</span></button>)}</div>}
         </div>
       </div>
@@ -335,10 +337,10 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
     <section className={styles.section} id={`${id}-plan`} aria-labelledby={`${id}-plan-title`}>
       <div className={styles.sectionHeading}><span>02</span><div><h3 id={`${id}-plan-title`}>计划与执行</h3></div></div>
       <div className={styles.grid}>
-        <EditorField {...field("strategyId")} label="选择交易策略" wide hint="自动加入可用规则。切换策略后保留已有检查，可手动移除。"><select value={entry.strategyId} onChange={(event) => selectStrategy(event.target.value)}><option value="">不关联策略 / 自定义交易形态</option>{entry.strategyId && !linkedStrategy && <option value={entry.strategyId} disabled>{entry.setup || "历史策略"} · 暂不可用</option>}{strategies.filter((strategy) => strategy.status === "active" || strategy.id === entry.strategyId).map((strategy) => <option key={strategy.id} value={strategy.id} disabled={strategy.status === "archived"}>{strategy.name}{strategy.status === "archived" ? " · 已停用（历史关联）" : ""}</option>)}</select></EditorField>
+        <EditorField {...field("strategyId")} label="选择交易策略" wide hint="自动加入可用规则。切换策略后保留已有检查，可手动移除。"><AppSelect value={entry.strategyId} onChange={(event) => selectStrategy(event.target.value)}><SelectOption value="">不关联策略 / 自定义交易形态</SelectOption>{entry.strategyId && !linkedStrategy && <SelectOption value={entry.strategyId} disabled>{entry.setup || "历史策略"} · 暂不可用</SelectOption>}{strategies.filter((strategy) => strategy.status === "active" || strategy.id === entry.strategyId).map((strategy) => <SelectOption key={strategy.id} value={strategy.id} disabled={strategy.status === "archived"}>{strategy.name}{strategy.status === "archived" ? " · 已停用（历史关联）" : ""}</SelectOption>)}</AppSelect></EditorField>
         {linkedStrategy?.description && <p className={`${styles.strategyDescription} ${styles.wide}`}>{linkedStrategy.description}</p>}
         <EditorField {...field("setup")} label="本次策略名称 / 交易形态" hint="策略库改名不影响这次记录。"><input value={entry.setup} onChange={(event) => update("setup", event.target.value)} placeholder="例如：趋势回踩、突破确认、价值修复" maxLength={160} /></EditorField>
-        <EditorField {...field("direction")} label="交易方向" required><select value={entry.direction} onChange={(event) => update("direction", event.target.value as ReviewEntry["direction"])}><option value="long">做多</option><option value="short">做空</option></select></EditorField>
+        <EditorField {...field("direction")} label="交易方向" required><AppSelect value={entry.direction} onChange={(event) => update("direction", event.target.value as ReviewEntry["direction"])}><SelectOption value="long">做多</SelectOption><SelectOption value="short">做空</SelectOption></AppSelect></EditorField>
         <EditorField {...field("thesis")} label="决策依据" required wide><textarea rows={3} value={entry.thesis} onChange={(event) => update("thesis", event.target.value)} placeholder="我为什么参与或观察？什么发生时说明判断错误？" /></EditorField>
       </div>
       <fieldset className={styles.pricePlan}><legend>事前计划 <small>选填 · {currency}</small></legend>
@@ -378,22 +380,27 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
     <section className={styles.section} id={`${id}-behavior`} aria-labelledby={`${id}-behavior-title`}>
       <div className={styles.sectionHeading}><span>03</span><div><h3 id={`${id}-behavior-title`}>行为与规则</h3></div></div>
       <div className={styles.grid}>
-        <EditorField {...field("emotion")} label="主要交易情绪"><select value={entry.emotion} onChange={(event) => update("emotion", event.target.value)}><option value="">选择当时最明显的情绪</option>{!emotions.includes(entry.emotion) && entry.emotion && <option value={entry.emotion}>{entry.emotion}</option>}{emotions.map((emotion) => <option key={emotion} value={emotion}>{emotion}</option>)}</select></EditorField>
+        <EditorField {...field("emotion")} label="主要交易情绪"><AppSelect value={entry.emotion} onChange={(event) => update("emotion", event.target.value)}><SelectOption value="">选择当时最明显的情绪</SelectOption>{!emotions.includes(entry.emotion) && entry.emotion && <SelectOption value={entry.emotion}>{entry.emotion}</SelectOption>}{emotions.map((emotion) => <SelectOption key={emotion} value={emotion}>{emotion}</SelectOption>)}</AppSelect></EditorField>
         <EditorField {...field("wentWell")} label="做得好的地方"><textarea rows={2} value={entry.wentWell} onChange={(event) => update("wentWell", event.target.value)} placeholder="哪些行为值得下次继续执行？" /></EditorField>
       </div>
       <fieldset className={styles.mistakes}><legend>失误标签 <small>选填 · 可多选，无失误可留空</small></legend>
-        {mistakeError && <p role="alert" className={styles.errors}>{mistakeError}</p>}
+        {mistakeError && <p id={`${id}-mistake-error`} role="alert" className={styles.errors}>{mistakeError}</p>}
         <div className={styles.chips}>{[...new Set([...commonMistakes, ...entry.mistakes])].map((mistake) => <button type="button" key={mistake} className={styles.choice} aria-pressed={entry.mistakes.includes(mistake)} onClick={() => toggleMistake(mistake)}>{entry.mistakes.includes(mistake) && <span aria-hidden="true">✓ </span>}{mistake}</button>)}</div>
-        <div className={styles.inputRow}><label className={styles.srOnly} htmlFor={`${id}-mistake`}>自定义失误标签</label><input id={`${id}-mistake`} name="mistakeInput" data-field="mistakeInput" value={mistakeInput} onChange={(event) => setMistakeInput(event.target.value)} placeholder="记录其他失误" onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addMistake(); } }} /><button type="button" onClick={addMistake} disabled={!mistakeInput.trim()}>添加失误</button></div>
+        <div className={styles.inputRow}><label className={styles.srOnly} htmlFor={`${id}-mistake`}>自定义失误标签</label>
+          <input id={`${id}-mistake`} name="mistakeInput" data-field="mistakeInput" value={mistakeInput}
+            aria-invalid={Boolean(mistakeError)} aria-describedby={mistakeError ? `${id}-mistake-error` : undefined}
+            onChange={(event) => { setMistakeLimit(""); onTagInputsChange({ ...tagInputs, mistakeInput: event.target.value }); }}
+            placeholder="记录其他失误" onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); addMistake(); } }} />
+          <button type="button" onClick={addMistake} disabled={!mistakeInput.trim()}>添加失误</button></div>
       </fieldset>
       <div className={styles.ruleHeading}><div><h4>执行规则检查</h4><p>完成前逐条检查，违反规则时填写原因。</p></div><div className={styles.ruleTools}><span>{reviewedRules} / {entry.ruleChecks.length} 已检查</span><button type="button" onClick={() => save(entry.status === "complete", onCreateRule)} disabled={saving}>＋ 自定义交易规则</button></div></div>
       <p className={styles.createRuleHint}>自定义规则会先保存当前复盘。保存规则后返回此处并加入检查。</p>
-      <div className={styles.inputRow}><label className={styles.srOnly} htmlFor={`${id}-rule`}>选择本次检查的规则</label><select id={`${id}-rule`} name="selectedRule" data-field="selectedRule" value={selectedRule} onChange={(event) => setSelectedRule(event.target.value)}><option value="">{availableRules.length ? "选择试行中或执行中的规则" : "暂无可加入的规则"}</option>{availableRules.map((rule) => <option key={rule.id} value={rule.id}>{rule.title} · v{rule.version}{rule.status === "testing" ? " · 试行" : ""}</option>)}</select><button type="button" onClick={addRule} disabled={!availableRules.some((rule) => rule.id === selectedRule)}>加入检查</button></div>
+      <div className={styles.inputRow}><label className={styles.srOnly} htmlFor={`${id}-rule`}>选择本次检查的规则</label><AppSelect id={`${id}-rule`} name="selectedRule" data-field="selectedRule" value={selectedRule} onChange={(event) => setSelectedRule(event.target.value)}><SelectOption value="">{availableRules.length ? "选择试行中或执行中的规则" : "暂无可加入的规则"}</SelectOption>{availableRules.map((rule) => <SelectOption key={rule.id} value={rule.id}>{rule.title} · v{rule.version}{rule.status === "testing" ? " · 试行" : ""}</SelectOption>)}</AppSelect><button type="button" onClick={addRule} disabled={!availableRules.some((rule) => rule.id === selectedRule)}>加入检查</button></div>
       {entry.ruleChecks.length === 0 && <p className={styles.emptyRules}>尚未加入规则，可先完成复盘。</p>}
       <div className={styles.ruleList}>{entry.ruleChecks.map((check, index) => <article className={styles.ruleCard} key={`${check.ruleId}-${index}`}>
         <header><div><strong>{check.title}</strong><span>v{check.ruleVersion} · 本次快照</span></div><button type="button" className={styles.removeButton} onClick={() => update("ruleChecks", entry.ruleChecks.filter((_, position) => position !== index))} aria-label={`移除规则检查 ${check.title}`}>移除</button></header>
         <dl className={styles.ruleSnapshot}><div><dt>触发条件</dt><dd>{check.condition || "未设定"}</dd></div><div><dt>执行动作</dt><dd>{check.action || "未设定"}</dd></div><div><dt>失效条件</dt><dd>{check.invalidation || "未设定"}</dd></div></dl>
-        <div className={styles.ruleInputs}><EditorField {...field(`ruleChecks.${check.ruleId}.result`)} label="执行结果" required><select value={check.result} onChange={(event) => updateRule(index, { result: event.target.value as ReviewEntry["ruleChecks"][number]["result"] })}><option value="pending">待检查</option><option value="followed">遵守规则</option><option value="broken">违反规则</option><option value="na">本次不适用</option></select></EditorField><EditorField {...field(`ruleChecks.${check.ruleId}.note`)} label="事实与原因" required={check.result === "broken"}><textarea rows={2} value={check.note} onChange={(event) => updateRule(index, { note: event.target.value })} placeholder="用具体行为说明：何时执行、如何偏离、为什么不适用？" /></EditorField></div>
+        <div className={styles.ruleInputs}><EditorField {...field(`ruleChecks.${check.ruleId}.result`)} label="执行结果" required><AppSelect value={check.result} onChange={(event) => updateRule(index, { result: event.target.value as ReviewEntry["ruleChecks"][number]["result"] })}><SelectOption value="pending">待检查</SelectOption><SelectOption value="followed">遵守规则</SelectOption><SelectOption value="broken">违反规则</SelectOption><SelectOption value="na">本次不适用</SelectOption></AppSelect></EditorField><EditorField {...field(`ruleChecks.${check.ruleId}.note`)} label="事实与原因" required={check.result === "broken"}><textarea rows={2} value={check.note} onChange={(event) => updateRule(index, { note: event.target.value })} placeholder="用具体行为说明：何时执行、如何偏离、为什么不适用？" /></EditorField></div>
       </article>)}</div>
     </section>
 
@@ -403,7 +410,9 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
         <EditorField {...field("lesson")} label="核心经验" required><textarea rows={4} value={entry.lesson} onChange={(event) => update("lesson", event.target.value)} placeholder="这次最值得保留的一条经验是什么？哪些证据支持它？" /></EditorField>
         <EditorField {...field("nextAction")} label="下一次行动" required><textarea rows={4} value={entry.nextAction} onChange={(event) => update("nextAction", event.target.value)} placeholder="下次遇到什么情况时采取行动？何时停止？" /></EditorField>
         <EditorField {...field("reviewDate")} label={entry.followUps?.length ? "原计划复核日期" : "下次复核日期"} hint={entry.followUps?.length ? "已保留原计划，请在复盘列表查看复核历史。" : "到期后在复盘列表中核对。"}><input type="date" readOnly={Boolean(entry.followUps?.length)} value={entry.reviewDate} onChange={(event) => update("reviewDate", event.target.value)} /></EditorField>
-        <div className={styles.deriveBox}><div><strong>将经验存为试行规则</strong><p>先填写核心经验和下一次行动。</p></div><button type="button" onClick={() => save(entry.status === "complete", onDeriveRule)} disabled={saving || !entry.lesson.trim() || !entry.nextAction.trim()}>提炼交易规则 <span aria-hidden="true">↗</span></button></div>
+        <div className={styles.deriveBox}><div><strong>将经验存为试行规则</strong>
+          <p>{missingForRule.length ? `请填写${missingForRule.join("和")}。` : "先保存本次复盘，再将下一次行动带入新规则的执行动作。"}</p>
+        </div><button type="button" onClick={() => save(entry.status === "complete", onDeriveRule)} disabled={saving || missingForRule.length > 0}>提炼交易规则 <span aria-hidden="true">↗</span></button></div>
       </div>
     </section>
 

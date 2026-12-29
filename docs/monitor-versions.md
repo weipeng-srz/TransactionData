@@ -17,6 +17,14 @@ node web/scripts/monitor.mjs --research --section=versions --version="/path/to/p
 - `coverage.covered / total` 为首条变更从空状态开始且明确记载规则的事件占比。`missing` 含历史缺失、变更链截断、规则未知。分母为零时 `ratio` 为 `null`。该比例不衡量首确、盘口或回放完整度。
 - `local` 在 HTTP 响应中为 `null`。单股和组合研究存档没有写入账户，文件数量未知。不能从持仓信号的规则推断某一存档使用的规则。
 
+## 按规则检查分钟信号延迟
+
+在 `--research --section=versions` 取到规则版本后，用 `--research --section=replay --rule-version=<规则版本>` 核对相应样本。先读 `window` 的范围和覆盖率，再看 `forward.latency.current`、`forward.latency.legacy`。这里的分组取自首次记录的采集版本，与 B/S 规则版本分开。每个窗口按首确记录计数，历史补录仍单列在 `forward.backfilled`。
+
+- `counts` 分开 `on-time`、`late` 和 `unknown`。从交易所分钟结束到首次确认的账户接收，恰好 120 秒仍在窗口内。时效通过还要另验规则、独立终态和盘口，不能据此推定可成交。
+- `lateStage` 统计第一次观测到超过 120 秒的环节，分别为首次观测、确认快照、确认计算完成、本机入队和账户接收。超时发生在确认快照与入队之间且无计算时刻时记为 `unsplit`。这些环节用于排查等待位置，不能单凭快照和计算完成的差值判断 CPU 用时。
+- `retried` 是首确重传条数，可与上述计数重叠。各段 `*Ms` 以毫秒给出有效数、缺失数、P50、P95 和最大值。系统通知与页面可见时间另查[逐事件投递记录](signal-delivery-recovery.md)，回放统计不推测旧记录的送达时间。
+
 ## 本地版本
 
 [命令行读取器](../web/scripts/monitor-version.mjs)仅在显式传入 `--version` 时对本机一份档案复算，将结果放入命令输出的 `versions.local`。不会把文件或路径发往 Worker，不保存行情、不修改账户。省略 `--section=versions` 可以同时查询其他研究项。

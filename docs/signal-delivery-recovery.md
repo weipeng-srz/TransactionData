@@ -21,9 +21,19 @@
 
 浏览器无法取得密钥、写入未完成或只剩内存暂存时，关页可能丢失待投递观察。缺少 Web Crypto 的旧环境不能加密持久化，若也无法生成批次 ID，只能核对普通写入成功响应。清空网站数据会删除本地密文。原始信号归档仅涵盖已提交到服务器的数据，不能替代浏览器队列或数据库备份。详见[本机服务与归档](local-monitor.md)。
 
+## 定位第一次超时
+
+持仓页的「分钟时效与撤回」按已加载的筛选结果统计。时间线和 CSV 分列首次观测、首次计算完成、首次确认快照、首确计算完成、入队、账户接收和系统通知。首次确认取首次满足确认条件的快照时刻，随后才完成该次计算。形成中的 K 线可以在分钟结束前出现。直接确认时，首次计算和首确计算可能是同一次。
+
+在 `--brief` 的分钟变更 `signals.changes[].timing` 中，`firstSeenAt` 和 `firstEvaluatedAt` 是首次观测与首次计算完成，`firstConfirmedAt`、`evaluatedAt`、`availableAt`、`receivedAt` 固定到首次确认。之前的形成记录不预填后来才发生的确认。重评分或撤销保留原时刻。按 `status` 区分初始化补录 `initial`、缺口补采 `gap`、及时 `on-time`、迟到 `late` 和证据不足 `unknown`，`retried` 只表示首确重传。分时延迟和首次超窗环节见[回放摘要](monitor-versions.md#按规则检查分钟信号延迟)。
+
+账户接收及时、通知超时可同时成立。按事件 ID 关联 `notices`，即使没有新的变更游标也应读取回执。简报另列最近 100 条回执，较早的记录需看账户时间线或原始归档。首次写入回执须有首确变更和账户接收依据，通知时刻不得早于该次接收。已有回执不会被重复请求覆盖。缺失或倒序的时钟不补写。
+
+[本机采集队列](../web/scripts/monitor-stock-queue.mjs)同时采集至多 6 只证券。一只完成后立即采集下一只到期证券，不等下一轮 5 秒调度。刷新计划时去掉已不再到期、正在采集及取计划期间已采集的证券。失败留待下次调度重试。单轮模式先等待证券队列完成，再启动量能和收盘任务。
+
 ## 通知为什么可能没有出现
 
-[调度查询](../web/app/lib/monitorStore.ts)只选择仍持有、尚无通知送达回执的分钟事件。首次确认和触发 K 线结束时刻都必须在最近 120 秒内，首确变更须有接收时间且没有补录标志。首次确认后始终保持同方向有效确认的 B/S 可以改分。例如 B4 改成 B5，调度仍使用原事件 ID 和首次确认时刻，通知使用最新 B5 文案。撤销、反向、失效或已超窗的事件不重新提醒。已有送达回执时，同一事件不会再进入候选。
+[调度查询](../web/app/lib/monitorStore.ts)只选择仍持有、尚无通知送达回执的分钟事件。首次确认和触发 K 线结束时刻都必须在最近 120 秒内。首条记录须从空状态开始，首条和首确变更均不得有补录标志，确认快照、入队、账户接收时刻须齐全且有序。首次确认后始终保持同方向有效确认的 B/S 可以改分。例如 B4 改成 B5，调度仍使用原事件 ID 和首次确认时刻，通知使用最新 B5 文案。撤销、反向、失效或已超窗的事件不重新提醒。已有送达回执时，同一事件不会再进入候选。
 
 通知候选、账户接收、通知中心送达和页面可见分别记录。通知须在 [macOS 调度脚本](../web/scripts/monitor.mjs)启用通知并得到真实系统回执，调度候选数量不能证明已经送达。
 
@@ -33,9 +43,10 @@
 
 ```bash
 cd web
-node --experimental-strip-types --test tests/signal-delivery-recovery.test.mjs tests/monitor-service.test.mjs tests/holding-signal-reliability.test.mjs tests/holding-signal-timeline.test.mjs
+node --experimental-strip-types --test tests/{signal-latency,signal-delivery-recovery,monitor-service,holding-signal-reliability,holding-signal-timeline}.test.mjs
 ```
 
 - [队列与折叠栏](../web/tests/signal-delivery-recovery.test.mjs)覆盖拒收、同系列保序、其他证券和周期继续提交、刷新恢复、换号、密钥不可用、回执错误与本地存储故障。
 - [通知候选与回执](../web/tests/monitor-service.test.mjs)覆盖同向改分、重复送达回执、超时、补录、撤销和反向。
 - [同步期限](../web/tests/holding-signal-reliability.test.mjs)和[时间线](../web/tests/holding-signal-timeline.test.mjs)覆盖响应体超时、概览刷新、恢复联网后保留原入队时刻及重传标志。
+- [首确时效](../web/tests/signal-latency.test.mjs)覆盖 120 秒边界、首次超窗环节、重传、时钟缺失、补录、通知迟到及六个采集槽位的即时补位。

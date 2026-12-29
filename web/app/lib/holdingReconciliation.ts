@@ -3,6 +3,8 @@ import {
   isAccountStorageKeyPending, refreshAccountStorageKey,
 } from "./accountStorage.ts";
 import { holdingsStorageKey, parseHoldings, readPositionBook, type HoldingImportStock, type HoldingsCsvImport, type StockHoldings } from "./holdings.ts";
+import { balanceUpdate } from "./holdingTrades.ts";
+import { exchangeClock } from "./quoteEvidence.ts";
 import { marketOf, stockStorageKey } from "./security.ts";
 import { buildPortfolioStocks, maxWatchlistSize, parseWatchlist, planHoldingImport, type WatchlistStock } from "./watchlist.ts";
 
@@ -17,8 +19,11 @@ function matchesCsv(previous: StockHoldings[string] | undefined, holding: StockH
 // Renaming a stock does not establish a new share basis. The balance date is
 // also used for corporate actions and detecting undocumented intraday edits.
 function csvUpdate(previous: StockHoldings[string] | undefined, holding: StockHoldings[string]) {
-  return previous && previous.cost === holding.cost && previous.shares === holding.shares
-    ? { ...previous, name: holding.name } : holding;
+  if (!previous) return { ...holding, origin: "csv" as const };
+  if (previous.cost === holding.cost && previous.shares === holding.shares) return { ...previous, name: holding.name };
+  const date = exchangeClock(marketOf(previous), new Date(holding.updatedAt)).date;
+  return { ...previous, name: holding.name, origin: "csv" as const, updatedAt: holding.updatedAt,
+    ...balanceUpdate(previous, holding.shares, holding.cost, date) };
 }
 
 // The preview is opt-in for every change, including additions. Matching rows

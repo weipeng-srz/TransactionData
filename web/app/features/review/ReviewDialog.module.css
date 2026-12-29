@@ -1,5 +1,5 @@
 .dialog { width: calc(100vw - clamp(24px, 8vw, 160px)); max-width: none; max-height: calc(100dvh - 48px); padding: 0; margin: auto; overflow: hidden; border: 1px solid var(--apple-border); border-radius: var(--apple-radius-xl, 20px); background: var(--apple-bg); color: var(--apple-text); box-shadow: var(--apple-shadow-xl, 0 24px 80px #00000026); }
-.dialog::backdrop { background: #00000052; backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px); }
+.dialog::backdrop { background: rgb(10 21 37 / 46%); }
 .frame { display: flex; flex-direction: column; max-height: calc(100dvh - 50px); min-height: 0; }
 .header { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; gap: 20px; padding: 16px 24px; background: var(--apple-surface); border-bottom: 1px solid var(--apple-border); }
 .header h2 { margin: 0; font-size: 18px; line-height: 1.4; font-weight: 600; letter-spacing: -.02em; }

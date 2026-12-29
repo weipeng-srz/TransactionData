@@ -65,7 +65,13 @@ test("IR06 the preview respects independent 50 and 200 caps and keeps updates wh
 });
 
 test("IR07, IR08 exchange-day changes remain separate from the earnings calendar", () => {
-  const session = buildSessionProfits(holdings, quotes, { CN: "2026-12-14", US: "2026-12-11" });
+  const dates = { CN: "2026-12-14", US: "2026-12-11" };
+  const imported = buildSessionProfits(holdings, quotes, dates);
+  assert.equal(imported.CN.profit, null, "the same-day CSV cannot prove overnight shares");
+  assert.equal(imported.US.profit, null, "the CSV postdates the US quote");
+  const overnight = Object.fromEntries(Object.entries(holdings).map(([key, stock]) =>
+    [key, { ...stock, updatedAt: "2026-12-10T07:00:00.000Z" }]));
+  const session = buildSessionProfits(overnight, quotes, dates);
   assert.equal(session.CN.profit.toFixed(2), "-248.00");
   assert.equal(session.US.profit.toFixed(2), "-27.80");
   assert.equal((session.CN.profit + session.US.profit * 7.2).toFixed(2), "-448.16");

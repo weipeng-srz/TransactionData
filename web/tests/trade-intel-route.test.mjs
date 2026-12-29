@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import test from "node:test";
 import vm from "node:vm";
 import React from "react";
@@ -189,4 +191,43 @@ test("online review is read only until explicit selection and confirmation; repl
   assert.equal(app.calls.length, 1);
   assert.deepEqual([...app.calls[0][1]], [0]);
   assert.equal(app.inputs("checkbox").length, 0);
+});
+
+test("account-bound reverse check is local only, then explicit GET reads a loopback journal without forwarding any credentials", async t => {
+  const calls = [];
+  const server = createServer((req, res) => {
+    calls.push([req.method, req.url, req.headers.authorization, req.headers.cookie]);
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(page);
+  });
+  t.after(() => server.close());
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const configured = { ...bindings, TRADE_INTEL_ORIGIN: "http://127.0.0.1:" + server.address().port };
+  const head = (extra = "") => new Request(request(extra), { method: "HEAD" });
+  for (const [env, user, status] of [
+    [configured, owner, 204], [configured, async () => null, 401], [configured, async () => "other", 404],
+    [{}, owner, 404], [{ ...bindings, TRADE_INTEL_ORIGIN: "https://example.invalid" }, owner, 404],
+  ]) {
+    const result = await readTradeIntel(head(), env, user);
+    assert.equal(result.status, status);
+    assert.equal(result.headers.get("cache-control"), "private, no-store");
+    assert.equal(await result.text(), "");
+  }
+  assert.equal((await readTradeIntel(head("?stock=000001"), configured, owner)).status, 400);
+  const app = panel((url, init) => readTradeIntel(new Request(request(), init), configured, owner));
+  await app.button("检查联查绑定").onClick();
+  assert.match(app.text(), /当前账户已绑定/);
+  assert.equal(calls.length, 0);
+  await app.button("在线只读联查").onClick();
+  assert.deepEqual(calls, [["GET", "/journal", undefined, undefined]]);
+  assert.equal(app.inputs("checkbox").length, 2);
+  assert.match(app.text(), /尚未公告/);
+  assert.equal(app.inputs("checkbox")[1].disabled, true);
+  assert.equal(app.calls.length, 0);
+  const disabled = panel(() => readTradeIntel(head(), {}, owner));
+  await disabled.button("检查联查绑定").onClick();
+  assert.match(disabled.text(), /当前账户未启用在线联查/);
+  assert.doesNotMatch(disabled.text(), /127\.0\.0\.1|test-owner|尚未公告/);
+  assert.equal(calls.length, 1);
 });

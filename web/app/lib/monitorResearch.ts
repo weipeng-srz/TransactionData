@@ -3,21 +3,33 @@ import { fetchDailyTradesCsv, normalizeDailyTradesRequest } from "./dailyTrades.
 import { equitySessionClose, getHoldingDailySession, previousEquitySessions } from "./equitySessions.ts";
 import { holdingsStorageKey, readPositionBook } from "./holdings.ts";
 import { analyzeLevelOneCsv } from "./levelOneFlow.ts";
-import { readMonitorReplay } from "./monitorReplay.ts";
+import { readMonitorReplay, replayCursor } from "./monitorReplay.ts";
 import { readMonitorRisk } from "./monitorRisk.ts";
 import type { PositionRow } from "./monitorStore.ts";
 import { readMonitorTurnovers } from "./monitorTurnover.ts";
 import { readMonitorVersions } from "./monitorVersions.ts";
-import { stockStorageKey } from "./security.ts";
+import { parseStockRoute, stockStorageKey } from "./security.ts";
 
 const sections = ["risk", "replay", "versions", "turnover", "l1"] as const;
 type Section = typeof sections[number];
-type ResearchQuery = { section?: Section; stock: string | null; date: string | null };
+type ResearchQuery = { section?: Section; stock: string | null; date: string | null;
+  ruleVersion?: string | null; cursor?: string | null };
 
 export function researchQuery(params: URLSearchParams): ResearchQuery | null {
   const section = params.get("section");
   const stock = params.get("stock");
   const date = params.get("date");
+  if (section === "replay") {
+    const ruleVersion = params.get("ruleVersion"), cursor = params.get("cursor");
+    const parsed = parseStockRoute(stock);
+    if (params.size !== [section, stock, date, ruleVersion, cursor].filter(v => v !== null).length
+      || (stock !== null && (!parsed || stockStorageKey(parsed) !== stock))
+      || (date !== null && !(parsed ? equitySessionClose(parsed.market, date)
+        : equitySessionClose("CN", date) || equitySessionClose("US", date)))
+      || (ruleVersion !== null && !/^[a-zA-Z0-9][a-zA-Z0-9._:/+-]{0,127}$/.test(ruleVersion))
+      || (cursor !== null && !replayCursor.test(cursor))) return null;
+    return { section, stock, date, ruleVersion, cursor };
+  }
   if (params.size !== [section, stock, date].filter(v => v !== null).length
     || (section !== null && !sections.some(name => name === section))
     || (stock !== null && ((section !== null && section !== "l1") || !stock || parseCnStockCode(stock) !== stock))
@@ -57,7 +69,9 @@ export async function readMonitorLevelOne(code: string, date: string | null, now
     source: data.source, recordKind: data.recordKind, granularity: data.granularity,
     firstTime, lastTime, windowEnd, amountBasis, count: data.count, afterCount, uncertainCount,
     directionCoverage: totals[0].coverage, audit: data.audit, totals, windows, trend,
-    note: "公开成交方向代理。金额单位为元，各档累计且重叠，未知方向不计入净差。暂停时净差为空。",
+    thresholds: { basis: "single-slice", cumulative: true, additive: false },
+    exclusiveTotals: data.flow.exclusiveTotals,
+    note: "公开成交方向代理，金额单位为元。累计、分窗和趋势的 300 万档包含 500 万档，不能相加。exclusiveTotals 为互斥档。未知方向不计入净差，暂停时净差为空。",
   };
 }
 
@@ -71,7 +85,7 @@ export async function readMonitorResearch(db: D1Database, user: string, now: Dat
     try {
       switch (section) {
         case "risk": output.risk = await readMonitorRisk(db, user, now, signal); break;
-        case "replay": output.replay = await readMonitorReplay(db, user, now); break;
+        case "replay": output.replay = await readMonitorReplay(db, user, now, query.section === "replay" ? query : undefined); break;
         case "versions": output.versions = await readMonitorVersions(db, user, now); break;
         case "turnover": output.turnover = await readMonitorTurnovers(db, user, now); break;
         case "l1": {

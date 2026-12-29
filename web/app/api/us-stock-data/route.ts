@@ -12,7 +12,8 @@ export async function POST(request: Request) {
 
   try {
     const csv = await sharedDaily("US", input, request, () => fetchUSMarketCsv(input, request.signal));
-    const source = csv.includes("日线来源=东方财富不复权日K") ? "sina-us-daily+eastmoney-us-daily" : "sina-us-daily";
+    const source = csv.includes("日线来源=东方财富不复权日K") ? "sina-us-daily+eastmoney-us-daily"
+      : csv.includes("日线来源=腾讯不复权日K") ? "sina-us-daily+tencent-us-daily" : "sina-us-daily";
     return new Response(csv, { headers: { "Content-Type": "text/csv; charset=utf-8", "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=900", "X-TrendSight-Source": source } });
   } catch (reason) {
     return Response.json({ error: reason instanceof Error ? reason.message : "获取美股行情失败" }, { status: 502, headers: { "Cache-Control": "no-store" } });

@@ -6,12 +6,15 @@
 .breadth { display: flex; height: 6px; border-radius: 4px; overflow: hidden; color: var(--apple-tertiary); }
 .breadth i, .movers i { display: block; background: currentColor; }
 .gaps {
-  margin: -8px 0 12px;
-  padding: 0 4px;
+  margin: -8px 0 16px;
+  padding: 0 14px;
+  background: color-mix(in srgb, var(--apple-warning) 6%, var(--apple-surface));
+  border: 1px solid color-mix(in srgb, var(--apple-warning) 23%, var(--apple-border));
+  border-radius: 10px;
   font-size: 13px;
-  color: var(--apple-text);
+  color: var(--apple-warning);
 }
-.gaps summary { width: fit-content; min-height: 44px; padding-block: 12px; cursor: pointer; font-weight: 580; }
+.gaps summary { min-height: 40px; padding-block: 10px; cursor: pointer; font-weight: 580; }
 .gaps summary span { margin-inline-start: 12px; color: var(--apple-accent); font-weight: 500; }
 .gaps nav { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(156px, 100%), 1fr)); gap: 0 20px; }
 .gaps a {
@@ -33,7 +36,8 @@
 }
 .movers > div { min-width: 0; padding: 14px 16px 8px; }
 .movers > div + div { border-inline-start: 1px solid var(--apple-border); }
-.movers h2 { margin: 0 0 6px; display: flex; align-items: center; justify-content: space-between; font-size: 15px; }
+.movers h2 { margin: 0 0 6px; display: flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 650; }
+.movers h2 small { margin-left: auto; }
 .movers small, .movers p { font-size: 12px; color: var(--apple-secondary); font-weight: 400; }
 .movers a {
   display: grid;
@@ -47,13 +51,14 @@
   border-radius: 6px;
 }
 .movers a:hover { background: var(--apple-fill); }
-.indexName { display: grid; gap: 2px; padding-block: 5px; }
-.indexName small { font-variant-numeric: tabular-nums; }
+.indexName { display: grid; gap: 2px; padding-block: 5px; font-weight: 550; }
+.indexName small { font-variant-numeric: tabular-nums; text-wrap: balance; }
+.quoteDate { white-space: nowrap; }
 .movers a > span { overflow-wrap: anywhere; }
 .movers a > span:last-child { color: var(--apple-secondary); font-size: 18px; }
 .movers a > div { background: var(--apple-fill); border-radius: 4px; }
 .movers i { height: 7px; border-radius: inherit; }
-.movers strong { text-align: end; font-variant-numeric: tabular-nums; }
+.movers strong { text-align: end; font-weight: 650; font-size: 15px; font-variant-numeric: tabular-nums; }
 .movers, .highlights {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -74,13 +79,13 @@
   text-decoration: none;
 }
 
-.highlights a:hover { border-color: var(--apple-accent); }
+.highlights a:hover { border-color: var(--apple-accent); box-shadow: var(--apple-shadow-card); }
 .highlights a > :is(span, strong, small) { grid-column: 1; }
 .highlights a > span { color: var(--apple-secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
-.highlights a > span:first-child { color: var(--apple-text); font-size: 15px; font-weight: 620; }
+.highlights a > span:first-child { color: var(--apple-text); font-size: 17px; font-weight: 650; }
 .highlights strong { display: flex; align-items: baseline; flex-wrap: wrap; gap: 14px; font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .highlights em { font-size: 14px; font-style: normal; }
-.highlights small { color: var(--apple-accent); font-size: 12px; }
+.highlights small { color: var(--apple-accent); font-size: 13px; font-weight: 550; }
 .dailyPreview {
   grid-column: 2;
   grid-row: 1 / 5;
@@ -95,7 +100,8 @@
   text-wrap: balance;
   font-variant-numeric: tabular-nums;
 }
-.dailyPreview svg { width: 100%; max-height: 74px; }
+.dailyPreview svg { width: 100%; max-height: 82px; }
+.dailyPreview time { white-space: nowrap; }
 .scope, .calendarWarning { margin: 12px 0 0; color: var(--apple-secondary); font-size: 13px; line-height: 1.6; }
 .calendarWarning { color: var(--apple-warning); }
 .scope summary { width: fit-content; padding-block: 8px; color: var(--apple-accent); cursor: pointer; }
@@ -109,6 +115,18 @@
 
 .regions:global(.global-region-board) { margin-top: 0; }
 .regions > :global(.global-a-share-board) { grid-column: 1 / -1; margin: 0; }
+
+/* Group the two historical charts separately from the cash snapshot ranking. */
+@media (min-width: 1024px) {
+  .dashboard:has(.movers) { display: grid; grid-template-columns: 1.05fr 1fr; gap: 16px; }
+  .dashboard:has(.movers) .highlights, .movers { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .highlights a { padding: 20px; }
+  .highlights strong { font-size: 29px; }
+  .dailyPreview { width: clamp(180px, 18vw, 268px); }
+  .movers { margin-top: 0; gap: 0; }
+  .movers > div { padding: 16px 20px 10px; }
+  .movers > div + div { border-inline-start: 0; border-top: 1px solid var(--apple-border); }
+}
 
 @media (min-width: 601px) and (max-width: 960px), (max-width: 430px) {
   .dailyPreview { grid-column: 1 / -1; grid-row: auto; width: 100%; }
@@ -124,4 +142,49 @@
   .highlights a { padding: 16px; }
   .highlights strong { font-size: 23px; }
   .scope summary, .note summary { min-height: 44px; padding-block: 10px; }
+}
+
+.trendSwitch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 14px;
+}
+.trendSwitch button, .historyRetry button {
+  min-height: 36px;
+  padding: 6px 16px;
+  border: 1px solid var(--apple-border);
+  border-radius: 9px;
+  background: var(--apple-surface);
+  color: var(--apple-text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.trendSwitch button:hover, .historyRetry button:hover { background: var(--apple-fill); }
+.trendSwitch button[aria-pressed="true"] {
+  color: var(--apple-accent);
+  border-color: color-mix(in srgb, var(--apple-accent) 50%, transparent);
+  background: color-mix(in srgb, var(--apple-accent) 10%, var(--apple-surface));
+  font-weight: 650;
+}
+.trendLink { display: inline-flex; align-items: center; min-height: 32px; font-size: 13px; font-weight: 550; color: var(--apple-accent); }
+.historyHeader, .historyRetry {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px 24px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--apple-border);
+}
+.historyHeader h2 { margin: 0 0 4px; color: var(--apple-text); font-size: 18px; font-weight: 650; }
+.historyHeader small, .historyLoading { color: var(--apple-secondary); font-size: 13px; }
+.historyLoading { padding: 40px 16px; text-align: center; }
+.historyRetry { color: var(--apple-warning); font-size: 14px; }
+@media (max-width: 560px) {
+  .trendSwitch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .trendSwitch button { padding-inline: 5px; min-height: 40px; }
+  .historyHeader, .historyRetry { padding: 12px; }
 }

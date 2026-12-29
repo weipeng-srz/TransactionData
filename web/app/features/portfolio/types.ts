@@ -9,6 +9,7 @@ import type { HoldingDailyHistory } from "../../lib/holdingDailyLevels";
 export type QuoteStatus = "idle" | "loading" | "ready" | "error";
 
 export type PortfolioQuote = Pick<QuoteEvidence, "code" | "crossCheck" | "minuteSource" | "minuteCandles" | "minuteStatus" | "minuteFetchedAt"> & {
+  usExtended?: import("../../lib/usMinuteSession").USExtendedQuote;
   book?: import("../../lib/minuteReplay").ObservedBook;
   profitPending?: string;
   verifiedCloseDate?: string;

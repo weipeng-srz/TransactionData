@@ -9,6 +9,7 @@ import { reviewPortfolioPrices } from "../app/features/portfolio/reviewPrices.ts
 import { buildSessionProfits, sessionHoldingProfit } from "../app/lib/quoteEvidence.ts";
 import { recordPortfolioEarnings } from "../app/lib/portfolioEarnings.ts";
 import { calculatePortfolioTotals } from "../app/lib/watchlist.ts";
+import { evaluateHolding, parseMonitorDaily } from "../app/lib/monitorMarket.ts";
 
 const date = "2026-12-21";
 const now = new Date(date + "T21:05:00Z");
@@ -183,4 +184,108 @@ test("the fallback price and its prior must both be raw, independently of the ch
   assert.equal(quote.change, 0);
   assert.equal(rawDailyQuote({ ...history, priceBasis: "待核验" }, date).price, null);
   assert.equal(rawDailyQuote(history, "2026-12-22", date).price, null);
+});
+
+const exDate = "2026-12-29", priorDate = "2026-12-28", payment = "2027-01-06";
+const soxl = { code: "SOXL", market: "US", currency: "USD", shares: 10, cost: 35, updatedAt: "2026-12-23T20:00:00Z" };
+const day = (d, price) => ({ d, o: price, h: price, l: price, c: price, v: 10000 });
+
+function regularQuote(date, price, previousClose, at) {
+  return { ...rawQuote, code: "SOXL", date, price, previousClose, open: price, high: price, low: price,
+    volume: 10000, change: price - previousClose, changePct: (price / previousClose - 1) * 100,
+    source: "常规报价", fetchedAt: at.toISOString(), minuteStatus: "empty", minuteCandles: [] };
+}
+
+async function distributionCsv(t, at, rows) {
+  t.mock.timers.enable({ apis: ["Date"], now: at.getTime() });
+  t.mock.method(globalThis, "fetch", async url => {
+    if (String(url).includes("getDailyK")) return new Response(JSON.stringify(rows));
+    if (String(url).endsWith("_qfq.js")) return new Response(factors("SOXL", [base]));
+    return new Response("unavailable", { status: 503 });
+  });
+  return fetchUSMarketCsv({ code: "SOXL", days: 20 });
+}
+
+test("Direxion notices take precedence once per symbol and date and preserve cumulative adjustment ratios", () => {
+  const rows = [{ date: "2026-12-09", close: 13.64 }, { date: "2026-12-10", close: 13.14 },
+    { date: priorDate, close: 12.95 }, { date: exDate, close: 12.82 }];
+  for (const [code, cash] of [["SOXL", 0.15176], ["MUU", 0.13033], ["ANTO", 0.05265]]) {
+    const adjusted = adjustUSDailyRows(rows, code, [{ date: exDate, cash: 0.15, ratio: 1, source: "新浪美股复权" }]);
+    const event = adjusted.get(exDate).action;
+    assert.deepEqual(event, { date: exDate, cash, ratio: 1, source: "Direxion", scheduledPayDate: payment });
+    const factor = 12.95 / (12.95 - cash);
+    close(adjusted.get(priorDate).factor, factor);
+    close(adjusted.get(rows[0].date).factor, code === "MUU" ? factor * 13.64 / (13.64 - 0.49981) : factor);
+    assert.equal(adjustUSDailyRows(rows.slice(0, -1), code, []).get(priorDate).factor, 1);
+  }
+});
+
+test("SOXL premarket shows today's ex-reference without crediting yesterday's regular return", async t => {
+  const at = new Date("2026-12-29T09:16:00Z");
+  const daily = parseMonitorDaily(await distributionCsv(t, at, [day("2026-12-24", 38.77), day(priorDate, 39.64)]), soxl, at);
+  const quote = regularQuote(priorDate, 39.64, 38.77, at);
+  const { snapshot } = evaluateHolding(soxl, quote, daily, at);
+  close(snapshot.profit, 8.7);
+  const event = snapshot.evidence.distribution;
+  assert.equal(snapshot.date, priorDate);
+  assert.equal(event.exDate, exDate);
+  assert.equal(event.rawPreviousClose, 39.64);
+  close(event.exReference, 39.48824);
+  assert.equal(event.theoreticalGrossCash, null);
+  assert.equal(event.actualCashReceived, null);
+  assert.equal(event.includedInDayProfit, false);
+  const disputed = evaluateHolding(soxl, { ...quote, price: 39.63 }, daily, at);
+  assert.equal(disputed.snapshot.evidence.distribution.exReference, null);
+});
+
+test("SOXL ex-date cash belongs only to overnight shares, using either raw or already adjusted quote basis", async t => {
+  const at = new Date(exDate + "T21:05:00Z");
+  const csv = await distributionCsv(t, at, [day(priorDate, 39.64), day(exDate, 39.49)]);
+  const daily = parseMonitorDaily(csv, soxl, at);
+  close(daily.candles[0].close, 39.48824);
+  assert.equal(daily.history.actions[0].scheduledPayDate, payment);
+  const stock = { ...soxl, shares: 15, trades: [{ date: exDate, before: 10, side: "buy", shares: 5, price: 39.5, priorCost: 35 }] };
+  for (const previous of [39.64, 39.48824, 39.49]) {
+    const quote = regularQuote(exDate, 39.49, previous, at);
+    const { snapshot } = evaluateHolding(stock, quote, daily, at);
+    const event = snapshot.evidence.distribution;
+    assert.equal(snapshot.previousClose, 39.64);
+    assert.equal(event.eligibleOvernightShares, 10);
+    assert.equal(event.includedInDayProfit, true);
+    close(event.theoreticalGrossCash, 1.5176);
+    assert.equal(event.actualCashReceived, null);
+    close(snapshot.profit, 10 * (39.49 + 0.15176 - 39.64) + 5 * (39.49 - 39.5));
+  }
+  const quote = regularQuote(exDate, 39.49, 39.49, at);
+  const sale = { ...soxl, shares: 5, trades: [{ ...stock.trades[0], side: "sell" }] };
+  const sold = evaluateHolding(sale, quote, daily, at).snapshot;
+  assert.equal(sold.evidence.distribution.eligibleOvernightShares, 10);
+  close(sold.profit, 10 * (39.49 + 0.15176 - 39.64) + 5 * (39.5 - 39.49));
+  const opened = { ...soxl, shares: 5, trades: [{ ...stock.trades[0], before: 0, priorCost: 0 }] };
+  const first = evaluateHolding(opened, quote, daily, at).snapshot;
+  assert.equal(first.evidence.distribution.theoreticalGrossCash, 0);
+  close(first.profit, 5 * (39.49 - 39.5));
+  // A legacy cache may have the right raw price but the wrong chart basis.
+  for (const badCsv of [csv.replace(/前复权因子=1\.\d+/, "前复权因子=1"),
+    csv.replaceAll("39.48824000", "39.64000000"), csv.replace("旧股派现=0.15176", "旧股派现=0.15")]) {
+    const stale = parseMonitorDaily(badCsv, soxl, at);
+    assert.match(parseMarketCsv(badCsv).priceBasis, /待核验/);
+    assert.deepEqual(stale.history.unverifiedDates, [exDate]);
+    stale.guides[1] = { type: "sell", score: 90, reasons: ["unadjusted"] };
+    const blocked = evaluateHolding(stock, regularQuote(exDate, 39.49, 39.64, at), stale, at);
+    assert.deepEqual(blocked.observations, []);
+    assert.equal(blocked.snapshot.profit, null);
+    assert.equal(blocked.snapshot.evidence.distribution.includedInDayProfit, false);
+  }
+});
+
+test("issuer pay date is not a second return and does not verify a broker credit", async t => {
+  const at = new Date(payment + "T21:05:00Z");
+  const csv = await distributionCsv(t, at, [day(priorDate, 39.64), day(exDate, 39.49), day("2027-01-05", 40), day(payment, 40)]);
+  const { snapshot } = evaluateHolding(soxl, regularQuote(payment, 40, 40, at), parseMonitorDaily(csv, soxl, at), at);
+  assert.equal(snapshot.profit, 0);
+  const event = snapshot.evidence.distribution;
+  assert.equal(event.scheduledPayDate, payment);
+  assert.equal(event.actualCashReceived, null);
+  assert.equal(event.includedInDayProfit, false);
 });

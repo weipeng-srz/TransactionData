@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
+import { AppSelect, SelectOption } from "./AppSelect";
 import { compareStudies, prepareStudy, readStudy, researchFileLimit, saveStudy, type DailyStudy, type ResearchVersion } from "../lib/researchVersions";
 import styles from "./ResearchVersions.module.css";
 
@@ -149,12 +150,12 @@ export default function ResearchVersions({ study }: { study: DailyStudy }) {
     <p role="status">{busy ? "正在核验定稿数据并复算…" : notice}</p>
     {selected && <>
       <div className={styles.toolbar}>
-        <select value={selected.id} disabled={busy} aria-label="选择存档版本" onChange={e => {
+        <AppSelect value={selected.id} disabled={busy} aria-label="选择存档版本" onChange={e => {
           setSelectedId(e.target.value);
           setNotice("");
         }}>
-          {versions.map(item => <option key={item.id} value={item.id}>{label(item)} · {item.id.slice(0, 8)}</option>)}
-        </select>
+          {versions.map(item => <SelectOption key={item.id} value={item.id}>{label(item)} · {item.id.slice(0, 8)}</SelectOption>)}
+        </AppSelect>
         <div>
           <button type="button" disabled={busy} onClick={() => download(selected)}>导出所选</button>
           <button type="button" disabled={busy} onClick={() => {

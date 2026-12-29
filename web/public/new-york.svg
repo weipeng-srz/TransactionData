@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 206" fill="none">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#69d5d5" stop-opacity=".42"/><stop offset="1" stop-color="#a5e2e7" stop-opacity=".1"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#097383"/><stop offset="1" stop-color="#62c4be"/>
+    </linearGradient>
+    <linearGradient id="river" x1=".1" y1=".1" x2="1" y2=".2">
+      <stop stop-color="#87eddf" stop-opacity="0"/><stop offset="1" stop-color="#33adab" stop-opacity=".45"/>
+    </linearGradient>
+    <pattern id="floors" width="5" height="5" patternUnits="userSpaceOnUse">
+      <path d="M0 0h3" stroke="#d9f9ff" stroke-width="3"/>
+    </pattern>
+  </defs>
+  <circle cx="224" cy="126" r="111" fill="url(#sky)"/>
+  <circle cx="292" cy="74" r="32" fill="#7ccad6"/>
+  <path d="M83 68h28l8-7h29m-100 18h30m59-28h30m95 34h53l6-4h14m-24-26h30" stroke="#76babb" stroke-linecap="round" opacity=".75"/>
+  <path d="M38 171v-22h10v5h12v-13h11v-23h16v22h8v-11h6v-19h15v29h6V92h19v29h15v-12h8V54h12v98h15V88h16v35h12V81h16v48h12v-29h22V85h14v34h17V91h8V78h10v34h5V47h8v91h18V71h9v31h14V84h8v87" fill="#8cd6d9" opacity=".6"/>
+  <path d="M88 171v-31h31V98h8v-8h11v29h8V94h15v30h12v-23h7v-9h10v35h51V96h13v18h12V91h6V74h9v18h6v29h9V94h19v24h16V70l5-6h9v52h19V90h16v81" fill="#51b2ba"/>
+  <path d="M122 103h11v33h-11zm28-4h7v24h-7zm121-5h10v27h-10zm29 5h11v20h-11zm35-26h6v33h-6z" fill="url(#floors)"/>
+  <!-- Empire State Building -->
+  <path d="M201 171v-41h6V74h5V61h4V50h6V34h6v16h6v11h4v13h5v56h6v41" fill="url(#glass)"/>
+  <path d="M225 44V13m-2 17h4m-5 7h6m-7 6h8m-16 22h24m-31 12h38" stroke="#097284" stroke-width="2"/>
+  <path d="M216 67v75m5-75v75m6-75v75m5-75v75m-21-61v61m27-61v61" stroke="#99dfde" stroke-width="2"/>
+  <path d="M225 50v13m0 0v72" stroke="#d5f6f2" stroke-width="2"/>
+  <!-- Art Deco crown -->
+  <path d="M173 132V90h3q1-8 5-11 0-8 5-12 1-9 5-12 4 3 5 12 5 4 5 12 4 3 5 11h3v42" fill="#198e99"/>
+  <path d="M191 57V38" stroke="#238b95" stroke-width="2"/>
+  <path d="M177 89q14-18 28 0m-23-10q9-14 18 0m-13-11q4-10 8 0m-17 27h27m-15-15v41" stroke="#bceee8" stroke-width="2"/>
+  <path d="M106 171v-14h6v-21h31v14h8v-39h14v60h14v-45h12v-9h14v25h28v-18h16V99h13v41h11v-31h11v20h12V74l23-11v67h12v-25h25v14h14V98h10v73" fill="#12858f"/>
+  <path d="M119 141h20v17h-20zm36-27h7v31h-7zm41 7h7v15h-7zm57-15h6v31h-6zm48-28h14v54h-14zm34 31h17v32h-17z" fill="url(#floors)" opacity=".85"/>
+  <path d="M199 171v-12h14v-11h17v9h7v-22h5v-12h17v10h11v20h8v-29h12v20h22v-11h7v-16h9v32h25v-14h8v-10h7v20h12v26" fill="#096678"/>
+  <!-- Suspension bridge and East River -->
+  <g stroke="#075c70">
+    <path d="M84 171v-69h33v69h-7v-43l-3-7-5 7v23h-4v-23l-5-7-3 7v43z" fill="#187988" fill-rule="evenodd"/>
+    <path d="M82 102h37m-36 10h35m-18-12v12" stroke-width="3"/>
+    <path d="M11 147q50-4 74-44M25 155q60-10 90-52 45 46 135 41m-164-41q31 32 93 40" stroke-width="2"/>
+    <path d="M28 145v12m11-16v15m11-21v21m11-27v26m10-34v33m11-46v46m44-40v36m10-29v28m11-22v22m11-17v17m11-13v12m11-9v9m11-7v7m11-6v5m11-4v4m11-3v3"/>
+    <path d="m28 158 228-12" stroke-width="4"/>
+    <path d="m61 158 136-7m-116 20h39" stroke-width="2"/>
+  </g>
+  <path d="M0 171h380v35H0z" fill="url(#river)"/>
+  <path d="M88 176h28m10 5h31m3-6h51m-1 11h28m-84 8h30m51-16h50m16 6h32m-91 9h45m62-15h26" stroke="#178e9a" stroke-width="2" opacity=".6"/>
+  <path d="M54 179h46m12 5h16m53-3h29m12-6h35m-34 16h35m28-12h33m-29 13h36m-159-3h23m124 9h39m-5-13h26" stroke="#d8f9f8" stroke-width="2" opacity=".85"/>
+</svg>

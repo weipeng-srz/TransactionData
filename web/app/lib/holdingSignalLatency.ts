@@ -30,7 +30,65 @@ export function minuteChangeClock(change: TimelineSignal["changes"][number]) {
   };
 }
 
-export function confirmationDelivery(entry: MinuteReplayRecord) {
+type SignalChange = TimelineSignal["changes"][number];
+
+// A forming bar may first be seen before its end. Preserve that observation,
+// but measure the 120 s window from the exchange minute, never the first poll.
+export function minuteTiming(trigger: number, first: SignalChange | undefined, confirmation: SignalChange | undefined,
+  notifiedAt?: string | null) {
+  const seen = first?.from === "" ? epoch(first.at) : NaN;
+  const initialCalculation = epoch(first?.evaluatedAt);
+  const firstQueued = epoch(first?.availableAt);
+  const firstCalculated = seen <= initialCalculation && initialCalculation <= firstQueued
+    && firstQueued <= epoch(first?.receivedAt);
+  const confirmed = epoch(confirmation?.at);
+  const queued = epoch(confirmation?.availableAt);
+  const received = epoch(confirmation?.receivedAt);
+  const evaluated = epoch(confirmation?.evaluatedAt);
+  const calculation = confirmed <= evaluated && evaluated <= queued && queued <= received ? evaluated : NaN;
+  const verified = Number.isFinite(trigger) && seen <= confirmed && trigger <= confirmed && confirmed <= queued && queued <= received;
+  const deadline = trigger + 120_000;
+  const late = !first?.backfill && verified && received > deadline;
+  // This is the first timestamp outside the window, not a claim about the
+  // upstream cause. A missing intermediate clock leaves that split unknown.
+  const lateStage = !late ? null : seen > deadline ? "firstSeen" : confirmed > deadline ? "confirmation"
+    : calculation > deadline ? "calculation" : queued > deadline
+      ? Number.isFinite(calculation) ? "enqueue" : "unsplit" : "receipt";
+  const notification = epoch(notifiedAt);
+  const notified = verified && received <= notification;
+  const backfill = first?.backfill ?? null;
+  return {
+    firstSeenAt: Number.isFinite(seen) ? first?.at ?? null : null,
+    firstEvaluatedAt: firstCalculated ? first?.evaluatedAt ?? null : null,
+    firstConfirmedAt: confirmation?.at ?? null,
+    evaluatedAt: Number.isFinite(calculation) ? confirmation?.evaluatedAt ?? null : null,
+    availableAt: confirmation?.availableAt ?? null, receivedAt: confirmation?.receivedAt ?? null,
+    notifiedAt: notified ? notifiedAt : null,
+    firstSeenToCalculationMs: firstCalculated ? elapsed(seen, initialCalculation) : null,
+    firstSeenToConfirmationMs: elapsed(seen, confirmed),
+    confirmationToCalculationMs: elapsed(confirmed, calculation),
+    calculationToQueueMs: elapsed(calculation, queued),
+    queueToReceiptMs: elapsed(queued, received),
+    triggerToReceiptMs: verified ? received - trigger : null,
+    receiptToNoticeMs: notified ? notification - received : null,
+    noticeLate: notified ? notification > deadline : null,
+    backfill, retried: Boolean(confirmation?.retried),
+    status: backfill ?? (!verified ? "unknown" : late ? "late" : "on-time"),
+    lateStage,
+  } as const;
+}
+
+type Timing = ReturnType<typeof minuteTiming>;
+
+export function minuteTimingLabel(timing: Timing) {
+  const phase = { firstSeen: "首现", confirmation: "确认快照", calculation: "计算完成",
+    enqueue: "本机入队", receipt: "账户接收", unsplit: "确认至入队间，缺计算时刻" };
+  return timing.status === "initial" ? "初始化补录" : timing.status === "gap" ? "缺口补采"
+    : timing.lateStage ? "迟到 · 首次超窗于" + phase[timing.lateStage]
+    : timing.status === "on-time" ? "账户在 120 秒内接收" : "时效未知";
+}
+
+export function confirmationDelivery(entry: MinuteReplayRecord & Pick<TimelineRecord, "notifiedAt">) {
   const { record } = entry;
   const confirmedAt = record.firstConfirmedAt;
   // Never use a later reconfirmation or the last review to repair missing evidence.
@@ -46,6 +104,7 @@ export function confirmationDelivery(entry: MinuteReplayRecord) {
   const syncMs = elapsed(available, received);
   const arrivalMs = snapshotMs != null && confirmed <= received ? elapsed(trigger, received) : null;
   return {
+    timing: minuteTiming(trigger, initial, record.confirmationSource === "recorded" ? change : undefined, entry.notifiedAt),
     deliveryStatus: !change || confirmed > received || !Number.isFinite(received) ? "投递未知"
       : change.retried ? "重传后账户已接收" : "账户已接收",
     evaluatedAt: record.confirmationSource === "recorded" && confirmed <= epoch(change?.evaluatedAt)
@@ -62,6 +121,24 @@ function distribution(values: (number | null)[]) {
   const known = values.filter((value) => value != null).sort((a, b) => a - b);
   const percentile = (p: number) => known[Math.ceil(p * known.length) - 1] ?? null;
   return { count: known.length, missing: values.length - known.length, p50: percentile(.5), p95: percentile(.95), max: percentile(1) };
+}
+
+export function summarizeConfirmationTimings(items: readonly Timing[]) {
+  const lateStage = { firstSeen: 0, confirmation: 0, calculation: 0, enqueue: 0, receipt: 0, unsplit: 0 };
+  const counts = { "on-time": 0, late: 0, unknown: 0, initial: 0, gap: 0 };
+  for (const item of items) {
+    counts[item.status]++;
+    if (item.status === "late" && item.lateStage) lateStage[item.lateStage]++;
+  }
+  return {
+    counts, lateStage, retried: items.filter(item => item.retried).length,
+    firstSeenToCalculationMs: distribution(items.map(item => item.firstSeenToCalculationMs)),
+    firstSeenToConfirmationMs: distribution(items.map(item => item.firstSeenToConfirmationMs)),
+    confirmationToCalculationMs: distribution(items.map(item => item.confirmationToCalculationMs)),
+    calculationToQueueMs: distribution(items.map(item => item.calculationToQueueMs)),
+    queueToReceiptMs: distribution(items.map(item => item.queueToReceiptMs)),
+    triggerToReceiptMs: distribution(items.map(item => item.triggerToReceiptMs)),
+  };
 }
 
 export function summarizeMinuteLatency(records: readonly TimelineRecord[]) {
@@ -92,11 +169,20 @@ export function summarizeMinuteLatency(records: readonly TimelineRecord[]) {
     .filter((change) => change.backfill === "gap" || change.retried
       || (/ 已撤销$/.test(change.to) && !/ 已撤销$/.test(change.from)))
     .map((change) => ({ entry, change })));
+  const timing = summarizeConfirmationTimings(confirmed.map(item => item.timing));
   return {
     minutes: minutes.length,
     confirmed: confirmed.length, audit,
     initial: minutes.filter(({ record }) => record.changes[0]?.backfill === "initial").length,
     events,
+    timing,
+    stages: [
+      { label: "首次观测 → 首次计算完成", ...timing.firstSeenToCalculationMs },
+      { label: "首次观测 → 确认快照", ...timing.firstSeenToConfirmationMs },
+      { label: "确认快照 → 计算完成", ...timing.confirmationToCalculationMs },
+      { label: "计算完成 → 本机入队", ...timing.calculationToQueueMs },
+      { label: "账户接收 → 系统通知送达", ...distribution(confirmed.map(item => item.timing.receiptToNoticeMs)) },
+    ],
     rows: [
       { label: "触发 K 线 → 确认快照", ...distribution(confirmed.map((item) => item.snapshotMs)) },
       { label: "确认快照 → 本机可用", ...distribution(confirmed.map((item) => item.clientMs)) },

@@ -32,7 +32,7 @@ const dataset = code => {
   return { ...emptyFinancialDataset(), code, name: code, analysis };
 };
 
-function harness({ fetch, timeout, range } = {}) {
+function harness({ fetch, timeout, range, browser } = {}) {
   let cursor;
   const state = [];
   const effects = [];
@@ -62,11 +62,12 @@ function harness({ fetch, timeout, range } = {}) {
       return createRequestDeadline(parent, timeout ?? ms);
     } },
     "./WorkspaceTabs": { WorkspacePanel: "section", WorkspaceTabs: "nav" },
+    "./AppSelect": { AppSelect: "AppSelect", SelectOption: "SelectOption" },
     "./AppearanceProvider": { useAppearance: () => ({ appearance: "light" }) },
   };
   const load = code => {
     const exports = {};
-    vm.runInNewContext(code, { exports, Error, fetch, require(name) {
+    vm.runInNewContext(code, { ...browser, exports, Error, fetch, require(name) {
       if (name.endsWith(".module.css")) return { default: {} };
       return imports[name] ?? require(name);
     } });
@@ -217,7 +218,7 @@ test("financial chart follows the selected period, distinguishes zero from missi
   const render = () => ui.render(ui.chart, props);
   const readout = () => text(nodes(render()).find(item => item.type === "dl"));
   assert.equal(readout(), "营业收入—同比0.00%");
-  nodes(render()).find(item => item.type === "select").props.onChange({ target: { value: "FY25 Q2" } });
+  nodes(render()).find(item => item.type === "AppSelect").props.onChange({ target: { value: "FY25 Q2" } });
   assert.equal(readout(), "营业收入$1,200,000.00同比-6.80%");
   nodes(render()).find(item => item.type === "canvas").props.onPointerDown({
     currentTarget: { getBoundingClientRect: () => ({ left: 10, width: 480 }) }, clientX: 80,
@@ -226,6 +227,24 @@ test("financial chart follows the selected period, distinguishes zero from missi
   props.series.forEach(item => item.values.fill(null));
   assert.match(text(render()), /没有可绘制/);
   assert.ok(!nodes(render()).some(item => item.type === "canvas"));
+});
+
+test("financial charts support keyboard period selection and stop at both ends", () => {
+  const ui = harness();
+  const render = () => ui.render(ui.chart, {
+    labels: ["Q1", "Q2", "Q3"], leftUnit: "%", ariaLabel: "毛利率",
+    series: [{ label: "毛利率", kind: "line", key: "margin", values: [null, 0, 23] }],
+  });
+  const canvas = () => nodes(render()).find(item => item.type === "canvas").props;
+  assert.equal(canvas().tabIndex, 0);
+  for (const [key, value] of [["Home", "—"], ["ArrowLeft", "—"], ["ArrowRight", "0.00%"], ["End", "23.00%"], ["ArrowRight", "23.00%"]]) {
+    let prevented = false;
+    canvas().onKeyDown({ key, preventDefault() { prevented = true; } });
+    assert.ok(prevented);
+    assert.equal(text(nodes(render()).find(item => item.type === "dl")), "毛利率" + value);
+  }
+  canvas().onKeyDown({ key: "ArrowLeft", metaKey: true, preventDefault: assert.fail });
+  assert.match(canvas()["aria-label"], /Q3/);
 });
 
 test("DuPont TTM uses the same fiscal quarter last year, never the last displayed quarter or a one-sided average", () => {
@@ -300,5 +319,109 @@ test("peer responses with invalid comparison dates, reversed periods or non-nume
     await flush();
     assert.match(text(render()), /同业财报结构不完整/);
     assert.ok(!nodes(render()).some(item => item.type === "table"));
+  }
+});
+
+test("collapsed financial details expose both exports and keep the conclusion on single-quarter results", () => {
+  const ui = harness();
+  const props = { dataset: dataset("000001"), load: { phase: "success" }, currency: "CNY" };
+  const view = () => nodes(ui.render(ui.default, props));
+  const select = (label, value) => view().find(node => node.props.label === label).props.onChange(value);
+  const details = () => nodes(view().find(node => node.props.id === "finance-detail"));
+  const toggle = () => details().filter(node => node.props["aria-controls"] === "finance-detail-content");
+  const exports = () => details().filter(node => node.type === "button" && text(node).startsWith("导出")).map(text);
+  select("口径", "ttm");
+  select("图表与明细", "yoy");
+  assert.equal(toggle().length, 1);
+  assert.equal(toggle()[0].props["aria-expanded"], false);
+  assert.deepEqual(exports(), ["导出所见表格 CSV", "导出原始数值 CSV"]);
+  assert.equal(details().some(node => node.type === "table"), false);
+  assert.match(text(view().find(node => node.props.id === "finance-export-basis")), /TTM · 同比 · CNY/);
+  assert.match(text(view().find(node => node.props.id === "finance-raw-basis")), /原始数值按TTM和期末值/);
+  assert.match(text(view().find(node => node.type === "h4" && /财报结论/.test(text(node)))), /单季度/);
+  toggle()[0].props.onClick();
+  assert.equal(toggle()[0].props["aria-expanded"], true);
+  assert.ok(details().some(node => node.type === "table" && /TTM · 同比/.test(node.props["aria-label"])));
+  assert.deepEqual(exports(), ["导出所见表格 CSV", "导出原始数值 CSV"]);
+});
+
+test("closing a financial trend restores the selected row after the chart leaves the layout", () => {
+  const frames = [];
+  const focused = [];
+  let top = 476;
+  const element = id => ({
+    getBoundingClientRect: () => ({ top }),
+    getClientRects: () => [{ top }],
+    offsetHeight: 44,
+    focus: options => {
+      assert.equal(options.preventScroll, true);
+      focused.push(id);
+    },
+    scrollIntoView: options => assert.equal(options.inline, "nearest"),
+  });
+  const ui = harness({ browser: {
+    requestAnimationFrame: fn => frames.push(fn),
+    document: { getElementById: element },
+    window: { innerHeight: 790, scrollBy: options => { top -= options.top; } },
+  } });
+  const props = { dataset: dataset("000001"), load: { phase: "success" } };
+  props.dataset.analysis.periods[0].single.revenue = 120;
+  const view = () => nodes(ui.render(ui.default, props));
+  const matrix = () => view().find(node => node.props["aria-controls"] === "finance-detail-content");
+  const trend = () => view().find(node => node.props.id === "finance-metric-trend");
+  matrix().props.onClick();
+  const metric = view().find(node => node.type === "button" && node.props.id?.startsWith("finance-metric-") && !node.props.disabled);
+  metric.props.onClick({ currentTarget: element(metric.props.id) });
+  assert.equal(trend().props.role, "group");
+  frames.shift()();
+  nodes(trend()).find(node => node.type === "button").props.onClick();
+  assert.equal(trend(), undefined);
+  assert.deepEqual(focused, ["finance-metric-trend"]);
+  top = 110;
+  frames.shift()();
+  assert.deepEqual(focused, ["finance-metric-trend", metric.props.id]);
+  assert.equal(top, 476);
+  assert.equal(matrix().props["aria-expanded"], true);
+});
+
+test("financial axes suppress floating-point noise while preserving real changes, units and bar baselines", () => {
+  const exports = {};
+  vm.runInNewContext(transpile(chart + "\nexport { rangeFor, formatAxis };"), { exports, require: () => ({}) });
+  const { rangeFor, formatAxis } = exports;
+  const axis = (values, unit = "%", kind = "line") => {
+    const { min, max } = rangeFor([{ kind, values }]);
+    assert.ok(Number.isFinite(min) && Number.isFinite(max) && min < max);
+    const step = (max - min) / 4;
+    const ticks = Array.from({ length: 5 }, (_, i) => formatAxis(max - i * step, unit, step));
+    assert.equal(new Set(ticks).size, 5, ticks.join(" / "));
+    return { min, max, ticks, y: value => 144 * (max - value) / (max - min) };
+  };
+  // One ULP at 60%, on the 144px plot used by the expanded matrix.
+  const adjacent = 60 + 2 ** -47;
+  const flat = axis([60, null, adjacent, 60]);
+  assert.ok(flat.min <= 60 && flat.max >= adjacent);
+  assert.ok(Math.abs(flat.y(60) - flat.y(adjacent)) < 0.5);
+  for (const value of [0, 1e-15, -1e-15]) {
+    const { min, max } = axis([value, value]);
+    assert.ok(min < value && value < max);
+  }
+  for (const [low, high] of [[60.01, 60.03], [-60.03, -60.01]]) {
+    const { min, max, ticks, y } = axis([low, null, high]);
+    assert.ok(min <= low && max >= high && y(low) > y(high));
+    assert.ok(ticks.every(label => label.endsWith("%")));
+    assert.ok(ticks.every((label, i) => i === 0 || parseFloat(label) < parseFloat(ticks[i - 1])));
+    const complete = axis([low, high]);
+    assert.equal(min, complete.min);
+    assert.equal(max, complete.max);
+  }
+  assert.ok(axis([6_001_000_000, 6_003_000_000], "元").ticks.every(label => label.endsWith("亿")));
+  assert.ok(axis([2_100_000_000, 2_120_000_000], "USD").ticks.every(label => label.startsWith("$") && label.endsWith("B")));
+  axis([2_100_000_000, 2_100_000_001], "USD");
+  axis([60, 60.0000000001]);
+  const empty = axis([null, null]);
+  assert.deepEqual([empty.min, empty.max], [0, 1]);
+  for (const values of [[5, 6], [-6, -5], [-1, 1], [0, 0]]) {
+    const { min, max } = axis(values, "元", "bar");
+    assert.ok(min <= Math.min(0, ...values) && max >= Math.max(0, ...values));
   }
 });

@@ -40,6 +40,22 @@ test("AI L1 returns audited nested thresholds, direction coverage and exchange w
   assert.equal(data.closingRows, undefined);
 });
 
+test("L1 nested thresholds are explicitly non-additive, exclusive ranges partition the actual rows", async () => {
+  const report = end => readMonitorLevelOne(sample.code, null, time, signal, async request =>
+    buildDailyTradesCsv(request, sample, reviewTradeIntegrity(sample, ref, end)));
+  const data = await report(ref);
+  assert.equal(data.thresholds.additive, false);
+  assert.match(data.note, /不能相加/);
+  assert.deepEqual(data.exclusiveTotals.map(row => [row.threshold, row.upperExclusive, row.count, row.net]),
+    [[0, 3_000_000, 1, null], [3_000_000, 5_000_000, 1, 3_000_000], [5_000_000, null, 1, -5_000_000]]);
+  for (const field of ["count", "buy", "sell", "unknown", "unknownCount"]) {
+    assert.equal(data.exclusiveTotals.reduce((sum, row) => sum + row[field], 0), data.totals[0][field]);
+  }
+  const paused = await report({ ...ref, time: "09:59:59" });
+  assert.equal(paused.status, "paused");
+  assert.ok(paused.exclusiveTotals.every(row => row.net === null));
+});
+
 test("missing or contradictory L1 proof never gives a usable net in AI summaries", async () => {
   const raw = await readMonitorLevelOne(sample.code, null, time, signal, async request => buildDailyTradesCsv(request, sample));
   assert.equal(raw.status, "unavailable");

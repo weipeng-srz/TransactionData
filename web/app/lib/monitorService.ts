@@ -1,4 +1,5 @@
 import { candidatePage } from "./monitorScan.ts";
+import { finalizeMonitorEarnings } from "./monitorEarnings.ts";
 import { signalArchive } from "./signalArchive.ts";
 import { monitorBrief, validCursor } from "./monitorBrief.ts";
 import { captureCandidates, capturePosition, planMonitor } from "./monitorStore.ts";
@@ -49,9 +50,11 @@ export async function monitorService(request: Request, env: MonitorEnv) {
     }
     if (candidates) {
       const market = params.get("market"), cursor = params.get("cursor");
-      if ((market !== "CN" && market !== "US") || params.size !== 1 + Number(cursor !== null)
+      const refresh = params.has("refresh");
+      if ((market !== "CN" && market !== "US") || params.size !== 1 + Number(cursor !== null) + Number(refresh)
+        || (refresh && (params.get("refresh") !== "1" || market !== "CN" || (cursor !== null && !cursor.endsWith(":0"))))
         || (cursor !== null && !/^[a-f0-9-]{36}:[0-9]{1,6}$/.test(cursor))) return bad();
-      const result = await candidatePage(db, user, market, cursor);
+      const result = await candidatePage(db, user, market, cursor, refresh ? request.signal : undefined);
       return result ? reply(result) : reply({ error: "评分快照已变化或不可用" }, 409);
     }
     if (history) {
@@ -70,7 +73,9 @@ export async function monitorService(request: Request, env: MonitorEnv) {
     const scan = params.get("scan");
     const notice = params.get("notified");
     const turnover = params.get("turnover");
+    const close = params.get("close");
     const stock = parseStockRoute(key);
+    if (close === "CN" || close === "US") return reply(await finalizeMonitorEarnings(db, user, close, now));
     if (key && stock && stockStorageKey(stock) === key) await capturePosition(db, user, key, request.signal);
     else if (validTurnoverCode(turnover)) await captureTurnover(db, user, turnover, request.signal);
     else if (scan === "CN" || scan === "US") await captureCandidates(db, user, scan, request.signal);
@@ -79,8 +84,11 @@ export async function monitorService(request: Request, env: MonitorEnv) {
       if (!Number.isFinite(Date.parse(delivered)) || new Date(delivered).toISOString() !== delivered
         || Date.parse(delivered) > now.getTime()) return bad();
       await db.prepare(`INSERT OR IGNORE INTO signal_notices (user_key,event_id,notified_at)
-        SELECT user_key,timeline_key,? FROM holding_signal_records WHERE user_key=? AND timeline_key=?
-        AND first_confirmed_at<=? AND period='1m'`).bind(delivered, user, notice, delivered).run();
+        SELECT user_key,timeline_key,?1 FROM holding_signal_records r WHERE user_key=?2 AND timeline_key=?3
+        AND first_confirmed_at<=?1 AND period='1m'
+        AND EXISTS (SELECT 1 FROM json_each(r.changes) c WHERE c.value->>'at'=r.first_confirmed_at
+          AND c.value->>'to' GLOB '[BS][0-9]* 已确认'
+          AND c.value->>'receivedAt' BETWEEN r.first_confirmed_at AND ?1)`).bind(delivered, user, notice).run();
       if (!await db.prepare("SELECT 1 FROM signal_notices WHERE user_key=? AND event_id=?").bind(user, notice).first()) return bad();
     } else return bad();
     return reply({ ok: true });

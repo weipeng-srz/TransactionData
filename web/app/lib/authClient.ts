@@ -9,6 +9,16 @@ export type AuthUser = {
   updatedAt: string;
 };
 
+export class ProfileUpdateError extends Error {
+  code: "PROFILE_CONFLICT" | "INVALID_PASSWORD" | "EMAIL_IN_USE";
+  current?: AuthUser;
+  constructor(message: string, code: ProfileUpdateError["code"], current?: AuthUser) {
+    super(message);
+    this.code = code;
+    this.current = current;
+  }
+}
+
 /** Return paths must stay within this app, including after URL normalization. */
 export function safeAuthReturnPath(value: string | null): string {
   if (!value || !value.startsWith("/") || value.startsWith("//") || /[\\\u0000-\u001f]/.test(value)) return "/";
@@ -62,6 +72,14 @@ export async function authRequest<T>(path: string, init?: RequestInit): Promise<
     if (response.status === 401 && path === "/api/auth/me") return { user: null } as T;
     if (response.status === 401 && typeof window !== "undefined" && !/^\/api\/auth\/(login|register)$/.test(path)) {
       window.dispatchEvent(new Event("account-session-expired"));
+    }
+    if (path === "/api/auth/profile" && typeof data?.error === "string") {
+      if (response.status === 409 && data.code === "PROFILE_CONFLICT" && validAuthResult(path, data)) {
+        throw new ProfileUpdateError(data.error, data.code, data.user);
+      }
+      if ((response.status === 400 && data.code === "INVALID_PASSWORD") || (response.status === 409 && data.code === "EMAIL_IN_USE")) {
+        throw new ProfileUpdateError(data.error, data.code);
+      }
     }
     throw new Error(data?.error || "暂时无法连接服务器，请稍后重试。");
   }

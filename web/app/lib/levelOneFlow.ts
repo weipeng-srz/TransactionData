@@ -30,6 +30,7 @@ export type LevelOneFlowSummary = {
   windowEnd: string | null;
   amountBasis: string;
   totals: FlowBucket[];
+  exclusiveTotals: (FlowBucket & { upperExclusive: number | null })[];
   windows: { minutes: number; latest: FlowBucket[]; previous: FlowBucket[] }[];
   trend: { minutes: number; end: string; partial: boolean; buckets: FlowBucket[] }[];
   closingRows: string[][];
@@ -52,11 +53,11 @@ export function asSlice(row: string[], request: Pick<DailyTradesRequest, "code" 
   return { row, time, cents, seconds: hour * 3600 + minute * 60 + second, direction: buy ? "buy" : sell ? "sell" : "unknown" };
 }
 
-function summarize(slices: Slice[]): FlowBucket[] {
-  return thresholds.map((threshold) => {
+function summarize(slices: Slice[], exclusive = false): FlowBucket[] {
+  return thresholds.map((threshold, i) => {
     let count = 0, unknownCount = 0, buy = 0, sell = 0, unknown = 0;
     for (const { cents, direction } of slices) {
-      if (cents < threshold * 100) continue;
+      if (cents < threshold * 100 || (exclusive && cents >= (thresholds[i + 1] ?? Infinity) * 100)) continue;
       count++;
       if (direction === "buy") buy += cents;
       else if (direction === "sell") sell += cents;
@@ -115,6 +116,7 @@ export function analyzeLevelOneCsv(csv: string, request: Pick<DailyTradesRequest
     lastTime: last.time,
     windowEnd: end?.time ?? null,
     totals: summarize(slices),
+    exclusiveTotals: summarize(slices, true).map((bucket, i) => ({ ...bucket, upperExclusive: thresholds[i + 1] ?? null })),
     trend: [5, 15].flatMap((minutes) => sessionTrend(regular, minutes)),
     amountBasis: meta.find((cell) => cell.startsWith("成交金额口径="))?.slice("成交金额口径=".length) || "金额来源待核验",
     windows: [5, 15].map((minutes) => {
@@ -134,7 +136,7 @@ export function analyzeLevelOneCsv(csv: string, request: Pick<DailyTradesRequest
   // bands, trend and previous-window deltas must all see the same gap.
   const stale = meta.includes("快照状态=过期");
   if (stale || audit?.mode === "暂停") {
-    const buckets = [flow.totals, ...flow.windows.flatMap(w => [w.latest, w.previous]), ...flow.trend.map(t => t.buckets)];
+    const buckets = [flow.totals, flow.exclusiveTotals, ...flow.windows.flatMap(w => [w.latest, w.previous]), ...flow.trend.map(t => t.buckets)];
     for (const group of buckets) for (const bucket of group) bucket.net = null;
   }
   const captured = meta.find(cell => cell.startsWith("采集时间="))?.slice("采集时间=".length) ?? "";

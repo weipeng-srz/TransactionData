@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import { AppSelect, SelectOption } from "../../components/AppSelect";
+import { useUnsavedChanges } from "../../hooks/useUnsavedChanges";
 import { createTradingStrategy, validateTradingStrategy, type TradingStrategy, type TradingRule, type ReviewEntry } from "../../lib/tradingJournal";
 import styles from "./StrategyLibrary.module.css";
 
@@ -34,12 +36,7 @@ export default function StrategyLibrary({ strategies, rules, entries, onSave, di
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   const activeCount = strategies.filter((strategy) => strategy.status === "active").length;
 
-  useEffect(() => {
-    if (!dirty) return;
-    const protect = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
-    window.addEventListener("beforeunload", protect);
-    return () => window.removeEventListener("beforeunload", protect);
-  }, [dirty]);
+  useUnsavedChanges(dirty, "交易策略有未保存的修改。放弃修改并离开复盘？");
   useEffect(() => { if (draftId) nameRef.current?.focus(); }, [draftId]);
   useEffect(() => { if (errors.length) errorRef.current?.focus(); }, [errors]);
 
@@ -94,7 +91,7 @@ export default function StrategyLibrary({ strategies, rules, entries, onSave, di
       {errors.length > 0 && <div className={styles.errors} role="alert" ref={errorRef} tabIndex={-1}><ul>{errors.map((error) => <li key={error}>{error}</li>)}</ul></div>}
       <fieldset className={styles.fields} disabled={disabled || saving}>
         <label className={styles.field}><span>策略名称 <small>必填</small></span><input required ref={nameRef} value={editor.draft.name} maxLength={300} onChange={(event) => updateDraft({ name: event.target.value })} placeholder="例如：趋势回踩确认" autoComplete="off" /></label>
-        <label className={styles.field}>使用状态<select value={editor.draft.status} onChange={(event) => updateDraft({ status: event.target.value as TradingStrategy["status"] })}><option value="active">使用中 · 可用于新复盘</option><option value="archived">已停用 · 保留历史记录</option></select></label>
+        <label className={styles.field}>使用状态<AppSelect value={editor.draft.status} onChange={(event) => updateDraft({ status: event.target.value as TradingStrategy["status"] })}><SelectOption value="active">使用中 · 可用于新复盘</SelectOption><SelectOption value="archived">已停用 · 保留历史记录</SelectOption></AppSelect></label>
         <label className={`${styles.field} ${styles.wide}`}><span>适用场景与策略说明 <small>选填</small></span><textarea rows={4} maxLength={20000} value={editor.draft.description} onChange={(event) => updateDraft({ description: event.target.value })} placeholder="何时适用？需要哪些证据？何时放弃？" /></label>
       </fieldset>
       <fieldset className={styles.rulePicker} disabled={disabled || saving}><legend>关联交易规则 <small>{editor.draft.ruleIds.length} 条已选</small></legend>
@@ -110,7 +107,7 @@ export default function StrategyLibrary({ strategies, rules, entries, onSave, di
     </form>}
     <div className={styles.filters}>
       <label>搜索策略<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="名称、适用场景或关联规则" /></label>
-      <label>策略状态<select value={status} onChange={(event) => setStatus(event.target.value as typeof status)}><option value="all">全部策略</option><option value="active">使用中</option><option value="archived">已停用</option></select></label>
+      <label>策略状态<AppSelect value={status} onChange={(event) => setStatus(event.target.value as typeof status)}><SelectOption value="all">全部策略</SelectOption><SelectOption value="active">使用中</SelectOption><SelectOption value="archived">已停用</SelectOption></AppSelect></label>
       <span role="status">{query || status !== "all" ? `筛选出 ${filtered.length} / ${strategies.length} 个策略` : `${activeCount} 个使用中 · ${strategies.length - activeCount} 个已停用`}</span>
       {filtered.length > 0 && (query || status !== "all") && <button type="button" onClick={() => { setSearch(""); setStatus("all"); }}>清除筛选</button>}
     </div>

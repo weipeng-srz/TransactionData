@@ -105,6 +105,11 @@ export async function createGrid(host: HTMLElement, schema: GridSchema) {
         lastLayout = layout;
       }
       await element.flush();
+      // Perspective 5.13 reuses the same icon button for opening and closing
+      // settings. Leave any label provided by newer viewer releases intact.
+      const toggle = element.querySelector("perspective-viewer-tab")?.shadowRoot
+        ?.querySelector("button:is(.psp-tab-settings, .psp-tab-close):not([aria-label], [aria-labelledby], [title])");
+      if (toggle && !toggle.textContent?.trim()) toggle.setAttribute("aria-label", "切换分组与筛选");
     });
     return pending;
   }

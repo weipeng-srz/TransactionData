@@ -1,4 +1,19 @@
-import { getHoldingDailySession, previousEquitySessions } from "./equitySessions.ts";
+import { equitySessionLabel, getHoldingDailySession, previousEquitySessions } from "./equitySessions.ts";
+import { exchangeClock } from "./quoteEvidence.ts";
+import type { ScreenerMarket } from "./screenerTypes.ts";
+
+// Ordinary snapshots and outage fallbacks share this boundary. An explicitly
+// frozen research round has its own cutoff and must not be re-dated here.
+export function sameScreenerSession(market: ScreenerMarket, stamp: string, now: Date) {
+  if (market === "US") return sameUSScoreSession(stamp, now);
+  const start = new Date(stamp);
+  if (!(start <= now)) return false;
+  const prior = exchangeClock("CN", start);
+  const current = exchangeClock("CN", now);
+  const phase = equitySessionLabel("CN", prior.date, prior.time);
+  return prior.date === current.date && phase !== "时段待核验"
+    && phase === equitySessionLabel("CN", current.date, current.time);
+}
 
 // A US score uses a completed regular-session bar. Its date can legitimately
 // precede the local calendar date, including throughout the next trading day.

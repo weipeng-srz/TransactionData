@@ -16,7 +16,7 @@
 .panel summary:hover, .panel[open] > summary { color: var(--portfolio-blue); }
 .panel p { margin: 7px 0; color: var(--portfolio-secondary); }
 .panel label { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; white-space: nowrap; }
-.panel select {
+.panel [data-select] {
   min-width: 0;
   max-width: 16rem;
   min-height: 36px;
@@ -29,8 +29,8 @@
 .group { margin-top: 12px; padding-block: 12px 4px; border-top: 1px solid var(--portfolio-border); }
 .group header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; }
 .group h3 { margin: 0; font-size: 15px; }
-.group button { color: var(--portfolio-blue); cursor: pointer; background: none; border: 0; padding: 0; text-align: left; }
-.group button:hover { text-decoration: underline; }
+.group button:not([data-select]) { color: var(--portfolio-blue); cursor: pointer; background: none; border: 0; padding: 0; text-align: left; }
+.group button:not([data-select]):hover { text-decoration: underline; }
 .scrollHint { display: none; }
 .scroll, .issues ul { overflow: auto; max-height: min(48vh, 440px); margin: 10px 0; }
 .scroll table { width: 100%; min-width: 34rem; border-spacing: 0; text-align: right; }
@@ -40,13 +40,17 @@
 .scroll small { display: inline-block; margin-left: 8px; color: var(--portfolio-secondary); font-size: 12px; font-weight: 400; }
 .scroll tbody tr:is(:hover, :focus-within) { background: var(--portfolio-muted-surface); }
 .issues summary, .caution { color: var(--portfolio-amber); }
-.issues ul { list-style: none; padding: 0; }
-.issues li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
+.issues ul { list-style: none; padding: 0 12px; border-radius: 8px; background: var(--portfolio-muted-surface); }
+.issues li { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 2fr); align-items: baseline; gap: 2px 12px; padding-block: 8px; }
+.issues li + li { border-top: 1px solid var(--portfolio-border); }
+.issues li button:focus-visible { outline: 2px solid var(--portfolio-blue); outline-offset: 2px; }
 .issues li span { color: var(--portfolio-secondary); }
 @media (max-width: 600px) {
+  .issues li { grid-template-columns: minmax(0, 1fr) auto; }
+  .issues li span:last-child { grid-column: 1 / -1; }
   .panel { padding-inline: 10px; }
   .panel > summary > span { display: block; margin-left: 1em; }
-  .panel select { min-height: 44px; }
+  .panel [data-select] { min-height: 44px; }
   .scrollHint { display: block; font-size: 12px; }
   .scroll table:has(thead th:nth-child(3):last-child) { min-width: 0; }
   .scroll :is(th, td) { padding-inline: 5px; }

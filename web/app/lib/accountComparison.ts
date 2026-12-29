@@ -76,7 +76,8 @@ export function compareAccountData(comparison: AccountComparison) {
   }
   const local = decoded(comparison.local.value);
   const server = decoded(comparison.server?.value);
-  const changes = [{ label: accountCategory(comparison.key), local, server }];
+  // A 409 signals a stale revision even if both windows chose the same value.
+  const changes = sameContent(local, server) ? [] : [{ label: accountCategory(comparison.key), local, server }];
   return { changes, overlaps: 0, combined: null };
 }
 
@@ -94,10 +95,23 @@ function record(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
+// Only for preview. Object property order is immaterial, but the order of
+// watchlists and other arrays is part of the user's data.
+function sameContent(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left)) {
+    return Array.isArray(right) && left.length === right.length && left.every((value, index) => sameContent(value, right[index]));
+  }
+  if (!record(left) || !record(right)) return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length &&
+    keys.every((key) => Object.hasOwn(right, key) && sameContent(left[key], right[key]));
+}
+
 export function differingFields(local: unknown, server: unknown) {
-  if (!record(local) || !record(server)) return [{ name: "内容", local, server }];
+  if (!record(local) || !record(server)) return sameContent(local, server) ? [] : [{ name: "内容", local, server }];
   const keys = new Set([...Object.keys(local), ...Object.keys(server)]);
-  return [...keys].filter((key) => !equal(local[key], server[key])).map((key) => ({
+  return [...keys].filter((key) => !sameContent(local[key], server[key])).map((key) => ({
     name: Object.hasOwn(fields, key) ? fields[key] : key, local: local[key], server: server[key],
   }));
 }

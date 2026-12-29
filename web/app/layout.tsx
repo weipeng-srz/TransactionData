@@ -8,6 +8,7 @@ import "./globals.css";
 import "./apple.css";
 import "./apple-refinement.css";
 import "./experience.css";
+import "./components/market-charts.css";
 import "./mobile.css";
 
 const title = "TrendSight · 市场研究工作台";

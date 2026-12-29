@@ -55,6 +55,7 @@ function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead =
     react,
     "react/jsx-runtime": { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) },
     "next/dynamic": { default: () => component("dynamic") },
+    "./components/AppSelect": { AppSelect: component("AppSelect"), SelectOption: component("SelectOption") },
     "./components/AuthProvider": { useAuth: () => ({ user }) },
     "./components/AppearanceProvider": { useAppearance: () => ({ appearance: "dark", toggleAppearance() {} }) },
     "./hooks/useWorkspaceView": { useWorkspaceView: (...args) => [libraries["./lib/workspaceNavigation"].workspaceView(url, ...args), () => {}] },
@@ -107,7 +108,7 @@ function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead =
   };
   const text = () => JSON.stringify(output, (key, value) => typeof value === "function" ? undefined : value);
   render();
-  return { settle, replayEffects, unmount, requests, writes, find, text, exportCsv };
+  return { settle, replayEffects, unmount, requests, writes, find, nodes, text, exportCsv };
 }
 
 test("daily export marks estimates and never uses a filtered or nonexistent previous close", async context => {
@@ -146,6 +147,23 @@ test("recent queries persist after render and ordinary stock links do not announ
   assert.ok(page.find("./components/StockWorkspaceHeader"));
   assert.ok(page.writes.some(({ key, value }) => key === "ticklens.recent-stocks.v1" && value.includes("AAPL")));
   assert.doesNotMatch(page.text(), /已从分享链接恢复/);
+});
+
+test("the overlay selector can follow or override the shared calculation benchmark independently", async context => {
+  const page = harness({ query: "?stock=US:AAPL&tab=market&mode=pro&benchmark=QQQ" });
+  context.after(page.unmount);
+  const selector = async label => page.nodes(await page.settle())
+    .find(node => node.type?.displayName === "AppSelect" && node.props["aria-label"] === label).props;
+  const overlay = await selector("仅叠图基准");
+  const options = page.nodes(overlay.children).filter(node => node.type?.displayName === "SelectOption");
+  assert.deepEqual(Array.from(options, node => node.props.value), ["", "SPY", "QQQ", "DIA"]);
+  assert.equal(overlay.value, "");
+  overlay.onChange({ target: { value: "DIA" } });
+  const custom = await selector("仅叠图基准");
+  assert.equal((await selector("相对表现比较基准")).value, "QQQ");
+  assert.equal(custom.value, "DIA");
+  custom.onChange({ target: { value: "" } });
+  assert.equal((await selector("仅叠图基准")).value, "");
 });
 
 test("restoring a shared view does not save its preferences, delete unreadable data or repeat the recent query per source", async (context) => {
@@ -781,5 +799,39 @@ test("retrying failed sources keeps successful CN/US history, news and the resol
     for (const suffix of ["stock-data", "stock-news", "stock-financials"]) {
       assert.ok(page.requests.slice(full).some(item => item.endpoint.endsWith(suffix)));
     }
+  }
+});
+
+test("研究评分在财务延迟或失败时注明暂评，取得同一证券财务后去掉提示", async context => {
+  for (const fail of [false, true]) {
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    const page = harness({ fetchImpl(endpoint) {
+      if (endpoint.includes("lookup")) return jsonResponse({ code: "AAPL", name: "Apple", market: "US" });
+      if (endpoint.includes("news")) return textResponse(articlesFor("AAPL"));
+      if (endpoint.includes("financials")) return pending;
+      return textResponse(csv);
+    } });
+    context.after(page.unmount);
+    await page.settle();
+    const notice = () => page.find("./components/StockScoreCard").props.notice;
+    assert.equal(notice(), "暂评 · 等待财务");
+    release(jsonResponse(fail ? { code: "OTHER" } : {
+      ...libraries["./lib/financials"].emptyFinancialDataset(), code: "AAPL",
+      reports: [{ reportDate: "2026-06-30" }],
+    }));
+    await page.settle();
+    assert.equal(notice(), fail ? "暂评 · 财务未取得" : "");
+  }
+});
+
+test("the chart defaults to MACD and retains an explicitly shared lower indicator", async context => {
+  for (const [value, expected] of [["", "MACD"], ["bad", "MACD"], ["VOL", "VOL"], ["KDJ", "KDJ"], ["RSI", "RSI"]]) {
+    const page = harness({ query: "?stock=US:AAPL&tab=market" + (value ? "&lower=" + value : "") });
+    context.after(page.unmount);
+    const nodes = page.nodes(await page.settle());
+    const active = nodes.filter(node => node.type === "button" && node.props["aria-pressed"] === true
+      && ["MACD", "VOL", "KDJ", "RSI"].includes(node.props.children));
+    assert.deepEqual(active.map(node => node.props.children), [expected]);
   }
 });

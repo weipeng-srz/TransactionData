@@ -233,22 +233,45 @@ export function createAuthHandlers(overrides: Partial<AuthDependencies> = {}) {
     const user = await requireUser(request, db, now);
     const input = await inputBody(request);
     if (input.userId !== user.id) throw new AuthError("登录账号已变化，请重新加载", 401, "ACCOUNT_CHANGED");
-    const email = input.email === undefined ? user.email : emailInput(input.email);
-    const displayName = input.displayName === undefined ? user.displayName : nameInput(input.displayName);
-    const bio = input.bio === undefined ? user.bio : bioInput(input.bio);
-    if (email !== user.email) {
+    const changes = {
+      ...(input.email !== undefined ? { email: emailInput(input.email) } : {}),
+      ...(input.displayName !== undefined ? { displayName: nameInput(input.displayName) } : {}),
+      ...(input.bio !== undefined ? { bio: bioInput(input.bio) } : {}),
+    };
+    const fields = Object.keys(changes) as (keyof typeof changes)[];
+    const expected = input.expected;
+    if (expected !== undefined && (!expected || typeof expected !== "object" || Array.isArray(expected)
+      || Object.keys(expected).length !== fields.length
+      || fields.some(field => typeof (expected as Record<string, unknown>)[field] !== "string"))) {
+      throw new AuthError("请核对修改前的个人资料后再保存");
+    }
+    if (changes.email !== undefined && changes.email !== user.email) {
       await consumeRateLimit(db, "profile-password", user.id, 10, now);
       if (!await verifyPassword(passwordInput(input.currentPassword, false), user.passwordHash)) throw new AuthError("当前密码不正确", 400, "INVALID_PASSWORD");
     }
+    const conflict = (current: UserRow) => json({
+      code: "PROFILE_CONFLICT", error: "其他窗口已修改个人资料，请核对后再保存。", user: publicUser(current),
+    }, 409);
+    if (expected && fields.some(field => (expected as Record<string, string>)[field] !== user[field])) return conflict(user);
+    if (!fields.length) return json({ user: publicUser(user) });
     let updated: UserRow | undefined;
     try {
-      [updated] = await db.update(users).set({ email, displayName, bio, updatedAt: new Date(now).toISOString() }).where(and(eq(users.id, user.id), eq(users.passwordHash, user.passwordHash))).returning();
+      // Compare only touched fields in the UPDATE itself. The legacy request
+      // without expected still guards changes since the session read above.
+      [updated] = await db.update(users).set({ ...changes, updatedAt: new Date(now).toISOString() })
+        .where(and(eq(users.id, user.id), eq(users.passwordHash, user.passwordHash),
+          ...fields.map(field => eq(users[field], user[field])))).returning();
     } catch (reason) {
-      const [existing] = await db.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
+      if (!changes.email) throw reason;
+      const [existing] = await db.select({ id: users.id }).from(users).where(eq(users.email, changes.email)).limit(1);
       if (existing && existing.id !== user.id) throw new AuthError("该邮箱已被使用", 409, "EMAIL_IN_USE");
       throw reason;
     }
-    if (!updated) throw new AuthError("账户已更新，请重新登录", 401, "UNAUTHENTICATED");
+    if (!updated) {
+      const current = await requireUser(request, db, now);
+      if (current.id !== user.id || current.passwordHash !== user.passwordHash) throw new AuthError("账户已更新，请重新登录", 401, "UNAUTHENTICATED");
+      return conflict(current);
+    }
     return json({ user: publicUser(updated) });
   });
 

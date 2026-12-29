@@ -174,8 +174,10 @@ function reviewComponent(name, dependencies) {
         return [slots[i], next => { slots[i] = typeof next === "function" ? next(slots[i]) : next; }];
       },
       useRef(initial) { return slots[cursor++] ??= { current: initial }; },
+      useId: () => "review-action-form",
       useEffect() {},
     },
+    "../../components/AppSelect": { AppSelect: "AppSelect", SelectOption: "SelectOption" },
     "react/jsx-runtime": jsxRuntime, "../../lib/reviewCitation": citations,
     "../../lib/quoteEvidence": { exchangeClock }, "../../lib/tradingJournal": { nextReviewDate },
     ...dependencies,
@@ -218,9 +220,9 @@ test("the event selector loads on demand, retains first receipt on refresh and s
   controls().find(node => node.props.type === "checkbox").props.onChange();
   assert.equal(panel().selected[0].receivedAt, citation.receivedAt);
   form.render(props).find(node => node.props.children === "已复核").props.onClick();
-  assert.equal(find("select").props.value, "undetermined");
+  assert.equal(find("AppSelect").props.value, "undetermined");
   assert.equal(form.render(props).find(node => node.props.type === "submit").props.disabled, true);
-  find("select").props.onChange({ target: { value: "refuted" } });
+  find("AppSelect").props.onChange({ target: { value: "refuted" } });
   find("textarea").props.onChange({ target: { value: "披露低于预期" } });
   await find("form").props.onSubmit({ preventDefault() {} });
   assert.equal(saved.followUps[0].assessment.verdict, "refuted");
@@ -230,4 +232,36 @@ test("the event selector loads on demand, retains first receipt on refresh and s
   assert.equal(history.props.item.url, citation.url);
   const link = eventView.CitationLink(history.props).props.children[0];
   assert.equal(link.props.rel, "noreferrer");
+});
+
+test("follow-up disclosures toggle, retain input and return focus to their own trigger on cancellation", () => {
+  const form = reviewComponent("ReviewFollowUp", { "./ReviewEvents": { default: "ReviewEvents" } });
+  const props = {
+    entry: { ...createReviewEntry("2025-12-20", cn), reviewDate: "2025-12-27", thesis: "长假设和验证条件。".repeat(30) },
+    today: "2025-12-27", onSubmit: () => assert.fail("a disclosure must not submit a review"),
+  };
+  const find = type => form.render(props).find(node => node.type === type);
+  const button = label => form.render(props).find(node => node.type === "button" && node.props.children === label);
+  const panel = () => form.render(props).find(node => node.props.id === button("延期").props["aria-controls"]);
+  assert.equal(panel().props.hidden, true);
+  button("已复核").props.onClick();
+  assert.equal(button("已复核").props["aria-expanded"], true);
+  assert.equal(panel().props.hidden, false);
+  assert.equal(find("summary").props.children, "回看当时的假设");
+  assert.equal(find("form").props["aria-label"], "已复核");
+  find("textarea").props.onChange({ target: { value: "暂时保留的复核理由" } });
+  button("延期").props.onClick();
+  assert.equal(button("已复核").props["aria-expanded"], false);
+  assert.equal(button("延期").props["aria-expanded"], true);
+  assert.equal(find("input").props.type, "date");
+  button("延期").props.onClick();
+  assert.equal(panel().props.hidden, true);
+  button("需要再观察").props.onClick();
+  assert.equal(find("textarea").props.value, "暂时保留的复核理由");
+  let focused = false;
+  button("需要再观察").props.ref.current = { focus() { focused = true; } };
+  button("取消").props.onClick();
+  assert.ok(focused);
+  assert.equal(panel().props.hidden, true);
+  assert.equal(find("form"), undefined);
 });

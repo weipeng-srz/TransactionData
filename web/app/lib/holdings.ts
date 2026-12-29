@@ -1,4 +1,4 @@
-import { cleanProfit, validTrades, type HoldingTrade } from "./holdingTrades.ts";
+import { cleanProfit, validBalanceLedger, validTrades, type BalanceChange, type HoldingTrade } from "./holdingTrades.ts";
 import { parseCnStockCode, validMarketDay } from "./cnMarketValidation.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import { parseCsvRecords } from "./csv.ts";
@@ -22,6 +22,7 @@ export type StockHolding = {
   updatedAt: string;
   priorClosedAt?: string;
   trades?: HoldingTrade[];
+  balanceChanges?: BalanceChange[];
   origin?: "csv" | "manual" | "trade";
   recordRevision?: number;
 };
@@ -121,11 +122,17 @@ export function normalizeHolding(value: unknown): StockHolding | null {
     || (candidate.priorClosedAt !== undefined && !validPortfolioTime(candidate.priorClosedAt))
     || Object.hasOwn(value, "closedAt") || Object.hasOwn(value, "position")
   ) return null;
-  if (candidate.trades !== undefined && !validTrades(candidate.trades, shares, cost, market, exchangeClock(market, new Date(updatedAt)).date)) return null;
+  if (candidate.trades !== undefined || candidate.balanceChanges !== undefined) {
+    const through = exchangeClock(market, new Date(updatedAt)).date;
+    if (candidate.trades !== undefined
+      ? !validTrades(candidate.trades, shares, cost, market, through, candidate.balanceChanges)
+      : !validBalanceLedger([], candidate.balanceChanges, shares, cost, through)) return null;
+  }
   return { code, ...(name ? { name } : {}), ...(market === "US" ? { market, currency } : {}), shares, cost, updatedAt,
     ...(candidate.origin ? { origin: candidate.origin } : {}),
     ...(candidate.recordRevision ? { recordRevision: candidate.recordRevision } : {}),
     ...(candidate.priorClosedAt ? { priorClosedAt: candidate.priorClosedAt } : {}),
+    ...(candidate.balanceChanges ? { balanceChanges: candidate.balanceChanges } : {}),
     ...(candidate.trades ? { trades: candidate.trades } : {}) };
 }
 
@@ -165,8 +172,10 @@ export function readPositionBook(raw: string | null) {
 export function holdingProvenance(position: StockHolding) {
   const origin = position.origin === "csv" ? "CSV 对账" : position.origin === "trade" ? "成交录入"
     : position.origin === "manual" ? "手动余额" : "旧记录 · 来源未知";
+  const gap = position.balanceChanges?.findLast(row => row.before !== row.shares);
   return origin + (position.recordRevision ? " · v" + position.recordRevision : " · 版本未知")
-    + " · " + new Date(position.updatedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }) + " 北京时间";
+    + " · " + new Date(position.updatedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }) + " 北京时间"
+    + (gap ? ` · ${gap.date} 待解释 ${gap.shares > gap.before ? "+" : ""}${gap.shares - gap.before} 股` : "");
 }
 
 export function exportHoldingsCsv(

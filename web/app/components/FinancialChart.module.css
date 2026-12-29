@@ -2,7 +2,7 @@
   display: block;
   min-width: 0;
   container-type: inline-size;
-  padding: 12px;
+  padding: 12px 14px 6px;
 }
 
 .chart canvas {
@@ -10,27 +10,36 @@
   touch-action: pan-y;
 }
 
+.chart canvas:focus-visible {
+  outline: 2px solid var(--apple-accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
 .readout {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 14px;
-  margin: 0 0 8px;
+  margin: 0 0 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--apple-border);
   font-variant-numeric: tabular-nums;
 }
 
-.readout select {
+.readout [data-select] {
   min-height: 36px;
-  padding: 0 8px;
-  border-radius: 9px;
+  padding-block: 0;
+  padding-inline-start: 8px;
+  border-radius: 8px;
   border: 1px solid var(--apple-border-strong);
-  background: var(--apple-surface);
-  color: var(--apple-text);
-  font: 650 12px var(--apple-mono);
+  background: var(--apple-surface-soft);
+  color: var(--apple-accent);
+  font: 650 13px var(--apple-font);
   cursor: pointer;
 }
 
-.readout select:focus-visible {
+.readout [data-select]:focus-visible {
   outline: 2px solid var(--apple-accent);
   outline-offset: 2px;
 }
@@ -44,6 +53,8 @@
   min-width: 0;
 }
 
+.readout dl > div { min-width: 0; }
+
 .readout dt {
   display: flex;
   gap: 5px;
@@ -53,19 +64,26 @@
 }
 
 .readout i {
-  width: 10px;
-  height: 8px;
-  border-radius: 2px;
+  width: 11px;
+  height: 10px;
+  flex: none;
+  border-radius: 2px 2px 0 0;
+  background: currentColor;
 }
 
 .readout i[data-kind="line"] {
-  height: 3px;
+  width: 16px;
+  height: 0;
+  border-top: 2px solid;
+  background: transparent;
 }
+.readout i[data-dashed="true"] { border-top-style: dashed; }
 
 .readout dd {
   margin: 3px 0 0;
   overflow-wrap: anywhere;
-  font: 650 13px/1.35 var(--apple-mono);
+  font: 650 14px/1.4 var(--apple-font);
+  font-variant-numeric: tabular-nums;
   color: var(--apple-text);
 }
 
@@ -81,7 +99,7 @@
   .readout dl {
     flex-basis: 100%;
     display: grid;
-    gap: 5px;
+    gap: 8px;
   }
   .readout dl > div {
     display: flex;
@@ -92,10 +110,10 @@
   .readout dd {
     margin: 0;
     text-align: right;
-    font-size: 12px;
+    font-size: 13px;
   }
 }
 
 @media (max-width: 820px) {
-  .readout select { min-height: 44px; }
+  .readout [data-select] { min-height: 44px; }
 }

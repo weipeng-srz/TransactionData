@@ -5,6 +5,7 @@ import {
   accountStorage, flushAccountStorageKey, getAccountStorageStatus, getConfirmedAccountEntry,
   isAccountStorageKeyPending, subscribeAccountStorage,
 } from "../../lib/accountStorage";
+import { AppSelect, SelectOption } from "../../components/AppSelect";
 import { fetchCandidateEvidence, verifyCandidateBatch } from "../../lib/candidateEvidence";
 import {
   freezeCandidates, outcomeSummary, rankCandidates, readBatches, roundStatus, trackingKey, trackingLimit, trackingRowLimit, type CandidateBatch,
@@ -164,9 +165,9 @@ export default function CandidateValidation(props: Props) {
     <section className={styles.history} aria-label="候选次日表现">
       <div className={styles.actions}>
         <strong>次日表现</strong>
-        {batch ? <><select aria-label="留存日期" value={batch.date} disabled={!!progress} onChange={(event) => setSelected(event.target.value)}>
-          {batches?.map((item) => <option key={item.date} value={item.date}>{item.date} · {item.strategy}</option>)}
-        </select>
+        {batch ? <><AppSelect aria-label="留存日期" value={batch.date} disabled={!!progress} onChange={(event) => setSelected(event.target.value)}>
+          {batches?.map((item) => <SelectOption key={item.date} value={item.date}>{item.date} · {item.strategy}</SelectOption>)}
+        </AppSelect>
           <button type="button" disabled={!!progress || pending || batch.rows.every(row => !!row.result || isBeijingListing({ market, symbol: row.symbol }))}
             onClick={() => void run("verify")}>核验 {batch.target} 未完成项</button></> : null}
       </div>

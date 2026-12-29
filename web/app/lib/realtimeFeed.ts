@@ -47,6 +47,17 @@ async function fetchSnapshot(stock: Security, signal: AbortSignal, fetchImpl: ty
 
 class TransientQuoteError extends Error {}
 
+class QuoteBackoff extends Error {
+  readonly until: number;
+  constructor(status: number, header: string | null) {
+    super("行情暂不可用 HTTP " + status);
+    const now = Date.now();
+    const delay = header && /^\d+$/.test(header) ? Number(header) * 1000
+      : header && header.endsWith("GMT") ? Date.parse(header) - now : NaN;
+    this.until = now + (Number.isSafeInteger(delay) ? Math.max(0, delay) : 15_000);
+  }
+}
+
 // Date.parse alone coerces arrays and accepts local dates without a time zone.
 function validCapture(stamp: unknown): stamp is string {
   return typeof stamp === "string" && /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(stamp)
@@ -65,6 +76,8 @@ async function fetchOnce(stock: Security, signal: AbortSignal, fetchImpl: typeof
   });
   if ([408, 429, 500, 502, 503, 504].includes(response.status)) {
     void response.body?.cancel().catch(() => {});
+    const retryAfter = response.headers?.get?.("Retry-After") ?? null;
+    if (response.status === 429 || retryAfter != null) throw new QuoteBackoff(response.status, retryAfter);
     throw new TransientQuoteError("行情暂不可用 HTTP " + response.status);
   }
   const body = await response.json() as PortfolioRealtimeSnapshot | { error?: string };
@@ -80,7 +93,8 @@ async function fetchOnce(stock: Security, signal: AbortSignal, fetchImpl: typeof
       || !Array.isArray(body.minuteCandles) || !body.minuteCandles.length
       : !Array.isArray(body.bids) || !Array.isArray(body.asks) || typeof body.time !== "string"
         || ![body.price, body.open, body.high, body.low, body.volume, body.amount, body.change, body.changePct, body.previousClose].every(Number.isFinite)
-        || body.price <= 0 || body.previousClose <= 0 || body.volume < 0 || body.amount < 0)) {
+        || body.price <= 0 || body.previousClose <= 0 || !Number.isSafeInteger(body.volume)
+        || body.volume < 0 || body.amount < 0 || (!body.volume && body.amount > 0))) {
     throw new Error("行情快照字段缺失");
   }
   // Invalid dates would become the shared watermark and reject later good quotes as regressions.
@@ -124,6 +138,9 @@ function validateMinutes(body: PortfolioRealtimeSnapshot, market: StockMarket): 
       && body.date + " " + time + ":00" <= clock.date + " " + clock.time);
   if ("noTradeMinutes" in body && body.noTradeMinutes !== undefined) {
     if (!validSlots(body.noTradeMinutes)) return invalidMinutes(body);
+    const noTrade = new Set(body.noTradeMinutes);
+    if (body.minuteCandles.some(bar => bar?.volume > 0 && typeof bar.time === "string"
+      && noTrade.has(bar.time.slice(0, 5)))) return invalidMinutes(body);
   }
   if ("minuteSupplement" in body && body.minuteSupplement !== undefined) {
     const extra = body.minuteSupplement;
@@ -187,6 +204,7 @@ export function createRealtimeFeed(fetchImpl: typeof fetch = fetch, timeoutMs = 
   const cache = new Map<string, RealtimeView>();
   const listeners = new Map<string, Set<Listener>>();
   const pending = new Map<string, Pending>();
+  const backoffs = new Map<string, QuoteBackoff>();
 
   function start(stock: Security, key: string): Pending {
     const controller = new AbortController();
@@ -212,7 +230,13 @@ export function createRealtimeFeed(fetchImpl: typeof fetch = fetch, timeoutMs = 
       controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true });
     });
     const timeout = setTimeout(() => controller.abort(new DOMException("报价超时", "TimeoutError")), timeoutMs);
-    const promise = Promise.race([fetchSnapshot(stock, controller.signal, fetchImpl), aborted]).then((snapshot) => {
+    const paused = backoffs.get(key);
+    // Leaving a screen can cancel the reader before catch() runs. Keep an
+    // active pause in place even if every reader leaves in this tick.
+    if (paused && paused.until <= startedAt) backoffs.delete(key);
+    const load = paused && paused.until > startedAt ? Promise.reject<PortfolioRealtimeSnapshot>(paused)
+      : fetchSnapshot(stock, controller.signal, fetchImpl);
+    const promise = Promise.race([load, aborted]).then((snapshot) => {
       controller.signal.throwIfAborted();
       const previous = cache.get(key);
       if (!("quoteUnavailable" in snapshot) && unresolvedQuoteConflict(previous?.quote ?? undefined, snapshot)) {
@@ -225,6 +249,10 @@ export function createRealtimeFeed(fetchImpl: typeof fetch = fetch, timeoutMs = 
       return publish(snapshot)!;
     }).catch((error) => {
       if (!controller.signal.aborted || controller.signal.reason?.name === "TimeoutError") {
+        if (error instanceof QuoteBackoff && error !== paused && error.until > Date.now()) {
+          if (backoffs.size >= maxSharedSnapshots) backoffs.delete(backoffs.keys().next().value!);
+          backoffs.set(key, error);
+        }
         publish(null, error instanceof Error ? error.message : "行情刷新失败");
       }
       throw error;

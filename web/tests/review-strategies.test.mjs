@@ -14,6 +14,7 @@ function harness(strategies = [], rules = [], entries = []) {
   const slots = [];
   const saves = [];
   const opened = [];
+  const guard = {};
   let cursor = 0;
   let accepted = true;
   let pendingSave;
@@ -35,8 +36,12 @@ function harness(strategies = [], rules = [], entries = []) {
     window: { confirm: () => confirmResult },
     require(name) {
       if (name === "react/jsx-runtime") return jsxRuntime;
+      if (name === "../../components/AppSelect") return { AppSelect: "AppSelect", SelectOption: "SelectOption" };
       if (name.endsWith(".css")) return { default: new Proxy({}, { get: (_, key) => key }) };
       if (name === "../../lib/tradingJournal") return journal;
+      if (name === "../../hooks/useUnsavedChanges") return {
+        useUnsavedChanges(dirty, message) { Object.assign(guard, { dirty, message }); },
+      };
       if (name === "react") return {
         useState(initial) { const index = cursor++; if (!(index in slots)) slots[index] = initial; return [slots[index], (value) => { slots[index] = typeof value === "function" ? value(slots[index]) : value; }]; },
         useId: () => "strategy-test", useRef: () => ({ current: null }), useEffect() {},
@@ -45,7 +50,7 @@ function harness(strategies = [], rules = [], entries = []) {
     },
   });
   return {
-    props, saves, opened, accept(value) { accepted = value; pendingSave = undefined; }, confirm(value) { confirmResult = value; },
+    props, saves, opened, guard, accept(value) { accepted = value; pendingSave = undefined; }, confirm(value) { confirmResult = value; },
     holdSave() {
       let resolve, reject;
       pendingSave = new Promise((complete, fail) => { resolve = complete; reject = fail; });
@@ -70,7 +75,7 @@ function button(tree, value) {
 function control(tree, label) {
   const found = nodes(tree, (node) => node.type === "label" && text(node).startsWith(label))[0];
   assert.ok(found, `Expected field: ${label}`);
-  return nodes(found, (node) => ["input", "select", "textarea"].includes(node.type))[0];
+  return nodes(found, (node) => ["input", "AppSelect", "textarea"].includes(node.type))[0];
 }
 async function submit(tree) {
   nodes(tree, (node) => node.type === "form")[0].props.onSubmit({ preventDefault() {} });
@@ -222,4 +227,33 @@ test("strategy search finds linked rule titles and resets a partial match withou
   button(app.render(), "清除筛选").props.onClick();
   assert.equal(nodes(app.render(), node => node.type === "article").length, 2);
   assert.equal(control(app.render(), "策略名称").props.value, "尚未保存");
+});
+
+test("the route guard tracks dirty strategy edits until reverted, discarded or confirmed saved", async () => {
+  const original = strategy();
+  const app = harness([original]);
+  const check = dirty => {
+    app.render();
+    assert.equal(app.guard.dirty, dirty);
+    assert.match(app.guard.message, /交易策略.*未保存/);
+  };
+  const rename = value => control(app.render(), "策略名称").props.onChange({ target: { value } });
+  button(app.render(), "编辑策略 " + original.name).props.onClick();
+  check(false);
+  rename("改名");
+  check(true);
+  rename(original.name);
+  check(false);
+  rename("第二次改名");
+  app.accept(false);
+  await submit(app.render());
+  check(true);
+  app.accept(true);
+  await submit(app.render());
+  check(false);
+  button(app.render(), "＋ 新建策略").props.onClick();
+  rename("待定策略");
+  check(true);
+  button(app.render(), "取消编辑").props.onClick();
+  check(false);
 });

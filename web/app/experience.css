@@ -1,11 +1,11 @@
 /* Cross-page reading rhythm; page-specific layouts remain locally scoped. */
 .research-page :is(.stock-score-copy p, .stock-score-disclaimer, .stock-score-dimension li, .news-item > p, .news-summary-panel p, .news-empty-state p, .news-empty-filter p, .finance-detail-preview p, .methodology-note, .empty-note, .footer-note) {
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.65;
 }
 
 .research-page :is(.stock-score-header > div:first-child > span, .stock-score-meta small, .stock-score-guardrails dt, .stock-score-guardrails dd, .stock-score-radar figcaption span, .query-source p) {
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.5;
 }
 
@@ -21,7 +21,18 @@
 .research-page :is(.retry-button, .basic-news-more) { min-height: 44px; padding-inline: 16px; }
 .research-section-jump { display: none; }
 
-.research-page .news-heading-actions { display: grid; gap: 8px; min-width: 0; }
+.research-page .news-heading-actions { display: grid; gap: 10px; min-width: 0; }
+.research-page .news-item-meta > span,
+.research-page .news-item-footer > span,
+.research-page .news-summary-panel :is(dt, dd, .news-score) {
+  font-size: 13px;
+  font-family: var(--apple-font);
+  font-weight: 520;
+}
+.research-page .news-item-meta > .sentiment-chip { font-weight: 650; }
+.research-page .news-item h4 { margin-block: 10px 6px; }
+.research-page .news-item a:hover h4 { color: var(--apple-accent); }
+.research-page .news-item > p { max-width: var(--apple-reading-width); }
 .research-page .news-search {
   width: 100%;
   min-width: 0;
@@ -65,6 +76,21 @@
 .research-page .ownership-details li span,
 .research-page .event-study-list article > div:nth-child(2) strong { white-space: normal; overflow-wrap: anywhere; line-height: 1.55; }
 
+.research-page :is(.stock-score-dimension-head, .finance-kpi, .finance-filter-group) > span,
+.research-page .stock-score-dimension-head > div > span,
+.research-page .stock-score-radar figcaption strong { font-size: 14px; font-weight: 630; }
+.research-page .stock-score-dimension-head small { font-size: 13px; line-height: 1.5; }
+.research-page .stock-score-dimension-head { align-items: start; gap: 8px; }
+.research-page .stock-score-dimension { padding: 14px; }
+.research-page :is(.financial-metric, .fundamental-metric, .valuation-support-metric) > span,
+.research-page .finance-kpi small,
+.research-page :is(.finance-table, .chart-data-alternative) :is(th, td, button),
+.research-page .finance-header-meta > span { font-size: 13px; }
+.research-page :is(.financial-metric, .fundamental-metric) > :is(span, strong, small),
+.research-page .finance-kpi small { white-space: normal; overflow-wrap: anywhere; }
+.research-page .finance-kpi > div:not(.finance-mini-trend) { flex-wrap: wrap; row-gap: 4px; }
+.research-page :is(.finance-table-note, .finance-detail-preview, .finance-rule-note) { line-height: 1.6; }
+
 @media screen and (min-width: 821px) {
   .research-page .view-basic .stock-score-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: clamp(16px, 2.2vw, 40px); }
   .research-page .stock-initial-shell { min-height: calc(100svh - var(--desktop-banner-offset) + 8px); grid-template-rows: 1fr; }
@@ -77,7 +103,7 @@
   .research-page .focus-card .detail-list dd { white-space: normal; overflow-wrap: anywhere; line-height: 1.55; }
   .research-page [role="tabpanel"] > :is(.finance-dashboard, .news-card, .member-notice) { margin-top: 0; }
   .research-page .member-notice a { padding: 9px 16px; border-radius: 9px; text-decoration: none; }
-  .research-page .member-notice a:first-of-type { color: white; background: var(--apple-accent); }
+  .research-page .member-notice a:first-of-type { color: white; background: var(--action-fill); }
   .research-page .member-notice a:hover { text-decoration: underline; text-underline-offset: 3px; }
   .research-page .finance-dashboard-header, .research-page .news-heading { min-height: 0; padding: 16px 20px; }
   /* The valuation summary and eleven metrics need two complete rows. */
@@ -89,6 +115,10 @@
   .research-page .news-filters button { white-space: nowrap; min-height: 34px; padding-inline: 14px; font-size: 13px; }
   .research-page .news-layout { grid-template-columns: clamp(264px, 24%, 340px) minmax(0, 1fr); }
   .research-page .news-feed { min-width: 0; }
+}
+
+@media screen and (min-width: 1181px) {
+  .research-page .news-heading-actions { grid-template-columns: minmax(240px, 1fr) auto; align-items: center; }
 }
 
 @media (max-width: 820px) {
@@ -123,7 +153,7 @@
   .research-page .quote-stats .stat:nth-child(n) { min-height: 58px; padding: 9px; border: 0; border-right: 1px solid var(--apple-border); border-bottom: 1px solid var(--apple-border); }
   .research-page .quote-stats .stat:nth-child(3n) { border-right: 0; }
   .research-page .quote-stats .stat:nth-last-child(-n + 3) { border-bottom: 0; }
-  .research-page .quote-stats .stat span { font-size: 11px; }
+  .research-page .quote-stats .stat span { font-size: var(--apple-caption-size); }
   .research-page .quote-stats .stat strong { font-size: 13px; overflow-wrap: anywhere; }
   .research-page .research-section-jump {
     position: sticky;
@@ -143,7 +173,7 @@
     box-shadow: var(--apple-shadow-resting);
   }
   .research-section-jump > span { color: var(--apple-secondary); font-size: 12px; font-weight: 600; }
-  .research-section-jump select { width: 100%; min-width: 0; min-height: 44px; padding: 0 28px 0 10px; border: 1px solid var(--apple-border); border-radius: 11px; font-size: 16px; }
+  .research-section-jump [data-select] { width: 100%; min-width: 0; min-height: 44px; padding: 0 28px 0 10px; border: 1px solid var(--apple-border); border-radius: 11px; font-size: 16px; }
   .research-page :is(#stock-score, #stock-market, #realtime-trading, #next-day-prediction, #advanced-research, #stock-financials, #stock-news) { scroll-margin-top: calc(214px + env(safe-area-inset-top)); }
   .research-page :is(.news-filters button, .chart-periods button, .chart-adjustments button) { min-height: 44px; }
   .research-page .news-filters { flex-wrap: wrap; }
@@ -151,7 +181,7 @@
 
 .research-page .study-actions > a { display: inline-flex; align-items: center; min-height: 28px; }
 @media (min-width: 821px) {
-  .research-page .news-item > a { display: block; min-height: 28px; }
+  .research-page .news-item > a { display: flex; align-items: center; min-height: 44px; }
 }
 
 @media (max-width: 359px) {
@@ -177,10 +207,11 @@
 .research-page .holding-actions button.secondary { color: var(--apple-rise); }
 .research-page .holding-actions button.secondary:hover { background: color-mix(in srgb, var(--apple-rise) 9%, transparent); }
 @media (min-width: 821px) {
+  :where(details > summary) { min-height: 28px; align-content: center; }
   .research-page .stock-score-number { width: 118px; height: 118px; }
   .research-page .stock-score-layout { padding: 14px 18px; }
   .research-page .finance-filter-bar { align-items: center; gap: 12px 24px; padding: 12px 18px; }
-  .research-page :is(.next-day-controls, .finance-filter-bar) :is(select, button) { min-height: 34px; font-size: 13px; }
+  .research-page :is(.next-day-controls, .finance-filter-bar) :is([data-select], button) { min-height: 34px; font-size: 13px; }
   .research-page .news-item { padding-block: 18px; }
   .research-page .news-item h4 { font-size: 16px; line-height: 1.55; }
   .research-page .news-item-meta { line-height: 1.6; gap: 6px 12px; }

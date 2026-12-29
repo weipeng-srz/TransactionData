@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import { AppSelect, SelectOption } from "./AppSelect";
 import { summarizeSignalPerformance, type Breakdown, type SignalSample } from "../lib/signalPerformance";
 import styles from "./SignalPerformanceTable.module.css";
 
@@ -23,11 +24,11 @@ export default function SignalPerformanceTable({ samples, title, children, horiz
     <div className={styles.controls}>
       {horizon}
       <label>分组
-        <select value={group} onChange={event => setGroup(event.target.value as Breakdown)}>
-          <option value="score">市场与分数</option>
-          {horizon ? <option value="industry">按行业细分</option> : null}
-          <option value="volatility">按波动状态细分</option>
-        </select>
+        <AppSelect value={group} onChange={event => setGroup(event.target.value as Breakdown)}>
+          <SelectOption value="score">市场与分数</SelectOption>
+          {horizon ? <SelectOption value="industry">按行业细分</SelectOption> : null}
+          <SelectOption value="volatility">按波动状态细分</SelectOption>
+        </AppSelect>
       </label>
     </div>
     {children}

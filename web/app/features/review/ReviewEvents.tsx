@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { AppSelect, SelectOption } from "../../components/AppSelect";
 import { exchangeClock } from "../../lib/quoteEvidence";
 import { maxReviewCitations, reviewCitationId, type ReviewCitation } from "../../lib/reviewCitation";
 import { loadReviewTimeline, reviewIndustrySubject, type ReviewTimeline } from "../../lib/reviewEvents";
@@ -86,11 +87,11 @@ export default function ReviewEvents({ code, market, sector, selected = [], onSe
       {data.gaps.length > 0 && <p className={styles.gaps}>{data.gaps.join(" ")}</p>}
       {events.length > 0 && <>
         <div className={styles.controls}>
-          <label>范围<select value={scope} onChange={e => { setScope(e.target.value); setCount(6); }}>
-            <option value="all">全部事件</option>
-            <option value="industry">产业线索 · {events.filter(item => item.subject).length}</option>
-            {market === "CN" && <option value="filing">巨潮原文</option>}
-          </select></label>
+          <label>范围<AppSelect value={scope} onChange={e => { setScope(e.target.value); setCount(6); }}>
+            <SelectOption value="all">全部事件</SelectOption>
+            <SelectOption value="industry">产业线索 · {events.filter(item => item.subject).length}</SelectOption>
+            {market === "CN" && <SelectOption value="filing">巨潮原文</SelectOption>}
+          </AppSelect></label>
           <label>标题筛选<input type="search" maxLength={64} placeholder="如订单、产能、关税" value={keyword}
             onChange={e => { setKeyword(e.target.value); setCount(6); }} /></label>
         </div>

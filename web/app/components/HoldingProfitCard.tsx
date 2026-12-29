@@ -15,7 +15,7 @@ type HoldingProfitCardProps = {
   holding: StockHolding | null;
   currency?: StockCurrency;
   isDemo: boolean;
-  onSave: (shares: number, cost: number, trades?: StockHolding["trades"]) => void;
+  onSave: (shares: number, cost: number, trades?: StockHolding["trades"], balanceChanges?: StockHolding["balanceChanges"]) => void;
   onClear: () => void;
   pending?: boolean;
 };
@@ -61,7 +61,12 @@ export default function HoldingProfitCard({
     }
     try {
       const next = recordTrade(holding, trade, shares, cost, market);
-      onSave(next.shares, next.cost, next.trades);
+      onSave(next.shares, next.cost, next.trades, next.balanceChanges);
+      if (trade.mode === "included") {
+        setTrade(initialTrade(market, true));
+        setSharesInput(String(next.shares));
+        setCostInput(String(next.cost));
+      }
     } catch (error) { setNotice((error as Error).message); return; }
     setNotice("");
   };
@@ -91,7 +96,7 @@ export default function HoldingProfitCard({
 
       <TradeFields value={trade} holding={holding} onChange={next => {
         if (trade.mode !== next.mode) {
-          const fill = next.mode === "buy" || next.mode === "sell";
+          const fill = next.mode === "buy" || next.mode === "sell" || next.mode === "included";
           setSharesInput(fill ? "" : String(holding?.shares ?? ""));
           setCostInput(fill ? "" : String(holding?.cost ?? ""));
         }

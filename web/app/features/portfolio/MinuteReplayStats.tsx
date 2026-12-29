@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { AppSelect, SelectOption } from "../../components/AppSelect";
 import SignalPerformanceTable from "../../components/SignalPerformanceTable";
 import type { ObservedBook, ReplayEvent, ReplayQuote } from "../../lib/minuteReplay";
 import { minuteSignalSamples } from "../../lib/minuteSignalPerformance";
@@ -12,9 +13,9 @@ export default function MinuteReplayStats({ events, quotes }: {
   const [minutes, setMinutes] = useState<5 | 15>(5);
   const { samples, estimated } = useMemo(() => minuteSignalSamples(events, quotes, minutes), [events, quotes, minutes]);
   return <SignalPerformanceTable title="分钟信号表现" samples={samples} horizon={
-    <label>观察期<select value={minutes} onChange={event => setMinutes(event.target.value === "15" ? 15 : 5)}>
-      <option value="5">5 分钟</option><option value="15">15 分钟</option>
-    </select></label>
+    <label>观察期<AppSelect value={minutes} onChange={event => setMinutes(event.target.value === "15" ? 15 : 5)}>
+      <SelectOption value="5">5 分钟</SelectOption><SelectOption value="15">15 分钟</SelectOption>
+    </AppSelect></label>
   }>
     {!samples.some(sample => sample.outcome) && <p>没有成熟的 {minutes} 分钟样本，不统计本期收益和正收益占比。</p>}
     <p>双边中间价变化仅描述后续路径，不代表可成交的策略收益。</p>

@@ -8,6 +8,7 @@ import ts from "typescript";
 import * as journal from "../app/lib/tradingJournal.ts";
 import * as security from "../app/lib/security.ts";
 import * as reviewQuotes from "../app/features/review/useReviewQuotes.ts";
+import * as reviewTags from "../app/features/review/reviewTags.ts";
 
 const source = readFileSync(new URL("../app/features/review/ReviewEditor.tsx", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, {
@@ -31,6 +32,8 @@ function editor(initialEntry, initialRules = [], clock = Date) {
   let cursor = 0;
   const props = {
     entry: initialEntry, rules: initialRules, strategies: [], errors: [],
+    tagInputs: reviewTags.emptyTagInputs,
+    onTagInputsChange(next) { props.tagInputs = next; },
     onChange(next) { changes.push(next); props.entry = next; },
     onSave(complete) { saved.push(complete); },
     onCancel() {}, onDeriveRule() {}, onCreateRule() {},
@@ -40,10 +43,12 @@ function editor(initialEntry, initialRules = [], clock = Date) {
     exports, Date: clock,
     require(name) {
       if (name === "react/jsx-runtime") return jsxRuntime;
+      if (name === "../../components/AppSelect") return { AppSelect: "AppSelect", SelectOption: "SelectOption" };
       if (name.endsWith(".css")) return { default: new Proxy({}, { get: (_, key) => key }) };
       if (name === "../../lib/tradingJournal") return journal;
       if (name === "../../lib/security") return security;
       if (name === "./reviewValidation") return validationExports;
+      if (name === "./reviewTags") return reviewTags;
       if (name === "./useReviewQuotes") return reviewQuotes;
       if (name === "react") return {
         cloneElement: React.cloneElement,
@@ -63,7 +68,8 @@ function editor(initialEntry, initialRules = [], clock = Date) {
     cursor = 0;
     const tree = exports.default(props);
     const nativeControls = nodes(tree, (node) => typeof node.type === "function" && node.props?.name)
-      .flatMap((node) => nodes(node.type(node.props), (child) => ["input", "select", "textarea"].includes(child.type)));
+      .flatMap((node) => nodes(node.type(node.props), (child) => ["input", "AppSelect", "textarea"].includes(child.type)));
+    nativeControls.push(...nodes(tree, (node) => node.type === "input" && ["tagInput", "mistakeInput"].includes(node.props.name)));
     const oldControls = new Map(controls.map((control) => [control.dataset.field, control]));
     controls.splice(0, controls.length, ...nativeControls.map((node) => ({
       ...oldControls.get(node.props.name), dataset: { field: node.props.name }, validity: oldControls.get(node.props.name)?.validity ?? { badInput: false },
@@ -87,7 +93,7 @@ function text(node) {
 function field(tree, label) {
   const match = nodes(tree, (node) => node.props?.label === label)[0];
   assert.ok(match, `Expected editor field: ${label}`);
-  const control = nodes(match, (node) => ["input", "select", "textarea"].includes(node.type))[0];
+  const control = nodes(match, (node) => ["input", "AppSelect", "textarea"].includes(node.type))[0];
   assert.ok(control, `Expected control for: ${label}`);
   return control;
 }
@@ -112,7 +118,7 @@ function validRule(overrides = {}) {
 }
 
 function addRule(harness, ruleId) {
-  const select = nodes(harness.render(), (node) => node.type === "select" && node.props.id === "test-editor-rule")[0];
+  const select = nodes(harness.render(), (node) => node.type === "AppSelect" && node.props.id === "test-editor-rule")[0];
   select.props.onChange({ target: { value: ruleId } });
   button(harness.render(), "加入检查").props.onClick();
 }
@@ -138,8 +144,8 @@ test("adding a rule captures its wording and version without exposing retired ru
   const rule = validRule({ status: "active", version: 3 });
   const retired = validRule({ id: "retired-rule", status: "retired", title: "旧规则" });
   const harness = editor(validEntry(), [rule, retired]);
-  const picker = nodes(harness.render(), (node) => node.type === "select" && node.props.id === "test-editor-rule")[0];
-  assert.ok(!nodes(picker, (node) => node.type === "option").some((node) => node.props.value === retired.id));
+  const picker = nodes(harness.render(), (node) => node.type === "AppSelect" && node.props.id === "test-editor-rule")[0];
+  assert.ok(!nodes(picker, (node) => node.type === "SelectOption").some((node) => node.props.value === retired.id));
   addRule(harness, rule.id);
   const snapshot = harness.props.entry.ruleChecks[0];
   const expected = JSON.stringify(journal.snapshotTradingRule(rule));
@@ -152,8 +158,8 @@ test("adding a rule captures its wording and version without exposing retired ru
   assert.match(text(card), /v3/);
   assert.match(text(card), /突破后量缩回踩/);
   assert.ok(!text(card).includes("新的触发条件"));
-  const updatedPicker = nodes(tree, (node) => node.type === "select" && node.props.id === "test-editor-rule")[0];
-  assert.ok(!nodes(updatedPicker, (node) => node.type === "option").some((node) => node.props.value === rule.id), "a selected rule cannot be added twice");
+  const updatedPicker = nodes(tree, (node) => node.type === "AppSelect" && node.props.id === "test-editor-rule")[0];
+  assert.ok(!nodes(updatedPicker, (node) => node.type === "SelectOption").some((node) => node.props.value === rule.id), "a selected rule cannot be added twice");
 });
 
 test("pending and broken rule checks retain user input and require an explicit result and reason", () => {
@@ -162,7 +168,7 @@ test("pending and broken rule checks retain user input and require an explicit r
   addRule(harness, rule.id);
   const pendingSnapshot = harness.props.entry.ruleChecks[0];
   assert.match(journal.validateReviewEntry(harness.props.entry, true).join(" "), /逐条评价/);
-  const resultPicker = (tree) => nodes(tree, (node) => node.type === "select" && nodes(node, (option) => option.type === "option" && option.props.value === "broken").length > 0)[0];
+  const resultPicker = (tree) => nodes(tree, (node) => node.type === "AppSelect" && nodes(node, (option) => option.type === "SelectOption" && option.props.value === "broken").length > 0)[0];
   resultPicker(harness.render()).props.onChange({ target: { value: "broken" } });
   assert.equal(harness.props.entry.ruleChecks[0].result, "broken");
   assert.equal(pendingSnapshot.result, "pending", "updates must preserve previous snapshots");
@@ -264,7 +270,7 @@ test("clearing strategy keeps snapshots and custom setup while archived strategi
     { id: "other-archived", name: "其他停用策略", description: "", status: "archived", ruleIds: [], createdAt: "2026-10-13T00:00:00.000Z", updatedAt: "2026-10-13T00:00:00.000Z" },
   ];
   const strategyPicker = field(harness.render(), "选择交易策略");
-  const options = nodes(strategyPicker, (node) => node.type === "option");
+  const options = nodes(strategyPicker, (node) => node.type === "SelectOption");
   assert.equal(options.find((node) => node.props.value === "archived").props.disabled, true);
   assert.ok(!options.some((node) => node.props.value === "other-archived"));
   strategyPicker.props.onChange({ target: { value: "" } });
@@ -300,7 +306,7 @@ function renderedField(tree, name) {
 }
 
 function renderedControl(tree, name) {
-  return nodes(renderedField(tree, name), (node) => ["input", "select", "textarea"].includes(node.type))[0];
+  return nodes(renderedField(tree, name), (node) => ["input", "AppSelect", "textarea"].includes(node.type))[0];
 }
 
 test("completion highlights required controls, focuses the first in reading order, and clears corrected errors immediately", () => {
@@ -362,6 +368,15 @@ test("rule errors are keyed per rule and move from pending results to the missin
   harness.render().props.onSubmit({ preventDefault() {} });
   assert.equal(harness.focused.at(-1).field, "ruleChecks.first-rule.result");
   let control = renderedControl(harness.render(), "ruleChecks.first-rule.result");
+  const label = renderedField(harness.render(), "ruleChecks.first-rule.result");
+  assert.equal(control.type, "AppSelect");
+  assert.equal(label.props.htmlFor, control.props.id);
+  assert.equal(control.props.name, "ruleChecks.first-rule.result");
+  assert.equal(control.props["data-field"], control.props.name);
+  assert.equal(control.props["aria-required"], true);
+  assert.equal(control.props["aria-invalid"], true);
+  assert.equal(control.props["aria-describedby"], control.props.id + "-error");
+  assert.ok(nodes(label, node => node.props.id === control.props["aria-describedby"]).length);
   control.props.onChange({ target: { value: "broken" } });
   harness.render().props.onSubmit({ preventDefault() {} });
   assert.equal(harness.focused.at(-1).field, "ruleChecks.first-rule.note");
@@ -573,4 +588,49 @@ test("converting a quote-based observation to a trade requires a manual executio
   field(harness.render(), "记录类型").props.onChange({ target: { value: "trade" } });
   assert.equal(harness.props.entry.operationPrice, null);
   assert.equal(harness.props.entry.quoteTime, undefined);
+});
+
+test("unfinished labels use the same limits as explicit additions and keep invalid text focused", () => {
+  const harness = editor(validEntry({ tags: ["既有"], mistakes: ["追涨杀跌"] }));
+  const input = name => nodes(harness.render(), n => n.type === "input" && n.props.name === name)[0];
+  const type = (name, value) => input(name).props.onChange({ target: { value } });
+  type("tagInput", "既有，新标签、 新标签");
+  type("mistakeInput", "追涨杀跌");
+  button(harness.render(), "添加标签").props.onClick();
+  assert.deepEqual(harness.props.entry.tags, ["既有", "新标签"]);
+  assert.equal(input("mistakeInput").props.value, "追涨杀跌");
+  button(harness.render(), "添加失误").props.onClick();
+  assert.deepEqual(harness.props.entry.mistakes, ["追涨杀跌"]);
+  for (const name of ["tagInput", "mistakeInput"]) {
+    const invalid = "长".repeat(101);
+    type(name, invalid);
+    button(harness.render(), "保存草稿").props.onClick();
+    assert.equal(harness.focused.at(-1).field, name);
+    assert.equal(input(name).props["aria-invalid"], true);
+    assert.equal(input(name).props.value, invalid);
+    assert.deepEqual(harness.saved, []);
+    type(name, "长".repeat(100));
+    assert.equal(input(name).props["aria-invalid"], false);
+  }
+  button(harness.render(), "保存草稿").props.onClick();
+  assert.deepEqual(harness.saved, [false]);
+  const existing = Array.from({ length: 50 }, (_, i) => "标签" + i);
+  const full = validEntry({ tags: existing, mistakes: existing });
+  const result = reviewTags.prepareReviewTags(full, { tagInput: "新增", mistakeInput: "新增" });
+  assert.deepEqual(Object.keys(result.errors), ["tagInput", "mistakeInput"]);
+  assert.deepEqual(reviewTags.prepareReviewTags(full, { tagInput: "标签0", mistakeInput: "标签1" }).errors, {});
+});
+
+test("derive-rule guidance names only the missing fields or describes the enabled action", () => {
+  for (const [lesson, nextAction, expected, disabled] of [
+    ["", " ", "请填写核心经验和下一次行动。", true],
+    ["有结论", "", "请填写下一次行动。", true],
+    [" ", "有行动", "请填写核心经验。", true],
+    ["有结论", "有行动", "先保存本次复盘，再将下一次行动带入新规则的执行动作。", false],
+  ]) {
+    const tree = editor(validEntry({ lesson, nextAction })).render();
+    const box = nodes(tree, n => n.props?.className === "deriveBox")[0];
+    assert.equal(text(nodes(box, n => n.type === "p")[0]), expected);
+    assert.equal(nodes(box, n => n.type === "button")[0].props.disabled, disabled);
+  }
 });

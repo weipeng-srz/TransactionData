@@ -19,13 +19,13 @@
 | --- | --- | --- |
 | 启动、构建、D1 迁移、部署产物 | [Web README](../../web/README.md)、[验证指南](verification.md) | `web/package.json`、`web/vite.config.ts`、`web/scripts/migrate-local-d1.mjs` |
 | 手机交互、滚动 banner、触控验收 | [手机产品说明](../mobile-ux-product-spec.md)、[测试方案](../mobile-ux-test-plan.md)、[验收记录](../mobile-ux-acceptance.md) | `components/SiteBanner.tsx`、`lib/mobileNavigation.ts`、`app/mobile.css` |
-| 页面、导航、基础/专业视图、样式 | [代码地图](../code-map.md)、[架构](../architecture.md) | `web/app/page.tsx`、`web/app/hooks/useWorkspaceView.ts`、`web/app/layout.tsx` |
+| 页面、导航、基础/专业视图、样式 | [代码地图](../code-map.md)、[架构](../architecture.md)、[前端改版](../frontend-redesign-2026-12-29.md)、[30 项复验](../frontend-followup-2026-12-29.md) | `web/app/page.tsx`、`web/app/hooks/useWorkspaceView.ts`、`web/app/layout.tsx` |
 | 核对估值、历史覆盖与权益缺口 | [精度](../us-price-verification.md)、[历史](../us-history-coverage.md)、[更正](../earnings-recovery.md) | `usQuoteCrossCheck.ts`、`usDailySupplement.ts`、`portfolioEarnings.ts` |
 | 后台榜单、同刻预热、回放采集 | [榜单](../monitor-rankings.md)、[量能](../monitor-turnover.md)、[盘口](../minute-forward-evidence.md) | `monitorScan.ts`、`monitorTurnover.ts`、`minuteBookEvidence.ts` |
 | 只读研究与日志联查 | [AI 摘要](../monitor-research.md)、[版本](../monitor-versions.md)、[观察日志](../trade-intel.md) | `monitorResearch.ts`、`api/trade-intel/route.ts` |
 | 关页盯盘、投递、历史快照、续评与 AI 只读接口 | [本机服务](../local-monitor.md)、[接口契约](../data-formats.md#本机盯盘接口)、[验证](verification.md#本地盯盘回归) | `scripts/monitor.mjs`、`worker/index.ts`、`monitorService.ts`、`signalArchive.ts`、`monitorScan.ts`、`signalOutbox.ts` |
 | 除息、持仓对账、信号可用时间、盘口回放、评分分批 | [工作流与验收](../market-workflows.md)、[领域约束](domain-invariants.md)、[验证指南](verification.md) | `corporateActions.ts`、`holdingReconciliation.ts`、`minuteReplay.ts`、`screenerScan.ts` |
-| 行情、实时轮询、K 线、成交明细 | [研究地图](../feature-research-map.md)、[数据格式](../data-formats.md)、[约束](domain-invariants.md) | `web/app/lib/market.ts`、`remoteMarket.ts`、`realtimeMarket.ts`、`dailyTrades.ts` |
+| 行情、实时轮询、K 线、MACD、成交明细 | [研究地图](../feature-research-map.md)、[数据格式](../data-formats.md)、[约束](domain-invariants.md)、[交互验证](verification.md#展开布局与-macd) | `web/app/lib/market.ts`、`remoteMarket.ts`、`realtimeMarket.ts`、`dailyTrades.ts`、`usIndexHistory.ts` |
 | L1 漏行、重复、金额与净差暂停 | [行情与成交核验](../quote-trade-verification.md)、[F03 排障](../feature-research-map.md#f03-实时行情与成交下载) | `dailyTrades.ts`、`tencentTradeBatches.ts`、`tradeIntegrity.ts`、`levelOneFlow.ts` |
 | 中美多源报价、冲突保留与恢复 | [行情与成交核验](../quote-trade-verification.md)、[跨模块回归](../code-map.md#行情持仓与策略核验入口) | `cnQuoteCrossCheck.ts`、`usQuoteCrossCheck.ts`、`quoteEvidence.ts`、`realtimeFeed.ts`、`dailyCloseReview.ts` |
 | 财务、新闻、上游失败与缓存 | [研究地图](../feature-research-map.md)、[数据来源](../data-sources.md)、[数据格式](../data-formats.md) | 对应 CN/US 数据客户端、API 与解析器 |

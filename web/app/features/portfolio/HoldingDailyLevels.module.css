@@ -45,7 +45,7 @@
 .level time { font-size: .8125rem; }
 .volume { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 6px 14px; margin: 0; padding-top: 8px; border-top: 1px solid var(--portfolio-border); }
 .volume dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 2px 0 0; }
-.volume small { flex-basis: 100%; }
+.volume small { flex-basis: 100%; font-size: 13px; line-height: 1.55; }
 .volume details { flex-basis: 100%; font-size: 13px; }
 .volume summary { color: var(--portfolio-blue); cursor: pointer; }
 .volume details small { font-size: inherit; }

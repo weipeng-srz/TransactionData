@@ -5,7 +5,7 @@ import { equitySessionClose, equitySessionLabel, getHoldingDailySession, isObser
 import { aggregateCandles, type Candle, type DailyContext, type ParsedDataset } from "./market.ts";
 import { exchangeClock, wasQuoteObserved, type QuoteEvidence } from "./quoteEvidence.ts";
 import type { StockMarket } from "./security.ts";
-import { disputedUSClose, matchesUSDailyPrice, officialUSCloses, publicUSClose, reviewUSCloseEvidence } from "./usCloseEvidence.ts";
+import { disputedUSClose, matchesUSDailyPrice, officialUSCloses, publicUSClose, reviewUSCloseEvidence, supplementaryUSClose } from "./usCloseEvidence.ts";
 
 export { getHoldingDailySession };
 
@@ -19,6 +19,7 @@ export type HoldingDailyHistory = {
   market?: StockMarket;
   officialCloses?: ReturnType<typeof officialUSCloses>;
   publicClose?: ReturnType<typeof publicUSClose>;
+  supplementaryClose?: ReturnType<typeof supplementaryUSClose>;
   priorPublicCloses?: NonNullable<ReturnType<typeof publicUSClose>>[];
   adjustmentUnavailable?: boolean;
   adjustmentGap?: boolean;
@@ -126,6 +127,7 @@ export function readHoldingDailyHistory(
   const evidenceTime = closeEvidenceTime(record("收盘证据采集时间="), observedAt, updatedAt);
   return { code, market, bars, priceBasis, source, dataAt: candles.at(-1)?.date ?? "", updatedAt, observedAt,
     ...(market === "US" ? { officialCloses: officialUSCloses(record("官方收盘记录="), code, evidenceTime),
+      supplementaryClose: supplementaryUSClose(record("收盘交叉补证="), code, evidenceTime),
       adjustmentUnavailable: dataset.adjustmentSource === "未取得",
       publicClose: publicUSClose(record("公开收盘记录="), code, evidenceTime) } : {}),
     covered: dailyAggregate, actions, unverifiedDates, liveContext };

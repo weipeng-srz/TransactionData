@@ -1,5 +1,5 @@
 import { fetchTencentTradeBatches } from "./tencentTradeBatches.ts";
-import { amountCutoff, parseTradeReference, reviewTradeIntegrity, tradeAuditCells, type TradeIntegrity, type SequenceIssue } from "./tradeIntegrity.ts";
+import { amountCutoff, parseTradeReference, realignedTradeClock, reviewTradeIntegrity, tradeAuditCells, type TradeIntegrity, type SequenceIssue } from "./tradeIntegrity.ts";
 import { providerOk, readProviderText } from "./boundedText.ts";
 import { parseCsvRecords } from "./csv.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
@@ -72,6 +72,25 @@ export async function fetchDailyTradesCsv(request: DailyTradesRequest, signal?: 
     // Bracket the actual collection. A standalone quote cannot date the
     // undated Eastmoney response, and neither can the browser's request.
     const before = await reference();
+    let clockRetry: TradeIntegrity["clockRetry"];
+    // Both page sources and the fallback batches share one retry budget.
+    // A retry can replace the end counter, never the original baseline.
+    const checkSnapshot = async (rows: ParsedDailyTrades, minTime: string, issue?: SequenceIssue) => {
+      let end = before ? await reference() : null;
+      if (before && end && end.time < before.time && !clockRetry && expiresAt - Date.now() > 2_100) {
+        const retry = await reference();
+        const recovered = !!retry && realignedTradeClock(before, end, retry);
+        clockRetry = { original: end, retry, recovered };
+        if (recovered) end = retry;
+      }
+      const audit = reviewTradeIntegrity(rows, before, end, issue, minTime);
+      if (clockRetry) {
+        audit.clockRetry = clockRetry;
+        audit.reason = "取数后首次快照 " + clockRetry.original.time + " 倒退，"
+          + (clockRetry.recovered ? "已重新读取同日快照。" : "重试未取得可核对的快照。") + audit.reason;
+      }
+      return audit;
+    };
     const collectBatches = async (why: string, minTime = timeline?.lastTime ?? "") => {
       if (!before) return null;
       // Only transport / batch errors can degrade to the original file.
@@ -84,7 +103,7 @@ export async function fetchDailyTradesCsv(request: DailyTradesRequest, signal?: 
       const result = await fetchTencentTradeBatches(request, recovery.signal).catch(() => null).finally(recovery.dispose);
       deadline.signal.throwIfAborted();
       if (!result) return null;
-      const audit = reviewTradeIntegrity(result, before, await reference(), undefined, minTime);
+      const audit = await checkSnapshot(result, minTime);
       audit.reason = why + "，已改用整秒交叠分批。" + audit.reason;
       return { result, audit };
     };
@@ -126,20 +145,8 @@ export async function fetchDailyTradesCsv(request: DailyTradesRequest, signal?: 
         parsed = await validatedEastmoney(request, deadline.signal);
       }
     }
-    let end = before ? await reference() : null;
-    let clockNote = "";
-    // Intraday replicas can return a slightly older print on the second
-    // read. Retry only the counter, never discard the original baseline.
-    if (before && end && before.time < "15:00:00" && end.time < before.time
-        && end.amount != null && before.amount != null && end.amount <= before.amount && expiresAt - Date.now() > 2_100) {
-      const refresh = await reference();
-      if (refresh && refresh.time >= before.time && refresh.amount != null && refresh.amount >= before.amount) {
-        clockNote = "取数后首次快照 " + end.time + " 倒退，已重新读取同日快照。";
-        end = refresh;
-      }
-    }
-    const audit = reviewTradeIntegrity(parsed, before, end, sequenceIssue, timeline.lastTime);
-    audit.reason = clockNote + audit.reason;
+    const audit = await checkSnapshot(parsed, timeline.lastTime, sequenceIssue);
+    const { end } = audit;
     if (retried) audit.reason = "腾讯分页与整秒交叠分批均不可用，降级为东财估算。" + audit.reason;
     // A replacement file cannot reconcile a clock or counter that retreated.
     if (!retried && before && end && before.amount != null && end.amount != null && end.time >= before.time

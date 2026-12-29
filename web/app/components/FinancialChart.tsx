@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { AppSelect, SelectOption } from "./AppSelect";
 import { useAppearance } from "./AppearanceProvider";
 import styles from "./FinancialChart.module.css";
 
@@ -12,6 +13,15 @@ export type FinancialChartSeries = {
   kind: "bar" | "line";
   axis?: "left" | "right";
   dashed?: boolean;
+};
+
+// FinancialDashboard supplies bright series colors for dark backgrounds.
+// Keep swatches, strokes and bars identical on the light surface as well.
+const lightInks: Record<string, string> = {
+  "#63c7ff": "#2861cd",
+  "#f3b760": "#ae6200",
+  "#c38cff": "#7747bb",
+  "#ff8f70": "#bb4236",
 };
 
 export default function FinancialChart({
@@ -31,6 +41,9 @@ export default function FinancialChart({
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const { appearance } = useAppearance();
+  const plottedSeries = useMemo(() => appearance === "dark" ? series : series.map(item => ({
+    ...item, color: lightInks[item.color] ?? item.color,
+  })), [appearance, series]);
   const [selected, setSelected] = useState("");
   const hasData = series.some(item => item.values.some(value => value != null && Number.isFinite(value)));
   const period = selected && labels.includes(selected) ? selected : labels.at(-1) ?? "";
@@ -47,33 +60,41 @@ export default function FinancialChart({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const draw = () => drawChart(canvas, labels, series, leftUnit, rightUnit, height, selectedIndex, appearance === "dark");
+    const draw = () => drawChart(canvas, labels, plottedSeries, leftUnit, rightUnit, height, selectedIndex, appearance === "dark");
     draw();
     const observer = new ResizeObserver(draw);
     observer.observe(canvas);
     return () => observer.disconnect();
-  }, [labels, series, leftUnit, rightUnit, height, selectedIndex, appearance]);
+  }, [labels, plottedSeries, leftUnit, rightUnit, height, selectedIndex, appearance]);
 
   if (!labels.length || !hasData) return <p className={styles.unavailable}>所选期间没有可绘制的{ariaLabel}数据</p>;
 
   return (
     <div className={`financial-chart-shell ${styles.chart}`}>
       <div className={styles.readout}>
-        <select value={period} aria-label={`${ariaLabel} · 报告期`} onChange={event => setSelected(event.target.value)}>
-          {labels.map(label => <option key={label} value={label}>{label}</option>)}
-        </select>
+        <AppSelect value={period} aria-label={`${ariaLabel} · 报告期`} onChange={event => setSelected(event.target.value)}>
+          {labels.map(label => <SelectOption key={label} value={label}>{label}</SelectOption>)}
+        </AppSelect>
         <dl aria-label={`${period} 财务数据`}>
-          {series.map(item => {
+          {plottedSeries.map(item => {
             const value = item.values[selectedIndex];
             const unit = item.axis === "right" ? rightUnit : leftUnit;
             return <div key={item.key}>
-              <dt><i aria-hidden="true" data-kind={item.kind} style={{ backgroundColor: item.color }} />{item.label}</dt>
+              <dt><i aria-hidden="true" data-kind={item.kind} data-dashed={item.dashed} style={{ color: item.color }} />{item.label}</dt>
               <dd>{formatReading(value, unit)}</dd>
             </div>;
           })}
         </dl>
       </div>
-      <canvas ref={canvasRef} style={{ height }} role="img" aria-label={ariaLabel}
+      <canvas ref={canvasRef} style={{ height }} role="img" tabIndex={0}
+        aria-label={`${ariaLabel} · ${period}，按左右方向键查看相邻报告期，Home 和 End 跳到首末期`}
+        onKeyDown={event => {
+          if (event.ctrlKey || event.metaKey || event.altKey) return;
+          const target = { Home: 0, End: labels.length - 1, ArrowLeft: selectedIndex - 1, ArrowRight: selectedIndex + 1 };
+          if (!Object.hasOwn(target, event.key)) return;
+          event.preventDefault();
+          setSelected(labels[Math.max(0, Math.min(labels.length - 1, target[event.key as keyof typeof target]))]);
+        }}
         onPointerMove={event => { if (event.pointerType === "mouse") inspectPeriod(event); }}
         onPointerDown={inspectPeriod} />
     </div>
@@ -81,7 +102,7 @@ export default function FinancialChart({
 }
 
 function chartMargins(series: FinancialChartSeries[]) {
-  return { top: 12, right: series.some(item => item.axis === "right") ? 55 : 20, bottom: 32, left: 60 };
+  return { top: 12, right: series.some(item => item.axis === "right") ? 55 : 14, bottom: 34, left: 60 };
 }
 
 function formatReading(value: number | null, unit: string) {
@@ -125,15 +146,19 @@ function drawChart(
   const slotWidth = plotWidth / Math.max(1, labels.length);
   const x = (index: number) => margin.left + slotWidth * (index + 0.5);
 
-  const axisColor = dark ? "#b6becb" : "#526173";
-  context.fillStyle = dark ? "rgba(71, 156, 255, .16)" : "rgba(0, 113, 227, .09)";
+  const axisColor = dark ? "#a4b6d0" : "#526680";
+  const emphasis = dark ? "#90b4ff" : "#2454d6";
+  context.fillStyle = dark ? "rgba(144, 180, 255, .105)" : "rgba(36, 84, 214, .07)";
   context.fillRect(x(selectedIndex) - slotWidth / 2, margin.top, slotWidth, plotHeight);
-  context.font = '10px "SFMono-Regular", Menlo, monospace';
+  context.font = '12px system-ui, sans-serif';
   context.textBaseline = "middle";
-  for (let tick = 0; tick <= 4; tick += 1) {
-    const ratio = tick / 4;
+  const divisions = 4;
+  const leftStep = (leftRange.max - leftRange.min) / divisions;
+  const rightStep = (rightRange.max - rightRange.min) / divisions;
+  for (let tick = 0; tick <= divisions; tick += 1) {
+    const ratio = tick / divisions;
     const gridY = margin.top + ratio * plotHeight;
-    context.strokeStyle = "rgba(137, 158, 181, 0.13)";
+    context.strokeStyle = dark ? "#2b3b53" : "#e1e9f3";
     context.lineWidth = 1;
     context.beginPath();
     context.moveTo(margin.left, gridY);
@@ -141,14 +166,19 @@ function drawChart(
     context.stroke();
     context.fillStyle = axisColor;
     context.textAlign = "right";
-    context.fillText(formatAxis(leftRange.max - ratio * (leftRange.max - leftRange.min), leftUnit), margin.left - 7, gridY, margin.left - 8);
+    context.fillText(formatAxis(leftRange.max - tick * leftStep, leftUnit, leftStep), margin.left - 7, gridY, margin.left - 8);
     if (hasRightAxis) {
       context.textAlign = "left";
-      context.fillText(formatAxis(rightRange.max - ratio * (rightRange.max - rightRange.min), rightUnit), width - margin.right + 7, gridY, margin.right - 8);
+      context.fillText(formatAxis(rightRange.max - tick * rightStep, rightUnit, rightStep), width - margin.right + 7, gridY, margin.right - 8);
     }
   }
 
   const barSeries = series.filter((item) => item.kind === "bar");
+  if (barSeries.length) {
+    const baseline = y(0, barSeries[0].axis ?? "left");
+    context.fillStyle = dark ? "#617898" : "#a5b5cb";
+    context.fillRect(margin.left, baseline, plotWidth, 1);
+  }
   const barGroupWidth = Math.min(slotWidth * 0.68, 54);
   const barStep = barGroupWidth / Math.max(1, barSeries.length);
   const barWidth = Math.max(1, barStep - Math.min(2, barStep * 0.2));
@@ -159,20 +189,21 @@ function drawChart(
       if (value == null || !Number.isFinite(value)) return;
       const valueY = y(value, axis);
       const left = x(index) - barGroupWidth / 2 + (seriesIndex + 0.5) * barStep - barWidth / 2;
-      context.fillStyle = item.color;
-      context.strokeStyle = colorWithAlpha(item.color, 0.9);
-      context.lineWidth = 1;
+      const barHeight = Math.max(1, Math.abs(zeroY - valueY));
+      const radius = Math.min(4, barWidth / 2, barHeight / 2);
+      context.fillStyle = index === selectedIndex ? item.color : colorWithAlpha(item.color, .68);
       context.beginPath();
-      context.rect(left, Math.min(zeroY, valueY), barWidth, Math.max(1, Math.abs(zeroY - valueY)));
+      context.roundRect(left, Math.min(zeroY, valueY), barWidth, barHeight,
+        value >= 0 ? [radius, radius, 0, 0] : [0, 0, radius, radius]);
       context.fill();
-      context.stroke();
     });
   });
 
   series.filter((item) => item.kind === "line").forEach((item) => {
     const axis = item.axis ?? "left";
     context.strokeStyle = item.color;
-    context.lineWidth = 1.8;
+    context.lineWidth = 2;
+    context.lineJoin = "round";
     context.setLineDash(item.dashed ? [5, 4] : []);
     context.beginPath();
     let started = false;
@@ -189,11 +220,13 @@ function drawChart(
     context.setLineDash([]);
     item.values.forEach((value, index) => {
       if (value == null || !Number.isFinite(value)) return;
-      context.fillStyle = dark ? "#1c1c1e" : "#ffffff";
-      context.strokeStyle = item.color;
-      context.lineWidth = 1.5;
+      const active = index === selectedIndex;
+      const surface = dark ? "#131f32" : "#ffffff";
+      context.fillStyle = active ? item.color : surface;
+      context.strokeStyle = active ? surface : item.color;
+      context.lineWidth = active ? 2 : 1.5;
       context.beginPath();
-      context.arc(x(index), y(value, axis), 2.8, 0, Math.PI * 2);
+      context.arc(x(index), y(value, axis), active ? 4.8 : 2.8, 0, Math.PI * 2);
       context.fill();
       context.stroke();
     });
@@ -203,11 +236,16 @@ function drawChart(
   context.textAlign = "center";
   context.textBaseline = "top";
   const widestLabel = Math.max(...labels.map(label => context.measureText(label).width));
-  const labelStep = Math.max(1, Math.ceil((widestLabel + 8) / slotWidth));
+  const labelStep = Math.max(1, Math.ceil((widestLabel + 10) / slotWidth));
+  const labelX = (index: number) => Math.min(x(index), width - widestLabel / 2 - 2);
   labels.forEach((label, index) => {
+    if (Math.abs(labelX(index) - labelX(selectedIndex)) < widestLabel + 8) return;
     if ((labels.length - index - 1) % labelStep !== 0) return;
-    context.fillText(label, Math.min(x(index), width - widestLabel / 2 - 1), height - margin.bottom + 10);
+    context.fillText(label, labelX(index), height - margin.bottom + 10);
   });
+  context.fillStyle = emphasis;
+  context.font = "650 12px system-ui, sans-serif";
+  context.fillText(labels[selectedIndex], labelX(selectedIndex), height - margin.bottom + 10, widestLabel);
 }
 
 function rangeFor(series: FinancialChartSeries[]) {
@@ -220,37 +258,45 @@ function rangeFor(series: FinancialChartSeries[]) {
     min = Math.min(0, min);
     max = Math.max(0, max);
   }
-  if (min === max) {
-    const padding = Math.abs(min || 1) * 0.12;
+  // Equivalent ratios may differ by a few floating-point steps across reports.
+  const scale = Math.max(1, Math.abs(min), Math.abs(max));
+  const tolerance = 8 * Number.EPSILON * scale;
+  if (max - min <= tolerance) {
+    const padding = Math.max(0.02, Math.abs(min || 1) * 0.12);
     min -= padding;
     max += padding;
   } else {
-    const padding = (max - min) * 0.1;
+    // Keep four intervals distinct at formatCompact's eight-decimal limit,
+    // including when the tick labels are expressed in millions or billions.
+    const padding = Math.max((max - min) * 0.1, scale * 4e-8);
     if (!hasBars || min < 0) min -= padding;
     if (!hasBars || max > 0) max += padding;
   }
   return { min, max };
 }
 
-function formatAxis(value: number, unit: string): string {
-  if (unit === "%") return `${formatCompact(value)}%`;
+function formatAxis(value: number, unit: string, step: number): string {
+  const compact = (scale: number) => formatCompact(value / scale, step / scale);
+  if (unit === "%") return `${compact(1)}%`;
   const absolute = Math.abs(value);
   if (unit === "USD") {
-    if (absolute >= 1_000_000_000) return `$${formatCompact(value / 1_000_000_000)}B`;
-    if (absolute >= 1_000_000) return `$${formatCompact(value / 1_000_000)}M`;
-    if (absolute >= 1_000) return `$${formatCompact(value / 1_000)}K`;
-    return `$${formatCompact(value)}`;
+    if (absolute >= 1_000_000_000) return `$${compact(1_000_000_000)}B`;
+    if (absolute >= 1_000_000) return `$${compact(1_000_000)}M`;
+    if (absolute >= 1_000) return `$${compact(1_000)}K`;
+    return `$${compact(1)}`;
   }
-  if (unit !== "元") return formatCompact(value);
-  if (absolute >= 100_000_000) return `${formatCompact(value / 100_000_000)}亿`;
-  if (absolute >= 10_000) return `${formatCompact(value / 10_000)}万`;
-  return formatCompact(value);
+  if (unit !== "元") return compact(1);
+  if (absolute >= 100_000_000) return `${compact(100_000_000)}亿`;
+  if (absolute >= 10_000) return `${compact(10_000)}万`;
+  return compact(1);
 }
 
-function formatCompact(value: number): string {
+function formatCompact(value: number, step: number): string {
   const absolute = Math.abs(value);
-  const digits = absolute >= 100 ? 0 : absolute >= 10 ? 1 : 2;
-  return value.toFixed(digits).replace(/\.0+$|(?<=\.[0-9])0+$/, "");
+  const standard = absolute >= 100 ? 0 : absolute >= 10 ? 1 : 2;
+  const digits = Math.min(8, Math.max(standard, Math.ceil(-Math.log10(step))));
+  const label = value.toFixed(digits).replace(/\.0+$|(?<=\.[0-9])0+$/, "");
+  return label === "-0" ? "0" : label;
 }
 
 function colorWithAlpha(color: string, alpha: number): string {

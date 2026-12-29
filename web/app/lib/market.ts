@@ -2,7 +2,7 @@ import { readTradeAudit } from "./tradeIntegrity.ts";
 import { parseCsvRecords } from "./csv.ts";
 import { marketNumber, validMarketDay, validMarketTime } from "./cnMarketValidation.ts";
 import { cnStockCodePattern, usStockSymbolPattern } from "./security.ts";
-import { readCorporateAction, type CorporateAction } from "./corporateActions.ts";
+import { checkUSDistributionScale, readCorporateAction, type CorporateAction } from "./corporateActions.ts";
 import { calculateV3Guides, type GuideSetup } from "./signalGuideV3.ts";
 
 export type Timeframe = "1d" | "60m" | "30m" | "15m" | "5m" | "1m";
@@ -232,9 +232,10 @@ export function parseMarketCsv(content: string): ParsedDataset {
       const values = parseKeyValueCells(record);
       const date = values.get("交易日期") ?? "";
       if (validMarketDay(date)) {
-        const factor = Number(values.get("前复权因子"));
-        const shares = Number(values.get("流通A股本(股)"));
-        const action = readCorporateAction(date, values);
+        if (dailyContexts.has(date)) throw new Error(`${date} 的 #DAY 记录重复`);
+        const factor = marketNumber(values.get("前复权因子"));
+        const shares = marketNumber(values.get("流通A股本(股)"));
+        const action = readCorporateAction(date, values, metadata.get("股票代码"));
         const digits = values.get("原始OHLC小数位");
         const [open, high, low, close] = digits && /^[234](\/[234]){3}$/.test(digits) ? digits.split("/").map(Number) : [];
         dailyContexts.set(date, {
@@ -243,8 +244,8 @@ export function parseMarketCsv(content: string): ParsedDataset {
           ...(open ? { rawPriceDigits: { open, high, low, close } } : {}),
           ...(action ? { action } : {}),
           ...(values.has("权益待核验") || (values.has("权益来源") && !action) ? { actionUnverified: true } : {}),
-          adjustmentFactor: Number.isFinite(factor) && factor > 0 ? factor : undefined,
-          listedAShares: Number.isFinite(shares) && shares > 0 ? shares : undefined,
+          adjustmentFactor: factor != null && factor > 0 ? factor : undefined,
+          listedAShares: shares != null && Number.isSafeInteger(shares) && shares > 0 ? shares : undefined,
           shareCapitalDate: values.get("流通股本生效日") || undefined,
         });
       }
@@ -259,6 +260,8 @@ export function parseMarketCsv(content: string): ParsedDataset {
   }
 
   const headers = records[headerRowIndex].map((header) => header.trim());
+  const named = headers.filter(Boolean);
+  if (new Set(named).size !== named.length) throw new Error("行情 CSV 表头字段重复");
   for (const required of baseRequiredHeaders) {
     if (!headers.includes(required)) {
       throw new Error(`缺少必要字段：${required}`);
@@ -287,7 +290,7 @@ export function parseMarketCsv(content: string): ParsedDataset {
   const levelIndex = column("数据级别");
   const metadataCode = metadata.get("股票代码") ?? "";
   const metadataName = metadata.get("股票名称")?.trim() ?? "";
-  const globalShares = Number(metadata.get("流通A股本(股)"));
+  const globalShares = marketNumber(metadata.get("流通A股本(股)")) ?? NaN;
   const sourceAmountBasis = metadata.get("成交金额口径");
   const dailyAggregate = metadata.get("成交数据级别")?.includes("日K聚合");
   const splitUSAmount = dailyAggregate && metadata.get("市场") === "US"
@@ -322,7 +325,7 @@ export function parseMarketCsv(content: string): ParsedDataset {
     const syntheticDay = dailyAggregate || level?.includes("日K聚合");
     const rawPriceFromFile = rawPriceIndex >= 0 ? marketNumber(record[rawPriceIndex]) : null;
     if (!date || (date !== lastValidDate && !validMarketDay(date)) || !time || !code
-      || price == null || price <= 0 || volume == null || volume < 0
+      || price == null || price <= 0 || volume == null || volume < 0 || !Number.isSafeInteger(volume)
       || (syntheticDay && rawPriceIndex >= 0 && (rawPriceFromFile == null || rawPriceFromFile <= 0))) {
       // Dropping one synthetic point can turn the low or high into the close.
       if (syntheticDay) throw new Error(`第 ${index + 1} 条日K合成记录缺失或无效`);
@@ -371,7 +374,7 @@ export function parseMarketCsv(content: string): ParsedDataset {
     const rawStatus = rawStatusIndex >= 0 ? record[rawStatusIndex]?.trim() : "";
     const status = statusIndex >= 0 ? record[statusIndex]?.trim() : sideFromRawStatus(rawStatus);
     const parsedSequence = sequenceIndex >= 0 ? Number(record[sequenceIndex]) : index - headerRowIndex;
-    const listedAShares = daily?.listedAShares ?? (Number.isFinite(globalShares) && globalShares > 0 ? globalShares : undefined);
+    const listedAShares = daily?.listedAShares ?? (Number.isSafeInteger(globalShares) && globalShares > 0 ? globalShares : undefined);
     rows.push({
       date,
       time,
@@ -404,6 +407,9 @@ export function parseMarketCsv(content: string): ParsedDataset {
   }
 
   rows.sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`) || a.sequence - b.sequence);
+  const usDaily = dailyAggregate && market === "US" && priceBasis.startsWith("新浪美股日K");
+  if (usDaily) checkUSDistributionScale(rows[0].code, rows, dailyContexts);
+  const pendingActions = usDaily && [...dailyContexts.values()].some(day => day.actionUnverified);
   const listedAShares = globalShares;
   const fileAmountBasis = sourceAmountBasis || (headers[amountIndex]?.includes("估算") ? "文件估算成交额（代理）" : "文件成交额");
   const amountBasis = estimatedAmounts
@@ -421,9 +427,9 @@ export function parseMarketCsv(content: string): ParsedDataset {
     amountBasis,
     timePrecision,
     quality: calculateDataQuality(rows, contexts, amountBasis, timePrecision),
-    listedAShares: Number.isFinite(listedAShares) && listedAShares > 0 ? listedAShares : undefined,
+    listedAShares: Number.isSafeInteger(listedAShares) && listedAShares > 0 ? listedAShares : undefined,
     shareCapitalDate: metadata.get("流通股本生效日") || undefined,
-    priceBasis: priceBasis || undefined,
+    priceBasis: pendingActions ? "新浪美股日K · 权益待核验" : priceBasis || undefined,
     ...(metadata.has("复权源") ? { adjustmentSource: metadata.get("复权源") } : {}),
   };
 }
@@ -435,7 +441,8 @@ function parseKeyValueCells(record: string[], values = new Map<string, string>()
     if (separator <= 0) continue;
     const key = cell.slice(0, separator).trim();
     const value = cell.slice(separator + 1).trim();
-    if (["股票代码", "市场", "币种"].includes(key) && values.has(key) && values.get(key) !== value) {
+    if (values.has(key) && values.get(key) !== value && ["股票代码", "市场", "币种", "交易日期", "前复权因子",
+      "流通A股本(股)", "价格口径", "采集时间", "成交数据级别", "成交金额口径", "收盘证据采集时间"].includes(key)) {
       throw new Error(`CSV 中的${key}标识冲突`);
     }
     values.set(key, value);
@@ -924,16 +931,22 @@ function candleBucket(row: TickRow, timeframe: Timeframe): { key: string; label:
   };
 }
 
-export function calculateIndicators(candles: Candle[], guidePolicy: SignalGuidePolicy = {}): IndicatorSet {
-  const closes = candles.map((candle) => candle.close);
-  const ma5 = sma(closes, 5);
-  const ma10 = sma(closes, 10);
-  const ma20 = sma(closes, 20);
+/** Seed with the first observed close. Compute on the full series before slicing the viewport. */
+export function calculateMacd(closes: number[]) {
   const ema12 = ema(closes, 12);
   const ema26 = ema(closes, 26);
   const macdDif = closes.map((_, index) => ema12[index] - ema26[index]);
   const macdDea = ema(macdDif, 9);
   const macdHist = macdDif.map((value, index) => (value - macdDea[index]) * 2);
+  return { ema12, ema26, macdDif, macdDea, macdHist };
+}
+
+export function calculateIndicators(candles: Candle[], guidePolicy: SignalGuidePolicy = {}): IndicatorSet {
+  const closes = candles.map((candle) => candle.close);
+  const ma5 = sma(closes, 5);
+  const ma10 = sma(closes, 10);
+  const ma20 = sma(closes, 20);
+  const { ema12, ema26, macdDif, macdDea, macdHist } = calculateMacd(closes);
   const { upper: bollUpper, mid: bollMid, lower: bollLower } = boll(closes, 20, 2);
   const { k, d, j } = kdj(candles, 9);
   const rsi14 = rsi(closes, 14);

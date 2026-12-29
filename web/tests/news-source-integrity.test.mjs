@@ -326,3 +326,30 @@ test("unobtained approvals and failed votes are never labelled as approved or aw
   }
   assert.equal(disclosureStageText("关于已取得监管机构核准批复的公告"), "通过");
 });
+
+test("a short news preview finds the same security behind a long run of sector stories", async t => {
+  const sizes = [];
+  const list = Array.from({ length: 70 }, (_, i) => ({ ...backup, Art_Title: "其他公司的消息", Art_Url: "https://example.test/" + i }));
+  list.push(backup);
+  mockSources(t, () => new Response("", { status: 429 }), url => {
+    const size = Number(url.searchParams.get("pageSize"));
+    sizes.push(size);
+    return Response.json({ code: 1, data: { list: list.slice(0, size) } });
+  });
+  for (const limit of [5, 30]) {
+    const data = parseNewsCsv(await fetchRemoteNewsCsv(code, limit), code);
+    assert.deepEqual(data.items.map(item => item.title), [backup.Art_Title]);
+  }
+  assert.deepEqual(sizes, [100, 100]);
+});
+
+test("a ticker embedded in another listing or share class is not standalone evidence", async t => {
+  const titles = ["BRK-B earnings", "BRK.A results", "X.AAPL rises", "AAPL-C outlook", "$AAPL-D falls", "AAPL.US results"];
+  mockSources(t, () => Response.json({ data: { list: titles.map((title, i) => ({
+    ...article, title, url: "https://example.test/story/" + i,
+  })) } }), () => new Response("", { status: 503 }));
+  for (const [symbol, expected] of [["BRK", []], ["BRK.B", [titles[0]]], ["AAPL", [titles[5]]]]) {
+    const data = parseNewsCsv(await fetchUSNewsCsv(symbol, 10), symbol);
+    assert.deepEqual(data.items.map(item => item.title), expected);
+  }
+});

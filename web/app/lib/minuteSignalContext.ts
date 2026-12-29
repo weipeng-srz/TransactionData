@@ -93,6 +93,16 @@ function evidenceScore(checks: (boolean | null)[]) {
   return known.length ? `${known.filter(Boolean).length}/${known.length}` : "待核验";
 }
 
+// Last two completed continuous-auction blocks. The 14:57–15:00 auction
+// cannot complete a third one, and the first afternoon pair ends at 13:10.
+export function candidateFiveMinuteCloses(series: MinuteSeries, through: string) {
+  const asOf = through < "14:57" ? through : "14:57";
+  const end = offset("CN", asOf);
+  if (asOf >= "13:00" && end < 130) return null;
+  const pair = pairAt(completedBars(series, "CN", asOf), end, 5);
+  return pair && [pair.prior, pair.recent].map(bar => ({ time: bar.time, price: bar.close }));
+}
+
 /** Research overlay only. No quote after the trigger enters the classification or its scores. */
 export function reviewMinuteSignal(signal: Signal, series: MinuteSeries | undefined, market: StockMarket, daily?: MinuteDailyInput) {
   const price = signal.price;

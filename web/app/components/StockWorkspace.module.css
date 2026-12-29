@@ -3,17 +3,27 @@
 .header { margin-bottom: 6px; padding: 4px 0 0; overflow-wrap: anywhere; }
 .breadcrumb { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; font-size: 12px; color: var(--apple-secondary); }
 .breadcrumb button { padding: 0; border: 0; background: transparent; color: var(--apple-accent); font: inherit; cursor: pointer; }
-.heading { display: flex; align-items: center; flex-wrap: wrap; gap: 16px 28px; }
+.heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px 24px;
+  padding: 16px 20px;
+  background: var(--apple-surface);
+  border: 1px solid var(--apple-border);
+  border-radius: var(--platform-panel-radius) var(--platform-panel-radius) 0 0;
+}
+.missingQuote { margin-right: 10px; color: var(--apple-warning); font-weight: 600; }
 .identity { min-width: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 10px; }
 .identity h1 { margin: 0; font-size: 25px; line-height: 1.3; letter-spacing: -.4px; }
-.identity span, .identity small { color: var(--apple-secondary); font-size: 12px; }
-.identity span { font-weight: 600; white-space: nowrap; }
+.identity > span, .identity small { color: var(--apple-secondary); font-size: 12px; }
+.identity > span { font-weight: 600; white-space: nowrap; padding: 3px 7px; border-radius: 5px; background: var(--apple-surface-soft); }
 .identity small { flex-basis: 100%; line-height: 1.5; }
-.identity select { max-width: 100%; }
+.identity [data-select] { max-width: 100%; }
 .price { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
-.price strong { font-size: 26px; font-weight: 650; }
+.price strong { font-size: 29px; line-height: 1.2; font-weight: 680; letter-spacing: -.025em; }
 .price span { font-size: 14px; font-weight: 560; }
-.prices { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; font-variant-numeric: tabular-nums; }
+.prices { min-width: 0; flex: 1 1 210px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; font-variant-numeric: tabular-nums; }
 .primaryQuote, .extended { display: grid; min-width: 0; gap: 3px; }
 .prices small { color: var(--apple-secondary); font-size: 12px; line-height: 1.5; }
 .extended { padding-inline-start: 16px; border-inline-start: 1px solid var(--apple-border); }
@@ -27,17 +37,19 @@
 .quoteStats {
   display: flex;
   flex-wrap: wrap;
-  gap: 1px;
-  margin: 10px 0 0;
+  gap: 0;
+  margin: 0;
   font-variant-numeric: tabular-nums;
   border: 1px solid var(--apple-border);
-  border-radius: 12px;
-  background: var(--apple-border);
+  border-top: none;
+  border-radius: 0 0 var(--platform-panel-radius) var(--platform-panel-radius);
+  background: var(--apple-surface-soft);
   overflow: hidden;
 }
-.quoteStats > div { flex: 1 1 0; min-width: 0; padding: 10px 14px; background: var(--apple-surface); }
+.quoteStats > div { flex: 1 1 0; min-width: 0; padding: 10px 18px; }
+.quoteStats > div + div { border-inline-start: 1px solid var(--apple-border); }
 .quoteStats dt { color: var(--apple-secondary); font-size: 12px; }
-.quoteStats dt small { font-size: 11px; }
+.quoteStats dt small { font-size: 12px; }
 .quoteStats dd { margin: 4px 0 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .quoteStats .missing { color: var(--apple-secondary); font-weight: 400; }
 .dayRange, .printSource { display: none; }
@@ -46,7 +58,7 @@
 .dayRange strong { color: var(--apple-text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .dayRange i { position: relative; flex: 1; height: 4px; border-radius: 4px; background: var(--apple-border-strong); }
 .dayRange b { position: absolute; top: 50%; width: 10px; height: 10px; border-radius: 50%; background: var(--apple-accent); transform: translate(-50%, -50%); box-shadow: 0 0 0 2px var(--apple-page); }
-.connection { margin: 6px 0 12px; font-variant-numeric: tabular-nums; }
+.connection { margin: 6px 0 2px; font-variant-numeric: tabular-nums; }
 .sources > summary.sourceSummary { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; min-height: 36px; padding: 4px 0; }
 .sourceSummary::-webkit-details-marker { display: none; }
 .sourceSummary::before { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
@@ -62,11 +74,24 @@
 .retry > button:global(.retry-button) { min-height: 36px; border: none; background: var(--action-fill); color: white; border-radius: 8px; font-size: 13px; }
 .sources > .sourceSummary { overflow-wrap: anywhere; line-height: 1.6; font-size: 13px; }
 .sources > .sourceSummary:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 2px; border-radius: 4px; }
-.metadata { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--apple-secondary); font-size: 11px; }
-.sources { margin-bottom: 12px; }
+.metadata { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--apple-secondary); font-size: 12px; }
+.sources { margin-bottom: 8px; }
+.content > :global(.study-note) { line-height: 1.55; color: var(--apple-secondary); background: var(--apple-surface); }
+.content > :global(.study-note[role="status"]) { background: var(--accent-soft); color: var(--apple-text); }
+.content > :global(.study-note[role="alert"]),
+.content > :global(.study-note[role="note"]) { color: var(--apple-text); border-inline-start: 3px solid var(--apple-warning); background: color-mix(in srgb, var(--apple-warning) 8%, var(--apple-surface)); }
+.content > :global(.study-note[role="note"]) strong { color: var(--apple-warning); }
+.content > :global(.study-note[role="note"]) small { font-size: 12px; color: var(--apple-secondary); }
 .sources > summary, .chartSettings > summary, .technicalDetails > summary { width: fit-content; padding: 10px 0; color: var(--apple-secondary); font-size: 13px; font-weight: 600; cursor: pointer; }
 .sources :global(.query-strip) { margin-top: 4px; }
-.overviewSummary { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 28px; margin-bottom: 14px; }
+.overviewSummary { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; margin: 2px 0 14px; }
+.overviewSummary > div:first-child strong { font-size: 19px; color: var(--apple-accent); }
+.overviewSummary > div:first-child small { font-size: 13px; color: var(--teal); font-weight: 600; }
+.overviewSummary > div:first-child small.scoreNotice { color: var(--apple-warning); }
+.overviewSummary > div:nth-child(2) { padding-inline: 22px; border-inline: 1px solid var(--apple-border); }
+@media (max-width: 1023px) {
+  .overviewSummary > div:nth-child(2) { padding-inline: 0; border-inline: none; }
+}
 .overviewSummary progress { appearance: none; height: 6px; width: 82px; align-self: center; border: 0; border-radius: 6px; overflow: hidden; background: var(--apple-fill); }
 .overviewSummary progress::-webkit-progress-bar { background: var(--apple-fill); }
 .overviewSummary progress::-webkit-progress-value { background: var(--apple-accent); }
@@ -74,10 +99,75 @@
 .workspace :global(.news-card) > details { margin-inline: clamp(12px, 1.5vw, 20px); }
 .overviewSummary strong { font-size: 15px; font-variant-numeric: tabular-nums; }
 .overviewSummary small { font-size: 12px; }
-.overviewSummary > div { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; font-size: 13px; }
+.overviewSummary > div { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; font-size: 14px; min-width: 0; }
 .overviewSummary span, .overviewSummary small { color: var(--apple-secondary); }
+
+/* Opening a score explanation must not move the other two panels. */
+.workspace :global(.stock-score-layout) { align-items: start; }
+.workspace :global(.stock-score-compact) { align-self: start; }
+.workspace :global(.stock-score-verdict) { container-type: inline-size; }
+.workspace :global(.stock-score-disclaimer) p { text-align: start; }
+.workspace :global(.dimension-reasons) ul { overflow-wrap: anywhere; }
+@container (max-width: 295px) {
+  .workspace :global(.stock-score-guardrails) { grid-template-columns: minmax(0, 1fr); }
+  .workspace :global(.stock-score-guardrails) > div {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px;
+    border-right: 0;
+    padding-block: 7px;
+  }
+  .workspace :global(.stock-score-guardrails) > div + div { border-top: 1px solid var(--apple-border); }
+  .workspace :global(.stock-score-guardrails) dd { text-align: end; }
+}
+
+.workspace :global(.legacy-financial-summary) > summary { min-height: 44px; color: var(--apple-accent); }
+.workspace :global(.financial-report-card) > header { flex-wrap: wrap; gap: 4px 12px; }
+.workspace :global(.financial-report-card) > header span { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 410px) {
+  .workspace :global(.revenue-column) { grid-template-rows: 18px minmax(80px, 1fr) 20px 36px; }
+  .workspace :global(.revenue-column) > span:last-child { white-space: normal; overflow-wrap: anywhere; }
+}
 .market { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .market > :global(.chart-card) { min-width: 0; grid-area: auto; }
+/* Fullscreen fixes the container height; allow full-height rows and scroll past the chart. */
+.market:global(#stock-market):fullscreen {
+  grid-auto-rows: max-content;
+  align-content: start;
+  overflow: auto;
+  background: var(--apple-page);
+}
+.market .chartAction {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  min-height: 36px;
+  font: 600 13px var(--apple-font);
+  color: var(--apple-text);
+  background: var(--apple-surface);
+  border: 1px solid var(--apple-border-strong);
+  border-radius: var(--platform-control-radius);
+  cursor: pointer;
+}
+.market .chartAction svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.market .chartAction:hover { color: var(--apple-accent); border-color: currentColor; }
+.market .chartAction:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 2px; }
+.market .exitFullscreen, .market:fullscreen .enterFullscreen { display: none; }
+.market:fullscreen .exitFullscreen { display: inline-flex; }
+.market :global(.chart-toolbar-title) strong { font-size: 17px; }
+.market :global(.ohlc-ribbon) span,
+.market :global(.ohlc-ribbon) b,
+.market :global(.ohlc-ribbon) strong,
+.chartSettings :global(.benchmark-select),
+.chartSettings :global(.benchmark-select) [data-select],
+.chartSettings :global(.indicator-toggles) button { font-size: 13px; }
+.chartSettings[open] > div { padding: 12px; background: var(--apple-surface-soft); border-radius: 10px; }
+.chartSettings > summary { color: var(--apple-accent); }
+@media (max-width: 820px) {
+  .market .chartAction { min-height: 44px; }
+  .chartSettings :global(.benchmark-select) { flex: 1 0 100%; width: 100%; min-width: 0; justify-content: space-between; flex-wrap: wrap; }
+  .chartSettings :global(.benchmark-select) [data-select] { flex: 1 1 164px; min-height: 44px; max-width: 100%; }
+}
 .chartSettings { flex-basis: 100%; min-width: 0; }
 .chartSettings > div { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding-bottom: 8px; }
 .market :global(.chart-window-info) {
@@ -207,7 +297,39 @@
 .supplement :global(.us-session-row) { width: 100%; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; }
 .supplement :global(.us-session-row) > strong:nth-child(2) { font-size: 16px; }
 .supplement :global(.us-session-row) > span:nth-child(n + 3) { grid-column: 1 / -1; overflow-wrap: anywhere; }
-.models { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.models { --apple-caption-size: 13px; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.models :global(.next-day-header) h2 { font-size: 19px; }
+.models :global(.next-day-controls) label { color: var(--apple-secondary); }
+.models :global(.next-day-mode-switch) button { min-height: 48px; }
+.models :global(.next-day-mode-switch) button:global(.active) {
+  color: var(--apple-accent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--apple-accent) 40%, transparent);
+}
+.models :global(.next-day-mode-switch) small { color: var(--apple-secondary); opacity: 1; }
+.models :global(.next-day-basis) { border: 0; border-inline-start: 3px solid var(--apple-accent); background: var(--apple-surface-soft); border-radius: 0 8px 8px 0; }
+.models :global(.next-day-method) > div:not(:has(table)) { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.models :global(.advanced-research-columns),
+.models :global(.event-study-list) article { align-items: start; }
+.models :global(.event-returns) { padding-top: 3px; }
+@media (min-width: 761px) {
+  .models :global(.event-returns) { grid-template-columns: repeat(3, minmax(7ch, auto)); gap: 8px; }
+}
+@media (max-width: 480px) {
+  .models :global(.backtest-card) :global(.rail-heading) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .models :global(.backtest-card) :global(.rail-heading) input { min-width: 72px; }
+}
+.models :global(.factor-row) > div:first-child strong { flex-shrink: 0; font-size: 13px; }
+.models :global(.factor-row) > div:first-child span { white-space: normal; overflow-wrap: anywhere; text-align: right; }
+@media (max-width: 560px) {
+  .models :global(.next-day-controls) { grid-template-columns: minmax(176px, 1.65fr) minmax(0, 1fr); }
+  .models :global(.next-day-controls) [data-select] { min-height: 44px; }
+  .models :global(.next-day-asof) { padding-block: 7px; line-height: 1.5; }
+}
+@media (max-width: 359px) {
+  .models :global(.next-day-controls), .models :global(.next-day-mode-switch) { grid-template-columns: minmax(0, 1fr); }
+  .models :global(.next-day-controls) label { grid-template-columns: 65px minmax(0, 1fr); align-items: center; }
+}
 /* The professional backtest card still has legacy page-level grid coordinates. */
 .models > :is(:global(.next-day-card), :global(.backtest-card), :global(.advanced-research-panel)) { min-width: 0; grid-area: auto; margin-top: 0; }
 .newsSummary { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; font-size: 12px; }
@@ -217,6 +339,21 @@
 .newsSources ol { display: grid; gap: 10px; padding: 0 0 0 14px; border-left: 2px solid var(--apple-border); }
 .newsSources li { display: grid; gap: 3px; line-height: 1.5; overflow-wrap: anywhere; }
 .newsSources a { color: var(--apple-text); text-underline-offset: 3px; }
+.workspace :global(.news-feed) { overflow-wrap: anywhere; }
+.workspace :global(.news-feed):has(:global(.basic-news-more)) {
+  max-height: min(660px, max(320px, 100svh - var(--mobile-banner-offset, var(--desktop-banner-offset, 88px)) - 76px));
+  scroll-padding-block-end: 54px;
+}
+.workspace :global(.news-feed) :global(.basic-news-more) {
+  position: sticky;
+  bottom: 0;
+  border-radius: 0;
+  border: 0;
+  border-top: 1px solid var(--apple-border);
+  color: var(--apple-accent);
+  background: var(--apple-surface);
+}
+.workspace :global(.news-feed) :global(.basic-news-more):hover { background: var(--apple-surface-soft); }
 .workspace :global([id]) { scroll-margin-top: 156px; }
 .printing :global([role="tabpanel"][hidden]) { display: block !important; }
 @media print {
@@ -236,8 +373,9 @@
   .breadcrumb { margin-bottom: 0; font-size: 13px; }
   .breadcrumb button { min-height: 30px; }
   .breadcrumb button:hover { text-decoration: underline; text-underline-offset: 3px; }
-  .heading { gap: 8px 24px; }
-  .identity h1 { font-weight: 650; }
+  .heading { gap: 10px 24px; }
+  .identity h1 { font-weight: 680; }
+  .identity small, .prices small { font-size: 13px; }
   .actions > button, .positionNavigation button { border-radius: 9px; font-size: 13px; }
   .positionNavigation { padding: 0; }
   .positionNavigation button { min-height: 34px; cursor: pointer; }
@@ -246,7 +384,7 @@
   .quoteStats dd { font-size: 16px; }
   .metadata { font-size: 12px; line-height: 1.5; }
   .content > :global(.study-note) { margin-block: 6px; padding: 7px 12px; border-radius: 8px; }
-  .content > :global(.study-note[role="alert"]) { border-inline-start: 3px solid var(--apple-warning); }
+
   .content > :global(details.study-note) > summary { margin: 0; }
   .sources { margin-bottom: 0; }
   .sources > summary { padding-block: 8px; line-height: 1.5; }
@@ -257,8 +395,7 @@
   .chartSettings > div > :global(.indicator-toggles) { flex: 0 0 auto; max-width: 100%; flex-wrap: wrap; }
 }
 @media (min-width: 1120px) {
-  .quoteStats > div { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; padding: 12px 14px; }
-  .quoteStats dd { margin: 0; font-size: 15px; }
+  .quoteStats dd { font-size: 17px; }
   .quoteStats dt { font-size: 13px; }
   .content .positionNavigation { padding: 0; font-size: 13px; }
   .content .positionNavigation button { min-height: 34px; border-radius: 9px; }
@@ -268,6 +405,7 @@
   .dayRange { display: grid; gap: 5px; flex: 1 0 154px; max-width: 220px; font-size: 12px; color: var(--apple-secondary); }
   .heading .identity { min-width: 190px; max-width: 320px; }
   .heading:has(.extended) .dayRange { display: none; }
+  .heading:has(.extended) .prices { flex-basis: 380px; }
 }
 @media (min-width: 1560px) {
   .heading:has(.extended) .dayRange { display: grid; }
@@ -287,6 +425,7 @@
   .market :global(.study-toolbar .study-actions) a { padding-block: 8px; }
   .breadcrumb button { min-height: 44px; }
   .actions > button { min-height: 44px; border-radius: 9px; }
+  .heading { padding: 12px; }
   .quoteStats > div { padding: 8px 10px; }
   .metadata { font-size: 12px; gap: 4px 12px; line-height: 1.5; overflow-wrap: anywhere; }
   .market :global(.chart-window-info) { width: 100%; }
@@ -307,6 +446,10 @@
   .actions { width: 100%; margin-left: 0; }
   .actions > button { flex-grow: 1; }
   .quoteStats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .quoteStats > div:nth-child(4) { border-inline-start: 0; }
+  .quoteStats > div:nth-child(n + 4) { border-top: 1px solid var(--apple-border); }
+  .quoteStats > div { display: flex; flex-direction: column; justify-content: space-between; }
+  .prices { flex-basis: 100%; }
   .technicalGrid { grid-template-columns: minmax(0, 1fr); }
   .technicalGrid > :global(.intent-card) { grid-column: auto; }
   .supplement :global(.realtime-quote-strip) { grid-template-columns: repeat(6, minmax(0, 1fr)); }

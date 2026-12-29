@@ -391,11 +391,22 @@ test("workbench and screener do not promote sealed, unverified or stale candidat
   assert.deepEqual(select({}, new Date(now.getTime() + 120_000)), []);
 });
 
-test("uses a profit color that meets normal-text contrast on the light workbench surface", () => {
+test("positive profit meets normal-text contrast on both workbench surfaces", () => {
   const css = readFileSync(new URL("../app/components/PortfolioWorkbenchSummary.module.css", import.meta.url), "utf8");
-  const match = css.match(/--workbench-positive:\s*(#[0-9a-f]{6})/i);
-  assert.ok(match);
-  assert.ok(contrastRatio(match[1], "#f8f8fa") >= 4.5);
+  const portfolio = readFileSync(new URL("../app/components/PortfolioHome.module.css", import.meta.url), "utf8");
+  const theme = readFileSync(new URL("../app/apple-refinement.css", import.meta.url), "utf8");
+  assert.match(css, /\.positive\s*\{[^}]*color:\s*var\(--workbench-positive\)/);
+  assert.match(css, /--workbench-positive:\s*var\(--portfolio-red\)/);
+  assert.match(css, /\.kpis\s*\{[^}]*background:\s*var\(--portfolio-surface\)/);
+  assert.match(portfolio, /--portfolio-red:\s*var\(--apple-rise\)/);
+  assert.match(portfolio, /--portfolio-surface:\s*var\(--apple-surface\)/);
+  for (const rule of [/:root\s*\{([^}]+)\}/, /:root\[data-appearance="dark"\]\s*\{([^}]+)\}/]) {
+    const tokens = theme.match(rule)?.[1];
+    const text = tokens?.match(/--apple-rise:\s*(#[0-9a-f]{6})/i)?.[1];
+    const surface = tokens?.match(/--apple-surface:\s*(#[0-9a-f]{6})/i)?.[1];
+    assert.ok(text && surface);
+    assert.ok(contrastRatio(text, surface) >= 4.5, text + " on " + surface);
+  }
 });
 
 test("rounds the workbench KPI strip into the bottom of the summary card", () => {

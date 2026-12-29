@@ -4,7 +4,7 @@ import { useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { compactNumber, formatNumber, type Candle, type IntentAnalysis } from "../../lib/market";
 import { calculateHoldingMetrics, type StockHolding, type StockHoldings } from "../../lib/holdings";
-import { unverifiedOpening } from "../../lib/holdingTrades";
+import { positionDayEvidence } from "../../lib/holdingTrades";
 import { currencyOf, marketOf, stockStorageKey, type StockCurrency } from "../../lib/security";
 import type { PortfolioHoldingAnalysis } from "../../lib/portfolioWorkbench";
 import type { WatchlistStock } from "../../lib/watchlist";
@@ -14,6 +14,7 @@ import { buildPortfolioPredictionConclusion } from "../../lib/portfolioPredictio
 import { formatCapitalAmount } from "../../lib/portfolioPresentation";
 import type { PortfolioQuote, QuoteStatus } from "./types";
 import { attributeDay, describeQuote, exchangeClock, sessionHoldingProfit } from "../../lib/quoteEvidence";
+import { currentExtendedQuote } from "../../lib/usMinuteSession";
 import { describePortfolioFeeds, portfolioFeedAvailability, type PortfolioRetryTarget } from "./portfolioFeedStatus";
 import type { HoldingRowEvidence } from "./holdingRowEvidence";
 import HoldingDailyLevels from "./HoldingDailyLevels";
@@ -81,10 +82,8 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
 }) {
   const currency = currencyOf(stock);
   const metrics = holding && quote.price != null && quote.price > 0 ? calculateHoldingMetrics(holding.shares, holding.cost, quote.price) : null;
-  const dayProfit = holding ? sessionHoldingProfit(holding, quote) : null;
-  const unexplained = holding && unverifiedOpening(holding, quote.date)
-    ? "成交前余额缺少流水，当日盈亏待核对"
-    : quote.date && holding?.trades?.some(trade => trade.date > quote.date) ? "报价早于最近成交，等待更新" : "";
+  const unexplained = holding && quote.date && positionDayEvidence(holding, quote.date).issue;
+  const dayProfit = holding && !unexplained ? sessionHoldingProfit(holding, quote) : null;
   const trades = holding?.trades && dayProfit != null && quote.price != null && quote.previousClose != null
     ? attributeDay(holding, quote.date, quote.price, quote.previousClose, quote.priceReview?.result?.change ?? quote.price - quote.previousClose) : null;
   const changed = holding?.updatedAt && quote.date && exchangeClock(marketOf(stock), new Date(holding.updatedAt)).date >= quote.date;
@@ -94,6 +93,7 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
   const feedRows = [["报价", feeds.quote], ["分钟 K", feeds.minute], ["日 K", feeds.daily]] as const;
   const { retryDaily, retryRealtime } = portfolioFeedAvailability(feedQuote, feeds);
   const priceStamp = [feeds.quote.dataTime, feeds.quote.source].filter(Boolean).join(" · ");
+  const extended = currency === "USD" ? currentExtendedQuote(feedQuote, !!feedQuote.quoteRefreshFailed) : null;
   const check = feedQuote.crossCheck;
   const blocked = quote.priceReview?.valuationBlocked;
   const valuationStatus = check?.status === "conflict" ? "报价冲突" : blocked ? (feeds.quote.state === "unavailable" ? "收盘价待核验" : "股数待核验") : "待报价";
@@ -153,7 +153,15 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
         <strong>{formatUnitPrice(feedQuote.price, currency)}</strong>
         <span className={tone}>{blocked ? "原始价，仅供核对" : quote.priceReview?.result ? `理论总回报 ${signedPercent(quote.priceReview.result.totalPct)}`
           : quote.change == null || quote.changePct == null ? "—" : `${quote.change >= 0 ? "+" : ""}${formatNumber(quote.change, currency === "USD" ? 4 : 3)}  ${signedPercent(quote.changePct)}`}</span>
-        {feeds.quote.dataTime ? <small className={styles.quoteEvidence} title={priceStamp} aria-label={priceStamp}>{feeds.quote.dataTime}</small> : null}
+        {feeds.quote.dataTime ? <small className={styles.quoteEvidence} title={priceStamp} aria-label={priceStamp}>
+          {extended && (feedQuote.quoteKind === "daily-close" || feedQuote.quoteKind === "daily-bar" ? "日 K " : "常规盘 ")}{feeds.quote.dataTime}
+        </small> : null}
+        {extended && <small className={styles.quoteEvidence} title={extended.note}>
+          {extended.session} {extended.price == null ? "暂无报价" : <>
+            {formatUnitPrice(extended.price, currency)}{extended.stale && (extended.tradedAt ? " · 旧价" : " · 仅报价")}
+            <br />{extended.tradedAt ? "成交" : "报价"} {extended.stamp}
+          </>}
+        </small>}
         {quote.error ? <small title={quote.error}>{quote.error}</small> : null}
         {(retryRealtime || retryDaily) && <div className={styles.retryGroup}>
           {retryRealtime && <button className={styles.retryLink} type="button" onClick={() => onRetry("realtime")}
@@ -322,9 +330,11 @@ function WatchlistScoreBadge({
   const showDetails = () => {
     const rect = anchorRef.current?.getBoundingClientRect();
     if (rect) {
-      const width = Math.min(330, window.innerWidth - 24);
-      const left = Math.min(Math.max(12, rect.left), Math.max(12, window.innerWidth - width - 12));
-      const top = rect.bottom + 9 + 430 > window.innerHeight ? Math.max(12, rect.top - 439) : rect.bottom + 9;
+      // Open beside the row so the tooltip never covers its own trigger.
+      const width = Math.min(360, window.innerWidth - 24);
+      const right = rect.left + rect.width;
+      const left = right + width + 12 <= window.innerWidth ? right : Math.max(12, rect.left - width);
+      const top = Math.max(12, Math.min(rect.top, window.innerHeight - 472));
       setPopoverPosition({ left, top });
     }
     setDetailsVisible(true);
@@ -339,9 +349,10 @@ function WatchlistScoreBadge({
       onFocusCapture={() => { if (!isMobilePopover()) showDetails(); }}
       onBlurCapture={() => { if (!isMobilePopover()) setDetailsVisible(false); }}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && isMobilePopover() && detailsVisible) {
+        if (event.key === "Escape" && detailsVisible) {
           event.stopPropagation();
-          closeMobilePopover();
+          if (isMobilePopover()) closeMobilePopover();
+          else setDetailsVisible(false);
         }
       }}
       onClick={(event) => event.stopPropagation()}
@@ -381,9 +392,20 @@ function WatchlistScoreBadge({
         <button type="button" onClick={onEdit} aria-label={`${hasHolding ? "调整" : "记录"} ${stockName} 的持仓`}>{hasHolding ? "调持仓" : "记持仓"}</button>
       </div>
       {!priority && detailsVisible && prediction && conclusion && popoverPosition ? createPortal((
-        <div className={styles.scorePopover} id={popoverId} role={isMobilePopover() ? "region" : "tooltip"} aria-label={isMobilePopover() ? `${stockName} 预测说明` : undefined} style={popoverPosition}>
+        <div className={styles.scorePopover} id={popoverId} role={isMobilePopover() ? "region" : "tooltip"}
+          aria-label={isMobilePopover() ? `${stockName} 预测说明` : undefined} style={popoverPosition}
+          ref={(popover) => {
+            // A hover-triggered tooltip can open while focus stays elsewhere.
+            if (!popover || isMobilePopover()) return;
+            const owner = popover.ownerDocument;
+            const dismiss = (event: KeyboardEvent) => {
+              if (event.key === "Escape") setDetailsVisible(false);
+            };
+            owner.addEventListener("keydown", dismiss);
+            return () => owner.removeEventListener("keydown", dismiss);
+          }}>
           <button className={styles.scorePopoverClose} type="button" onClick={closeMobilePopover}>关闭预测说明</button>
-          <header><div><span>NEXT SESSION PREDICTION</span><strong>{stockName} · {prediction.target.label}</strong></div><b>{label}</b></header>
+          <header><div><span>明日预测</span><strong>{stockName} · {prediction.target.label}</strong></div><b>{label}</b></header>
           <p>{hasHolding ? prediction.decisionSupport.summary : "尚无持仓，以下为模型观察数据。"}</p>
           <div className={styles.predictionMetrics}>
             <div><span>上涨概率</span><strong>{probabilityPercent(prediction.prediction.upProbability)}</strong></div>

@@ -58,6 +58,7 @@ export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: SharedRe
     date: snapshot.date,
     time: snapshot.time,
     marketStatus: snapshot.marketStatus,
+    usExtended: market === "US" ? snapshot.usExtended : undefined,
     source: snapshot.source,
     crossCheck: snapshot.crossCheck,
     fetchedAt: snapshot.fetchedAt,

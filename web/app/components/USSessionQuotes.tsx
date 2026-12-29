@@ -1,10 +1,11 @@
 import type { RealtimeSnapshot } from "../lib/realtimeMarket";
 import { equitySessionClose } from "../lib/equitySessions";
-import { usDataAge } from "../lib/usMinuteSession";
+import { currentExtendedQuote, usDataAge } from "../lib/usMinuteSession";
 import { fundObjectives, fundReviewDate, fundTarget } from "../lib/usFundProfiles";
 
 export default function USSessionQuotes({ quote, stale }: { quote: RealtimeSnapshot; stale?: boolean }) {
-  const ext = quote.usExtended;
+  const active = currentExtendedQuote(quote, Boolean(stale));
+  const ext = active?.price != null ? quote.usExtended : undefined;
   const dailyFallback = quote.quoteKind === "daily-bar" || quote.quoteKind === "daily-close";
   const close = equitySessionClose("US", quote.date);
   const fund = fundObjectives.get(quote.code);
@@ -18,11 +19,10 @@ export default function USSessionQuotes({ quote, stale }: { quote: RealtimeSnaps
       const item = regular ? dailyFallback ? undefined : quote : ext?.session === session ? ext : undefined;
       return <div className="orderbook-heading" key={session}><div className="us-session-row">
         <strong>{session === "夜盘时段" ? "夜盘（暗盘）" : session}</strong>
-        {item ? <strong>${item.price.toFixed(item.price < 1 ? 4 : 3)}</strong> : <span>未覆盖</span>}
+        {item ? <strong>${item.price.toFixed(item.price < 1 || !regular ? 4 : 3)}</strong> : <span>未覆盖</span>}
         {item && <>
-          <span>{item.date} {item.time || "无时间"} · {regular ? quote.source : "新浪扩展报价"}</span>
-          <span>{usDataAge(item.date, item.time, quote.fetchedAt)}</span>
-          {!regular && !ext?.volumeVerified && <span>成交量待核验，仅供观察</span>}
+          <span>{!regular && (ext?.tradedAt ? "成交 " : "报价 ")}{item.date} {item.time || "无时间"} · {regular ? quote.source : active?.note}</span>
+          <span>{usDataAge(item.date, item.time, item.fetchedAt ?? quote.fetchedAt)}</span>
         </>}
       </div></div>;
     })}
@@ -32,7 +32,7 @@ export default function USSessionQuotes({ quote, stale }: { quote: RealtimeSnaps
     </div></div>}
     <div className="orderbook-heading"><div>
       <strong>{quote.date} {close ? "常规盘 09:30–" + close.slice(0, 5) : "交易日待核验"}</strong>
-      <span>扩展时段只列上游最近一条记录，仅供观察。B/S 和持仓估算需核验常规盘数据。</span>
+      <span>扩展时段只列当前时段的独立记录。B/S 和持仓估算需核验常规盘数据。</span>
     </div></div>
     {fund && <div className="orderbook-heading"><div>
       <a target="_blank" rel="noreferrer" href={fund.url}>{quote.code} 发行人资料 ↗</a>

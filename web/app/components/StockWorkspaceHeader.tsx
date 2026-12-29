@@ -8,8 +8,9 @@ import styles from "./StockWorkspace.module.css";
 
 type QuoteStat = { label: string; value: string; title?: string; unit?: string };
 
-export default function StockWorkspaceHeader({ name, code, market, status, quoteStamp, navigation, price, change, direction, extended, dayRange, stats, viewMode, onViewModeChange, onBack, backLabel, onRefresh, onShare, busy, selection }: {
+export default function StockWorkspaceHeader({ name, code, market, status, quoteStamp, quoteUnavailable, navigation, price, change, direction, extended, dayRange, stats, viewMode, onViewModeChange, onBack, backLabel, onRefresh, onShare, busy, selection }: {
   extended?: ReturnType<typeof currentExtendedQuote>;
+  quoteUnavailable?: boolean;
   name: string; code: string; market: string; status: string; price: string; change: string; direction: string;
   dayRange?: { low: number; high: number; price: number } | null;
   stats: QuoteStat[]; viewMode: ViewMode;
@@ -36,7 +37,10 @@ export default function StockWorkspaceHeader({ name, code, market, status, quote
             {extended && <small>常规盘</small>}<strong className={price === "—" ? undefined : direction}>{price}</strong>
             <span className={price === "—" ? undefined : direction}>{change}</span>
           </div>
-          {quoteStamp && <small>{quoteStamp}</small>}
+          {(quoteUnavailable || quoteStamp) && <small>
+            {quoteUnavailable && <span className={styles.missingQuote}>实时报价暂缺</span>}
+            {quoteStamp}
+          </small>}
         </div>
         {extended && <div className={styles.extended} aria-label="美股扩展时段报价">
           <div><span>{extended.session}</span><strong>{extended.price == null ? "—" : "$" + extended.price.toFixed(extended.price < 1 ? 4 : 3)}</strong></div>

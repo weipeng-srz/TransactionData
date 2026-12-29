@@ -82,7 +82,13 @@ export default function StockReviewEntry({ code, name, market, active, researchT
           <dl className={styles.prices}>
             <div><dt>{entry.quoteTime ? "观察参考价" : "操作时价格"}</dt><dd>{money(entry.operationPrice, market)}</dd></div>
             <div><dt>{quote?.stale ? "上次行情价" : "最新行情价"}</dt><dd>{money(quote?.price ?? null, market)}</dd></div>
-            <div><dt>{entry.quoteTime ? "观察报价后涨跌" : "操作后标的涨跌"}</dt><dd data-direction={change ? change.percent > 0 ? "up" : change.percent < 0 ? "down" : "" : ""}>{change ? `${signed(change.percent)}%` : "—"}</dd>{change && <small>{signed(change.amount, 4)} {market === "US" ? "USD" : "CNY"}</small>}</div>
+            <div>
+              <dt>{entry.quoteTime ? "观察报价后涨跌" : "操作后标的涨跌"}</dt>
+              <dd data-direction={change ? change.percent > 0 ? "up" : change.percent < 0 ? "down" : "" : ""}>
+                {change ? `${signed(change.percent)}%` : "—"}
+                {change && <small>{signed(change.amount, 4)} {market === "US" ? "USD" : "CNY"}</small>}
+              </dd>
+            </div>
           </dl>
           {entry.quoteTime && <p className={styles.quoteTime}>观察报价 · {entry.quoteTime}</p>}
           {quote && !comparable && <p className={styles.quoteTime}>{entry.quoteTime ? "行情时点不足或原观察报价过期，暂不计算涨跌" : "行情日期不足以计算操作后涨跌"}</p>}

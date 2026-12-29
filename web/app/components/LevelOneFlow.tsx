@@ -78,6 +78,8 @@ function LevelOneFlow({ metadata, loading, stale, reload, message, code, csv }: 
         <details>
           <summary>核对金额、容差与快照时间</summary>
           <p>{audit.source} · 北京时间 {audit.before} → {audit.end} · 序号 {audit.sequence}</p>
+          {audit.clockRetry && <p>取数后首次快照 {audit.clockRetry.original.time} · 重试 {audit.clockRetry.retry?.time || "未取得"}
+            {" · "}{audit.clockRetry.recovered ? "时点已对齐" : "时点未对齐"}</p>}
           {audit.parts.map(part => <p key={part.name}>{part.name} {part.count} 条 · 合计 {part.sum} 元
             {part.target && ` · 快照 ${part.target} 元 · 差额 ${part.diff} 元`}
             {part.tolerance && ` · 容差 ±${part.tolerance} 元`}</p>)}

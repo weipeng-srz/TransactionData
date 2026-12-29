@@ -235,3 +235,69 @@ test("stale tabs cannot change another account's profile or password after a coo
   assert.equal(stored.session_version, 1);
   assert.equal(await verifyPassword(credentials.password, stored.password_hash), true);
 });
+
+test("profile checks the original touched fields only and requires fresh confirmation after another edit", async (t) => {
+  const { handlers } = fixture(t);
+  const { body: { user }, cookie } = await register(handlers);
+  const patch = (changes, expected) => handlers.profile(request("profile", { userId: user.id, ...changes, expected }, cookie));
+  const first = await patch({ displayName: "新昵称" }, { displayName: user.displayName });
+  assert.equal(first.status, 200);
+  const independent = await patch({ bio: "新简介" }, { bio: "" });
+  assert.equal(independent.status, 200);
+  assert.equal((await independent.json()).user.displayName, "新昵称");
+  const stale = await patch({ displayName: "旧窗口", bio: "不可局部写入" }, { displayName: user.displayName, bio: "新简介" });
+  assert.equal(stale.status, 409);
+  const conflict = await stale.json();
+  assert.equal(conflict.code, "PROFILE_CONFLICT");
+  assert.equal(conflict.user.displayName, "新昵称");
+  assert.equal(conflict.user.bio, "新简介");
+  assert.equal("passwordHash" in conflict.user, false);
+  assert.equal((await patch({ displayName: "第三次" }, { displayName: "新昵称" })).status, 200);
+  assert.equal((await patch({ displayName: "旧窗口" }, { displayName: conflict.user.displayName })).status, 409);
+  const confirmed = await patch({ displayName: "旧窗口" }, { displayName: "第三次" });
+  assert.equal(confirmed.status, 200);
+  assert.equal((await confirmed.json()).user.bio, "新简介");
+  for (const malformed of [null, [], {}, { bio: "" }, { displayName: 5 }, { displayName: "旧窗口", email: user.email }]) {
+    assert.equal((await patch({ displayName: "非法预期" }, malformed)).status, 400);
+  }
+  const wrong = await patch({ email: "new@example.org", currentPassword: "wrong" }, { email: user.email });
+  assert.equal(wrong.status, 400);
+  assert.equal((await wrong.json()).code, "INVALID_PASSWORD");
+  const changed = await patch({ email: "new@example.org", currentPassword: credentials.password }, { email: user.email });
+  assert.equal(changed.status, 200);
+  assert.equal((await patch({ email: "other@example.org", currentPassword: credentials.password }, { email: user.email })).status, 409);
+  const saved = (await (await handlers.me(request("me", undefined, cookie))).json()).user;
+  assert.deepEqual([saved.displayName, saved.email, saved.bio], ["旧窗口", "new@example.org", "新简介"]);
+});
+
+test("profile updates compare the touched values atomically even if a concurrent write lands after the session read", async (t) => {
+  let blocked;
+  const { handlers } = fixture(t, async query => {
+    if (blocked && query.startsWith('update "users"')) {
+      const current = blocked;
+      blocked = null;
+      current.started.resolve();
+      await current.release.promise;
+    }
+  });
+  const { body: { user }, cookie } = await register(handlers);
+  const patch = body => handlers.profile(request("profile", { userId: user.id, ...body }, cookie));
+  async function race(slow, fast) {
+    const gate = { started: Promise.withResolvers(), release: Promise.withResolvers() };
+    blocked = gate;
+    const pending = patch(slow);
+    await gate.started.promise;
+    try { assert.equal((await patch(fast)).status, 200); }
+    finally { gate.release.resolve(); }
+    return pending;
+  }
+  const stale = await race({ displayName: "B", expected: { displayName: user.displayName } }, { displayName: "A" });
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).user.displayName, "A");
+  const independent = await race({ bio: "简介", expected: { bio: "" } }, { displayName: "C" });
+  assert.equal(independent.status, 200);
+  assert.equal((await independent.json()).user.displayName, "C");
+  const legacy = await race({ bio: "legacy" }, { bio: "winner" });
+  assert.equal(legacy.status, 409);
+  assert.equal((await legacy.json()).user.bio, "winner");
+});

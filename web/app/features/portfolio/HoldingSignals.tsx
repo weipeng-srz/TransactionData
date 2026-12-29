@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { AppSelect, SelectOption } from "../../components/AppSelect";
 import SignalInspection from "../../components/SignalInspection";
 import { reviewHoldingMinute } from "./holdingRowEvidence";
 import { groupRepeatedSignals, selectTimelineCategory, signalArrival, timelineCategories, type TimelineCategory, type SignalTimelineFilters, type SignalTimelinePage, type TimelineRecord } from "../../lib/holdingSignalTimeline";
 import { describeQuote, exchangeClock } from "../../lib/quoteEvidence";
-import { confirmationDelivery, summarizeMinuteLatency } from "../../lib/holdingSignalLatency";
+import { confirmationDelivery, minuteTimingLabel, summarizeMinuteLatency } from "../../lib/holdingSignalLatency";
 import { currencyOf, marketOf, stockRouteKey, stockStorageKey, type StockMarket } from "../../lib/security";
 import type { WatchlistStock } from "../../lib/watchlist";
 import { formatUnitPrice } from "./formatting";
@@ -72,8 +73,9 @@ function TimelineVisibility({ id, market, visible, notifiedAt }: {
 }
 
 function TimelineLatency({ records, historical }: { records: TimelineRecord[]; historical: TimelineRecord[] }) {
-  const { minutes, confirmed, initial, rows, events, audit } = summarizeMinuteLatency(records);
+  const { minutes, confirmed, initial, rows, stages, timing, events, audit } = summarizeMinuteLatency(records);
   if (!minutes) return null;
+  const { counts, lateStage } = timing;
   const historicalConfirmed = historical.filter(({ record }) => record.period === "1m" && record.firstConfirmedAt).length;
   return <details className={styles.latency}>
     <summary>已加载 · 分钟时效与撤回 · 首次确认 {confirmed}/{minutes} 条，其中补录或晚到 {historicalConfirmed} 条</summary>
@@ -82,10 +84,15 @@ function TimelineLatency({ records, historical }: { records: TimelineRecord[]; h
       上游未提供信号生成时间，以触发 K 线结束时刻为起点。本机可用指进入同步队列，账户接收指服务器收到请求。旧记录缺时间或时钟顺序异常时，该段不计。</p>
     <p>同一证券同秒接收双向首次确认 {audit.mixed} 条 · 无独立首次确认 {audit.missingConfirmation} 条 ·
       缺规则版本 {audit.missingRule} 条 · 确认后撤销 {audit.withdrawn} 条。双向按账户接收秒统计，不能据此推断成交顺序。</p>
+    <p>触发 K 结束后 120 秒内账户接收首确 {counts["on-time"]} 条 · 超时 {counts.late} 条 · 时效未知 {counts.unknown} 条 ·
+      历史补录 {counts.initial + counts.gap} 条。首确经重传 {timing.retried} 条，单独标记。</p>
+    {counts.late > 0 && <p>首次超窗环节 · 首现 {lateStage.firstSeen} · 确认快照 {lateStage.confirmation} ·
+      计算完成 {lateStage.calculation} · 入队 {lateStage.enqueue} · 账户接收 {lateStage.receipt} ·
+      确认至入队间缺计算时刻 {lateStage.unsplit}。确认快照至计算完成包括等待其他数据的时间。</p>}
     <div className={styles.latencyTable}>
       <table>
         <thead><tr><th>环节</th><th>样本</th><th>未知</th><th>中位数</th><th>P95</th><th>最长</th></tr></thead>
-        <tbody>{rows.map((row) => <tr key={row.label}>
+        <tbody>{[...rows, ...stages].map((row) => <tr key={row.label}>
           <th scope="row">{row.label}</th><td>{row.count}</td><td>{row.missing}</td>
           <td>{delayText(row.p50)}</td><td>{delayText(row.p95)}</td><td>{delayText(row.max)}</td>
         </tr>)}</tbody>
@@ -122,6 +129,18 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
   const { page, loading, failed, older, retry } = useSignalTimelinePages(userId, filters, timelineOpen && active, overview);
 
   useEffect(() => () => exportRequest.current?.abort(), []);
+  useEffect(() => {
+    if (!active) return;
+    const revealTimeline = () => {
+      if (window.location.hash === "#holding-signals") setTimelineOpen(true);
+    };
+    const frame = requestAnimationFrame(revealTimeline);
+    window.addEventListener("hashchange", revealTimeline);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("hashchange", revealTimeline);
+    };
+  }, [active]);
 
   const byKey = new Map(stocks.map((stock) => [stockStorageKey(stock), stock]));
   const catalog = [...new Set([...byKey.keys(), ...(page?.stockKeys ?? []), ...(page?.coverage.map(item => item.stockKey) ?? [])])].sort();
@@ -180,6 +199,8 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
       </button>
       <div className={styles.evidence}>
         <small>触发 K 线 {record.date} {record.time} {marketOf(stock) === "US" ? "美东时间" : "北京时间"} · 首次观测 {firstSeen ? marketTime(marketOf(stock), firstSeen) : "未知"}</small>
+        {record.period === "1m" && <small>首次计算完成 {delivery.timing.firstEvaluatedAt
+          ? marketTime(marketOf(stock), delivery.timing.firstEvaluatedAt) : "未知"}</small>}
         {record.period === "1m" && record.firstConfirmedAt ? <>
           <dl className={styles.eventTimes}>
             <div><dt>首次确认快照{record.confirmationSource === "derived" && "（推算）"}</dt><dd>{marketTime(marketOf(stock), record.firstConfirmedAt)}</dd></div>
@@ -187,8 +208,9 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
             <div><dt>账户接收</dt><dd>{delivery.receivedAt ? marketTime(marketOf(stock), delivery.receivedAt) : "未知"}</dd></div>
             <div><dt>最近复核</dt><dd>{record.lastReviewedAt ? marketTime(marketOf(stock), record.lastReviewedAt) : "未知"}</dd></div>
           </dl>
-          <small>{delivery.deliveryStatus} · 距触发 {delayText(delivery.arrivalMs)}{delivery.retried ? " · 同步重传" : ""}
-            {" · "}引擎计算完成 {delivery.evaluatedAt ? marketTime(marketOf(stock), delivery.evaluatedAt) : "未知"}</small>
+          <small>{delivery.deliveryStatus} · 距触发 {delayText(delivery.arrivalMs)} · {minuteTimingLabel(delivery.timing)}
+            {delivery.retried ? " · 同步重传" : ""}{delivery.timing.noticeLate ? " · 系统通知超窗送达" : ""}
+            {" · "}首确计算完成 {delivery.evaluatedAt ? marketTime(marketOf(stock), delivery.evaluatedAt) : "未知"}</small>
         </> : null}
         {record.period === "1m" && record.firstConfirmedAt && <TimelineVisibility key={entry.timelineKey + record.firstConfirmedAt}
           id={entry.timelineKey + "|" + record.firstConfirmedAt} market={marketOf(stock)} visible={visible} notifiedAt={entry.notifiedAt} />}
@@ -265,23 +287,23 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
         <button type="button" aria-pressed={filters.view === "important"} onClick={() => filter("view", filters.view === "important" ? "all" : "important")}>只看反转／收盘确认</button>
       </div>
       <div className={`${styles.controls} ${styles.filters}`} role="group" aria-label="筛选信号">
-        <label>市场<select value={filters.market} onChange={(event) => setFilters((current) => ({ ...current, market: event.target.value as SignalTimelineFilters["market"], stockKey: "" }))}>
-          <option value="">全部市场</option><option value="CN">A 股</option><option value="US">美股</option>
-        </select></label>
-        <label>股票<select value={filters.stockKey} onChange={(event) => filter("stockKey", event.target.value)}>
-          <option value="">全部股票</option>
+        <label>市场<AppSelect value={filters.market} onChange={(event) => setFilters((current) => ({ ...current, market: event.target.value as SignalTimelineFilters["market"], stockKey: "" }))}>
+          <SelectOption value="">全部市场</SelectOption><SelectOption value="CN">A 股</SelectOption><SelectOption value="US">美股</SelectOption>
+        </AppSelect></label>
+        <label>股票<AppSelect value={filters.stockKey} onChange={(event) => filter("stockKey", event.target.value)}>
+          <SelectOption value="">全部股票</SelectOption>
           {catalog.filter((key) => !filters.market || marketOf(historicalStock(key)) === filters.market).map((key) =>
-            <option key={key} value={key}>{byKey.get(key)?.name ?? ""} {key}</option>)}
-        </select></label>
-        <label>方向<select value={filters.side} onChange={(event) => filter("side", event.target.value as SignalTimelineFilters["side"])}>
-          <option value="">全部方向</option><option value="B">B 买入信号</option><option value="S">S 卖出信号</option><option value="b">b 观察</option>
-        </select></label>
-        <label>周期<select value={filters.period} onChange={(event) => filter("period", event.target.value as SignalTimelineFilters["period"])}>
-          <option value="">全部周期</option><option value="1m">分钟 K</option><option value="1d">日 K</option>
-        </select></label>
-        <label>确认状态<select value={filters.state} onChange={(event) => filter("state", event.target.value as SignalTimelineFilters["state"])}>
-          <option value="">全部状态</option><option value="confirmed">已确认</option><option value="forming">形成中</option><option value="watch">观察</option><option value="withdrawn">已撤销</option>
-        </select></label>
+            <SelectOption key={key} value={key}>{byKey.get(key)?.name ?? ""} {key}</SelectOption>)}
+        </AppSelect></label>
+        <label>方向<AppSelect value={filters.side} onChange={(event) => filter("side", event.target.value as SignalTimelineFilters["side"])}>
+          <SelectOption value="">全部方向</SelectOption><SelectOption value="B">B 买入信号</SelectOption><SelectOption value="S">S 卖出信号</SelectOption><SelectOption value="b">b 观察</SelectOption>
+        </AppSelect></label>
+        <label>周期<AppSelect value={filters.period} onChange={(event) => filter("period", event.target.value as SignalTimelineFilters["period"])}>
+          <SelectOption value="">全部周期</SelectOption><SelectOption value="1m">分钟 K</SelectOption><SelectOption value="1d">日 K</SelectOption>
+        </AppSelect></label>
+        <label>确认状态<AppSelect value={filters.state} onChange={(event) => filter("state", event.target.value as SignalTimelineFilters["state"])}>
+          <SelectOption value="">全部状态</SelectOption><SelectOption value="confirmed">已确认</SelectOption><SelectOption value="forming">形成中</SelectOption><SelectOption value="watch">观察</SelectOption><SelectOption value="withdrawn">已撤销</SelectOption>
+        </AppSelect></label>
       </div>
       {page && <p role="status" className={styles.resultCount}>当前筛选（{filters.scope === "today" ? "当日" : "全部交易日"}）共 {page.total} 条，未读 {page.matchingUnread} 条
         {" · "}<strong>已加载 {page.records.length}/{page.total} 条</strong>{page.next ? " · 还有记录未加载" : ""}</p>}

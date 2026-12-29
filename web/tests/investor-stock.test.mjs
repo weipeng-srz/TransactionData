@@ -4,7 +4,7 @@ import { preparePredictionInput } from "../app/lib/nextDayPrediction.ts";
 import { isCurrentRiskQuote, newsAgeDays, nextTradingDate } from "../app/lib/researchWindows.ts";
 import { buildHoldingRiskPlan } from "../app/lib/holdingRisk.ts";
 import { dailySignalBars } from "../app/lib/dailyFinality.ts";
-import { guideSample, locateStudyRange, sampleChange, studyUrl } from "../app/lib/studyView.ts";
+import { guideSample, locateStudyRange, readStudyPrediction, sampleChange, studyUrl } from "../app/lib/studyView.ts";
 import { alignedPeriods, numericFinancialRows } from "../app/lib/financialComparison.ts";
 import { stockCandidates, lookupStockCandidates } from "../app/lib/stockLookup.ts";
 
@@ -82,6 +82,38 @@ test("IR16/17 · public links only carry specified fields and calendar keys surv
   const bars = [bar("2026-12-10"), bar("2026-12-11")];
   assert.deepEqual(locateStudyRange(bars, link.searchParams.get("first"), link.searchParams.get("last")), { from: 0, to: 1 });
   assert.equal(locateStudyRange(bars, "2026-11-01", "2026-12-11"), null);
+});
+
+test("study links distinguish prediction slices and ignore private news and account state", () => {
+  const review = { mode: "today", target: "2026-12-29", asOf: "2026-12-28", cutoff: "close", window: 60, neighbors: 5 };
+  const forecast = { ...review, mode: "tomorrow", target: "2026-12-30", asOf: "2026-12-29", cutoff: "partial-10:25:08" };
+  const view = {
+    code: "600519", market: "CN", timeframe: "1d", range: { from: 0, to: 90 }, overlays: [],
+    tab: "models", title: "private", newsQuery: "private", newsFilter: "negative", watchlist: ["private"],
+  };
+  const link = overrides => new URL(studyUrl({ ...view, ...overrides }, "https://example.test/?account=private#notes"));
+  const publicReview = link({ prediction: { ...review, note: "private" } });
+  const publicForecast = link({ prediction: forecast });
+  assert.notEqual(publicReview.href, publicForecast.href);
+  assert.doesNotMatch(publicReview.href, /private|negative|watchlist|newsQuery/);
+  assert.deepEqual(readStudyPrediction(publicReview.searchParams), review);
+  assert.deepEqual(readStudyPrediction(publicForecast.searchParams), forecast);
+  assert.equal(readStudyPrediction(link({}).searchParams), undefined);
+  const news = link({ tab: "news", prediction: review });
+  assert.doesNotMatch(news.href, /private|negative|watchlist|prediction=/);
+  assert.equal(readStudyPrediction(news.searchParams), undefined);
+
+  for (const [key, value] of [["prediction", "other"], ["target", "2026-02-30"], ["asOf", ""],
+    ["window", "61"], ["neighbors", "4"], ["cutoff", "live-33:25"]]) {
+    const malformed = new URLSearchParams(publicReview.searchParams);
+    malformed.set(key, value);
+    assert.equal(readStudyPrediction(malformed), "invalid", key);
+    malformed.delete(key);
+    assert.equal(readStudyPrediction(malformed), "invalid", key);
+  }
+  const malformedSaved = link({ prediction: { ...review, cutoff: "private" } });
+  assert.doesNotMatch(malformedSaved.href, /private/);
+  assert.equal(readStudyPrediction(malformedSaved.searchParams), "invalid");
 });
 
 test("IR20 · exclude stale, malformed, future and undated items, including leap-day errors", () => {

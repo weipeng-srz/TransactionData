@@ -70,7 +70,7 @@ export async function fetchUSNewsCsv(code: string, limit: number, signal?: Abort
   const identity = await lookupUSStock(request.code, deadline.signal).catch(() => null).finally(() => deadline.dispose());
   signal?.throwIfAborted();
   const name = identity?.code === request.code ? identity.name : request.code;
-  const items = await fetchNewsItems(request.code, name, request.limit, signal);
+  const items = await fetchNewsItems(request.code, name, signal);
   const now = Date.now();
   const fetchedAt = formatNewYorkTime(now);
   const seenTitles = new Set<string>();
@@ -104,11 +104,11 @@ export async function fetchUSNewsCsv(code: string, limit: number, signal?: Abort
   return `\uFEFF${[header, ...rows].map((row) => row.map(csvCell).join(",")).join("\n")}`;
 }
 
-async function fetchNewsItems(code: string, name: string, limit: number, signal?: AbortSignal): Promise<NewsEntry[]> {
+async function fetchNewsItems(code: string, name: string, signal?: AbortSignal): Promise<NewsEntry[]> {
   // Search may succeed with only one stale page. Include symbol feeds even on HTTP 200.
   const sources = [
     { portal: "新浪搜索", load: (signal: AbortSignal) => fetchSinaNews(code, name, signal) },
-    { portal: "东方财富个股资讯", load: (signal: AbortSignal) => fetchEastmoneyStockNews(code, "US", limit, signal) },
+    { portal: "东方财富个股资讯", load: (signal: AbortSignal) => fetchEastmoneyStockNews(code, "US", signal) },
     { portal: "Yahoo Finance RSS", load: (signal: AbortSignal) => fetchYahooNews(code, signal) },
   ];
   const results = await Promise.allSettled(sources.map(async ({ portal, load }) => {
@@ -221,12 +221,12 @@ function containsTicker(value: string, code: string): boolean {
   const text = value.normalize("NFKC");
   // Yahoo uses BRK-B for BRK.B. Keep the share class in the match.
   const symbol = code.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replaceAll("\\.", "[.-]");
-  const end = "(?![A-Za-z0-9]|\\.[A-Za-z])";
+  const end = "(?![A-Za-z0-9]|[.-][A-Za-z0-9])";
   const marked = new RegExp("(?:\\$|\\b(?:NASDAQ|NYSE|AMEX)\\s*:\\s*)" + symbol + end
-    + "|(?:^|[^A-Z0-9.-])" + symbol + "\\.US\\b", "i");
+    + "|(?:^|[^A-Z0-9.-])" + symbol + "\\.US" + end, "i");
   if (marked.test(text)) return true;
   if (code.length === 1 || code === "AI") return new RegExp("\\(\\s*" + symbol + "\\s*\\)").test(text);
-  return new RegExp("(^|[^A-Za-z0-9])" + symbol + end).test(text);
+  return new RegExp("(^|[^A-Za-z0-9.-])" + symbol + end).test(text);
 }
 
 function containsEntityTerm(value: string, term: string): boolean {

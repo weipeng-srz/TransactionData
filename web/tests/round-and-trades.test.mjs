@@ -30,7 +30,8 @@ test("100 @ 29.58 at 29.44 is -14 across stock, totals and calendar, independent
   assert.equal(calculatePortfolioTotals([], holdings, quotes).dayProfit, -14);
   const empty = { version: 1, days: [] };
   const old = { ...buy, trades: undefined };
-  assert.ok(Math.abs(sessionHoldingProfit(old, quote) - 27) < 1e-8);
+  assert.equal(sessionHoldingProfit(old, quote), null, "same-day balance cannot prove an overnight position");
+  assert.ok(Math.abs(sessionHoldingProfit({ ...old, updatedAt: "2026-12-23T06:00:00Z" }, quote) - 27) < 1e-8);
   const original = recordPortfolioEarnings(empty, { [quote.code]: old }, quotes, now);
   assert.equal(original.days[0].status, "holdings_changed");
   const history = recordPortfolioEarnings(original, holdings, quotes, now);

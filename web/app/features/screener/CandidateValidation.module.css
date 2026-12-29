@@ -13,14 +13,14 @@
 .panel p, .panel small { color: var(--apple-secondary); }
 .panel small { display: block; font-size: 12px; font-weight: 400; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; }
-.actions button, .actions select {
+.actions button {
   padding: 6px 12px;
   border: 1px solid var(--apple-material-border);
   border-radius: 10px;
   color: var(--apple-text);
   background: var(--screener-raised);
 }
-.panel button, .panel select { cursor: pointer; }
+.panel button { cursor: pointer; }
 .panel button:disabled { opacity: .55; cursor: default; }
 .panel a, .method summary, .scroll button { color: var(--apple-accent); }
 .scroll { overflow: auto; max-height: 440px; scroll-padding-top: 48px; }
@@ -54,7 +54,7 @@
 
 @media (max-width: 820px) {
   .panel { padding: 12px; }
-  .panel summary, .actions button, .actions select { min-height: 44px; }
+  .panel summary, .actions button { min-height: 44px; }
   .actions { gap: 8px; }
-  .actions select { max-width: 100%; font-size: 16px; }
+  .actions [data-select] { max-width: 100%; font-size: 16px; }
 }

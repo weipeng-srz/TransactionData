@@ -35,7 +35,7 @@ export function reviewValidation(entry: ReviewEntry, completing: boolean): { err
 
 /** DOM order is the reading order, even when optional sections change. */
 export function focusReviewError(form: HTMLFormElement | null, fields: ReviewFieldErrors): void {
-  const control = Array.from(form?.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("[data-field]") ?? [])
+  const control = Array.from(form?.querySelectorAll<HTMLElement>("[data-field]") ?? [])
     .find((element) => fields[element.dataset.field ?? ""]);
   if (!control) return;
   control.focus({ preventScroll: true });

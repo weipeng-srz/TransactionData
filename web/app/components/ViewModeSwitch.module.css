@@ -1,93 +1,43 @@
 .switch {
-  min-height: 44px;
+  min-height: 40px;
   padding: 3px;
   display: inline-grid;
   grid-template-columns: repeat(2, minmax(64px, 1fr));
   gap: 2px;
   border: 1px solid var(--apple-border);
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--apple-surface-soft) 78%, transparent);
-  box-shadow: inset 0 1px color-mix(in srgb, #fff 42%, transparent);
-  backdrop-filter: blur(16px) saturate(145%);
+  border-radius: var(--platform-inset-radius);
+  background: var(--apple-fill);
 }
-
 .switch button {
   min-width: 0;
-  min-height: 36px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 8px;
+  min-height: 32px;
+  padding-inline: 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
   color: var(--apple-secondary);
   background: transparent;
-  font: 650 12px/1 var(--apple-font);
+  font: 590 13px/1.2 var(--apple-font);
   cursor: pointer;
   white-space: nowrap;
-  transition: color 160ms ease, background 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+  transition: background-color var(--apple-motion-fast), color var(--apple-motion-fast);
   touch-action: manipulation;
 }
-
 .switch button[aria-pressed="true"] {
-  color: #fff;
-  background: var(--apple-accent);
-  box-shadow: 0 3px 10px color-mix(in srgb, var(--apple-accent) 24%, transparent);
-}
-
-.switch button:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--apple-accent) 58%, transparent);
-  outline-offset: 2px;
-}
-
-.switch button:hover:not([aria-pressed="true"]) {
-  color: var(--apple-text);
-  background: color-mix(in srgb, var(--apple-fill) 72%, transparent);
-}
-
-.switch button:active { transform: translateY(1px) scale(.98); }
-
-@media (max-width: 560px) {
-  .switch {
-    width: 100%;
-    grid-template-columns: repeat(2, 1fr);
-  }
-
-  .switch button {
-    min-height: 44px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .switch button { transition-duration: .01ms; }
-}
-
-/* Apple Design craft pass: compact segmented control with an anchored selection. */
-.switch {
-  border-color: color-mix(in srgb, var(--apple-text) 8%, transparent);
-  background: color-mix(in srgb, var(--apple-text) 5%, transparent);
-  box-shadow: none;
-}
-
-.switch button {
-  transition:
-    color var(--apple-motion-fast) var(--apple-motion-curve),
-    background-color var(--apple-motion-fast) var(--apple-motion-curve),
-    box-shadow var(--apple-motion-fast) var(--apple-motion-curve),
-    transform var(--apple-motion-fast) var(--apple-motion-curve);
-}
-
-.switch button[aria-pressed="true"] {
-  color: var(--apple-text);
+  color: var(--apple-accent);
+  font-weight: 660;
   background: var(--apple-surface);
-  box-shadow: 0 1px 3px rgba(16, 24, 40, .08), 0 4px 12px rgba(16, 24, 40, .055);
+  border-color: var(--apple-border);
+  box-shadow: var(--apple-shadow-card);
 }
-
 .switch button:focus-visible {
   outline: 2px solid var(--apple-accent);
-  outline-offset: 3px;
-  box-shadow: var(--apple-focus-ring);
+  outline-offset: 1px;
 }
-
-.switch button:active { transform: scale(var(--apple-press-scale, .97)); }
-
-@media (prefers-reduced-transparency: reduce) {
-  .switch { background: var(--apple-surface); backdrop-filter: none; }
+.switch button:hover:not([aria-pressed="true"]) { color: var(--apple-text); background: var(--apple-fill); }
+.switch button:active { background: var(--accent-soft); }
+@media (max-width: 560px) {
+  .switch { width: 100%; grid-template-columns: repeat(2, 1fr); }
+  .switch button { min-height: 44px; }
 }
+@media (prefers-reduced-motion: reduce) { .switch button { transition: none; } }
+@media (forced-colors: active) { .switch button[aria-pressed="true"] { border: 2px solid Highlight; } }

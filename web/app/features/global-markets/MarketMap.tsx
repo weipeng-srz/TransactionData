@@ -21,7 +21,7 @@ export default function MarketMap({ mappedMarkets, loading }: { mappedMarkets: M
   return (
         <section id="global-map" className="global-map-card" aria-label="全球主要股指地图" tabIndex={-1} aria-busy={loading}>
           <header>
-            <div><p>MARKET REGIONS</p><h2>全球代表指数</h2></div>
+            <h2>全球代表指数</h2>
             <div className="global-map-header-meta">
               <span className="global-map-count">{loading ? "正在获取现货行情" : `现货涨跌幅 ${coverage} / ${mappedMarkets.length}`}</span>
               <div className="global-legend"><span className="is-up">上涨</span><span className="is-down">下跌</span><span>平盘</span>{!loading && coverage < mappedMarkets.length && <span>— 缺失</span>}</div>

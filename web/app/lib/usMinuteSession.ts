@@ -46,28 +46,53 @@ export type USExtendedQuote = {
   session: "夜盘时段" | "盘前" | "盘后";
   price: number;
   volumeVerified: boolean;
+  /** Present only for a timestamped last trade, never a quote update or a bar. */
+  tradedAt?: string;
+  fetchedAt?: string;
+  source?: string;
 };
 
-/** Header-only evidence. Never replace a regular-session valuation with this price. */
-export function currentExtendedQuote(quote: RealtimeSnapshot, stale: boolean, now = new Date()) {
+export function isUSExtendedSession(session: string): session is USExtendedQuote["session"] {
+  return session === "盘前" || session === "盘后" || session === "夜盘时段";
+}
+
+/** Observation only. Evaluate the print again at read time, even for a warm cache. */
+export function currentExtendedQuote(quote: Partial<Pick<RealtimeSnapshot, "code" | "usExtended" | "fetchedAt">>,
+  stale: boolean, now = new Date()) {
   const clock = exchangeClock("US", now);
   const session = equitySessionLabel("US", clock.date, clock.time);
-  if (session !== "盘前" && session !== "盘后" && session !== "夜盘时段") return null;
+  if (!isUSExtendedSession(session)) return null;
   const ext = quote.usExtended;
   // A night session can straddle midnight, but Friday's print cannot fill Sunday night.
   const tradingNight = (date: string, time: string) => Date.parse(date) + (time >= "20:00:00" ? 86_400_000 : 0);
-  const current = ext && ext.session === session && (session === "夜盘时段"
+  const current = ext && ext.session === session && typeof ext.date === "string" && typeof ext.time === "string"
+    && /^\d{2}:\d{2}:\d{2}$/.test(ext.time) && (session === "夜盘时段"
     ? tradingNight(ext.date, ext.time) === tradingNight(clock.date, clock.time)
     : ext.date === clock.date);
+  const fetchedAt = ext?.fetchedAt ?? quote.fetchedAt ?? "";
+  const tradeMs = Date.parse(ext?.tradedAt ?? "");
+  const tradeClock = Number.isFinite(tradeMs) ? exchangeClock("US", new Date(tradeMs)) : null;
   if (!current || !Number.isFinite(ext.price) || ext.price <= 0
     || equitySessionLabel("US", ext.date, ext.time) !== session
+    || cancelledUSPrint(quote.code ?? "", ext.date, ext.time)
     || `${ext.date} ${ext.time}` > `${clock.date} ${clock.time}`
-    || usDataAgeMinutes(ext.date, ext.time, quote.fetchedAt) == null) {
-    return { session, price: null, stamp: "", note: "本时段暂无可核验报价" };
+    || typeof fetchedAt !== "string" || !/(?:Z|[+-]\d\d:\d\d)$/.test(fetchedAt)
+    || !(Date.parse(fetchedAt) <= now.valueOf()) || usDataAgeMinutes(ext.date, ext.time, fetchedAt) == null
+    || (ext.tradedAt !== undefined && (!ext.fetchedAt || typeof ext.tradedAt !== "string" || !ext.tradedAt.endsWith("Z")
+      || !tradeClock || tradeClock.date !== ext.date || tradeClock.time !== ext.time
+      || tradeMs > Date.parse(fetchedAt)))) {
+    return { session, price: null, stale: true, date: null, time: null, tradedAt: null, fetchedAt: null, ageSeconds: null,
+      source: null, stamp: "", note: "本时段暂无可核验报价" };
   }
+  const age = tradeClock ? now.valueOf() - tradeMs : null;
+  const delayed = age !== null && age > 120_000;
+  const source = ext.source ?? "新浪扩展报价";
   return {
-    session, price: ext.price, stamp: `${ext.date} ${ext.time} 美东`,
-    note: [stale && "旧快照", !ext.volumeVerified && "成交量待核验", "仅供观察"].filter(Boolean).join(" · "),
+    session, price: ext.price, stale: stale || delayed || age === null, date: ext.date, time: ext.time,
+    tradedAt: ext.tradedAt ?? null, fetchedAt,
+    ageSeconds: age === null ? null : Math.floor(age / 1000), source, stamp: `${ext.date} ${ext.time} 美东`,
+    note: [source, stale && "旧快照", delayed && "末笔超过 2 分钟", !tradeClock && "仅报价，成交时刻未核验",
+      !ext.volumeVerified && "成交量待核验", "仅供观察"].filter(Boolean).join(" · "),
   };
 }
 

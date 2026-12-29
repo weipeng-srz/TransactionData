@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { AppSelect, SelectOption } from "../../components/AppSelect";
 import type { HoldingsSync } from "../../hooks/useHoldingsSync";
 import { holdingProvenance } from "../../lib/holdings";
 import { currencyOf, marketOf, stockStorageKey } from "../../lib/security";
@@ -39,16 +40,18 @@ export default function PositionMonitor({ sync, stocks, watchlist, quotes, evide
     </span>}
     {missing.length > 0 && <details>
       <summary>持仓未加自选 {missing.length} 只</summary>
-      <div>{links(missing)}</div>
+      <div className={styles.securityLinks}>{links(missing)}</div>
     </details>}
     {(watchOnly.length > 0 || sync.invalidBook || sync.closed.length > 0) && <details>
       <summary>{sync.invalidBook ? "未匹配持仓的自选" : "仅自选"} {watchOnly.length} 只 · {sync.invalidBook ? "清仓记录待核对" : `已清仓 ${sync.closed.length} 只`}</summary>
-      <div>{links(watchOnly)}</div>
+      {watchOnly.length > 0 && <div className={styles.securityLinks}>{links(watchOnly)}</div>}
       <p>清仓记录从启用归档后开始，重新建仓后移出。清仓不代表已录入卖出成交。</p>
-      {sync.closed.map(({ position, closedAt }) => <div key={stockStorageKey(position)}>
-        {stockStorageKey(position)} {position.name} · 清仓前 {position.shares} 股 × {position.cost} {currencyOf(position)}
-        {" · "}{new Date(closedAt).toLocaleString("zh-CN")} 清仓 {watched.has(stockStorageKey(position)) && " · 仍在自选"}
-      </div>)}
+      {sync.closed.length > 0 && <div className={styles.closedPositions} role="region" aria-label="已清仓记录" tabIndex={0}>
+        {sync.closed.map(({ position, closedAt }) => <div key={stockStorageKey(position)}>
+          {stockStorageKey(position)} {position.name} · 清仓前 {position.shares} 股 × {position.cost} {currencyOf(position)}
+          {" · "}{new Date(closedAt).toLocaleString("zh-CN")} 清仓 {watched.has(stockStorageKey(position)) && " · 仍在自选"}
+        </div>)}
+      </div>}
     </details>}
     {monitoring && stocks.length > 0 && <MonitorTable sync={sync} stocks={stocks} quotes={quotes} evidence={evidence} open={open} />}
   </section>;
@@ -68,14 +71,14 @@ function MonitorTable({ sync, stocks, quotes, evidence, open }: Omit<MonitorProp
   return <details className={styles.monitor}>
     <summary>持仓批量监控 · {sync.invalidBook ? "可读取" : "全部"} {stocks.length} 只</summary>
     <div className={styles.filters} role="group" aria-label="批量监控筛选">
-      <label>市场<select aria-label="监控市场" value={market} onChange={event => setMarket(event.target.value)}>
-        <option value="">全部市场</option><option value="CN">A 股</option><option value="US">美股</option>
-      </select></label>
-      <label>状态<select aria-label="监控状态" value={filter} onChange={event => setFilter(event.target.value)}>
-        <option value="">全部状态 · {rows.length}</option>
-        <option value="signal">有效分钟 B/S · {active.length}</option>
-        <option value="data">数据异常 · {issues.length}</option>
-      </select></label>
+      <label>市场<AppSelect aria-label="监控市场" value={market} onChange={event => setMarket(event.target.value)}>
+        <SelectOption value="">全部市场</SelectOption><SelectOption value="CN">A 股</SelectOption><SelectOption value="US">美股</SelectOption>
+      </AppSelect></label>
+      <label>状态<AppSelect aria-label="监控状态" value={filter} onChange={event => setFilter(event.target.value)}>
+        <SelectOption value="">全部状态 · {rows.length}</SelectOption>
+        <SelectOption value="signal">有效分钟 B/S · {active.length}</SelectOption>
+        <SelectOption value="data">数据异常 · {issues.length}</SelectOption>
+      </AppSelect></label>
       <span role="status">显示 {visible.length} / {stocks.length} 只持仓</span>
       {(market || filter) && <button type="button" onClick={() => { setFilter(""); setMarket(""); }}>清除监控筛选</button>}
     </div>

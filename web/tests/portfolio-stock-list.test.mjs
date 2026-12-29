@@ -12,6 +12,7 @@ import * as holdingTrades from "../app/lib/holdingTrades.ts";
 import * as security from "../app/lib/security.ts";
 import * as prediction from "../app/lib/portfolioPrediction.ts";
 import * as quoteEvidence from "../app/lib/quoteEvidence.ts";
+import * as usMinuteSession from "../app/lib/usMinuteSession.ts";
 import * as presentation from "../app/lib/portfolioPresentation.ts";
 import * as formatting from "../app/features/portfolio/formatting.ts";
 import * as feedStatus from "../app/features/portfolio/portfolioFeedStatus.ts";
@@ -22,6 +23,7 @@ import * as dailyLevels from "../app/lib/holdingDailyLevels.ts";
 const require = createRequire(import.meta.url);
 const source = readFileSync(new URL("../app/features/portfolio/PortfolioStockList.tsx", import.meta.url), "utf8");
 const dependencies = {
+  "../../lib/usMinuteSession": usMinuteSession,
   "../../components/PriceReviewNote": { default: () => null, __esModule: true },
   "../../lib/market": market, "../../lib/holdings": holdings, "../../lib/security": security,
   "../../lib/portfolioPrediction": prediction, "../../lib/portfolioPresentation": presentation,
@@ -46,6 +48,22 @@ const props = {
   stocks: [stock], quotes: { "US:AAPL": quote }, holdings: { "US:AAPL": { shares: 10, cost: 100 } }, emptyQuote: quote,
   onOpen() {}, onOpenPrediction() {}, onEdit() {}, onRemove() {}, onRetry() {},
 };
+
+test("US holdings show a separate venue trade time without revaluing the regular-session position", t => {
+  const fetchedAt = "2026-12-29T09:16:20.000Z";
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(fetchedAt) });
+  const usExtended = { date: "2026-12-29", time: "04:16:00", session: "盘前", price: 103,
+    tradedAt: "2026-12-29T09:16:00Z", fetchedAt, volumeVerified: false };
+  const values = { ...quote, date: "2026-12-28", fetchedAt, usExtended, quoteKind: "delayed" };
+  const show = () => renderToStaticMarkup(React.createElement(PortfolioStockList,
+    { ...props, view: "holdings", quotes: { "US:AAPL": values } }));
+  const html = show();
+  assert.match(html, /常规盘 2026-12-28 16:00:00/);
+  assert.match(html, /盘前 \$103\.00.*成交 2026-12-29 04:16:00 美东/);
+  assert.match(html, /市值 \$1,100\.00/);
+  t.mock.timers.tick(101_000);
+  assert.match(show(), /盘前 \$103\.00 · 旧价/);
+});
 
 test("watchlist prioritizes predictions and capital while retaining position and quote details", () => {
   const html = renderToStaticMarkup(React.createElement(PortfolioStockList, { ...props, view: "watchlist" }));

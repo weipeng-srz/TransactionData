@@ -44,3 +44,19 @@ test("destination labels are derived from safe application paths without display
   assert.equal(authDestination("/account/"), "管理个人中心");
   assert.equal(authDestination("//outside.example/review"), "使用研究工作台");
 });
+
+test("the profile client accepts validated 409 snapshots and distinguishes invalid email credentials", async (t) => {
+  const { ProfileUpdateError } = await import("../app/lib/authClient.ts");
+  const user = { id: "one", email: "one@example.org", displayName: "昵称", bio: "", createdAt: "2026-01-01", updatedAt: "2026-12-30" };
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ user, code: "PROFILE_CONFLICT", error: "更新" }, { status: 409 }));
+  await assert.rejects(authRequest("/api/auth/profile"), error => {
+    assert.ok(error instanceof ProfileUpdateError);
+    assert.deepEqual(error.current, user);
+    return true;
+  });
+  fetch.mock.mockImplementation(async () => Response.json({ user: { id: "one" }, code: "PROFILE_CONFLICT", error: "无效" }, { status: 409 }));
+  await assert.rejects(authRequest("/api/auth/profile"), error => !(error instanceof ProfileUpdateError));
+  fetch.mock.mockImplementation(async () => Response.json({ code: "INVALID_PASSWORD", error: "当前密码不正确" }, { status: 400 }));
+  await assert.rejects(authRequest("/api/auth/profile"), error => error instanceof ProfileUpdateError && error.code === "INVALID_PASSWORD");
+  await assert.rejects(authRequest("/api/auth/password"), error => !(error instanceof ProfileUpdateError));
+});

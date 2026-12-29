@@ -1,11 +1,12 @@
 import { pipeline } from "node:stream/promises";
 import { execFile, execFileSync } from "node:child_process";
-import { randomBytes, createHash } from "node:crypto";
+import { randomBytes, createHash, createHmac } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { promisify } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
+import { createStockQueue } from "./monitor-stock-queue.mjs";
 
 const directory = process.env.MONITOR_HOME || join(homedir(), ".config", "trendsight");
 const port = Number(process.env.MONITOR_PORT ?? 3000);
@@ -110,14 +111,15 @@ async function notify(item) {
 }
 
 const running = new Map();
-const attempted = new Map();
+const stocks = createStockQueue(stock => start("stock/" + stock, () => call({ stock })));
 function start(key, work) {
-  if (running.has(key)) return;
+  if (running.has(key)) return running.get(key);
   const task = work().catch(() => {
     console.error(new Date().toISOString(), "盯盘子任务未完成，将重新核对", key.split("/")[0]);
     process.exitCode = 1;
   }).finally(() => running.delete(key));
   running.set(key, task);
+  return task;
 }
 
 // Independent of the six quote slots. An individual failure must not prevent
@@ -136,22 +138,66 @@ async function warmTurnovers(turnovers) {
 }
 
 async function cycle() {
-  const { due, scans, notices, turnovers = [] } = await call({});
-  const queue = due.filter(key => !running.has("stock/" + key))
-    .sort((a, b) => (attempted.get(a) ?? 0) - (attempted.get(b) ?? 0));
-  // Only schedule the available slots. A hanging provider cannot hold up
-  // other symbols, notification checks or the next planning tick.
-  const slots = 6 - [...running.keys()].filter(key => key.startsWith("stock/")).length;
-  for (const stock of flags.includes("--once") ? queue : queue.slice(0, slots)) {
-    attempted.set(stock, Date.now());
-    start("stock/" + stock, () => call({ stock }));
-    if (flags.includes("--once") && running.size >= 6) await Promise.race(running.values());
-  }
-  for (const scan of scans) start("scan/" + scan, () => call({ scan }));
-  if (turnovers.length) start("turnover/batch", () => warmTurnovers(turnovers));
+  const { scans, notices, turnovers = [], closes = [] } = await stocks.plan(() => call({}));
   if (flags.includes("--notify") && process.platform === "darwin") {
     for (const notice of notices) start("notice/" + notice.id, () => notify(notice));
   }
+  if (flags.includes("--once")) await stocks.drain();
+  for (const scan of scans) start("scan/" + scan, () => call({ scan }));
+  if (turnovers.length) start("turnover/batch", () => warmTurnovers(turnovers));
+  for (const close of closes) start("close/" + close, () => call({ close }));
+}
+
+// Refresh the head with reader credentials before using any local summaries.
+// Its continuation binds the account, filters and revision. Save no raw events.
+async function replayWindows(first, params) {
+  if (first?.window?.truncated && !first.window.next) throw new Error("回放已截断但缺少续页游标，请核对本机服务版本");
+  if (!first?.window?.next) return first;
+  const { version, window: head } = first;
+  if (!version || head.offset !== 0 || head.through !== head.loaded || !(head.loaded > 0 && head.loaded < head.total)) {
+    throw new Error("回放首页缺少有效进度");
+  }
+  const file = join(directory, "replay-windows.json");
+  const token = readFileSync(join(directory, "reader"), "utf8").trim();
+  const digest = rows => createHmac("sha256", token).update(JSON.stringify(["replay-v1", origin, head.next, rows])).digest("hex");
+  let saved = [];
+  try {
+    const cache = JSON.parse(readFileSync(file, "utf8"));
+    if (Array.isArray(cache.rows) && cache.tag === digest(cache.rows)) saved = cache.rows;
+  } catch { /* Missing or damaged local evidence is fetched again. */ }
+
+  const windows = [first];
+  let reused = 0;
+  let previous = head;
+  while (previous.next) {
+    const cached = saved[windows.length - 1];
+    const part = cached ?? (await call({ ...params, cursor: previous.next })).replay;
+    const current = part?.window;
+    if (!current || part.version !== version || current.total !== head.total || current.filtered !== head.filtered
+      || current.offset !== previous.through || !Number.isSafeInteger(current.loaded) || current.loaded <= 0
+      || current.through !== current.offset + current.loaded || current.through > head.total
+      || (current.through < head.total ? !current.next : current.next !== null) || part.simulation !== null) {
+      throw new Error("回放续页不完整或版本已变化，请重试");
+    }
+    windows.push(part);
+    previous = current;
+    if (cached) { reused++; continue; }
+    const rows = windows.slice(1);
+    const temp = file + "." + randomBytes(12).toString("hex");
+    try {
+      writeFileSync(temp, JSON.stringify({ rows, tag: digest(rows) }), { mode: 0o600, flag: "wx" });
+      renameSync(temp, file);
+    } catch {
+      rmSync(temp, { force: true });
+      console.error("无法保存分窗回放进度，继续读取。");
+    }
+  }
+  // A block, conflicting book or position may span windows. Never sum fills,
+  // eligible counts or performance over separately evaluated windows.
+  return { version, windows, reused, simulation: null,
+    window: { total: head.total, loaded: previous.through, coverage: previous.through / head.total,
+      filtered: head.filtered, truncated: false, next: null, pages: windows.reduce((n, r) => n + r.window.pages, 0) },
+    note: "已读完当前筛选范围。证据按窗口单独核对，跨窗持仓和冲突未合并，不能据此推算全量成交或胜率。" };
 }
 
 async function researchReport() {
@@ -162,16 +208,20 @@ async function researchReport() {
     const [key] = flag.split("=");
     if (seen.has(key)) throw new Error("研究参数重复");
     seen.add(key);
-    if (flag === "--research" || flag === "--holdings") continue;
+    if (flag === "--research" || flag === "--holdings" || flag === "--all") continue;
     const value = flag.slice(key.length + 1);
-    if (!value || !["--stock", "--date", "--section", "--version"].includes(key)) throw new Error("研究参数无效");
+    if (!value || !["--stock", "--date", "--section", "--version", "--rule-version", "--cursor"].includes(key)) throw new Error("研究参数无效");
     if (key === "--version") version = value;
+    else if (key === "--rule-version") params.ruleVersion = value;
     else params[key.slice(2)] = value;
   }
   const holdings = seen.has("--holdings");
   if (holdings && (params.stock || params.date || (params.section && params.section !== "l1"))
+    || (params.ruleVersion || params.cursor || seen.has("--all")) && params.section !== "replay"
+    || params.cursor && seen.has("--all")
     || version && params.section && params.section !== "versions") throw new Error("研究参数组合无效");
   const result = await call(params);
+  if (seen.has("--all")) result.replay = await replayWindows(result.replay, params);
   if (version) {
     const { readLocalResearchVersion } = await import("./monitor-version.mjs");
     result.versions.local = await readLocalResearchVersion(version);

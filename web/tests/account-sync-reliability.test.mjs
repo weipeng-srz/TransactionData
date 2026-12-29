@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { compareAccountData, differingFields } from "../app/lib/accountComparison.ts";
 import { createAccountStorageClient } from "../app/lib/accountStorage.ts";
 
 const key = "trendsight.review-draft.v1";
@@ -8,6 +9,45 @@ const userId = "demo";
 const rows = (...entries) => Response.json({ userId, entries });
 const acknowledged = (input) => Response.json({ userId, entry: { ...input, revision: input.revision + 1 } });
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test("matching appearance values show no differences without acknowledging or retrying a 409", async () => {
+  const appearance = "ticklens.appearance.v1";
+  const initial = { key: appearance, value: "dark", revision: 1, mutationId: "base" };
+  let latest = { ...initial, value: "light", revision: 2, mutationId: "other-window" };
+  let writes = 0;
+  const client = createAccountStorageClient(async (path, init) => {
+    if (init?.method !== "PUT") return rows(path.includes("key=") ? latest : initial);
+    writes++;
+    return Response.json({ code: "ACCOUNT_DATA_CONFLICT", error: "版本冲突" }, { status: 409 });
+  });
+  await client.hydrate(userId);
+  client.storage.setItem(appearance, "light");
+  await assert.rejects(client.flushKey(appearance), /版本冲突/);
+  const same = await client.compareKey(appearance);
+  assert.deepEqual(compareAccountData(same), { changes: [], overlaps: 0, combined: null });
+  assert.deepEqual(differingFields("light", "light"), []);
+  assert.equal(client.getStatus().pending, 1);
+  assert.equal(client.listKeys()[0].conflict, true);
+  assert.deepEqual(client.getConfirmedEntry(appearance), initial);
+
+  latest = { ...initial, revision: 3, mutationId: "newer" };
+  assert.deepEqual(compareAccountData(await client.compareKey(appearance)).changes, [
+    { label: "外观", local: "light", server: "dark" },
+  ]);
+  assert.equal(client.storage.getItem(appearance), "light");
+  assert.equal(writes, 1);
+});
+
+test("preview ignores object key order but preserves list order, deletion and changed fields", () => {
+  const diff = (local, server) => compareAccountData({ key: other, local: { value: local }, server: { value: server } }).changes;
+  const stock = '[{"code":"AAPL","market":"US"}]';
+  assert.deepEqual(diff(stock, '[{"market":"US","code":"AAPL"}]'), []);
+  assert.deepEqual(diff(null, null), []);
+  assert.equal(diff(null, "[]").length, 1);
+  assert.equal(diff('["AAPL","MSFT"]', '["MSFT","AAPL"]').length, 1);
+  assert.deepEqual(differingFields({ code: "AAPL", name: "旧名" }, { name: "新名", code: "AAPL" }),
+    [{ name: "名称", local: "旧名", server: "新名" }]);
+});
 
 test("a rejected value cannot trap a corrected draft behind an unsaveable mutation", async () => {
   for (const [status, code] of [[400, "INVALID_JOURNAL_DATA"], [413, "PAYLOAD_TOO_LARGE"]]) {

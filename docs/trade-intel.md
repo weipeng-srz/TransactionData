@@ -1,6 +1,6 @@
 # Trade Intel 观察日志联查
 
-在 [交易复盘](trading-review.md) 的「复盘记录」页签展开「Trade Intel 观察日志」。点击「在线只读联查」读取一次已配置的日志，或在本机选择保存的完整 `/journal` HTML、JSON 或 JSONL 文件。文件只在浏览器内解析。重新选择、清除预览或切换账户会使上次读取失效。
+在 [交易复盘](trading-review.md) 的「复盘记录」页签展开「Trade Intel 观察日志」。点击「检查联查绑定」可先确认是否为当前登录账户配置了来源。检查只访问 TrendSight，不读取 Trade Intel 内容。点击「在线只读联查」才实际读取一次日志。也可在本机选择保存的完整 `/journal` HTML、JSON 或 JSONL 文件。文件只在浏览器内解析。重新选择、清除预览或切换账户会使上次读取失效。
 
 ## 核对理由与后续验证
 
@@ -20,14 +20,17 @@
 | `TRADE_INTEL_ORIGIN` | 仅指定协议、私网 IPv4 和端口，例如测试环境的 `http://127.0.0.1:5100`。支持 HTTP 或 HTTPS，地址限回环、RFC 1918 私网及 `100.64.0.0/10`。不含用户名、密码、路径、查询或片段。 |
 | `TRADE_INTEL_ACCOUNT` | 唯一可联查该来源的 TrendSight 登录账户 ID。未设置时默认关闭。 |
 
-[只读接口](../web/app/api/trade-intel/route.ts)为 `GET /api/trade-intel`，无参数。除账户中间件外，路由核对当前会话与配置账户。只向已配置的源发送 `GET /journal`，不转发请求凭据，不跟随重定向。服务端读取与响应体共用 10 秒期限，上限 2 MiB。客户端等待 15 秒，响应标记为 `private, no-store`。没有后台抓取或反向写入。
+Trade Intel 能读取 TrendSight 不代表反向联查可用。后台盯盘的 `MONITOR_ACCOUNT` 和 reader 凭据也不会自动开通联查。对于使用 [本机 Worker](local-monitor.md) 的实例，将上述两个变量加入该实例实际载入的私有配置，保留原有变量，重启后使用目标账户检查。停用时移除两项并重启。账户不匹配、配置缺失和地址不合规统一返回 404，避免泄露其他账户的绑定情况。
+
+[只读接口](../web/app/api/trade-intel/route.ts)支持无参数的 `HEAD /api/trade-intel` 和 `GET /api/trade-intel`。除账户中间件外，路由核对当前会话与配置账户。只有 GET 会向已配置的源发送 `GET /journal`，不转发请求凭据，不跟随重定向。服务端读取与响应体共用 10 秒期限，上限 2 MiB。客户端等待 15 秒，响应标记为 `private, no-store`。没有后台抓取或反向写入。
 
 | HTTP | 结果 |
 | --- | --- |
+| 204 | HEAD 绑定检查通过，无正文。实际连通性与日志完整性需再用 GET 核对。 |
 | 200 | `version=1`、`userId`、UTC 读取时刻 `fetchedAt`、`observations`。每条提供 ID、市场、代码、名称、原决策时刻、行动、理由、下一步和只读来源详情 `journal`。读取时刻与决策、确认或复核时刻分别展示。 |
 | 400 / 401 | 查询带参数或会话无效。 |
 | 404 | 未配置可用来源或当前账户没有联查权限。 |
-| 502 | 上游超时、响应异常、页面格式变化或数量核对失败。保留源数据，可改用本机文件。 |
+| 502 | GET 分别提示连接、响应、编码与大小、页面完整性或超时问题。不会回显私网地址与来源正文，可改用本机文件。 |
 
 [页面解析](../web/app/lib/tradeIntelPage.ts)读取服务端 HTML 的 `.dj-entry` 和其中的 `.dj-review`，跳过证据队列及链接，核对页面声明的判断与追加复盘数量。证券按六位 A 股代码或美股代码识别，来源标明币种时额外核对。仅提取文本，不载入页面脚本、图片或外链。如果页面结构变化，先核对解析契约，避免把截断日志当成完整结果。
 
@@ -59,7 +62,7 @@
 
 ## 验证
 
-在 `web/` 目录运行下列离线回归。覆盖[只读路由及面板](../web/tests/trade-intel-route.test.mjs)、[字段与冲突](../web/tests/trade-intel.test.mjs)、[复盘保存](../web/tests/review-workspace.test.mjs)和[复核与统计](../web/tests/trading-journal.test.mjs)。样本与账户存储均为测试数据。
+在 `web/` 目录运行下列离线回归。覆盖[只读路由及面板](../web/tests/trade-intel-route.test.mjs)、[字段与冲突](../web/tests/trade-intel.test.mjs)、[复盘保存](../web/tests/review-workspace.test.mjs)和[复核与统计](../web/tests/trading-journal.test.mjs)。样本与账户存储均为测试数据。回环 HTTP 测试确认检查绑定不会读取日志，显式联查只发送一次无凭据的 GET。测试不启用实际账户绑定。
 
 ```bash
 node --experimental-strip-types --test tests/trade-intel*.test.mjs tests/review-workspace.test.mjs tests/trading-journal.test.mjs

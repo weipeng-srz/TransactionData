@@ -118,7 +118,7 @@ async function fetchNewsItems(code: string, name: string, limit: number, signal?
   const start = through && new Date(Date.parse(through) - 14 * 86400000).toISOString().slice(0, 10);
   const sources = [
     { portal: "新浪搜索", source: "sina-news-search", load: (signal: AbortSignal) => fetchSinaNews(name, signal, start, through) },
-    { portal: "东方财富个股资讯", source: "eastmoney-stock-news", load: (signal: AbortSignal) => fetchEastmoneyStockNews(code, "CN", limit, signal) },
+    { portal: "东方财富个股资讯", source: "eastmoney-stock-news", load: (signal: AbortSignal) => fetchEastmoneyStockNews(code, "CN", signal) },
   ];
   // Leave room in the page's 15 s budget for a second source and body reads.
   let empty;

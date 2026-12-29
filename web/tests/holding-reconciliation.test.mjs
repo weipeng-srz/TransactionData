@@ -8,6 +8,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import * as client from "../app/lib/accountStorage.ts";
 import * as positions from "../app/lib/holdings.ts";
 import * as security from "../app/lib/security.ts";
+import { recordTrade, positionDayEvidence } from "../app/lib/holdingTrades.ts";
+import { buildSessionProfits, sessionHoldingProfit } from "../app/lib/quoteEvidence.ts";
+import { recordPortfolioEarnings } from "../app/lib/portfolioEarnings.ts";
+import { calculatePortfolioTotals } from "../app/lib/watchlist.ts";
 import { confirmCsvCoverage, defaultSelection, previewSelection, reconcileHoldings, submitHoldingChanges } from "../app/lib/holdingReconciliation.ts";
 
 const stamp = "2026-12-20T05:00:00Z";
@@ -19,6 +23,120 @@ const transfer = { ...defaultSelection, transfers: ["US:XYZ"] };
 const watchKey = "ticklens.watchlist.v1";
 const holdKey = positions.holdingsStorageKey;
 const base = { revision: 4, userId: "demo", watchlist: [] };
+
+const day = "2026-12-29", at = new Date(day + "T06:00:00.000Z"), cmb = "600036";
+const price = { code: cmb, date: day, price: 44.75, previousClose: 44.22, change: .53,
+  status: "ready", time: "14:00:00", fetchedAt: at.toISOString(), source: "test" };
+const importBalance = (shares, cost, previous, date = at) => {
+  const csv = positions.parseHoldingsCsv(`${header}\n${cmb},招商银行,${shares},${cost}`, date.toISOString());
+  return reconcileHoldings(csv, previous ? { [cmb]: previous } : {}, []).changes;
+};
+const opening = shares => ({ code: cmb, name: "招商银行", shares, cost: 42, updatedAt: "2026-12-28T04:00:00Z" });
+const bought = shares => ({ ...opening(shares), ...recordTrade(opening(shares),
+  { mode: "buy", date: day }, 200, 44.77, "CN", at), updatedAt: at.toISOString() });
+
+function checkProfit(holding, expected) {
+  const holdings = { [cmb]: holding }, quotes = { [cmb]: price };
+  const [entry] = recordPortfolioEarnings({ version: 1, days: [] }, holdings, quotes, at).days;
+  const session = buildSessionProfits(holdings, quotes, { CN: day, US: "" }).CN;
+  const totals = calculatePortfolioTotals([], holdings, quotes);
+  assert.equal(totals.byCurrency.CNY.priced, 1);
+  assert.equal(session.priced, Number(expected !== null));
+  assert.equal(entry.status, expected === null ? "holdings_changed" : "estimated");
+  for (const n of [entry.profit, session.profit, totals.dayProfit, sessionHoldingProfit(holding, price)])
+    assert.equal(n === null ? null : Number(n.toFixed(2)), expected);
+}
+
+test("balance-only imports cannot claim 424 CNY, an explicit 600 overnight + 200 at 44.77 explains 314 CNY", () => {
+  const imported = importBalance(800, 42.7).updates[cmb];
+  checkProfit(imported, null);
+  checkProfit({ ...imported, origin: "manual" }, null);
+  checkProfit({ ...imported, origin: undefined }, null);
+  const draft = { mode: "included", date: day, openingShares: "600", openingCost: "42" };
+  for (const wrong of [{ ...draft, openingShares: "" }, { ...draft, openingCost: "" },
+    { ...draft, date: "2026-12-28" }, { ...draft, openingShares: "700" }]) {
+    assert.throws(() => recordTrade(imported, wrong, 200, 44.77, "CN", at));
+  }
+  const resolved = positions.normalizeHolding({ ...imported, ...recordTrade(imported, draft, 200, 44.77, "CN", at) });
+  assert.equal(resolved.shares, 800);
+  assert.equal(resolved.cost, 42.7);
+  assert.equal(resolved.trades[0].before, 600);
+  checkProfit(resolved, 314);
+  assert.throws(() => recordTrade(resolved, draft, 200, 44.77, "CN", at));
+});
+
+test("reconciliation preserves confirmed fills through actual account submission, separates a remaining gap and rejects forged entries", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: at.getTime() });
+  const traded = bought(500);
+  const service = await demoAccount(t, { [cmb]: traded });
+  const changes = importBalance(800, 42.7, traded);
+  const preview = changes.updates[cmb];
+  assert.deepEqual(preview.trades, traded.trades);
+  checkProfit(preview, null);
+  await submitHoldingChanges(changes, base, assert.fail, getCommit());
+  await client.flushAccountStorageKey(holdKey);
+  const saved = positions.readPositionBook(service.records.get(holdKey).value).active[0];
+  assert.deepEqual(saved.trades, traded.trades);
+  assert.equal(saved.balanceChanges.length, 1);
+  assert.equal(saved.recordRevision, 5);
+  const evidence = positionDayEvidence(saved, day);
+  assert.equal(evidence.unexplainedShares, 100);
+  assert.equal(evidence.bought, 200);
+  checkProfit(saved, null);
+  const gap = saved.balanceChanges[0];
+  for (const invalid of [undefined, [], null, [null], [{ ...gap, shares: 810 }], [{ ...gap, before: 701 }],
+    [{ ...gap, date: "2026-12-30" }], [{ ...gap, priorCost: 1 }], [{ ...gap, afterTrades: 2 }]]) {
+    assert.equal(positions.normalizeHolding({ ...saved, balanceChanges: invalid }), null);
+  }
+  const draft = { mode: "included", date: day };
+  assert.throws(() => recordTrade(saved, draft, 200, 44.77, "CN", at));
+  const resolved = positions.normalizeHolding({ ...saved, ...recordTrade(saved, draft, 100, 44.7, "CN", at) });
+  assert.equal(resolved.shares, 800);
+  assert.equal(resolved.trades.length, 2);
+  checkProfit(resolved, 266);
+  const afterBuy = positions.normalizeHolding({ ...saved, ...recordTrade(saved, { mode: "buy", date: day }, 50, 44, "CN", at) });
+  assert.equal(afterBuy.shares, 850);
+  assert.equal(afterBuy.trades[1].before, 800);
+  checkProfit(afterBuy, null);
+  assert.equal(sessionHoldingProfit(afterBuy, { ...price, date: "2026-12-30", price: 45, previousClose: 44 }), 850);
+});
+
+test("matching quantities preserve confirmed attribution despite broker cost differences, sales and later reimports", () => {
+  const prior = bought(600);
+  const corrected = positions.normalizeHolding(importBalance(800, 42.7, prior).updates[cmb]);
+  assert.deepEqual(corrected.trades, prior.trades);
+  checkProfit(corrected, 314);
+  const reduced = positions.normalizeHolding(importBalance(700, 42.7, corrected).updates[cmb]);
+  assert.equal(positionDayEvidence(reduced, day).unexplainedShares, -100);
+  checkProfit(reduced, null);
+  const sold = positions.normalizeHolding({ ...reduced,
+    ...recordTrade(reduced, { mode: "included", date: day }, 100, 44.8, "CN", at) });
+  assert.equal(sold.trades[1].side, "sell");
+  checkProfit(sold, 319);
+  const legacy = { code: "USX", market: "US", shares: 5, cost: 10, updatedAt: "2026-12-29T00:05:00Z", origin: "csv" };
+  assert.equal(sessionHoldingProfit(legacy, { ...price, date: "2026-12-28" }), null);
+  assert.equal(sessionHoldingProfit(legacy, { ...price, price: 45, previousClose: 44 }), 5);
+});
+
+test("no-ledger confirmation explains one actual gap, preserving previous days and later same-day imports", () => {
+  const prior = importBalance(600, 42, opening(500), new Date("2026-12-28T06:00:00Z")).updates[cmb];
+  const first = importBalance(800, 42.7, prior).updates[cmb];
+  const second = importBalance(900, 42.8, first).updates[cmb];
+  const final = importBalance(900, 42.85, second).updates[cmb];
+  const draft = { mode: "included", date: day, openingShares: "600", openingCost: "42" };
+  assert.throws(() => recordTrade(final, draft, 300, 44.77, "CN", at));
+  assert.throws(() => recordTrade(final, { ...draft, openingShares: "700" }, 200, 44.77, "CN", at));
+  const partial = positions.normalizeHolding({ ...final, ...recordTrade(final, draft, 200, 44.77, "CN", at) });
+  assert.deepEqual(partial.balanceChanges[0], prior.balanceChanges[0]);
+  assert.equal(positionDayEvidence(partial, day).unexplainedShares, 100);
+  checkProfit(partial, null);
+  const complete = positions.normalizeHolding({ ...partial,
+    ...recordTrade(partial, { mode: "included", date: day }, 100, 44.8, "CN", at) });
+  assert.equal(complete.cost, 42.85);
+  assert.equal(complete.trades.length, 2);
+  assert.deepEqual(complete.balanceChanges[0], prior.balanceChanges[0]);
+  checkProfit(complete, 309);
+});
 
 test("reconciliation preserves absent and unchanged holdings, distinguishes updated and new rows, and supports exclusions", () => {
   const plan = reconcileHoldings(file, before, []);

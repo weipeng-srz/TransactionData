@@ -56,10 +56,11 @@ test("keeps stock loading compact with one accessible all-screen research naviga
 
 test("adds touch-friendly horizontal tracks only within mobile media rules", () => {
   const marker = appleStyles.indexOf("/* Mobile interaction and overflow polish. */");
-  const keyframes = appleStyles.indexOf("@keyframes apple-ambient-scroll", marker);
-  const mobilePolish = appleStyles.slice(marker, keyframes);
+  const end = appleStyles.indexOf("\n}", marker);
+  const mobilePolish = appleStyles.slice(marker, end);
 
   assert.ok(marker >= 0);
+  assert.ok(end > marker);
   assert.match(mobilePolish, /^\/\* Mobile interaction and overflow polish\. \*\/\s+@media \(max-width: 820px\)/);
   assert.match(mobilePolish, /\.stock-score-breakdown \{[\s\S]*?overflow-x: auto;/);
   assert.match(mobilePolish, /\.finance-kpi-grid,[\s\S]*?scroll-snap-type: x mandatory;/);
@@ -76,7 +77,7 @@ test("keeps mobile touch targets large and closed action menus non-interactive",
   assert.ok(marker >= 0);
   assert.ok(end > marker);
   assert.match(mobileTouchGuard, /^\/\* Mobile touch target and spacing guard\. \*\/[\s\S]*?@media \(max-width: 820px\)/);
-  assert.match(mobileTouchGuard, /button,\s+summary,\s+select,[\s\S]*?min-height: 44px;/);
+  assert.match(mobileTouchGuard, /button,\s+summary,\s+\[data-select\],[\s\S]*?min-height: 44px;/);
   assert.match(mobileTouchGuard, /\.appearance-toggle,[\s\S]*?min-width: 44px;/);
   assert.match(researchNotesStyles, /\.moreActions:not\(\[open\]\) > div \{\s*display: none;/);
   assert.match(mobileTouchGuard, /\.app-sidebar \{\s+pointer-events: none;/);
@@ -88,7 +89,7 @@ test("keeps mobile touch targets large and closed action menus non-interactive",
 
 test("keeps late mobile component overrides at a 44px interactive minimum", () => {
   const marker = appleStyles.indexOf("/* Final mobile interactive hit-area guard.");
-  const end = appleStyles.indexOf("@supports not", marker);
+  const end = appleStyles.indexOf("\n}", marker);
   const finalHitAreaGuard = appleStyles.slice(marker, end);
 
   assert.ok(marker >= 0);
@@ -97,7 +98,7 @@ test("keeps late mobile component overrides at a 44px interactive minimum", () =
   assert.match(researchNotesStyles, /@media \(max-width: 820px\)[\s\S]*?\.workspace button, \.moreActions summary \{ min-height: 44px;/);
   assert.match(finalHitAreaGuard, /\.kline-viewport-controls button,[\s\S]*?min-width: 44px;\s+min-height: 44px;/);
   assert.match(finalHitAreaGuard, /\.kline-viewport-controls button\.is-reset,[\s\S]*?min-width: 48px;/);
-  assert.match(finalHitAreaGuard, /\.next-day-controls select \{\s+min-height: 44px;/);
+  assert.match(finalHitAreaGuard, /\.next-day-controls \[data-select\] \{\s+min-height: 44px;/);
   assert.match(finalHitAreaGuard, /\.news-item > a \{[\s\S]*?min-height: 44px;[\s\S]*?display: flex;/);
   assert.doesNotMatch(finalHitAreaGuard, /@media \(min-width:/);
 });

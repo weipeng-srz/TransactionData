@@ -5,7 +5,7 @@ const radarSize = 360;
 const radarCenter = radarSize / 2;
 const radarRadius = 112;
 
-function StockScoreCard({ report, stockName }: { report: StockScoreReport; stockName: string }) {
+function StockScoreCard({ report, stockName, notice }: { report: StockScoreReport; stockName: string; notice?: string }) {
   const weakestDimension = report.dimensions.filter(item => item.coverage > 0).sort((left, right) => left.score - right.score)[0];
   const riskDimension = report.dimensions.find((dimension) => dimension.key === "risk");
 
@@ -14,7 +14,7 @@ function StockScoreCard({ report, stockName }: { report: StockScoreReport; stock
       <header className="stock-score-header">
         <div>
           <h2 id="stock-score-title">八维研究评分</h2>
-          <span>{stockName || "当前股票"} · 缺失项按中性处理</span>
+          <span>{stockName || "当前股票"} · {notice && <strong>{notice} · </strong>}缺失项按中性处理</span>
         </div>
         <div className="stock-score-meta">
           <span>评分证据覆盖 <strong>{report.coverage}%</strong></span>
@@ -24,7 +24,7 @@ function StockScoreCard({ report, stockName }: { report: StockScoreReport; stock
 
       <div className="stock-score-layout">
         <section className="stock-score-verdict" aria-label={`综合评分 ${report.score} 分，证据状态 ${report.signal.action}`}>
-          <div className="stock-score-number" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={report.score} aria-label={`综合评分 ${report.score} 分`}>
+          <div className="stock-score-number" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={report.score} aria-label={`综合评分 ${report.score} 分${notice ? "，" + notice : ""}`}>
             <span>综合评分</span>
             <strong>{report.score}<small>/100</small></strong>
             <i style={{ "--score-progress": `${report.score * 3.6}deg` } as CSSProperties} aria-hidden="true" />

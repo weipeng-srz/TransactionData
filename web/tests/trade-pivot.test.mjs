@@ -1,5 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import * as jsx from "react/jsx-runtime";
+import ts from "typescript";
+import * as pivot from "../app/lib/tradePivot.ts";
 import { buildDailyTradesCsv } from "../app/lib/dailyTrades.ts";
 import { reviewTradeIntegrity } from "../app/lib/tradeIntegrity.ts";
 import { analyzeLevelOneCsv, staleLevelOneFile } from "../app/lib/levelOneFlow.ts";
@@ -192,4 +197,129 @@ test("demo is reproducible, never merged with market files, and covers both exch
   assert.equal(totals.shares, 69536800);
   assert.deepEqual(mergePivotFiles(sample, [file()]).map(f=>f.origin), ["本地文件"]);
   assert.throws(() => mergePivotFiles([], [file(),sample[0]]), /混合/);
+});
+
+// Exercise the page's actual controls and local import path without loading the WASM viewer.
+const pageCode = ts.transpileModule(readFileSync(new URL("../app/trade-pivot/page.tsx", import.meta.url), "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+}).outputText;
+
+function pivotPage() {
+  const slots = [];
+  let index;
+  const hooks = {
+    useState(initial) {
+      const i = index++;
+      if (!(i in slots)) slots[i] = initial;
+      return [slots[i], value => { slots[i] = typeof value === "function" ? value(slots[i]) : value; }];
+    },
+    useRef(initial) { return slots[index++] ??= { current: initial }; },
+    useCallback: fn => fn, useMemo: fn => fn(), useEffect() {},
+  };
+  const modules = {
+    react: hooks, "react/jsx-runtime": jsx, "../lib/tradePivot": pivot,
+    "../features/trade-pivot/pivotSample": { pivotSample },
+    "../components/AppSelect": { AppSelect: "AppSelect", SelectOption: "SelectOption" },
+    "../components/AppearanceProvider": { useAppearance: () => ({}) },
+  };
+  const exports = {};
+  vm.runInNewContext(pageCode, { exports, AbortController, Error, require: name => modules[name] ?? { default: name } });
+  const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node?.props ? [node, ...nodes(node.props.children)] : [];
+  const text = node => Array.isArray(node) ? node.map(text).join("") : node?.props ? text(node.props.children) : String(node ?? "");
+  const render = () => { index = 0; return nodes(exports.default()); };
+  const click = (label, elements = render()) => elements.find(n => n.type === "button" && text(n).startsWith(label)).props.onClick();
+  const overview = () => render().find(n => n.props["aria-label"] === "成交概览");
+  const selects = () => nodes(overview()).filter(n => n.type === "AppSelect");
+  return {
+    click,
+    filters: () => selects().map(n => n.props.value),
+    select: (i, value) => selects()[i].props.onChange({ target: { value } }),
+    stats: () => nodes(overview()).filter(n => n.type === "strong").map(text),
+    summary: () => text(overview()),
+    error: () => text(render().find(n => n.props.role === "alert")),
+    table() {
+      const table = render().find(n => n.type?.name === "SliceTable");
+      return nodes(table.type(table.props));
+    },
+    async upload(...files) {
+      render().find(n => n.props.type === "file").props.onChange({ target: { files } });
+      await new Promise(resolve => setImmediate(resolve));
+    },
+  };
+}
+
+test("single source, another source, all and deselection retain the same session and band, including empty results", () => {
+  const page = pivotPage();
+  page.click("查看双股模拟样本");
+  page.select(0, "连续竞价");
+  page.select(1, "500 万及以上");
+  assert.equal(page.stats()[3], "26");
+  for (const [action, total] of [["样本甲", "13"], ["样本乙", "13"], ["全部明细", "26"], ["样本乙", "13"], ["样本乙", "26"]]) {
+    page.click(action);
+    assert.deepEqual(page.filters(), ["连续竞价", "500 万及以上"]);
+    assert.equal(page.stats()[3], total);
+  }
+  page.select(0, "开盘集合竞价");
+  page.select(1, "不足 50 万");
+  page.click("样本甲");
+  assert.deepEqual(page.filters(), ["开盘集合竞价", "不足 50 万"]);
+  assert.deepEqual(page.stats(), ["—", "—", "—", "0"]);
+  assert.match(page.summary(), /没有匹配的切片/);
+  page.select(1, "");
+  assert.equal(page.stats()[2], "0.0%");
+  assert.match(page.summary(), /仅连续竞价的已知方向计入净差/);
+  page.click("重置筛选");
+  assert.equal(page.stats()[3], "486");
+});
+
+test("raw slices return to the first row on each page change without moving the horizontal scroll position", () => {
+  const page = pivotPage();
+  page.click("查看双股模拟样本");
+  const scroll = { scrollLeft: 120, scrollTop: 0 };
+  page.table().find(n => n.props.ref).props.ref.current = scroll;
+  for (const [action, first] of [["下一页", "51"], ["下一页", "101"], ["上一页", "51"], ["上一页", "1"]]) {
+    scroll.scrollTop = 1149;
+    page.click(action, page.table());
+    assert.deepEqual(scroll, { scrollLeft: 120, scrollTop: 0 });
+    assert.equal(page.table().filter(n => n.type === "td")[3].props.children, first);
+  }
+});
+
+test("coverage distinguishes rounded endpoints, absent direction, true zero net and paused verification", async () => {
+  const page = pivotPage();
+  await page.upload(new File([fixture()], "甲.csv"));
+  assert.equal(page.stats()[2], "大于 99.9%");
+  assert.match(page.summary(), /方向未知 0.10 万/);
+  page.select(0, "连续竞价");
+  assert.equal(page.stats()[2], "100.0%");
+  const reversed = fixture({ code: "600519" }).replace("卖盘,S", "买盘,B")
+    .replace("买盘,2", "卖盘,1").replace("5000000.00,卖盘,1", "5000000.00,买盘,2");
+  await page.upload(new File([reversed], "乙.csv"));
+  assert.equal(page.stats()[1], "0.00");
+  assert.match(page.summary(), /主动买入与主动卖出金额相等/);
+  await page.upload(new File([fixture({ code: "600000", audit: false })], "无核验.csv"));
+  assert.equal(page.stats()[1], "暂停");
+  assert.match(page.summary(), /净差暂停/);
+  page.click("清空");
+  const tinyKnown = fixture().replace("09:25:00", "09:30:00").replace("开盘集合竞价", "连续竞价")
+    .replace("卖盘,S", "中性盘,M").replace("买盘,2", "中性盘,M").replace("卖盘,1", "中性盘,M");
+  await page.upload(new File([tinyKnown], "少量已知.csv"));
+  assert.equal(page.stats()[2], "小于 0.1%");
+});
+
+test("a failed local batch identifies the failing file during parsing and merging, then accepts a corrected retry", async () => {
+  const page = pivotPage();
+  const first = new File([fixture()], "原有.csv");
+  const next = new File([fixture({ code: "600519" })], "新增.csv");
+  await page.upload(first);
+  await page.upload(first, next, new File(["not csv"], "损坏.csv"));
+  assert.match(page.error(), /本批未导入.*第 3 份「损坏.csv」.*L1 成交明细 CSV.*上次载入的数据/);
+  assert.equal(page.stats()[3], "4");
+  await page.upload(next, new File([fixture({ cap: "2026-12-22T07:31:58.000Z" })], "旧版.csv"));
+  assert.match(page.error(), /本批未导入.*第 2 份「旧版.csv」.*倒退/);
+  assert.equal(page.stats()[3], "4");
+  await page.upload(first, next);
+  assert.equal(page.error(), "");
+  assert.equal(page.stats()[3], "8");
+  assert.equal(page.stats()[2], "大于 99.9%");
 });

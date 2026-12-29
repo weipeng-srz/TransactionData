@@ -145,6 +145,22 @@ function readChangeToLatest(tree) {
   };
 }
 
+test("active chart keys follow the selected candle and only estimate VWAP on a traded day", () => {
+  const candles = dailyCandlesForHover([100, 110, 125]);
+  candles[2].volume = 0;
+  const chart = mountHoverChart(candles);
+  const readings = tree => chartNodeText(findChartNode(tree, node => node.props?.className === "chart-line-readings"));
+  const initial = chart.render({
+    indicators: { guidePoints: [], ma5: [null, 105, 110], vwap: [99, 107, 122] },
+    dailyContexts: { [candles[1].date]: { amountEstimated: true } },
+    overlays: { ma5: true, vwap: true },
+  });
+  assert.match(readings(initial), /2026-10-03MA5 110\.000VWAP —/);
+  assert.match(readings(chart.press("ArrowLeft")), /2026-10-02MA5 105\.000VWAP 约 107\.000/);
+  assert.equal(readings(chart.render({ overlays: { ma5: true } })), "2026-10-02MA5 105.000");
+  assert.equal(readings(chart.render({ overlays: {} })), "");
+});
+
 test("daily hover compares against the complete series even when the latest candle is outside the viewport", () => {
   const chart = mountHoverChart(dailyCandlesForHover([100, 110, 125]), { from: 0, to: 1 });
   const metric = readChangeToLatest(chart.press("ArrowLeft"));

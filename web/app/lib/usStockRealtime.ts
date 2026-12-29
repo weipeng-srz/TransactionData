@@ -7,6 +7,7 @@ import { resolveUSName } from "./usStockLookup.ts";
 import { equitySessionClose, equitySessionLabel, previousEquitySessions } from "./equitySessions.ts";
 import { cancelledUSPrint, extendedQuote } from "./usMinuteSession.ts";
 import { crossCheckUSQuote } from "./usQuoteCrossCheck.ts";
+import { exchangeClock } from "./quoteEvidence.ts";
 
 const quoteEndpoint = "https://hq.sinajs.cn/list=gb_";
 const maxResponseBytes = 512 * 1024;
@@ -174,17 +175,18 @@ function parseRegularQuoteClock(value: string, now: Date): { date: string; time:
   const minute = Number(match[4]);
   if (month < 0 || day < 1 || day > 31 || hour < 1 || hour > 12 || minute > 59) return unknown;
   const clockHour = hour % 12 + (match[5] === "PM" ? 12 : 0);
-  const year = Number(newYorkExchangeClock(now).date.slice(0, 4));
+  const today = newYorkExchangeClock(now).date;
+  // These fields have no year. Only infer a rollover for a recent December
+  // print in January, never to repair a future tick or a bad EST/EDT suffix.
+  const rollover = today.slice(5, 7) === "01" && month === 11;
+  const year = Number(today.slice(0, 4)) - Number(rollover);
   const offset = match[6] === "EST" ? 5 : 4;
-  for (const candidate of [year, year - 1]) {
-    const instant = Date.UTC(candidate, month, day, clockHour + offset, minute);
-    if (instant > now.getTime() || now.getTime() - instant > 370 * 86_400_000) continue;
-    const clock = newYorkExchangeClock(new Date(instant));
-    const date = `${candidate}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-    const time = `${String(clockHour).padStart(2, "0")}:${match[4]}:00`;
-    if (clock.date === date && clock.time === time) return clock;
-  }
-  return unknown;
+  const instant = Date.UTC(year, month, day, clockHour + offset, minute);
+  if (instant > now.getTime() || (rollover && now.getTime() - instant > 7 * 86_400_000)) return unknown;
+  const clock = newYorkExchangeClock(new Date(instant));
+  const date = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  const time = `${String(clockHour).padStart(2, "0")}:${match[4]}:00`;
+  return clock.date === date && clock.time === time ? clock : unknown;
 }
 
 export function usMarketStatus(now = new Date()): string {
@@ -195,21 +197,7 @@ export function usMarketStatus(now = new Date()): string {
 }
 
 function newYorkExchangeClock(now: Date): { date: string; time: string } {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/New_York",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(now);
-  const value = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value ?? "";
-  return {
-    date: `${value("year")}-${value("month")}-${value("day")}`,
-    time: `${value("hour")}:${value("minute")}:${value("second")}`,
-  };
+  return exchangeClock("US", now);
 }
 
 function positiveNumber(value: unknown): number { const parsed = finiteNumber(value); return parsed > 0 ? parsed : 0; }

@@ -3,7 +3,7 @@ import { equitySessionClose } from "./equitySessions.ts";
 import { currencyOf, marketOf, stockStorageKey, type StockMarket } from "./security.ts";
 import { attributeDay } from "./holdingTrades.ts";
 export { attributeDay };
-import type { StockHolding, StockHoldings } from "./holdings.ts";
+import type { StockHoldings } from "./holdings.ts";
 import type { QuoteCrossCheck } from "./quoteCrossCheck.ts";
 
 export type ProfitEvidence = {
@@ -142,7 +142,7 @@ export function provisionalProfitReason(quote: ProfitEvidence) {
   return undefined;
 }
 
-export function sessionHoldingProfit(holding: Pick<StockHolding, "shares" | "trades">, quote: QuoteEvidence | undefined) {
+export function sessionHoldingProfit(holding: Parameters<typeof attributeDay>[0], quote: QuoteEvidence | undefined) {
   if (!hasQuotePrice(quote) || quote.crossCheck?.status === "conflict" || !quote.date || quote.priceReview?.issue || quote.quoteRefreshFailed || quote.previousClose == null
     || !Number.isFinite(quote.previousClose) || quote.previousClose <= 0) return null;
   return attributeDay(holding, quote.date, quote.price, quote.previousClose,

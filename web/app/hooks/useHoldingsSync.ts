@@ -19,7 +19,8 @@ function editMatchesServer({ key, value }: Edit, confirmed: StockHoldings) {
   const current = Object.hasOwn(confirmed, key) ? confirmed[key] : undefined;
   return value === null ? current == null
     : current?.updatedAt === value.updatedAt && current.recordRevision === value.recordRevision && current.shares === value.shares
-      && current.cost === value.cost && current.name === value.name && JSON.stringify(current.trades) === JSON.stringify(value.trades);
+      && current.cost === value.cost && current.name === value.name && JSON.stringify(current.trades) === JSON.stringify(value.trades)
+      && JSON.stringify(current.balanceChanges) === JSON.stringify(value.balanceChanges);
 }
 
 const serverSnapshot = () => null;
@@ -136,7 +137,8 @@ export function useHoldingsSync(active: boolean) {
       // A name change or a confirmation of the same balance does not establish
       // a new inventory basis after a split or a missing transaction.
       if (existing && normalized.shares === existing.shares && normalized.cost === existing.cost
-          && JSON.stringify(normalized.trades) === JSON.stringify(existing.trades)) {
+          && JSON.stringify(normalized.trades) === JSON.stringify(existing.trades)
+          && JSON.stringify(normalized.balanceChanges) === JSON.stringify(existing.balanceChanges)) {
         normalized.updatedAt = existing.updatedAt;
         normalized.origin ??= existing.origin;
       }

@@ -360,6 +360,7 @@ test("version controls download the current study, compare changed fees, import 
   };
   const jsx = (type, props) => typeof type === "function" ? type(props) : { type, props };
   const modules = { react, "react/jsx-runtime": { jsx, jsxs: jsx }, "../lib/researchVersions": versions,
+    "./AppSelect": { AppSelect: "AppSelect", SelectOption: "SelectOption" },
     "./ResearchVersions.module.css": { default: {} } };
   const exports = {};
   runInNewContext(code, {
@@ -395,13 +396,13 @@ test("version controls download the current study, compare changed fees, import 
   assert.match(JSON.stringify(root), /条件变化 · 交易摩擦/);
   button("保存当前版本").onClick();
   await settle();
-  assert.equal(nodes(root).filter(n => n.type === "option").length, 2);
+  assert.equal(nodes(root).filter(n => n.type === "SelectOption").length, 2);
   button("移除").onClick();
   render();
-  assert.equal(nodes(root).filter(n => n.type === "option").length, 1);
+  assert.equal(nodes(root).filter(n => n.type === "SelectOption").length, 1);
   await upload(studyMarkdown(snapshot));
   assert.match(JSON.stringify(root), /摘要核验及复算通过。相同输入已合并/);
   await upload(JSON.stringify(await saveStudy(fixture("US"))));
   assert.match(JSON.stringify(root), /证券、市场或币种不匹配/);
-  assert.equal(nodes(root).filter(n => n.type === "option").length, 1);
+  assert.equal(nodes(root).filter(n => n.type === "SelectOption").length, 1);
 });

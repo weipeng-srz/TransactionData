@@ -1,5 +1,6 @@
 import type { HoldingDailyHistory } from "./holdingDailyLevels.ts";
 import type { StockHolding } from "./holdings.ts";
+import type { DailyContext, TickRow } from "./market.ts";
 import { previousEquitySessions } from "./equitySessions.ts";
 import { holdingBasisDate } from "./holdingTrades.ts";
 import type { StockMarket } from "./security.ts";
@@ -9,15 +10,25 @@ export type CorporateAction = {
   date: string;
   cash: number; // gross cash in quote currency per OLD share
   ratio: number; // new shares per OLD share
-  source: "新浪美股复权" | "Cboe BZX" | "OCC 60438";
+  source: "新浪美股复权" | "Cboe BZX" | "OCC 60438" | "Direxion";
+  scheduledPayDate?: string; // issuer schedule, never proof of a broker credit
 };
 
-// Exchange corrections take precedence over a missing or subsequently backfilled event.
+// https://www.direxion.com/press-release/direxion-announces-income-distributions-for-december-2026
+// https://public.flourish.studio/visualisation/31346424/ (Income, USD per share).
+// Use the issuer's written US schedule for the pay date, not the embedded widget's date parser.
+const decemberIncome = (cash: number): CorporateAction => ({
+  date: "2026-12-29", cash, ratio: 1, source: "Direxion", scheduledPayDate: "2027-01-06",
+});
+
+// Exchange and issuer corrections supersede missing or subsequently backfilled events.
 // https://www.cboe.com/us/equities/notices/newlistings/ — 2026-12-21 13:46:28 ET
 const corrections: ReadonlyMap<string, CorporateAction[]> = new Map([
   ["LNOK", [{ date: "2026-12-21", cash: 3.77718462, ratio: 1, source: "Cboe BZX" }]],
   // https://infomemo.theocc.com/infomemos?number=60438 — gross short-term capital gain per MUU share.
-  ["MUU", [{ date: "2026-12-10", cash: 0.49981, ratio: 1, source: "OCC 60438" }]],
+  ["MUU", [{ date: "2026-12-10", cash: 0.49981, ratio: 1, source: "OCC 60438" }, decemberIncome(0.13033)]],
+  ["SOXL", [decemberIncome(0.15176)]],
+  ["ANTO", [decemberIncome(0.05265)]],
 ]);
 
 export function exchangeCorrections(code: string) {
@@ -40,13 +51,41 @@ export function rawDailyQuote(history: HoldingDailyHistory | undefined, date: st
   };
 }
 
-export function readCorporateAction(date: string, cells: Map<string, string>): CorporateAction | undefined {
+export function readCorporateAction(date: string, cells: Map<string, string>, code?: string): CorporateAction | undefined {
   const source = cells.get("权益来源");
   const cash = Number(cells.get("旧股派现") || NaN);
   const ratio = Number(cells.get("新旧股比") || NaN);
+  if (source === "Direxion") {
+    const notice = code && exchangeCorrections(code).find(item => item.date === date && item.source === source);
+    return notice && notice.cash === cash && notice.ratio === ratio ? { ...notice } : undefined;
+  }
   if ((source !== "新浪美股复权" && source !== "Cboe BZX" && source !== "OCC 60438") || !Number.isFinite(cash) || cash < 0
     || !Number.isFinite(ratio) || ratio <= 0 || (!cash && ratio === 1)) return;
   return { date, cash, ratio, source };
+}
+
+// Cached CSVs can predate an issuer correction. Keep their raw prices available,
+// but never run a model across a cash event missing from the adjusted series.
+export function checkUSDistributionScale(code: string, rows: TickRow[], contexts: Map<string, DailyContext>) {
+  const first = rows[0].date, last = rows[rows.length - 1].date;
+  const notices = exchangeCorrections(code).filter(item => item.date > first && item.date <= last);
+  if (!notices.length) return;
+  const closes = new Map(rows.map(row => [row.date, row]));
+  for (const notice of notices) {
+    const date = notice.date;
+    const day = contexts.get(date) ?? { date };
+    const prior = closes.get(previousEquitySessions("US", date, 1)[0]);
+    const current = closes.get(date);
+    const reference = prior && (prior.rawPrice - notice.cash) / notice.ratio;
+    const expected = reference && current?.adjustmentFactor && reference / current.adjustmentFactor;
+    // The CSV writer rounds chart points to eight decimals. Check the factor
+    // ratio and actual chart price, including any later cumulative adjustments.
+    const consistent = expected && expected > 0 && prior?.adjustmentFactor
+      && Math.abs(prior.rawPrice / prior.adjustmentFactor - expected) < 1e-8
+      && rows.every(row => (row.date !== date && row.date !== prior.date)
+        || (row.adjustmentFactor && Math.abs(row.price - row.rawPrice / row.adjustmentFactor) < 1e-8));
+    contexts.set(date, { ...day, action: { ...notice }, ...(!consistent ? { actionUnverified: true } : {}) });
+  }
 }
 
 export function actionReturn(price: number, rawPrevious: number, action: CorporateAction) {
@@ -132,6 +171,9 @@ export function reviewPrice(
     return { price, splitPending, valuationBlocked, issue: issue || (factorChanged
       ? "复权因子变化，缺少派现或股数明细" : mismatch ? "原始前收与报价基准不一致"
         : gap ? "异常跳空，权益事件待核验" : "权益事件待核验") };
+  }
+  if (history?.unverifiedDates?.includes(date)) {
+    return { price, action, splitPending, valuationBlocked, issue: issue || "权益事件与日 K 复权口径待核验" };
   }
   const official = market === "US" ? history?.officialCloses?.find(item => item.date === priorDate && item.code === code) : undefined;
   let rawPrevious = history?.priceBasis === "不复权" ? official?.price ?? previous?.close : undefined;

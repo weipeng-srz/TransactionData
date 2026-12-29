@@ -1,5 +1,6 @@
 "use client";
 
+import { AppSelect, SelectOption } from "./AppSelect";
 import { useEffect, useState, type ReactNode } from "react";
 import { WorkspaceTabIcon } from "./WorkspaceTabIcon";
 import { useWorkspaceTabIndicator } from "./useWorkspaceTabIndicator";
@@ -20,7 +21,7 @@ export function WorkspaceTabs<T extends string>({ label, id, tabs, value, onChan
     // History, links with anchors, nested tabs and portfolio returns own their scroll.
     const nav = scrollRef.current?.parentElement;
     let offset = 0;
-    if (sticky && nav && next !== value && window.matchMedia("(min-width: 821px)").matches) {
+    if (sticky && nav && next !== value) {
       const current = tabs.find((tab) => tab.id === value);
       const panel = document.getElementById(`${id}-panel-${current?.panel ?? value}`);
       if (panel && !panel.hidden) {
@@ -28,7 +29,18 @@ export function WorkspaceTabs<T extends string>({ label, id, tabs, value, onChan
       }
     }
     onChange(next);
-    if (offset < 0) window.scrollBy({ top: offset, behavior: "instant" });
+    if (offset >= 0 || !nav) return;
+    // A lazy first visit can commit after the next frame. Reveal the current
+    // panel now, then correct for header height and browser scroll anchoring.
+    window.scrollBy({ top: offset, behavior: "instant" });
+    window.requestAnimationFrame(() => {
+      if (!nav.isConnected) return;
+      const target = tabs.find((tab) => tab.id === next);
+      const panel = document.getElementById(`${id}-panel-${target?.panel ?? next}`);
+      if (!panel || panel.hidden || panel.getAttribute("aria-labelledby") !== `${id}-tab-${next}`) return;
+      const remaining = panel.getBoundingClientRect().top - nav.getBoundingClientRect().bottom;
+      if (remaining < -0.5) window.scrollBy({ top: remaining, behavior: "instant" });
+    });
   };
   useEffect(() => {
     const track = trackRef.current;
@@ -78,16 +90,14 @@ export function WorkspaceTabs<T extends string>({ label, id, tabs, value, onChan
         event.preventDefault();
         selectTab(tabs[target].id);
         document.getElementById(`${id}-tab-${tabs[target].id}`)?.focus({
-          preventScroll: sticky && window.matchMedia("(min-width: 821px)").matches,
+          preventScroll: sticky,
         });
       }}><WorkspaceTabIcon name={tab.id} className={styles.icon} /><span className={styles.label}>{tab.label}</span>{tab.count !== undefined ? <span className={styles.count}>{tab.count}</span> : null}</button>)}
     </div>
     </div>
-    {overflow && <label className={styles.more}>更多 ▾
-      <select aria-label={label + " · 更多页签"} value={value} onChange={(event) => selectTab(event.target.value as T)}>
-        {tabs.map((tab) => <option key={tab.id} value={tab.id}>{tab.label}{tab.count == null ? "" : " (" + tab.count + ")"}{tab.id === value ? " · 当前" : ""}</option>)}
-      </select>
-    </label>}
+    {overflow && <AppSelect className={styles.more} triggerText="更多" aria-label={label + " · 更多页签"} value={value} onChange={(event) => selectTab(event.target.value as T)}>
+        {tabs.map((tab) => <SelectOption key={tab.id} value={tab.id}>{tab.label}{tab.count == null ? "" : " (" + tab.count + ")"}{tab.id === value ? " · 当前" : ""}</SelectOption>)}
+      </AppSelect>}
   </nav>;
 }
 

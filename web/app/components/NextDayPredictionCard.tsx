@@ -1,10 +1,12 @@
 "use client";
 
-import { memo, useDeferredValue, useMemo, useState, type CSSProperties } from "react";
+import { memo, useDeferredValue, useLayoutEffect, useMemo, useState, type CSSProperties } from "react";
+import { AppSelect, SelectOption } from "./AppSelect";
 import type { Candle } from "../lib/market";
 import type { NewsItem } from "../lib/news";
 import type { RealtimeSnapshot } from "../lib/realtimeMarket";
 import type { StockMarket } from "../lib/security";
+import { studyPredictionLabel, type StudyView } from "../lib/studyView";
 import {
   buildNextDayPrediction,
   preparePredictionInput,
@@ -26,6 +28,8 @@ type Props = {
   market: StockMarket;
   stockName: string;
   onInspectDate: (date: string) => void;
+  initialPrediction?: StudyView["prediction"];
+  onPredictionChange?: (value: StudyView["prediction"]) => void;
 };
 
 function NextDayPredictionCard({
@@ -37,10 +41,14 @@ function NextDayPredictionCard({
   market,
   stockName,
   onInspectDate,
+  initialPrediction,
+  onPredictionChange,
 }: Props) {
-  const [mode, setMode] = useState<PredictionMode>("tomorrow");
-  const [windowSize, setWindowSize] = useState<PredictionWindow>(126);
-  const [neighbors, setNeighbors] = useState<PredictionNeighborCount>(15);
+  const [pinned, setPinned] = useState(initialPrediction);
+  const requested = pinned === "invalid" ? undefined : pinned;
+  const [mode, setMode] = useState<PredictionMode>(requested?.mode ?? "tomorrow");
+  const [windowSize, setWindowSize] = useState<PredictionWindow>(requested?.window ?? 126);
+  const [neighbors, setNeighbors] = useState<PredictionNeighborCount>(requested?.neighbors ?? 15);
   const deferredMode = useDeferredValue(mode);
   const deferredWindowSize = useDeferredValue(windowSize);
   const deferredNeighbors = useDeferredValue(neighbors);
@@ -67,6 +75,40 @@ function NextDayPredictionCard({
     return { today: label("today"), tomorrow: label("tomorrow") };
   }, [candles, market, realtimeSnapshot]);
 
+  const cutoff = report?.target.usesCurrentSession
+    ? `${report.target.isPartialSession ? "partial" : "live"}-${report.asOfTime}`
+    : report?.target.label.startsWith("检验") ? "check" : "close";
+  const unavailable = pinned === "invalid" || (requested && (
+    requested.target !== report?.target.date || requested.asOf !== report?.asOf || requested.cutoff !== cutoff
+  ));
+  useLayoutEffect(() => {
+    // Capture the committed slice. Never pair new controls with a deferred, older report.
+    onPredictionChange?.(unavailable || !report ? pinned : {
+      mode, window: windowSize, neighbors, target: report.target.date, asOf: report.asOf, cutoff,
+    });
+    return () => onPredictionChange?.(undefined);
+  }, [cutoff, mode, neighbors, onPredictionChange, pinned, report, unavailable, windowSize]);
+
+  const chooseMode = (value: PredictionMode) => {
+    setPinned(undefined);
+    setMode(value);
+  };
+  if (unavailable && !isRecomputing) {
+    return <section className="next-day-card" id="next-day-prediction" aria-labelledby="next-day-title">
+      <header className="next-day-header">
+        <div>
+          <h2 id="next-day-title">原预测时点暂不可用</h2>
+          <span role="status">{requested
+            ? `${studyPredictionLabel(requested)}。当前行情无法还原该时点，未切换预测。`
+            : "研究视图的预测参数缺失或无效，未切换预测。"}</span>
+        </div>
+        <div className="study-actions">
+          <button type="button" onClick={() => chooseMode("tomorrow")}>查看最新预测</button>
+        </div>
+      </header>
+    </section>;
+  }
+
   const controls = (
     <>
       <header className="next-day-header">
@@ -76,20 +118,20 @@ function NextDayPredictionCard({
         </div>
         <div className="next-day-controls" aria-label="隔日预测参数">
           <label>分析窗口
-            <select value={windowSize} onChange={(event) => setWindowSize(Number(event.target.value) as PredictionWindow)}>
-              {windows.map((value) => <option key={value} value={value}>{value} 个交易日{value === 126 ? "（推荐）" : ""}</option>)}
-            </select>
+            <AppSelect value={windowSize} onChange={(event) => setWindowSize(Number(event.target.value) as PredictionWindow)}>
+              {windows.map((value) => <SelectOption key={value} value={value}>{value} 个交易日{value === 126 ? "（推荐）" : ""}</SelectOption>)}
+            </AppSelect>
           </label>
           <label>相似日
-            <select value={neighbors} onChange={(event) => setNeighbors(Number(event.target.value) as PredictionNeighborCount)}>
-              {neighborOptions.map((value) => <option key={value} value={value}>{value} 个</option>)}
-            </select>
+            <AppSelect value={neighbors} onChange={(event) => setNeighbors(Number(event.target.value) as PredictionNeighborCount)}>
+              {neighborOptions.map((value) => <SelectOption key={value} value={value}>{value} 个</SelectOption>)}
+            </AppSelect>
           </label>
           {report && <span className="next-day-asof">模型切片 {report.asOf} · {report.asOfTime}</span>}
         </div>
       </header>
 
-      <ModeSwitch targets={targets} mode={mode} onChange={setMode} />
+      <ModeSwitch targets={targets} mode={mode} onChange={chooseMode} />
     </>
   );
 
@@ -121,7 +163,7 @@ function NextDayPredictionCard({
 
       <div className="next-day-hero">
         <section className="next-day-grade" aria-label={`模型强度 ${report.signal.score} 分，可靠性 ${report.signal.reliability}`}>
-          <div className="grade-orbit" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={report.signal.score} style={{ "--prediction-score": `${report.signal.score * 3.6}deg` } as CSSProperties}>
+          <div className="grade-orbit" role="meter" aria-label="模型强度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={report.signal.score} style={{ "--prediction-score": `${report.signal.score * 3.6}deg` } as CSSProperties}>
             <span>模型强度</span>
             <strong>{report.signal.score}</strong>
             <small>/100</small>

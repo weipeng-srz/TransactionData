@@ -25,11 +25,13 @@ function component(code, imports) {
     exports, Error, AbortController, FormData: class { constructor(form) { return form; } },
     require: name => name.endsWith(".css") ? { default: {} } : ({ react, "react/jsx-runtime": jsx, ...imports })[name],
   });
-  return { default: exports.default };
+  return exports;
 }
 
-const table = component(source("components/SignalPerformanceTable"), { "../lib/signalPerformance": performance });
+const selects = component(source("components/AppSelect"), { "react-dom": {} });
+const table = component(source("components/SignalPerformanceTable"), { "./AppSelect": selects, "../lib/signalPerformance": performance });
 const stats = component(source("features/portfolio/MinuteReplayStats"), {
+  "../../components/AppSelect": selects,
   "../../components/SignalPerformanceTable": table, "../../lib/minuteSignalPerformance": metrics,
 });
 const code = source("features/portfolio/MinuteReplay");

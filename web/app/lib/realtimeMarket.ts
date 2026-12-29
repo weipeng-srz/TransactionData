@@ -315,6 +315,7 @@ function checkQuote(date: string, time: string, open: number, high: number, low:
   if (!validMarketDay(date) || date > exchangeClock("CN").date || !validMarketTime(time)) {
     throw new Error("实时报价日期或时刻无法核验");
   }
+  if (!Number.isSafeInteger(volume) || volume < 0) throw new Error("实时报价成交量无效");
   // Empty pre-open ranges are permitted, but never use the last price to fill
   // missing OHLC fields or accept an impossible range as closing evidence.
   if ((volume > 0 || (high && low && open)) && !validCnPrices(open, high, low, price)) {
@@ -345,7 +346,11 @@ export function parseQuoteResponse(body: string, expectedSymbol?: string): Quote
   if (!current || !previousClose) throw new Error("实时盘口暂未返回有效价格");
   const date = fields[30].trim(), time = fields[31].trim();
   const open = positiveNumber(fields[1]), high = positiveNumber(fields[4]), low = positiveNumber(fields[5]);
-  const volume = nonNegativeNumber(fields[8]);
+  const volume = marketNumber(fields[8]);
+  const amount = marketNumber(fields[9]);
+  if (volume == null || amount == null || amount < 0 || (volume === 0 && amount > 0)) {
+    throw new Error("实时盘口成交量或成交额无效");
+  }
   checkQuote(date, time, open, high, low, current, volume);
   return {
     name: String(fields[0] ?? "").trim(),
@@ -356,7 +361,7 @@ export function parseQuoteResponse(body: string, expectedSymbol?: string): Quote
     change: current - previousClose,
     changePct: ((current / previousClose) - 1) * 100,
     volume,
-    amount: nonNegativeNumber(fields[9]),
+    amount,
     bids: orderLevels(fields, 11, 10),
     asks: orderLevels(fields, 21, 20),
   };
@@ -442,13 +447,13 @@ export function parseMinuteKlineResponse(body: string, expectedSymbol?: string):
     if (!raw || typeof raw !== "object") return [];
     const item = raw as Record<string, unknown>;
     if (expectedSymbol && !matchesCnSeries(item, expectedSymbol)) throw new Error("分钟 K 证券代码不匹配");
-    const time = String(item.day ?? "");
+    const time = typeof item.day === "string" ? item.day : "";
     const open = positiveNumber(item.open);
     const high = positiveNumber(item.high);
     const low = positiveNumber(item.low);
     const close = positiveNumber(item.close);
     const volume = marketNumber(item.volume);
-    if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:00$/.test(time) || !validMarketTime(time.slice(11))
+    if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:00$/.test(time) || !validMarketDay(time.slice(0, 10)) || !validMarketTime(time.slice(11))
       || !validCnPrices(open, high, low, close) || volume == null || !Number.isSafeInteger(volume) || volume < 0) return [];
     return [{ time, open, high, low, close, volume, amount: nonNegativeNumber(item.amount) }];
   });
@@ -471,15 +476,17 @@ export function parseEastmoneyMinuteResponse(body: string, expectedCode?: string
     throw new Error("备用分钟行情证券代码不匹配");
   }
   return data.klines.flatMap((raw) => {
-    const fields = String(raw).split(",");
+    if (typeof raw !== "string") return [];
+    const fields = raw.split(",");
     const time = String(fields[0] ?? "");
     const open = positiveNumber(fields[1]);
     const close = positiveNumber(fields[2]);
     const high = positiveNumber(fields[3]);
     const low = positiveNumber(fields[4]);
     const volume = marketNumber(fields[5]);
-    if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(time) || !validMarketTime(time.slice(11) + ":00")
-      || !validCnPrices(open, high, low, close) || volume == null || !Number.isSafeInteger(volume) || volume < 0) return [];
+    if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(time) || !validMarketDay(time.slice(0, 10)) || !validMarketTime(time.slice(11) + ":00")
+      || !validCnPrices(open, high, low, close) || volume == null || !Number.isSafeInteger(volume)
+      || !Number.isSafeInteger(volume * 100) || volume < 0) return [];
     return [{
       time: `${time}:00`,
       open,
@@ -536,5 +543,5 @@ function errorMessage(reason: unknown): string {
   return reason instanceof Error ? reason.message : "未知错误";
 }
 
-function positiveNumber(value: unknown): number { const number = Number(value); return Number.isFinite(number) && number > 0 ? number : 0; }
-function nonNegativeNumber(value: unknown): number { const number = Number(value); return Number.isFinite(number) && number >= 0 ? number : 0; }
+function positiveNumber(value: unknown): number { return Math.max(0, marketNumber(value) ?? 0); }
+function nonNegativeNumber(value: unknown): number { return Math.max(0, marketNumber(value) ?? 0); }

@@ -1,5 +1,6 @@
 "use client";
 
+import { AppSelect, SelectOption } from "./AppSelect";
 import { pollMarket } from "../lib/marketCadence";
 import { accountStorage, getAccountStorageStatus, getConfirmedAccountEntry, refreshAccountStorageKey, subscribeAccountStorageChanges } from "../lib/accountStorage";
 import { benchmarkSignalBars } from "../lib/dailyFinality";
@@ -29,7 +30,7 @@ import {
   type HoldingsCsvImport,
   type StockHolding,
 } from "../lib/holdings";
-import { summarizeIndexBreadth, type GlobalIndexFeed } from "../lib/globalIndexes";
+import { summarizeIndexBreadth, validSnapshot, type GlobalIndexFeed } from "../lib/globalIndexes";
 import type { PortfolioRealtimeSnapshot } from "../lib/realtimeMarket";
 import { createPortfolioRealtimePoller } from "../lib/portfolioRealtimePoller";
 import { realtimeFeed } from "../lib/realtimeFeed";
@@ -81,6 +82,7 @@ import PortfolioWorkbenchSummary from "./PortfolioWorkbenchSummary";
 import PortfolioEarnings from "./PortfolioEarnings";
 import { usePortfolioEarningsRecorder } from "../hooks/usePortfolioEarningsRecorder";
 import { useWorkspaceView } from "../hooks/useWorkspaceView";
+import { usePortfolioTabHistory } from "../hooks/usePortfolioTabHistory";
 import { workspaceView as resolveWorkspaceView } from "../lib/workspaceNavigation";
 import { WorkspaceTabs, WorkspacePanel } from "./WorkspaceTabs";
 import styles from "./PortfolioHome.module.css";
@@ -97,6 +99,7 @@ import { initialTrade, recordTrade, type TradeDraft } from "../lib/holdingTrades
 
 type PositionEditor = {
   trade: TradeDraft;
+  originalTrade: TradeDraft;
   base?: StockHolding;
   stock: WatchlistStock;
   clearing?: StockHolding;
@@ -134,7 +137,6 @@ const dialogFocusableSelector = [
   "a[href]",
   "button:not([disabled])",
   "input:not([disabled])",
-  "select:not([disabled])",
   "textarea:not([disabled])",
   '[tabindex]:not([tabindex="-1"])',
 ].join(",");
@@ -283,6 +285,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
   const workspaceView = !active && backgroundHref
     ? resolveWorkspaceView(new URL(backgroundHref), portfolioViews, "watchlist", "view", portfolioAnchors) : routeView;
   const reviewActive = hydrated && active && workspaceView === "review";
+  const selectPortfolioTab = usePortfolioTabHistory(active, workspaceView, setWorkspaceView);
   // A partial parse is useful for inspection, but cannot stand in for the complete account.
   const earningsRecorder = usePortfolioEarningsRecorder(holdings, quotes, hydrated && !holdingsSync.invalidBook, holdingsSync.closed);
   const [realtimePoller] = useState(() => createPortfolioRealtimePoller());
@@ -294,6 +297,13 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
   const positionEditorInitialFocusRef = useRef<HTMLInputElement | null>(null);
   const editorRestoreFocusRef = useRef<HTMLElement | null>(null);
   const editorOpen = editor !== null;
+  const editorDirty = !!editor && (editor.shares !== String(editor.base?.shares ?? "") ||
+    editor.cost !== String(editor.base?.cost ?? "") || JSON.stringify(editor.trade) !== JSON.stringify(editor.originalTrade));
+  const requestEditorClose = useCallback(() => {
+    if (editorDirty && !window.confirm("持仓修改尚未保存，确定放弃修改？取消将继续编辑。")) return false;
+    setEditor(null);
+    return true;
+  }, [editorDirty]);
 
   useEffect(() => {
     latestQuotes.current = feedQuotes;
@@ -641,11 +651,12 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
     if (!silent) setGlobalFeed((current) => ({ ...current, status: "loading" }));
     try {
       const data = await deadline.run(async () => {
-        const response = await fetch("/api/global-indexes", { cache: "no-store", signal: deadline.signal });
+        const response = await fetch("/api/global-indexes", {
+          headers: { "X-TrendSight-Snapshot": "quotes" }, cache: "no-store", signal: deadline.signal,
+        });
         const body = await response.json() as GlobalIndexFeed & { error?: string };
         if (!response.ok) throw new Error(body?.error || "全球市场行情获取失败");
-        if (!Array.isArray(body?.quotes) || !Array.isArray(body.usQuotes) || !(body.quotes.length + body.usQuotes.length)
-          || !Number.isFinite(Date.parse(body.fetchedAt))) throw new Error("未取得有效的指数快照或采集时间");
+        if (!validSnapshot(body)) throw new Error("未取得有效的指数快照或采集时间");
         return body;
       });
       if (controller.signal.aborted || globalRequestRef.current !== controller) return;
@@ -777,12 +788,63 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
   }, [reviewActive, loadGlobalFeed]);
 
   useEffect(() => {
-    const handleShortcut = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setEditor(null);
+    if (!editorOpen) return;
+    const origin = window.location.href;
+    const state = window.history.state;
+    const navigation = (window as Window & { navigation?: { currentEntry?: { index: number } } }).navigation;
+    const entry = navigation?.currentEntry?.index;
+    let restoring = false;
+    let field: HTMLElement | null = null;
+    let frame = 0;
+    const restoreField = () => {
+      frame = window.requestAnimationFrame(() => {
+        if (field?.isConnected && positionModalRef.current?.contains(field)) field.focus({ preventScroll: true });
+        else positionEditorInitialFocusRef.current?.focus({ preventScroll: true });
+      });
     };
+    const leave = (event: PopStateEvent) => {
+      // A cancelled traversal must not unmount the original row or dismiss
+      // the editor. Revisit the same history entry without storing the draft.
+      if (restoring && window.location.href === origin) {
+        restoring = false;
+        event.stopImmediatePropagation();
+        restoreField();
+        return;
+      }
+      field = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (requestEditorClose()) return;
+      event.stopImmediatePropagation();
+      const current = navigation?.currentEntry?.index;
+      if (entry != null && current != null && entry !== current) {
+        restoring = true;
+        window.history.go(entry - current);
+      } else {
+        window.history.pushState(state, "", origin);
+        restoreField();
+      }
+    };
+    const guardHash = (event: HashChangeEvent) => {
+      if (restoring) event.stopImmediatePropagation();
+    };
+    const unload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    const handleShortcut = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented) requestEditorClose();
+    };
+    window.addEventListener("popstate", leave, true);
+    window.addEventListener("hashchange", guardHash, true);
+    if (editorDirty) window.addEventListener("beforeunload", unload);
     window.addEventListener("keydown", handleShortcut);
-    return () => window.removeEventListener("keydown", handleShortcut);
-  }, []);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener("popstate", leave, true);
+      window.removeEventListener("hashchange", guardHash, true);
+      window.removeEventListener("beforeunload", unload);
+      window.removeEventListener("keydown", handleShortcut);
+    };
+  }, [editorOpen, editorDirty, requestEditorClose]);
 
   useEffect(() => {
     if (!editorOpen) return;
@@ -794,7 +856,8 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
       window.cancelAnimationFrame(frame);
       const restoreTarget = editorRestoreFocusRef.current;
       editorRestoreFocusRef.current = null;
-      if (restoreTarget?.isConnected) restoreTarget.focus({ preventScroll: true });
+      if (restoreTarget?.isConnected && restoreTarget.getClientRects().length) restoreTarget.focus({ preventScroll: true });
+      else document.querySelector<HTMLElement>('[id^="portfolio-tab-"][aria-selected="true"]')?.focus({ preventScroll: true });
     };
   }, [editorOpen]);
 
@@ -880,9 +943,10 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
       return;
     }
     const holding = holdings[stockStorageKey(stock)];
+    const trade = initialTrade(marketOf(stock), !!holding);
     setEditor({
       stock: holding?.name ? { ...stock, name: holding.name } : stock,
-      trade: initialTrade(marketOf(stock), !!holding), base: holding,
+      trade, originalTrade: trade, base: holding,
       shares: holding ? String(holding.shares) : "",
       cost: holding ? String(holding.cost) : "",
       error: "",
@@ -1086,15 +1150,23 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
       <div className={styles.content} id="portfolio-top">
         <header className={styles.workspaceHeading}>
           <h1>我的工作台</h1>
-          {hydrated && workspaceView === "watchlist" &&
+          {hydrated && workspaceView === "watchlist" && watchlist.length > 0 &&
             <button type="button" className={styles.addStock} onClick={() => window.dispatchEvent(new Event("trendsight:open-search"))}>
-              <span aria-hidden="true">＋</span> {portfolioStocks.length ? "搜索并添加" : "搜索第一只股票"}
+              <span aria-hidden="true">＋</span> 搜索并添加
             </button>}
-          {hydrated && workspaceView === "holdings" && <button type="button" onClick={showStockList}>
-            {holdingStocks.length || holdingsSync.invalidBook ? "查看持仓明细" : "导入与模板"} ↓
-          </button>}
+          {hydrated && workspaceView === "holdings" && holdingStocks.length > 0 &&
+            <nav className={styles.holdingJumps} aria-label="持仓快捷导航">
+              <button type="button" onClick={showStockList}>查看持仓明细 ↓</button>
+              <a href="#holding-signals" onClick={(event) => {
+                // Revisiting the same fragment doesn't fire hashchange.
+                if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+                  const timeline = document.querySelector<HTMLDetailsElement>("#holding-signals > details");
+                  if (timeline) timeline.open = true;
+                }
+              }}>持仓信号与时间线 ↓</a>
+            </nav>}
         </header>
-        <WorkspaceTabs id="portfolio" label="工作台视图" value={workspaceView} onChange={setWorkspaceView} tabs={[
+        <WorkspaceTabs id="portfolio" label="工作台视图" value={workspaceView} onChange={selectPortfolioTab} tabs={[
           { id: "watchlist", label: "自选", panel: "positions", count: watchlist.length },
           { id: "holdings", label: "持仓", panel: "positions", count: Object.keys(holdings).length },
           { id: "earnings", label: "收益记录" },
@@ -1129,11 +1201,11 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
                 showStockList();
               }} />}
           </div>
+          <div className={styles.monitorBar}>
           {hydrated && user && workspaceView === "holdings" && holdingStocks.length > 0 && !holdingsSync.invalidBook &&
-            <PortfolioRiskPanel key={user.id} holdings={holdings} quotes={quotes} feedQuotes={feedQuotes}
+            <PortfolioRiskPanel key={`risk:${user.id}`} holdings={holdings} quotes={quotes} feedQuotes={feedQuotes}
               paused={holdingsSync.pending || holdingsSync.undoPending}
               open={key => onOpenStock(key, undefined, holdingStocks.map(stockRouteKey))} />}
-          <div className={styles.monitorBar}>
           {hydrated && user && (workspaceView === "holdings" || portfolioStocks.length > 0 || holdingsSync.closed.length > 0 ||
             holdingsSync.pending || holdingsSync.invalidBook) && <PositionMonitor sync={holdingsSync} stocks={holdingStocks} watchlist={watchlist}
             quotes={quotes} evidence={evidenceByKey} monitoring={workspaceView === "holdings"}
@@ -1147,19 +1219,18 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
           <header className={styles.listHeader}>
             <div>
               <h2>{workspaceView === "holdings" ? "我的持仓" : "我的自选股"}</h2>
-              {workspaceView === "holdings" && holdingStocks.length ? <a className={styles.signalJump} href="#holding-signals">查看持仓信号与时间线</a> : null}
-              <span>{sortedWatchlist.length ? `${sortedWatchlist.length} 只 · 按交易时段刷新` : "移除自选不影响持仓"}</span>
-              {pageRefreshAt ? <span>页面刷新 <time dateTime={pageRefreshAt}>{new Date(pageRefreshAt).toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" })}</time> 北京时间</span> : null}
+              {sortedWatchlist.length > 0 && <span>{sortedWatchlist.length} 只 · 按交易时段刷新</span>}
+              {pageRefreshAt && sortedWatchlist.length > 0 ? <span>页面刷新 <time dateTime={pageRefreshAt}>{new Date(pageRefreshAt).toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" })}</time> 北京时间</span> : null}
             </div>
             <div className={styles.listActions} role="group" aria-label={listView === "holdings" ? "持仓操作" : "自选操作"}>
               <label>排序
-                <select aria-label={workspaceView === "holdings" ? "持仓排序" : "自选股排序"} value={sortBy} onChange={(event) => setSortBy(event.target.value as typeof sortBy)}>
-                  <option value="custom">默认顺序</option>
-                  <option value="signal">证据状态</option>
-                  <option value="capital">资金强度（百分比）</option>
-                  <option value="change">涨跌幅</option>
-                  <option value="profit">持仓收益率</option>
-                </select>
+                <AppSelect aria-label={workspaceView === "holdings" ? "持仓排序" : "自选股排序"} value={sortBy} onChange={(event) => setSortBy(event.target.value as typeof sortBy)}>
+                  <SelectOption value="custom">默认顺序</SelectOption>
+                  <SelectOption value="signal">证据状态</SelectOption>
+                  <SelectOption value="capital">资金强度（百分比）</SelectOption>
+                  <SelectOption value="change">涨跌幅</SelectOption>
+                  <SelectOption value="profit">持仓收益率</SelectOption>
+                </AppSelect>
               </label>
               <input ref={holdingsFileRef} className={styles.srOnly} type="file" accept=".csv,text/csv" aria-label="导入持仓 CSV" disabled={holdingsSync.invalidBook || workspaceView !== "holdings"} onChange={(event) => { const file = event.target.files?.[0]; if (file) void importPositions(file); }} />
               {workspaceView === "holdings" ? <><button type="button" disabled={reconciling || holdingsSync.invalidBook} onClick={() => holdingsFileRef.current?.click()} title="导入持仓 CSV"><ImportIcon />导入持仓</button>
@@ -1170,9 +1241,14 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
             </div>
           </header>
 
-          {workspaceView === "holdings" && !holdingsSync.invalidBook && csv && csv.userId === user?.id ? <HoldingImportPreview key={csv.id} csv={csv.data} filename={csv.filename} holdings={holdings} watchlist={watchlist}
-            revision={holdingsSync.revision} pending={holdingsSync.pending || holdingsSync.undoPending} busy={reconciling}
-            onCancel={() => setCsv(null)} onCommit={confirmImport} /> : null}
+          {!holdingsSync.invalidBook && csv && csv.userId === user?.id ? (
+            <div hidden={workspaceView !== "holdings"}>
+              <HoldingImportPreview key={csv.id} csv={csv.data} filename={csv.filename} holdings={holdings} watchlist={watchlist}
+                active={active && workspaceView === "holdings"}
+                revision={holdingsSync.revision} pending={holdingsSync.pending || holdingsSync.undoPending} busy={reconciling}
+                onCancel={() => setCsv(null)} onCommit={confirmImport} />
+            </div>
+          ) : null}
           {workspaceView === "holdings" ? <HoldingSyncReceipt sync={holdingsSync} /> : null}
           {workspaceView === "holdings" && !csv && csvReceipt && csvReceipt.userId === user?.id
             && !holdingsSync.invalidBook && !holdingsSync.pending && csvReceipt.revision === holdingsSync.revision ? <p role="status">
@@ -1186,14 +1262,14 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
                 value={listQuery} onChange={(event) => setListQuery(event.target.value)} />
             </label>
             {query && <span role="status">匹配 {visibleStocks.length}/{filteredStocks.length} 只</span>}
-            {listView === "holdings" && <label>快速筛选 <select value={holdingFilter} onChange={(event) => setHoldingFilter(event.target.value as ListFilter)}>
-              <option value="all">全部持仓</option>
-              <option value="unpriced">未估值</option>
-              <option value="provisional">暂估未计入</option>
-              <option value="recent">刚反转 · 30 个交易分钟内</option>
-              {holdingLevelOptions.map(({ key, label }) => <option key={key} value={key}>距{label} ±2%</option>)}
-              <option value="data">数据异常</option>
-            </select></label>}
+            {listView === "holdings" && <label>快速筛选 <AppSelect value={holdingFilter} onChange={(event) => setHoldingFilter(event.target.value as ListFilter)}>
+              <SelectOption value="all">全部持仓</SelectOption>
+              <SelectOption value="unpriced">未估值</SelectOption>
+              <SelectOption value="provisional">暂估未计入</SelectOption>
+              <SelectOption value="recent">刚反转 · 30 个交易分钟内</SelectOption>
+              {holdingLevelOptions.map(({ key, label }) => <SelectOption key={key} value={key}>距{label} ±2%</SelectOption>)}
+              <SelectOption value="data">数据异常</SelectOption>
+            </AppSelect></label>}
             {listView === "holdings" && holdingFilter !== "all" && <span role="status">
               参与 {holdingStocks.length} · {levelResults && `可判 ${levelResults.evaluated} · `}命中 {filteredStocks.length} · 排除 {holdingStocks.length - filteredStocks.length}
             </span>}
@@ -1236,9 +1312,25 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
             </>
           ) : (
             <div className={styles.emptyState}>
-              <div className={styles.emptyArtwork} aria-hidden="true"><i /><i /><i /><span>＋</span></div>
+              <svg className={styles.emptyArtwork} aria-hidden="true" viewBox="0 0 132 88" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M8 55a36 36 0 0 1 36-36h40a29 29 0 0 1 0 58H30A22 22 0 0 1 8 55Z" fill="var(--accent-soft)" stroke="none" />
+                <rect x="23" y="10" width="80" height="56" rx="8" fill="var(--portfolio-surface-solid)" />
+                <path d="M23 23h80M32 16.5h2m5 0h2M33 53l14-14 13 8 20-16" />
+                <path d="M73 31h7v7" />
+                <g stroke="var(--teal)">
+                  <circle cx="96" cy="58" r="16" fill="var(--portfolio-surface-solid)" />
+                  <path d="M108 70l9 9" strokeWidth="5" />
+                  <path d="M89 58h14m-7-7v14M113 19h8m-4-4v8" />
+                </g>
+              </svg>
               <h3>{workspaceView === "holdings" ? holdingsSync.invalidBook ? "暂无可读取的持仓" : "尚未记录持仓" : "从一只关注的股票开始"}</h3>
-              <p>{workspaceView === "holdings" ? holdingsSync.invalidBook ? "请先核对账户持仓记录。" : "在自选列表中编辑持仓，或下载模板填写股数和平均成本后导入。" : "搜索沪深 A 股或美股，也可以点击下方股票直接加入自选。"}</p>
+              <p>{workspaceView === "holdings" ? holdingsSync.invalidBook ? "请先核对账户持仓记录。" : "在自选列表中记录持仓，或下载模板填写股数和平均成本后导入。" : "搜索沪深 A 股或美股，也可以点击下方股票直接加入自选。"}</p>
+              {hydrated && workspaceView === "watchlist" && (
+                <button type="button" className={styles.addStock} onClick={() => window.dispatchEvent(new Event("trendsight:open-search"))}>
+                  <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" stroke="currentColor" strokeWidth="2" fill="none" strokeLinecap="round"><circle cx="10.5" cy="10.5" r="7" /><path d="m16 16 5 5" /></svg>
+                  搜索第一只股票
+                </button>
+              )}
               {workspaceView === "holdings" ? <a className={styles.goToWatchlist} href="#watchlist">前往自选</a> : null}
               {workspaceView === "watchlist" ? <div className={styles.exampleStocks}>
                 {searchExamples.map((item) => <button key={item.code} type="button" aria-label={`将${item.label} ${item.code} 加入自选`} onClick={() => addResolvedStock({ code: item.code, name: item.label, addedAt: new Date().toISOString() })}><strong>{item.label}</strong><span>{item.code}</span><em>＋</em></button>)}
@@ -1258,7 +1350,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
       </div>
 
       {editor ? (
-        <div className={styles.modalBackdrop} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setEditor(null); }}>
+        <div className={styles.modalBackdrop} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) requestEditorClose(); }}>
           <form
             ref={positionModalRef}
             className={styles.positionModal}
@@ -1269,7 +1361,8 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
             onKeyDown={(event) => {
               if (event.key === "Escape") {
                 event.preventDefault();
-                setEditor(null);
+                event.stopPropagation();
+                requestEditorClose();
               } else if (event.key === "Tab") {
                 const focusableElements = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(dialogFocusableSelector));
                 const currentIndex = focusableElements.findIndex((element) => element === document.activeElement);
@@ -1289,7 +1382,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
                 <span className={styles.stockAvatar} aria-hidden="true">{editor.stock.name.slice(0, 1)}</span>
                 <div><p>编辑持仓</p><h2 id="position-title">{editor.stock.name}</h2><small>{editor.stock.code} · {marketLabel(marketOf(editor.stock))}</small></div>
               </div>
-              <button className={styles.modalClose} type="button" onClick={() => setEditor(null)} aria-label="关闭编辑持仓">×</button>
+              <button className={styles.modalClose} type="button" onClick={requestEditorClose} aria-label="关闭编辑持仓">×</button>
             </header>
             {editor.clearing ? <div className={styles.positionPreview} role="alert">
               <span>确认清空 {stockStorageKey(editor.clearing)}？</span>
@@ -1299,7 +1392,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
                 <button type="button" className={styles.cancelButton} disabled={reconciling || holdingsSync.invalidBook || holdingsSync.pending || holdingsSync.undoPending || watchlist.length >= maxWatchlistSize}
                   onClick={() => void confirmTransfer()}>{watchlist.length >= maxWatchlistSize ? "自选已满，无法转入" : reconciling ? "正在核对…" : "确认清仓并转自选"}</button> : null}
             </div> : <><TradeFields value={editor.trade} holding={editor.base} onChange={trade => {
-              const fill = trade.mode === "buy" || trade.mode === "sell";
+              const fill = trade.mode === "buy" || trade.mode === "sell" || trade.mode === "included";
               setEditor({ ...editor, trade, error: "", ...(trade.mode === editor.trade.mode ? {} : {
                 shares: fill ? "" : String(editor.base?.shares ?? ""), cost: fill ? "" : String(editor.base?.cost ?? ""),
               }) });
@@ -1316,7 +1409,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
             <footer>
               {holdings[stockStorageKey(editor.stock)] ? <button className={styles.clearButton} type="button" onClick={clearPosition} disabled={reconciling || holdingsSync.invalidBook || holdingsSync.pending || holdingsSync.undoPending}>{editor.clearing ? "确认清空" : "清空持仓"}</button> : <span />}
               {editor.clearing ? <button type="button" className={styles.cancelButton} onClick={() => setEditor({ ...editor, clearing: undefined, error: "" })}>返回编辑</button>
-                : <div><button className={styles.cancelButton} type="button" onClick={() => setEditor(null)}>取消</button><button className={styles.saveButton} type="submit" disabled={reconciling || holdingsSync.invalidBook || holdingsSync.pending || holdingsSync.undoPending}>保存持仓</button></div>}
+                : <div><button className={styles.cancelButton} type="button" onClick={requestEditorClose}>取消</button><button className={styles.saveButton} type="submit" disabled={reconciling || holdingsSync.invalidBook || holdingsSync.pending || holdingsSync.undoPending}>保存持仓</button></div>}
             </footer>
           </form>
         </div>
@@ -1360,17 +1453,21 @@ function QuoteCoverageSummary({ stocks, quotes, onRetry }: {
     <p>日 K 已定稿 <b>{verified}/{items.length}</b>{retained > 0 && `（含同交易日沿用核验 ${retained} 只）`} · 估值和收益另行核验</p>
     <p>按筛选前的全部证券统计。沿用旧值不计入本次独立报价、日 K 和连续分钟 K 的成功数。</p>
     {waiting > 0 && <p>{waiting} 只已取得历史日 K，等待交易所收盘后核验当日数据，无需手动重试。</p>}
-    {issues.map(({ key, stock, feeds, retryDaily, retryRealtime }) => {
-      const quote = quotes[key];
-      return <div className={styles.feedIssue} key={key}>
-        <strong>{stock.name} {stock.code}</strong>
-        <span>{feeds.quote.label}{feeds.quote.dataTime && ` · ${feeds.quote.dataTime}`} · {quote?.dailyFetch === "loading" ? "日 K 加载中" : feeds.daily.label}
-          {quote?.dailyError && `（${quote.dailyError}）`} · {feeds.minute.label}
-          {feeds.daily.state === "pending" && feeds.daily.finality && <small>{feeds.daily.finality}</small>}</span>
-        {retryDaily && <button type="button" onClick={() => onRetry(stock, "daily")} aria-label={`重试 ${stock.code} 日 K`}>重试日 K</button>}
-        {retryRealtime && <button type="button" onClick={() => onRetry(stock, "realtime")} aria-label={`重试 ${stock.code} 报价和分钟 K`}>重试报价与分钟</button>}
-      </div>;
-    })}
+    {issues.length > 0 && <div className={styles.feedIssues} role="region" aria-label="逐只行情核对" tabIndex={0}>
+      {issues.map(({ key, stock, feeds, retryDaily, retryRealtime }) => {
+        const quote = quotes[key];
+        return <div className={styles.feedIssue} key={key}>
+          <strong>{stock.name} {stock.code}</strong>
+          <span>{feeds.quote.label}{feeds.quote.dataTime && ` · ${feeds.quote.dataTime}`} · {quote?.dailyFetch === "loading" ? "日 K 加载中" : feeds.daily.label}
+            {quote?.dailyError && `（${quote.dailyError}）`} · {feeds.minute.label}
+            {feeds.daily.state === "pending" && feeds.daily.finality && <small>{feeds.daily.finality}</small>}</span>
+          {(retryDaily || retryRealtime) && <div className={styles.feedActions}>
+            {retryDaily && <button type="button" onClick={() => onRetry(stock, "daily")} aria-label={`重试 ${stock.code} 日 K`}>重试日 K</button>}
+            {retryRealtime && <button type="button" onClick={() => onRetry(stock, "realtime")} aria-label={`重试 ${stock.code} 报价和分钟 K`}>重试报价与分钟</button>}
+          </div>}
+        </div>;
+      })}
+    </div>}
   </details>;
 }
 
@@ -1471,14 +1568,14 @@ function FxConversionPanel({
                 <dd className={toneClass(market.totals.profit)}>{market.totals.priced ? signedCurrency(market.totals.profit, market.currency) : "—"}
                   {market.totals.priced ? <small>{signedPercent(market.totals.profitPct)}</small> : null}
                 </dd>
-                {market.totals.missing.length ? <small>未估值 {market.totals.missing.length} 只 · 已估值成本 {market.totals.priced ? formatCurrency(market.totals.pricedCost, market.currency) : "—"}</small> : null}
+                {market.totals.missing.length ? <dd className={styles.returnNote}>未估值 {market.totals.missing.length} 只 · 已估值成本 {market.totals.priced ? formatCurrency(market.totals.pricedCost, market.currency) : "—"}</dd> : null}
               </div>
               <div>
                 <dt>{market.session.priced < market.session.positioned ? "交易日浮动盈亏小计" : "交易日浮动盈亏"}</dt>
                 <dd className={toneClass(market.session.profit)}>{market.session.profit == null ? "—" : signedCurrency(market.session.profit, market.currency)}</dd>
-                <small>{market.session.date || "交易日待核验"} · 已计入 {market.session.priced}/{market.session.positioned} 只</small>
-                {market.session.provisional?.length ? <small>另有 {market.session.provisional.length} 只暂估，未计入</small> : null}
-                {market.session.profit != null && <small title="有流水按成交归因，无流水假设上一交易日已持有当前股数">无流水按隔夜持有估算</small>}
+                <dd className={styles.returnNote}>{market.session.date || "交易日待核验"} · 已计入 {market.session.priced}/{market.session.positioned} 只</dd>
+                {market.session.provisional?.length ? <dd className={styles.returnNote}>另有 {market.session.provisional.length} 只暂估，未计入</dd> : null}
+                {market.session.profit != null && <dd className={styles.returnNote} title="有流水按成交归因，无流水假设上一交易日已持有当前股数">无流水按隔夜持有估算</dd>}
               </div>
             </dl>
           </article>
@@ -1497,13 +1594,13 @@ function FxConversionPanel({
           </div>
           <dl className={styles.returnDetails}>
             <div><dt>{missing.length ? "已估值持仓浮动盈亏" : "累计浮动盈亏折算"}</dt><dd className={aggregateReady ? toneClass(converted.profit) : styles.neutral}>{aggregateReady ? signedCurrency(converted.profit, "CNY") : "—"}{aggregateReady ? <small>{signedPercent(converted.profitPct)}</small> : null}</dd>
-              {missing.length ? <small>已估值成本 {aggregateReady ? formatCurrency(cny.pricedCost + usd.pricedCost * rate, "CNY") : "—"} · 全仓收益率待估值完整</small> : null}
+              {missing.length ? <dd className={styles.returnNote}>已估值成本 {aggregateReady ? formatCurrency(cny.pricedCost + usd.pricedCost * rate, "CNY") : "—"} · 全仓收益率待估值完整</dd> : null}
             </div>
             <div><dt>{crossDate ? "分交易日盈亏" : combinedDayProfit == null ? "交易日浮动盈亏" : "当日合计 · 估算"}</dt>
               <dd className={toneClass(combinedDayProfit)}>{crossDate ? "日期不同，分别列示" : combinedDayProfit == null ? "待盈亏完整核验与有效汇率" : signedCurrency(combinedDayProfit, "CNY")}</dd>
               {marketCards.filter(({ session }) => session.positioned).map(({ title, currency, session }) =>
-                <small key={currency}>{title} {session.date || "日期待核验"} · {session.profit == null ? "—" : signedCurrency(session.profit, currency)} · {session.priced}/{session.positioned} 只</small>)}
-              {combinedDayProfit != null ? <small>按成交归因，无流水按隔夜持有估算</small> : null}
+                <dd className={styles.returnNote} key={currency}>{title} {session.date || "日期待核验"} · {session.profit == null ? "—" : signedCurrency(session.profit, currency)} · {session.priced}/{session.positioned} 只</dd>)}
+              {combinedDayProfit != null ? <dd className={styles.returnNote}>按成交归因，无流水按隔夜持有估算</dd> : null}
             </div>
           </dl>
         </article>}

@@ -214,7 +214,11 @@ export async function fetchUSMarketCsv(input: unknown, signal?: AbortSignal): Pr
   ]);
   signal?.throwIfAborted();
   const actionDates = actions && new Set([...actions, ...exchangeCorrections(code)].map(action => action.date));
-  const { rows, supplements, evidence } = await supplementUSHistory(code, days, original, damage, actionDates, signal);
+  const local = typeof process === "undefined" ? undefined : process.env?.US_OFFICIAL_CLOSES;
+  const fileClock = exchangeClock("US");
+  const notices = officialUSCloses(combineClosingFiles(local, closingFile), code, fileClock.date + " " + fileClock.time);
+  const { rows, supplements, provider, evidence, corrections, closing } =
+    await supplementUSHistory(code, days, original, damage, actionDates, signal, notices, captured);
   signal?.throwIfAborted();
   const adjustments = adjustUSDailyRows(rows, code, actions, evidence);
   const verifiedGaps = [...adjustments.values()].filter(item => item.gapVerified).length;
@@ -223,9 +227,12 @@ export async function fetchUSMarketCsv(input: unknown, signal?: AbortSignal): Pr
   const basis = pending ? "新浪美股日K · 权益待核验" : adjusted ? "新浪美股日K · 前复权" : "新浪美股日K";
   const contexts = rows.map(({ date, rawPriceDigits, amountEstimated }) => {
     const { factor, action, uncertain, gapVerified } = adjustments.get(date)!;
+    const correction = corrections?.get(date);
     return ["#DAY", `交易日期=${date}`, `前复权因子=${factor}`,
-      ...(supplements.has(date) ? ["日线来源=东方财富不复权日K"] : []),
+      ...(supplements.has(date) ? [`日线来源=${provider}`] : []),
+      ...(correction ? [`历史收盘补证=${JSON.stringify(correction)}`] : []),
       ...(gapVerified ? ["跳空复核=东方财富原始与前复权日K符合已知因子"] : []),
+      ...(gapVerified && evidence?.archivedAt ? [`跳空存档时间=${evidence.archivedAt}`] : []),
       ...(rawPriceDigits ? [`原始OHLC小数位=${rawPriceDigits}`] : []),
       ...(amountEstimated ? ["成交金额估算=1"] : []),
       ...(action ? [`旧股派现=${action.cash}`, `新旧股比=${action.ratio}`, `权益来源=${action.source}`] : []),
@@ -245,9 +252,7 @@ export async function fetchUSMarketCsv(input: unknown, signal?: AbortSignal): Pr
   const dailyClock = exchangeClock("US", captured);
   const evidenceClock = exchangeClock("US");
   const evidenceAt = evidenceClock.date + " " + evidenceClock.time;
-  const local = typeof process === "undefined" ? undefined : process.env?.US_OFFICIAL_CLOSES;
-  const official = officialUSCloses(combineClosingFiles(local, closingFile), code, evidenceAt)
-    .filter(record => rows.some(row => row.date === record.date));
+  const official = notices.filter(record => rows.some(row => row.date === record.date));
   const secondary = publicClose?.date === rows.at(-1)?.date ? publicClose : undefined;
   const metadata = [
     `股票代码=${code}`,
@@ -255,7 +260,7 @@ export async function fetchUSMarketCsv(input: unknown, signal?: AbortSignal): Pr
     "市场=US",
     "币种=USD",
     "时区=America/New_York",
-    ...(supplements.size ? [`数据来源=新浪美股日K · 东方财富不复权日K补充${supplements.size}日`] : []),
+    ...(supplements.size ? [`数据来源=新浪美股日K · ${provider}补充${supplements.size}日`] : []),
     `价格口径=${basis}`,
     `复权源=${actions ? "新浪美股复权" : "未取得"}` + (verifiedGaps ? ` · 东方财富跳空复核${verifiedGaps}日` : ""),
     "成交数据级别=日K聚合",
@@ -263,7 +268,8 @@ export async function fetchUSMarketCsv(input: unknown, signal?: AbortSignal): Pr
     "成交金额口径=上游日成交额按合成量拆分" + (rows.some(row => row.amountEstimated) ? "，缺失按原始收盘价×成交量估算" : ""),
     `数据截止=${rows.at(-1)?.date ?? ""}`,
     `采集时间=${dailyClock.date} ${dailyClock.time}`,
-    ...(official.length || secondary ? [`收盘证据采集时间=${evidenceAt}`] : []),
+    ...(official.length || secondary || closing || corrections?.size ? [`收盘证据采集时间=${evidenceAt}`] : []),
+    ...(closing ? [`收盘交叉补证=${JSON.stringify(closing)}`] : []),
     ...(official.length ? [`官方收盘记录=${JSON.stringify(official)}`] : []),
     ...(secondary ? [`公开收盘记录=${JSON.stringify(secondary)}`] : []),
   ];

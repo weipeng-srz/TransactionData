@@ -15,7 +15,7 @@ import {
   zoomKlineRange,
   type KlineDragIntent,
 } from "../lib/klineViewport";
-import type { Candle, DailyContext, IndicatorSet, LowerIndicator } from "../lib/market";
+import type { Candle, DailyContext, GuidePoint, IndicatorSet, LowerIndicator, NineTurnMark } from "../lib/market";
 import { compactNumber, formatGuide, formatNumber, guideSymbol } from "../lib/market";
 import type { ChartAnnotation, ChartEvent } from "../lib/research";
 import type { HoldingRiskPlan } from "../lib/holdingRisk";
@@ -55,62 +55,77 @@ type Layout = {
 
 const chartPalettes = {
   light: {
-  grid: "rgba(29, 29, 31, .09)",
-  gridStrong: "rgba(29, 29, 31, .16)",
-  text: "#86868b",
-  textStrong: "#515154",
-  up: "#f05d5e",
-  down: "#1a9c5b",
-  neutral: "#8e8e93",
-  warning: "#ff9f0a",
-  ma5: "#ff9f0a",
-  ma10: "#0071e3",
-  ma20: "#8e5bd9",
-  ema12: "#e86a33",
-  ema26: "#2aa876",
-  boll: "#5e6ad2",
-  bollMid: "#7b84dc",
-  bollFill: "rgba(94, 106, 210, .055)",
-  vwap: "#c04685",
-  nineBuy: "#0071e3",
-  nineSell: "#ff9f0a",
-  contrast: "#ffffff",
-  upFill: "rgba(240, 68, 68, .68)",
-  downFill: "rgba(26, 156, 91, .68)",
-  upGuide: "rgba(240, 68, 68, .48)",
-  downGuide: "rgba(26, 156, 91, .48)",
-  hover: "rgba(29, 29, 31, .32)",
-  benchmark: "#00a6a6",
+    grid: "#e4ebf3",
+    gridStrong: "#c4d1e1",
+    text: "#526680",
+    textStrong: "#273e5d",
+    up: "#c72f47",
+    down: "#087a5e",
+    neutral: "#5b708b",
+    warning: "#ad5c08",
+    ma5: "#af6900",
+    ma10: "#2454d6",
+    ma20: "#8150c6",
+    ema12: "#ce531a",
+    ema26: "#078267",
+    boll: "#5262be",
+    bollMid: "#7773b6",
+    bollFill: "rgba(82, 98, 190, .065)",
+    vwap: "#ae337a",
+    nineBuy: "#2454d6",
+    nineSell: "#a95b08",
+    contrast: "#ffffff",
+    upFill: "rgba(199, 47, 71, .65)",
+    downFill: "rgba(8, 122, 94, .65)",
+    upGuide: "rgba(199, 47, 71, .55)",
+    downGuide: "rgba(8, 122, 94, .55)",
+    hover: "#526680",
+    selection: "rgba(36, 84, 214, .08)",
+    benchmark: "#087e8f",
   },
   dark: {
-  grid: "rgba(235, 235, 245, .1)",
-  gridStrong: "rgba(235, 235, 245, .16)",
-  text: "#8e8e93",
-  textStrong: "#d1d1d6",
-  up: "#ff6961",
-  down: "#32d583",
-  neutral: "#98989d",
-  warning: "#ffb340",
-  ma5: "#ffb340",
-  ma10: "#2997ff",
-  ma20: "#af85e8",
-  ema12: "#ff805c",
-  ema26: "#47c78a",
-  boll: "#8992ff",
-  bollMid: "#a9b0ff",
-  bollFill: "rgba(137, 146, 255, .07)",
-  vwap: "#e277b2",
-  nineBuy: "#2997ff",
-  nineSell: "#ffb340",
-  contrast: "#111113",
-  upFill: "rgba(255, 105, 97, .72)",
-  downFill: "rgba(50, 213, 131, .72)",
-  upGuide: "rgba(255, 105, 97, .55)",
-  downGuide: "rgba(50, 213, 131, .55)",
-  hover: "rgba(235, 235, 245, .38)",
-  benchmark: "#64d2ff",
+    grid: "#23334a",
+    gridStrong: "#405673",
+    text: "#a4b6d0",
+    textStrong: "#d6e4fa",
+    up: "#ff8095",
+    down: "#4ad6a7",
+    neutral: "#a3b6cf",
+    warning: "#ffc162",
+    ma5: "#ffc162",
+    ma10: "#85b0ff",
+    ma20: "#c19af8",
+    ema12: "#ff9568",
+    ema26: "#62d6b3",
+    boll: "#94a7ff",
+    bollMid: "#bebeff",
+    bollFill: "rgba(148, 167, 255, .075)",
+    vwap: "#ed97c9",
+    nineBuy: "#85b0ff",
+    nineSell: "#ffc162",
+    contrast: "#131f32",
+    upFill: "rgba(255, 128, 149, .72)",
+    downFill: "rgba(74, 214, 167, .72)",
+    upGuide: "rgba(255, 128, 149, .58)",
+    downGuide: "rgba(74, 214, 167, .58)",
+    hover: "#bed0e9",
+    selection: "rgba(144, 180, 255, .11)",
+    benchmark: "#55cfe3",
   },
 };
+
+// The same definitions drive the plotted lines and the matching live legend.
+const chartLines = [
+  { layer: "ma5", key: "ma5", label: "MA5", color: "ma5", dashed: false },
+  { layer: "ma10", key: "ma10", label: "MA10", color: "ma10", dashed: false },
+  { layer: "ma20", key: "ma20", label: "MA20", color: "ma20", dashed: false },
+  { layer: "ema", key: "ema12", label: "EMA12", color: "ema12", dashed: true },
+  { layer: "ema", key: "ema26", label: "EMA26", color: "ema26", dashed: true },
+  { layer: "boll", key: "bollUpper", label: "BOLL 上轨", color: "boll", dashed: true },
+  { layer: "boll", key: "bollMid", label: "中轨", color: "bollMid", dashed: false },
+  { layer: "boll", key: "bollLower", label: "下轨", color: "boll", dashed: true },
+  { layer: "vwap", key: "vwap", label: "VWAP", color: "vwap", dashed: true },
+] as const;
 
 function closeChangePct(first?: Candle, last?: Candle) {
   if (!first || !last || !Number.isFinite(first.close) || first.close <= 0
@@ -121,6 +136,28 @@ function closeChangePct(first?: Candle, last?: Candle) {
 
 function candlePrice(value: number) {
   return Number.isFinite(value) && value > 0 ? formatNumber(value, value < 1 ? 4 : 3) : "—";
+}
+
+function macdValue(value: number) {
+  if (!Number.isFinite(value)) return "—";
+  if (value === 0) return "0";
+  if (Math.abs(value) < 0.0001) return value.toExponential(1);
+  return value.toFixed(Math.abs(value) < 0.01 ? 4 : 3);
+}
+
+type CandleMarker = { index: number; priority: number } & ({ guide: GuidePoint } | { turn: NineTurnMark });
+
+function candleMarkers(
+  indicators: IndicatorSet, overlays: Props["overlays"], range: Props["range"], candleWidth: number,
+) {
+  const markers: CandleMarker[] = [];
+  for (let index = range.from; index <= range.to; index++) {
+    const guide = overlays.guides && indicators.guidePoints[index];
+    const turn = overlays.nineTurn && indicators.nineTurn[index];
+    if (guide) markers.push({ index, guide, priority: guide.confidence === "watch" ? 2 : 0 });
+    if (turn && (turn.completed || candleWidth >= 10)) markers.push({ index, turn, priority: turn.completed ? 1 : 3 });
+  }
+  return markers.sort((a, b) => a.priority - b.priority);
 }
 
 function MarketChart({
@@ -141,6 +178,7 @@ function MarketChart({
   onHover,
 }: Props) {
   const colors = chartPalettes[appearance];
+  const activeLines = useMemo(() => chartLines.filter(line => overlays?.[line.layer]), [overlays]);
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   useEffect(() => bindKlineWheelGuard(canvasRef.current), []);
@@ -169,7 +207,11 @@ function MarketChart({
   useEffect(() => {
     if (!wrapRef.current) return;
     const observer = new ResizeObserver(([entry]) => {
-      setSize({ width: Math.max(1, entry.contentRect.width), height: Math.max(1, entry.contentRect.height) });
+      // Hidden workspace panels stay mounted. Keep the last usable bitmap until
+      // the expanded chart has a real size again.
+      if (entry.contentRect.width <= 0 || entry.contentRect.height <= 0) return;
+      const next = { width: Math.max(1, entry.contentRect.width), height: Math.max(1, entry.contentRect.height) };
+      setSize(current => current.width === next.width && current.height === next.height ? current : next);
     });
     observer.observe(wrapRef.current);
     return () => observer.disconnect();
@@ -205,10 +247,10 @@ function MarketChart({
     const canvas = canvasRef.current;
     if (!canvas) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.round(size.width * dpr);
-    canvas.height = Math.round(size.height * dpr);
-    canvas.style.width = `${size.width}px`;
-    canvas.style.height = `${size.height}px`;
+    const width = Math.round(size.width * dpr);
+    const height = Math.round(size.height * dpr);
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
     const context = canvas.getContext("2d");
     if (!context) return;
     context.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -217,17 +259,18 @@ function MarketChart({
     if (visible.length === 0) {
       layoutRef.current = null;
       context.fillStyle = colors.text;
+      context.textAlign = "left";
       context.font = "13px ui-monospace, SFMono-Regular, Menlo, monospace";
       context.fillText("没有可显示的 K 线数据", 24, 40);
       return;
     }
 
     const left = 12;
-    const right = 72;
-    const plotWidth = size.width - left - right;
-    const mainTop = 34;
-    const mainBottom = Math.round(size.height * 0.67);
-    const lowerTop = mainBottom + 42;
+    const right = size.width < 420 ? 68 : 82;
+    const plotWidth = Math.max(1, size.width - left - right);
+    const mainTop = eventsByDate.size ? 32 : 16;
+    const mainBottom = Math.round(size.height * 0.65);
+    const lowerTop = mainBottom + 44;
     const lowerBottom = size.height - 34;
     const candleWidth = plotWidth / visible.length;
 
@@ -238,18 +281,9 @@ function MarketChart({
         if (value !== null && Number.isFinite(value)) priceValues.push(value);
       }
     };
-    if (overlays.ma5) addOverlayValues(indicators.ma5);
-    if (overlays.ma10) addOverlayValues(indicators.ma10);
-    if (overlays.ma20) addOverlayValues(indicators.ma20);
-    if (overlays.ema) {
-      addOverlayValues(indicators.ema12);
-      addOverlayValues(indicators.ema26);
+    for (const line of activeLines) {
+      if (line.key !== "bollMid") addOverlayValues(indicators[line.key]);
     }
-    if (overlays.boll) {
-      addOverlayValues(indicators.bollUpper);
-      addOverlayValues(indicators.bollLower);
-    }
-    if (overlays.vwap) addOverlayValues(indicators.vwap);
     if (benchmarkVisible) addOverlayValues(normalizedBenchmark);
     const holdingLines = (holdingRiskPlan?.lines ?? []).filter((line) => Number.isFinite(line.price) && line.price > 0);
     const candleMin = Math.min(...priceValues);
@@ -258,7 +292,11 @@ function MarketChart({
     priceValues.push(...holdingLines.map((line) => line.price).filter((price) => price >= candleMin - holdingScaleBuffer && price <= candleMax + holdingScaleBuffer));
     let priceMin = Math.min(...priceValues);
     let priceMax = Math.max(...priceValues);
-    const padding = Math.max((priceMax - priceMin) * 0.09, priceMax * 0.004);
+    const markers = candleMarkers(indicators, overlays, range, candleWidth);
+    // Reserve room above and below extreme wicks for a guide and a completed nine.
+    const markerInset = markers.length ? (overlays.guides ? (overlays.nineTurn ? 44 : 25) : 19) : 0;
+    const paddingRatio = markerInset / Math.max(mainBottom - mainTop - markerInset * 2, 1);
+    const padding = Math.max((priceMax - priceMin) * Math.max(0.09, paddingRatio), priceMax * 0.004);
     priceMin -= padding;
     priceMax += padding;
 
@@ -266,27 +304,44 @@ function MarketChart({
     const yForPrice = (price: number) => mainTop + ((priceMax - price) / (priceMax - priceMin)) * (mainBottom - mainTop);
     const globalToLocal = (globalIndex: number) => globalIndex - range.from;
 
+    const last = visible[visible.length - 1];
+    const lastY = yForPrice(last.close);
+    const inspected = hover && hover.rangeEpoch === rangeEpoch && hover.index >= range.from && hover.index <= range.to
+      ? candles[hover.index] : null;
+    const inspectedX = inspected && hover ? xFor(globalToLocal(hover.index)) : 0;
+    if (inspected) {
+      const column = Math.min(28, Math.max(6, candleWidth));
+      context.fillStyle = colors.selection;
+      context.fillRect(inspectedX - column / 2, mainTop, column, lowerBottom - mainTop);
+    }
+
     context.lineWidth = 1;
     context.strokeStyle = colors.grid;
     context.fillStyle = colors.text;
-    context.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
+    context.font = "12px ui-monospace, SFMono-Regular, Menlo, monospace";
     context.textAlign = "left";
     for (let step = 0; step <= 5; step += 1) {
       const y = mainTop + ((mainBottom - mainTop) / 5) * step;
       context.beginPath();
-      context.moveTo(left, y + 0.5);
-      context.lineTo(left + plotWidth, y + 0.5);
+      context.moveTo(left, Math.round(y) + 0.5);
+      context.lineTo(left + plotWidth, Math.round(y) + 0.5);
       context.stroke();
+      if (Math.abs(y - lastY) < 20) continue;
       const value = priceMax - ((priceMax - priceMin) / 5) * step;
-      context.fillText(value.toFixed(value < 1 ? 4 : 3), left + plotWidth + 9, y + 4);
+      context.fillText(value.toFixed(value < 1 ? 4 : 3), left + plotWidth + 9, y + 4, right - 14);
     }
-    for (let step = 0; step <= 6; step += 1) {
-      const x = left + (plotWidth / 6) * step;
+    const gridColumns = Math.min(8, Math.max(2, Math.round(plotWidth / 150)));
+    context.setLineDash([3, 4]);
+    for (let step = 0; step <= gridColumns; step += 1) {
+      const x = Math.round(left + (plotWidth / gridColumns) * step);
       context.beginPath();
       context.moveTo(x + 0.5, mainTop);
+      context.lineTo(x + 0.5, mainBottom);
+      context.moveTo(x + 0.5, lowerTop);
       context.lineTo(x + 0.5, lowerBottom);
       context.stroke();
     }
+    context.setLineDash([]);
 
     if (overlays.boll) {
       const upperPoints: Array<[number, number]> = [];
@@ -320,15 +375,18 @@ function MarketChart({
       context.strokeStyle = color;
       context.fillStyle = color;
       context.beginPath();
-      context.moveTo(x + 0.5, highY);
-      context.lineTo(x + 0.5, lowY);
+      const wickX = Math.floor(x) + 0.5;
+      context.moveTo(wickX, highY);
+      context.lineTo(wickX, lowY);
       context.stroke();
-      const bodyWidth = Math.max(1, Math.min(candleWidth * 0.62, 12));
+      const bodyWidth = Math.max(1, Math.min(candleWidth * 0.68, 16));
       const bodyTop = Math.min(openY, closeY);
       const bodyHeight = Math.max(1.2, Math.abs(closeY - openY));
-      if (candle.close >= candle.open) {
+      if (candle.close >= candle.open || bodyWidth < 3) {
         context.fillRect(x - bodyWidth / 2, bodyTop, bodyWidth, bodyHeight);
       } else {
+        context.fillStyle = colors.contrast;
+        context.fillRect(x - bodyWidth / 2, bodyTop, bodyWidth, bodyHeight);
         context.strokeRect(x - bodyWidth / 2, bodyTop, bodyWidth, bodyHeight);
       }
     });
@@ -359,19 +417,9 @@ function MarketChart({
       context.lineWidth = 1;
     };
 
-    if (overlays.ma5) drawLine(indicators.ma5, colors.ma5);
-    if (overlays.ma10) drawLine(indicators.ma10, colors.ma10);
-    if (overlays.ma20) drawLine(indicators.ma20, colors.ma20);
-    if (overlays.ema) {
-      drawLine(indicators.ema12, colors.ema12, 1, true);
-      drawLine(indicators.ema26, colors.ema26, 1, true);
+    for (const line of activeLines) {
+      drawLine(indicators[line.key], colors[line.color], line.layer === "boll" ? 1.1 : 1.5, line.dashed);
     }
-    if (overlays.boll) {
-      drawLine(indicators.bollUpper, colors.boll, 1, true);
-      drawLine(indicators.bollMid, colors.bollMid, 1);
-      drawLine(indicators.bollLower, colors.boll, 1, true);
-    }
-    if (overlays.vwap) drawLine(indicators.vwap, colors.vwap, 1.15, true);
     if (benchmarkVisible) drawLine(normalizedBenchmark, colors.benchmark, 1.45, true);
 
     // Distant holdings get an explicit off-scale marker, never a clamped price
@@ -398,7 +446,7 @@ function MarketChart({
       context.setLineDash([]);
       const labelY = labelPositions[index];
       const text = `${offScale}${line.label} ${formatNumber(line.price, line.price < 1 ? 6 : 3)}${offScale ? "（区间外）" : ""}`;
-      context.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+      context.font = "600 12px ui-monospace, SFMono-Regular, Menlo, monospace";
       const labelWidth = context.measureText(text).width + 12;
       context.fillStyle = colors.contrast;
       context.globalAlpha = 0.92;
@@ -406,7 +454,7 @@ function MarketChart({
       context.globalAlpha = 1;
       context.fillStyle = color;
       context.textAlign = "left";
-      context.fillText(text, left + 9, labelY + 3.5);
+      context.fillText(text, left + 9, labelY + 4, Math.max(1, plotWidth - 12));
       context.restore();
     }
 
@@ -420,12 +468,12 @@ function MarketChart({
       const color = primary.kind === "report" ? colors.ma5 : primary.kind === "dividend" ? colors.ma20 : primary.tone === "up" ? colors.up : primary.tone === "down" ? colors.down : colors.ma10;
       context.fillStyle = color;
       context.beginPath();
-      context.arc(x, mainTop + 10, 7, 0, Math.PI * 2);
+      context.arc(x, mainTop - 15, 8, 0, Math.PI * 2);
       context.fill();
       context.fillStyle = colors.contrast;
       context.textAlign = "center";
-      context.font = "800 8px ui-monospace, SFMono-Regular, Menlo, monospace";
-      context.fillText(dayEvents.length > 1 ? String(dayEvents.length) : primary.kind === "report" ? "F" : primary.kind === "dividend" ? "D" : "N", x, mainTop + 13);
+      context.font = "700 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+      context.fillText(dayEvents.length > 1 ? String(dayEvents.length) : primary.kind === "report" ? "F" : primary.kind === "dividend" ? "D" : "N", x, mainTop - 11);
     });
 
     const renderedAnnotationDates = new Set<string>();
@@ -449,74 +497,86 @@ function MarketChart({
       context.fill();
       context.fillStyle = colors.contrast;
       context.textAlign = "center";
-      context.font = "800 8px ui-monospace, SFMono-Regular, Menlo, monospace";
+      context.font = "700 11px ui-monospace, SFMono-Regular, Menlo, monospace";
       context.fillText("A", x, y + 3);
     });
 
-    if (overlays.nineTurn) {
-      context.textAlign = "center";
-      context.font = "700 9px ui-monospace, SFMono-Regular, Menlo, monospace";
-      for (let index = range.from; index <= range.to; index += 1) {
-        const mark = indicators.nineTurn[index];
-        if (!mark) continue;
-        const candle = candles[index];
-        const x = xFor(globalToLocal(index));
-        const y = mark.direction === "buy" ? yForPrice(candle.low) + 13 : yForPrice(candle.high) - 7;
-        context.fillStyle = mark.direction === "buy" ? colors.nineBuy : colors.nineSell;
-        if (mark.completed) {
+    // Never shift a signal to a neighbouring bar. Try nearby vertical slots in
+    // priority order, leaving any crowded details available in the inspection card.
+    const occupied: { x: number; y: number; halfWidth: number; halfHeight: number }[] = [];
+    context.textAlign = "center";
+    for (const marker of markers) {
+      const { index } = marker;
+      const candle = candles[index];
+      const x = xFor(globalToLocal(index));
+      const guide = "guide" in marker ? marker.guide : null;
+      const turn = "turn" in marker ? marker.turn : null;
+      const buy = (guide?.type ?? turn?.direction) === "buy";
+      const direction = buy ? 1 : -1;
+      const wick = yForPrice(buy ? candle.low : candle.high);
+      const label = guide ? guideSymbol(guide) : String(turn?.count);
+      context.font = `${guide ? 800 : 700} 11px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      const halfWidth = guide ? Math.max(5.5, context.measureText(label).width / 2 + 1) : turn?.completed ? 8 : 5;
+      const halfHeight = guide ? 11 : turn?.completed ? 8 : 7;
+      const nearby = occupied.filter(box => Math.abs(box.x - x) < box.halfWidth + halfWidth);
+      let y = wick + direction * (halfHeight + 3);
+      // Completed turns can need a third slot when two nearby signals share a high.
+      const limit = turn?.completed ? 68 : 55;
+      while (Math.abs(y - wick) <= limit && nearby.some(box => Math.abs(box.y - y) < box.halfHeight + halfHeight)) y += direction * 2;
+      if (y - halfHeight < mainTop || y + halfHeight > mainBottom || Math.abs(y - wick) > limit) continue;
+      occupied.push({ x, y, halfWidth, halfHeight });
+      if (guide) {
+        context.globalAlpha = candle.provisional ? 0.58 : 1;
+        context.fillStyle = guide.confidence === "watch" ? colors.warning : buy ? colors.up : colors.down;
+        context.beginPath();
+        context.moveTo(x, y - direction * 9);
+        context.lineTo(x - 5, y - direction * 2);
+        context.lineTo(x + 5, y - direction * 2);
+        context.closePath();
+        context.fill();
+        context.fillText(label, x, y + direction * 5 + 4);
+        context.globalAlpha = 1;
+      } else {
+        context.fillStyle = buy ? colors.nineBuy : colors.nineSell;
+        if (turn?.completed) {
           context.beginPath();
-          context.arc(x, y - 3, 7, 0, Math.PI * 2);
+          context.arc(x, y, 7, 0, Math.PI * 2);
           context.fill();
           context.fillStyle = colors.contrast;
         }
-        context.fillText(String(mark.count), x, y);
+        context.fillText(label, x, y + 4);
       }
     }
 
-    if (overlays.guides) {
-      for (let index = range.from; index <= range.to; index += 1) {
-        const guide = indicators.guidePoints[index];
-        if (!guide) continue;
-        const candle = candles[index];
-        const x = xFor(globalToLocal(index));
-        const anchor = guide.type === "buy" ? yForPrice(candle.low) + 23 : yForPrice(candle.high) - 23;
-        context.globalAlpha = candle.provisional ? 0.58 : 1;
-        context.fillStyle = guide.confidence === "watch" ? colors.warning : guide.type === "buy" ? colors.up : colors.down;
-        context.beginPath();
-        if (guide.type === "buy") {
-          context.moveTo(x, anchor - 8);
-          context.lineTo(x - 5, anchor);
-          context.lineTo(x + 5, anchor);
-        } else {
-          context.moveTo(x, anchor + 8);
-          context.lineTo(x - 5, anchor);
-          context.lineTo(x + 5, anchor);
-        }
-        context.closePath();
-        context.fill();
-        context.textAlign = "center";
-        context.font = "800 8px ui-monospace, SFMono-Regular, Menlo, monospace";
-        context.fillText(guideSymbol(guide), x, guide.type === "buy" ? anchor + 10 : anchor - 4);
-        context.globalAlpha = 1;
+    // MACD has a live HTML legend in the gap between the two plots.
+    if (lowerIndicator !== "MACD") {
+      context.strokeStyle = colors.grid;
+      context.beginPath();
+      context.moveTo(left, lowerTop - 18);
+      context.lineTo(left + plotWidth, lowerTop - 18);
+      context.stroke();
+      context.fillStyle = colors.textStrong;
+      context.font = "600 12px ui-monospace, SFMono-Regular, Menlo, monospace";
+      context.textAlign = "left";
+      context.fillText(lowerIndicator, left, lowerTop - 25);
+      const lowerKeys = { VOL: ["MV5", "MV10"], RSI: [], KDJ: ["K", "D", "J"] }[lowerIndicator];
+      let legendX = left + context.measureText(lowerIndicator).width + 16;
+      for (const [index, label] of lowerKeys.entries()) {
+        const color = [colors.ma5, colors.ma10, colors.ma20][index];
+        if (legendX + context.measureText(label).width + 20 > left + plotWidth) break;
+        context.fillStyle = color;
+        context.fillRect(legendX, lowerTop - 30, 12, 2);
+        context.fillText(label, legendX + 16, lowerTop - 25);
+        legendX += context.measureText(label).width + 30;
       }
     }
-
-    context.strokeStyle = colors.grid;
-    context.beginPath();
-    context.moveTo(left, lowerTop - 18);
-    context.lineTo(left + plotWidth, lowerTop - 18);
-    context.stroke();
-    context.fillStyle = colors.textStrong;
-    context.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
-    context.textAlign = "left";
-    context.fillText(lowerIndicator === "VOL" ? "VOL · MV5 / MV10" : lowerIndicator, left, lowerTop - 24);
 
     const drawLowerLine = (
       values: Array<number | null>,
       color: string,
       min: number,
       max: number,
-      width = 1.15,
+      width = 1.4,
     ) => {
       context.beginPath();
       context.strokeStyle = color;
@@ -529,7 +589,7 @@ function MarketChart({
           continue;
         }
         const x = xFor(globalToLocal(index));
-        const y = lowerTop + ((max - value) / Math.max(max - min, 0.000001)) * (lowerBottom - lowerTop);
+        const y = lowerTop + ((max - value) / (max - min)) * (lowerBottom - lowerTop);
         if (!started) {
           context.moveTo(x, y);
           started = true;
@@ -555,33 +615,54 @@ function MarketChart({
           height,
         );
       });
-      drawLowerLine(indicators.volumeMa5, colors.ma5, 0, maxVolume, 1.1);
-      drawLowerLine(indicators.volumeMa10, colors.ma10, 0, maxVolume, 1.1);
+      drawLowerLine(indicators.volumeMa5, colors.ma5, 0, maxVolume);
+      drawLowerLine(indicators.volumeMa10, colors.ma10, 0, maxVolume);
       context.fillStyle = colors.text;
-      context.fillText(compactNumber(maxVolume), left + plotWidth + 8, lowerTop + 4);
+      context.fillText(compactNumber(maxVolume), left + plotWidth + 8, lowerTop + 4, right - 12);
       context.fillText("0", left + plotWidth + 8, lowerBottom + 3);
     } else if (lowerIndicator === "MACD") {
-      const values = [
-        ...indicators.macdDif.slice(range.from, range.to + 1),
-        ...indicators.macdDea.slice(range.from, range.to + 1),
-        ...indicators.macdHist.slice(range.from, range.to + 1),
-      ];
-      const max = Math.max(...values, 0.01);
-      const min = Math.min(...values, -0.01);
-      const zeroY = lowerTop + (max / (max - min)) * (lowerBottom - lowerTop);
-      context.strokeStyle = colors.grid;
+      // Calculate only the scale from the visible window. The signal series
+      // retain their full history when the user zooms or pans.
+      const { macdDif, macdDea, macdHist } = indicators;
+      let peak = 0;
+      for (const series of [macdDif, macdDea, macdHist]) {
+        for (let index = range.from; index <= range.to; index++) {
+          if (Number.isFinite(series[index])) peak = Math.max(peak, Math.abs(series[index]));
+        }
+      }
+      const limit = peak * 1.08 || 0.01;
+      const zeroY = (lowerTop + lowerBottom) / 2;
+      const pixelsPerUnit = (lowerBottom - lowerTop) / (2 * limit);
+      const barWidth = Math.min(14, candleWidth * 0.64);
+      for (let index = range.from; index <= range.to; index++) {
+        const value = macdHist[index];
+        if (!Number.isFinite(value) || value === 0) continue;
+        context.fillStyle = value > 0 ? colors.upFill : colors.downFill;
+        context.fillRect(xFor(globalToLocal(index)) - barWidth / 2, zeroY, barWidth, -value * pixelsPerUnit);
+      }
+      context.strokeStyle = colors.neutral;
       context.beginPath();
       context.moveTo(left, zeroY);
       context.lineTo(left + plotWidth, zeroY);
       context.stroke();
-      for (let index = range.from; index <= range.to; index += 1) {
-        const value = indicators.macdHist[index];
-        const y = lowerTop + ((max - value) / (max - min)) * (lowerBottom - lowerTop);
-        context.fillStyle = value >= 0 ? colors.upFill : colors.downFill;
-        context.fillRect(xFor(globalToLocal(index)) - 1.5, Math.min(y, zeroY), 3, Math.max(1, Math.abs(y - zeroY)));
+      context.fillStyle = colors.text;
+      context.font = "12px ui-monospace, SFMono-Regular, Menlo, monospace";
+      context.textAlign = "left";
+      for (const tick of [limit, 0, -limit]) {
+        context.fillText(macdValue(tick), left + plotWidth + 8, zeroY - tick * pixelsPerUnit + 4, right - 12);
       }
-      drawLowerLine(indicators.macdDif, colors.ma5, min, max);
-      drawLowerLine(indicators.macdDea, colors.ma10, min, max);
+      drawLowerLine(macdDif, colors.ma5, -limit, limit, 1.8);
+      drawLowerLine(macdDea, colors.ma10, -limit, limit, 1.8);
+      if (inspected && hover) {
+        for (const [series, color] of [[macdDif, colors.ma5], [macdDea, colors.ma10]] as const) {
+          const value = series[hover.index];
+          if (!Number.isFinite(value)) continue;
+          context.fillStyle = color;
+          context.beginPath();
+          context.arc(inspectedX, zeroY - value * pixelsPerUnit, 3, 0, 2 * Math.PI);
+          context.fill();
+        }
+      }
     } else if (lowerIndicator === "RSI") {
       drawThresholds(context, left, plotWidth, lowerTop, lowerBottom, [30, 70], 0, 100, colors.gridStrong);
       drawLowerLine(indicators.rsi, colors.ma10, 0, 100, 1.4);
@@ -598,19 +679,20 @@ function MarketChart({
     }
 
     context.fillStyle = colors.text;
-    context.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+    context.font = "12px ui-monospace, SFMono-Regular, Menlo, monospace";
     context.textAlign = "center";
     const labelWidth = context.measureText(visible[0].label).width;
-    const labelCount = Math.min(6, visible.length, Math.max(1, Math.floor(plotWidth / (labelWidth + 12))));
+    const labelCount = Math.min(8, visible.length, Math.max(1, Math.floor(plotWidth / (labelWidth + 22))));
+    const dateWidth = inspected ? context.measureText(inspected.key).width + 16 : 0;
+    const dateX = Math.max(dateWidth / 2 + 2, Math.min(inspectedX, size.width - dateWidth / 2 - 2));
     for (let step = 0; step < labelCount; step += 1) {
       const localIndex = Math.round((step / Math.max(labelCount - 1, 1)) * (visible.length - 1));
       const candle = visible[localIndex];
       const labelX = Math.max(4 + labelWidth / 2, xFor(localIndex));
+      if (inspected && Math.abs(labelX - dateX) < (dateWidth + labelWidth) / 2 + 4) continue;
       context.fillText(candle.label, labelX, size.height - 10);
     }
 
-    const last = visible[visible.length - 1];
-    const lastY = yForPrice(last.close);
     context.strokeStyle = last.change === 0 ? colors.neutral : last.change > 0 ? colors.upGuide : colors.downGuide;
     context.setLineDash([3, 3]);
     context.beginPath();
@@ -619,30 +701,41 @@ function MarketChart({
     context.stroke();
     context.setLineDash([]);
     context.fillStyle = last.change === 0 ? colors.neutral : last.change > 0 ? colors.up : colors.down;
-    context.fillRect(left + plotWidth + 4, lastY - 9, 62, 18);
+    context.beginPath();
+    context.roundRect(left + plotWidth + 4, lastY - 11, right - 8, 22, 4);
+    context.fill();
     context.fillStyle = colors.contrast;
     context.textAlign = "center";
-    context.font = "700 10px ui-monospace, SFMono-Regular, Menlo, monospace";
-    context.fillText(last.close.toFixed(last.close < 1 ? 4 : 3), left + plotWidth + 35, lastY + 3.5);
+    context.font = "700 12px ui-monospace, SFMono-Regular, Menlo, monospace";
+    context.fillText(last.close.toFixed(last.close < 1 ? 4 : 3), size.width - right / 2, lastY + 4, right - 14);
 
-    if (hover && hover.rangeEpoch === rangeEpoch && hover.index >= range.from && hover.index <= range.to) {
-      const localIndex = hover.index - range.from;
-      const candle = candles[hover.index];
-      const x = xFor(localIndex);
-      const y = yForPrice(candle.close);
+    if (inspected) {
+      const y = yForPrice(inspected.close);
       context.strokeStyle = colors.hover;
       context.setLineDash([4, 4]);
       context.beginPath();
-      context.moveTo(x, mainTop);
-      context.lineTo(x, lowerBottom);
+      context.moveTo(inspectedX, mainTop);
+      context.lineTo(inspectedX, lowerBottom);
       context.moveTo(left, y);
       context.lineTo(left + plotWidth, y);
       context.stroke();
       context.setLineDash([]);
+      context.fillStyle = colors.textStrong;
+      context.strokeStyle = colors.contrast;
+      context.lineWidth = 1.5;
+      context.beginPath();
+      context.arc(inspectedX, y, 4, 0, Math.PI * 2);
+      context.fill();
+      context.stroke();
+      context.beginPath();
+      context.roundRect(dateX - dateWidth / 2, size.height - 25, dateWidth, 22, 4);
+      context.fill();
+      context.fillStyle = colors.contrast;
+      context.fillText(inspected.key, dateX, size.height - 10);
     }
 
     layoutRef.current = { left, plotWidth, candleWidth, from: range.from, to: range.to, mainTop, mainBottom, priceMin, priceMax };
-  }, [annotations, benchmarkVisible, candles, colors, eventsByDate, holdingRiskPlan, hover, indicators, lowerIndicator, normalizedBenchmark, overlays, range, rangeEpoch, size, visible]);
+  }, [activeLines, annotations, benchmarkVisible, candles, colors, eventsByDate, holdingRiskPlan, hover, indicators, lowerIndicator, normalizedBenchmark, overlays, range, rangeEpoch, size, visible]);
 
   useEffect(() => {
     draw();
@@ -690,6 +783,7 @@ function MarketChart({
   const hoverDigits = hoveredCandle && hoveredCandle.close < 1 ? 4 : 3;
   const estimatedAmount = hoveredCandle && !hoveredCandle.time && dailyContexts?.[hoveredCandle.date]?.amountEstimated;
   const hoveredGuide = hover ? indicators.guidePoints[hover.index] : null;
+  const hoveredTurn = hover && overlays?.nineTurn ? indicators.nineTurn[hover.index] : null;
   const hoveredEvent = hoveredCandle ? eventsByDate.get(hoveredCandle.date)?.[0] : null;
   const hoverTone = hoveredCandle?.change && hoveredCandle.change !== 0
     ? hoveredCandle.change > 0 ? "is-up" : "is-down"
@@ -700,9 +794,13 @@ function MarketChart({
   const lastVisible = visible.at(-1);
   const visibleChange = visible.length > 1 ? closeChangePct(firstVisible, lastVisible) : null;
   const atLatest = range.to >= candles.length - 1;
+  const reading = hoveredCandle ?? lastVisible;
+  const readingIndex = hoveredCandle && hover ? hover.index : range.to;
+  const showMacd = lowerIndicator === "MACD" && !!reading;
+  const histogram = showMacd ? indicators.macdHist[readingIndex] : 0;
 
   return (
-    <div className="market-chart-frame">
+    <div className="market-chart-frame" data-lower-indicator={lowerIndicator}>
       <div className="market-chart-control-dock">
         <div className="chart-window-info">
           {firstVisible && lastVisible && <div className="chart-window-stats">
@@ -710,14 +808,14 @@ function MarketChart({
             <span title="按图表价格计算，末根收价除以首根收价再减一">首末收价涨跌 <strong className={visibleChange ? visibleChange > 0 ? "is-up" : "is-down" : ""}>
               {visibleChange == null ? "—" : `${visibleChange > 0 ? "+" : ""}${formatNumber(visibleChange, 2)}%`}
             </strong></span>
-            {lastVisible.provisional && <span>末根未定稿</span>}
+            {lastVisible.provisional && <span className="chart-forming">末根未定稿</span>}
             <button type="button" disabled={atLatest} onClick={() => onRangeChange(rangeForLatest(candles.length, visible.length))}
               title="保留当前显示根数，移动到最新一根">回到最新</button>
           </div>}
           {benchmarkCandles.length > 0 && (benchmarkVisible
             ? <div className="chart-benchmark-label">青色虚线 · {benchmarkName}归一化走势</div>
             : <div>当前区间缺少 {benchmarkName} 连续对照数据</div>)}
-          <div className="chart-hint">Ctrl/⌘ + 滚轮缩放 · Shift + 滚轮或横向拖动平移 · 双击复位</div>
+          <div className="chart-hint">Ctrl/⌘ + 滚轮缩放 · Shift + 滚轮或横拖平移 · 双击复位 · ← → 逐根查看{overlays?.nineTurn ? "九转计数" : ""}</div>
         </div>
         <div className="market-chart-control-actions">
           <div className="chart-pan-controls" role="group" aria-label="K线平移控制">
@@ -731,11 +829,25 @@ function MarketChart({
           <KlineViewportControls className="is-inline" range={range} total={candles.length} minVisible={10} resetVisible={resetVisible} onRangeChange={onRangeChange} />
         </div>
       </div>
-      <div className={`chart-stage ${isDragging ? "is-dragging" : ""}`} ref={wrapRef}>
+      {reading && activeLines.length > 0 && (
+        <div className="chart-line-readings" role="group" aria-label={`${reading.key} 主图指标`}>
+          <span>{reading.key}</span>
+          {activeLines.map(({ key, label, color, dashed }) => {
+            const value = key === "vwap" && !(reading.volume > 0) ? null : indicators[key][readingIndex];
+            const estimated = key === "vwap" && !reading.time && dailyContexts?.[reading.date]?.amountEstimated;
+            return <span key={key}>
+              <i aria-hidden="true" style={{ borderColor: colors[color], borderStyle: dashed ? "dashed" : "solid" }} />
+              {label} <b>{value == null || !Number.isFinite(value) ? "—" : (estimated ? "约 " : "") + formatNumber(value, value < 1 ? 4 : 3)}</b>
+            </span>;
+          })}
+        </div>
+      )}
+      <div className="chart-inspection">
+        <div className={`chart-stage ${isDragging ? "is-dragging" : ""}`} ref={wrapRef}>
         <canvas
         ref={canvasRef}
         role="img"
-        aria-describedby={hoveredCandle ? "chart-accessible-summary chart-day-tooltip" : "chart-accessible-summary"}
+        aria-describedby={["chart-accessible-summary", showMacd && "chart-macd-readings", hoveredCandle && "chart-day-tooltip"].filter(Boolean).join(" ")}
         aria-label={`K线图，共 ${candles.length} 根，${candles.length ? `当前显示第 ${range.from + 1} 到 ${range.to + 1} 根` : "暂无可显示 K 线"}；悬停或使用左右方向键可逐根查看开高低收、成交量与成交额，按 Escape 清除明细；按住 Ctrl 或 Command 并滚轮缩放，Shift 加滚轮或横向拖动平移，双击复位；叠加 ${events.length} 个新闻或财务事件、${annotations.length} 个研究标注${holdingRiskPlan?.lines.length ? `；${holdingRiskPlan.lines.map((line) => `${line.label} ${formatNumber(line.price, 3)}`).join("，")}` : ""}`}
         tabIndex={0}
         style={{ touchAction: "pan-y pinch-zoom" }}
@@ -856,6 +968,18 @@ function MarketChart({
           }
         }}
         />
+        {showMacd ? (
+          <div className="chart-macd-readings" id="chart-macd-readings" role="group" data-candle={reading.key} aria-label={`${reading.key} MACD 副图`}>
+            <strong>MACD <span>(12,26,9)</span></strong>
+            <span data-metric="DIF"><i aria-hidden="true" style={{ background: colors.ma5 }} />DIF <b>{macdValue(indicators.macdDif[readingIndex])}</b></span>
+            <span data-metric="DEA"><i aria-hidden="true" style={{ background: colors.ma10 }} />DEA <b>{macdValue(indicators.macdDea[readingIndex])}</b></span>
+            <span data-metric="HIST">
+              <i aria-hidden="true" />柱值 <b className={histogram > 0 ? "is-up" : histogram < 0 ? "is-down" : ""}>{macdValue(histogram)}</b>
+            </span>
+            <span className="chart-macd-date">{reading.key}</span>
+          </div>
+        ) : null}
+        </div>
         {hover && hoveredCandle ? (
           <div
             id="chart-day-tooltip"
@@ -891,9 +1015,10 @@ function MarketChart({
                 </dd>
               </dl>
             ) : null}
-            {hoveredGuide || hoveredEvent ? (
+            {hoveredGuide || hoveredTurn || hoveredEvent ? (
               <footer className="chart-day-meta">
                 {hoveredGuide ? <span className="chart-day-guide" style={hoveredGuide.confidence === "watch" ? { color: "var(--apple-warning)" } : undefined}>信号 {formatGuide(hoveredGuide)} {hoveredGuide.setup}{candles[hover.index]?.provisional ? " · 形成中" : ""}</span> : null}
+                {hoveredTurn ? <span className="chart-day-guide">九转 · {hoveredTurn.direction === "buy" ? "下跌" : "上涨"} {hoveredTurn.count}{hoveredTurn.completed ? " · 完成" : ""}</span> : null}
                 {hoveredEvent ? <small className="chart-event-detail">{hoveredEvent.label}</small> : null}
               </footer>
             ) : null}
@@ -961,7 +1086,7 @@ function drawLowerAxis(
   color: string,
 ) {
   context.fillStyle = color;
-  context.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+  context.font = "12px ui-monospace, SFMono-Regular, Menlo, monospace";
   context.textAlign = "left";
   values.forEach((value) => {
     const y = top + ((max - value) / (max - min)) * (bottom - top);

@@ -231,7 +231,10 @@ test("provider CSV → raw holding history → reviewed adjusted returns uses ea
 test("risk panel exposes group coverage, signed shares, reference selector, correlations and per-holding reasons", () => {
   const require = createRequire(import.meta.url);
   const file = readFileSync(new URL("../app/features/portfolio/PortfolioRiskPanel.tsx", import.meta.url), "utf8");
-  const modules = { "./portfolioRisk": { riskCorrelation, buildPortfolioRisk }, "./PortfolioRiskPanel.module.css": {} };
+  const modules = {
+    "../../components/AppSelect": { AppSelect: "app-select", SelectOption: "select-option" },
+    "./portfolioRisk": { riskCorrelation, buildPortfolioRisk }, "./PortfolioRiskPanel.module.css": {},
+  };
   const sandbox = { exports: {}, require: id => modules[id] ?? require(id) };
   const compilerOptions = { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true, module: ts.ModuleKind.CommonJS };
   vm.runInNewContext(ts.transpileModule(file, { compilerOptions }).outputText, sandbox);
@@ -239,5 +242,23 @@ test("risk panel exposes group coverage, signed shares, reference selector, corr
     { ...holdings, "000003": holding("000003") });
   const html = renderToStaticMarkup(React.createElement(sandbox.exports.PortfolioRiskGroup, { group, open() {} }));
   for (const label of ["有效报价 2/3", "仅分析已纳入持仓", "占有效报价市值 100.00%", "CNY 相关性对照",
+    "不能代表全仓", "1 只市值未知", "样本内风险贡献", "样本日波动率",
     "200.00%", "-100.00%", "抵消波动", "-1.000", "000003", "缺少有效报价"]) assert.ok(html.includes(label), label);
+  const missing = quote("SOXL", alternating, "US");
+  missing.dailyHistory.bars.delete(previousEquitySessions("US", day, 10).at(-1));
+  const [us] = analyze({ "US:QQQ": quote("QQQ", alternating, "US"), "US:SOXL": missing },
+    { "US:QQQ": holding("QQQ", 10, "US"), "US:SOXL": holding("SOXL", 90, "US") });
+  const markup = renderToStaticMarkup(React.createElement(sandbox.exports.PortfolioRiskGroup, { group: us, open() {} }));
+  assert.match(markup, /SOXL 市值最大，占有效报价市值 90.00%.*缺有效收盘.*样本内风险贡献/);
+});
+
+test("a short history discloses observed and required closes without assuming the listing date", () => {
+  const source = quote("000002");
+  source.dailyHistory.bars = new Map([...source.dailyHistory.bars].slice(-24));
+  for (const days of [60, 120]) {
+    const [group] = analyze({ "000001": quote("000001"), "000002": source }, holdings, days);
+    assert.equal(group.scope, "partial");
+    assert.equal(group.dailyVolatility, null);
+    assert.ok(group.excluded[0].reason.includes("24/" + (days + 1) + " 根"));
+  }
 });

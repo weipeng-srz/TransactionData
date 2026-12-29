@@ -282,3 +282,226 @@ test("a disputed quote keeps both raw tapes in the minute panel and identifies t
   assert.match(html, /新浪 · 600000.*现价 10　.*腾讯 · 600000.*现价 10.01/);
   assert.match(html, /多源报价冲突/);
 });
+
+test("minute keyboard inspection keeps four-digit prices intact and the live quote outside the axes", async () => {
+  const hooks = chartHooks();
+  const interactive = (await component("RealtimeTradingPanel", { ...panelDependencies, react: hooks })).default;
+  const candles = ["09:31", "09:32", "15:00"].map(time => ({
+    time, open: 1498.001, high: 1500.999, low: 1497.008, close: 1500, volume: 100, amount: 150000,
+  }));
+  const panelTree = interactive({
+    snapshot: { ...snapshot, previousClose: 1500, price: 1500 }, market: "CN", load: { phase: "success" },
+    minuteSignals: { date: snapshot.date, count: 3, candles, analysis: { guidePoints: [] } },
+  });
+  const minute = find(panelTree, entry => entry.props.candles === candles);
+  hooks.reset();
+  const view = () => { hooks.restart(); return minute.type(minute.props); };
+  const wrap = find(view(), entry => entry.props.className?.startsWith("realtime-canvas-wrap"));
+  assert.ok(find(view(), entry => entry.props.className === "realtime-chart-quote"));
+  assert.equal(find(wrap, entry => entry.props.className === "realtime-chart-quote"), undefined);
+  for (const [key, time] of [["Home", "09:31"], ["ArrowRight", "09:32"], ["End", "15:00"]]) {
+    find(view(), entry => entry.type === "canvas").props.onKeyDown({ key, preventDefault() {} });
+    const tooltip = find(view(), entry => entry.props.className === "realtime-hover-card");
+    assert.equal(tooltip.props["data-wide-prices"], true);
+    assert.ok((tooltip.props.style.left ?? tooltip.props.style.right) > 76);
+    const html = renderToStaticMarkup(tooltip);
+    assert.ok(html.includes(time));
+    assert.match(html, /1498\.001.*1500\.999.*1497\.008.*1500\.000/);
+    const labels = hooks.paint(view()).filter(call => call.key === "fillText" && call.args[0] === "1500.000");
+    assert.equal(labels.length, 1, "a tick, quote and crosshair at the same price share a single label");
+  }
+});
+
+test("dense B/S and nine-turn markers stay on their own bar while individual counts remain inspectable", async () => {
+  const hooks = chartHooks();
+  const chart = (await component("MarketChart", { react: hooks, "./KlineViewportControls": empty })).default;
+  const candles = Array.from({ length: 230 }, (_, index) => ({
+    date: "day-" + index, key: "day-" + index, label: "day-" + index, open: 10, high: 11, low: 9,
+    close: 10, change: 0, changePct: 0, vwap: 10, volume: 100, amount: 1000,
+  }));
+  const indicators = calculateIndicators(candles);
+  indicators.guidePoints.fill(null);
+  indicators.nineTurn.fill(null);
+  for (let index = 221; index <= 229; index++) {
+    indicators.nineTurn[index] = { count: index - 220, direction: "buy", completed: index === 229 };
+  }
+  indicators.guidePoints[229] = { type: "buy", score: 4, confidence: "confirmed", reasons: [] };
+  indicators.guidePoints[228] = { type: "buy", score: 2, confidence: "watch", reasons: [] };
+  const view = from => {
+    hooks.restart();
+    return chart({ appearance: "light", candles, indicators, lowerIndicator: "VOL", overlays: { nineTurn: true, guides: true },
+      range: { from, to: 229 }, annotations: [], events: [], onHover() {} });
+  };
+  for (const from of [0, 210]) {
+    const calls = hooks.paint(view(from)).filter(call => call.key === "fillText" && call.align === "center");
+    const marker = label => calls.find(call => call.args[0] === label)?.args;
+    const buy = marker("B");
+    const turn = marker("9");
+    assert.ok(buy && turn);
+    assert.equal(buy[1], turn[1]);
+    assert.ok(Math.abs(buy[1] - (12 + (960 - 12 - 82) * (229.5 - from) / (230 - from))) < 0.01);
+    assert.ok(Math.abs(buy[2] - turn[2]) >= 13, "the letter must clear the completed nine's disc");
+    assert.equal(!!marker("8"), from === 210);
+    const inspect = key => find(view(from), entry => entry.type === "canvas").props.onKeyDown({ key, preventDefault() {} });
+    inspect("End");
+    assert.match(renderToStaticMarkup(view(from)), /信号 B4.*九转 · 下跌 9 · 完成/);
+    inspect("ArrowLeft");
+    assert.match(renderToStaticMarkup(view(from)), /信号 b2.*九转 · 下跌 8/);
+  }
+});
+
+test("MACD shares the visible candle centres and reports full-history values on each cursor move", async () => {
+  const hooks = chartHooks();
+  const chart = (await component("MarketChart", { react: hooks, "./KlineViewportControls": empty })).default;
+  const candles = Array.from({ length: 130 }, (_, index) => ({
+    date: "bar-" + index, key: "bar-" + index, label: "bar-" + index, open: 10, high: 11, low: 9,
+    close: 10 + Math.sin(index / 4), change: 0, changePct: 0, vwap: 10, volume: 100, amount: 1000,
+  }));
+  const indicators = calculateIndicators(candles);
+  // Exact zero must leave the zero line visible even between two signed bars.
+  indicators.macdHist[125] = 0;
+  const view = (from, lowerIndicator = "MACD") => {
+    hooks.restart();
+    return chart({ appearance: "light", candles, indicators, lowerIndicator, overlays: {},
+      range: { from, to: 129 }, annotations: [], events: [], onHover() {} });
+  };
+  const readings = tree => find(tree, node => node.props.id === "chart-macd-readings");
+  const checkLegend = (tree, index) => {
+    const legend = readings(tree);
+    assert.equal(legend.props["data-candle"], candles[index].key);
+    assert.match(renderToStaticMarkup(legend), /MACD .*\(12,26,9\)/);
+    for (const [metric, series] of [["DIF", indicators.macdDif], ["DEA", indicators.macdDea], ["HIST", indicators.macdHist]]) {
+      const item = find(legend, entry => entry.props["data-metric"] === metric);
+      const value = Number(find(item, entry => entry.type === "b").props.children);
+      assert.ok(Math.abs(value - series[index]) < 0.00051, metric + " must follow the same candle");
+    }
+  };
+  let previousWidth = 0;
+  for (const from of [10, 110]) {
+    checkLegend(view(from), 129);
+    const calls = hooks.paint(view(from));
+    const tick = calls.find(call => call.key === "fillText" && call.args[0] === "0" && call.align === "left");
+    const zero = tick.args[2] - 4;
+    assert.ok(calls.some(call => call.key === "moveTo" && call.args[1] === zero));
+    const bars = calls.filter(call => call.key === "fillRect" && call.args[1] === zero);
+    assert.equal(bars.length, 130 - from - 1);
+    assert.ok(bars.some(call => call.args[3] > 0) && bars.some(call => call.args[3] < 0));
+    assert.ok(bars[0].args[2] > previousWidth);
+    previousWidth = bars[0].args[2];
+    const pitch = (960 - 12 - 82) / (130 - from);
+    const centre = index => 12 + pitch * (index - from + 0.5);
+    for (const { args: [left, , width, height] } of bars) {
+      const index = from + Math.floor((left + width / 2 - 12) / pitch);
+      assert.ok(Math.abs(left + width / 2 - centre(index)) < 0.01);
+      assert.equal(Math.sign(height), -Math.sign(indicators.macdHist[index]));
+    }
+    for (const [key, index] of [["Home", from], ["ArrowRight", from + 1], ["End", 129]]) {
+      find(view(from), item => item.type === "canvas").props.onKeyDown({ key, preventDefault() {} });
+      checkLegend(view(from), index);
+      const dots = hooks.paint(view(from)).filter(call => call.key === "arc" && call.args[2] === 3);
+      assert.equal(dots.length, 2);
+      assert.ok(dots.every(dot => Math.abs(dot.args[0] - centre(index)) < 0.01));
+    }
+  }
+  for (const indicator of ["VOL", "KDJ", "RSI"]) assert.equal(readings(view(110, indicator)), undefined);
+});
+
+test("flat MACD has a labelled zero axis and no fictitious positive histogram bars", async () => {
+  const hooks = chartHooks();
+  const chart = (await component("MarketChart", { react: hooks, "./KlineViewportControls": empty })).default;
+  const candles = Array.from({ length: 6 }, (_, index) => ({
+    date: "bar-" + index, key: "bar-" + index, label: "bar-" + index, open: 10, high: 10, low: 10,
+    close: 10, change: 0, changePct: 0, vwap: 10, volume: 100, amount: 1000,
+  }));
+  const tree = chart({ appearance: "dark", candles, indicators: calculateIndicators(candles), lowerIndicator: "MACD",
+    overlays: {}, range: { from: 0, to: candles.length - 1 }, annotations: [], events: [], onHover() {} });
+  const calls = hooks.paint(tree);
+  const tick = calls.find(call => call.key === "fillText" && call.args[0] === "0" && call.align === "left");
+  assert.ok(tick);
+  assert.ok(!calls.some(call => call.key === "fillRect" && Math.abs(call.args[1] - (tick.args[2] - 4)) < 2));
+  assert.match(renderToStaticMarkup(tree), /data-metric="HIST".*<b class="">0<\/b>/);
+});
+
+async function mountMinuteChart(market, candles, minutesStale = false) {
+  const hooks = chartHooks();
+  const interactive = (await component("RealtimeTradingPanel", { ...panelDependencies, react: hooks })).default;
+  const tree = interactive({
+    snapshot: market === "CN" ? snapshot : { ...snapshot, code: "TEST" }, market, minutesStale, load: { phase: "success" },
+    minuteSignals: { date: snapshot.date, count: candles.length, candles, lastTime: candles.at(-1).time, analysis: { guidePoints: [] } },
+  });
+  const minute = find(tree, entry => entry.props.candles === candles);
+  hooks.reset();
+  const view = () => { hooks.restart(); return minute.type(minute.props); };
+  const canvas = () => find(view(), entry => entry.type === "canvas").props;
+  const legend = () => renderToStaticMarkup(find(view(), entry => entry.props.className === "minute-macd-legend"));
+  return {
+    legend,
+    paint: () => hooks.paint(view()),
+    press: key => canvas().onKeyDown({ key, preventDefault() {} }),
+    point: clientX => canvas().onPointerMove({ clientX, clientY: 515, pointerId: 1, pointerType: "mouse",
+      currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 960, height: 580 }) } }),
+    check(time, indicators, index) {
+      const html = legend();
+      assert.ok(html.includes(time));
+      const values = [...html.matchAll(/<b>([^<]+)<\/b>/g)].map(match => Number(match[1]));
+      assert.equal(values.length, 3);
+      [indicators.macdDif, indicators.macdDea, indicators.macdHist].forEach((series, metric) =>
+        assert.ok(Math.abs(values[metric] - series[index]) <= 0.000051, "minute readout must use the full session up to " + time));
+    },
+  };
+}
+
+test("minute MACD keeps CN missing slots blank, excludes post-market and aligns with volume and cursor", async () => {
+  const candles = ["09:31", "09:32", "09:34", "15:00", "15:01"].map((time, i) => ({
+    time, open: 10, high: 11, low: 9, close: [10, 10.5, 9.5, 10.25, 11][i], volume: 100, amount: 1000,
+  }));
+  const chart = await mountMinuteChart("CN", candles, true);
+  const indicators = calculateIndicators(candles.slice(0, 4));
+  assert.match(chart.legend(), /MACD \(12,26,9\).*当日初始化 · 仅供查看/);
+  chart.check("15:00", indicators, 3);
+  const calls = chart.paint();
+  const centre = slot => 72 + (960 - 72 - 82) * (slot + 0.5) / 240;
+  const zero = calls.find(call => call.key === "fillText" && call.args[0] === "0").args[2] - 4;
+  const bars = calls.filter(call => call.key === "fillRect" && call.args[1] > zero - 60);
+  assert.equal(bars.length, 3, "the initial zero and the post-market minute have no histogram bars");
+  [1, 3, 239].forEach((slot, i) => {
+    const { args: [x, y, width, height] } = bars[i];
+    assert.ok(Math.abs(x + width / 2 - centre(slot)) < 0.01);
+    assert.equal(Math.sign(zero - y - height / 2), Math.sign(indicators.macdHist[i + 1]));
+    assert.ok(calls.some(call => call.key === "fillRect" && call.args[0] === x && call.args[2] === width &&
+      call.args[1] < zero - 60 && call.args[3] > 50), "volume must share the MACD slot");
+  });
+  assert.ok(!calls.some(call => call.key === "lineTo" && call.args[1] > zero - 60 &&
+    Math.abs(call.args[0] - centre(3)) < 0.01), "DIF and DEA must break across a gap");
+  chart.point(centre(2));
+  assert.match(chart.legend(), /09:33.*—.*—.*—/);
+  chart.point(centre(1));
+  chart.check("09:32", indicators, 1);
+  for (const [key, index] of [["Home", 0], ["ArrowRight", 1], ["ArrowRight", 2], ["End", 3]]) {
+    chart.press(key);
+    chart.check(candles[index].time, indicators, index);
+  }
+  assert.doesNotMatch(show(), /minute-macd-legend/);
+});
+
+test("US minute MACD is seeded before zooming and leaves actual time gaps uncompressed", async () => {
+  const candles = Array.from({ length: 130 }, (_, index) => {
+    const minute = 571 + index + (index >= 120 ? 3 : 0);
+    const time = [Math.floor(minute / 60), minute % 60].map(n => String(n).padStart(2, "0")).join(":");
+    return { time, open: 10, high: 11, low: 9, close: 10 + Math.sin(index / 8), volume: 100, amount: 1000 };
+  });
+  const chart = await mountMinuteChart("US", candles);
+  const indicators = calculateIndicators(candles);
+  chart.press("Home");
+  chart.check(candles[10].time, indicators, 10);
+  const centre = slot => 72 + (960 - 72 - 82) * (slot + 0.5) / 123;
+  chart.point(centre(111));
+  assert.match(chart.legend(), /11:32.*—.*—.*—/);
+  chart.point(centre(113));
+  chart.check(candles[120].time, indicators, 120);
+  for (const key of ["+", "-", "0"]) {
+    chart.press(key);
+    chart.press("End");
+    chart.check(candles[129].time, indicators, 129);
+  }
+});

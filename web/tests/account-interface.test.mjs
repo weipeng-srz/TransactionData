@@ -6,15 +6,16 @@ import { renderToStaticMarkup } from "react-dom/server";
 import * as jsx from "react/jsx-runtime";
 import ts from "typescript";
 import * as auth from "../app/lib/authClient.ts";
-import { accountCategory } from "../app/lib/accountComparison.ts";
+import { accountCategory, differingFields } from "../app/lib/accountComparison.ts";
 
 const user = { id: "test", email: "test@example.org", displayName: "测试", bio: "", createdAt: "2026-01-01T00:00:00Z" };
 const nodes = tree => Array.isArray(tree) ? tree.flatMap(nodes) : tree?.props ? [tree, ...nodes(tree.props.children)] : [];
 
-function screen(component, { props, rows = [], entries = [], confirm, logout, request } = {}) {
+function screen(component, { props, exportName = "AccountSyncHistory", rows = [], entries = [], confirm, logout, request, search = "?next=%2Freview", session = {} } = {}) {
   let cursor = 0;
   let focused;
   let download;
+  let navigationGuard;
   const state = [];
   const requests = [];
   const imports = {
@@ -25,22 +26,27 @@ function screen(component, { props, rows = [], entries = [], confirm, logout, re
         if (!(i in state)) state[i] = typeof initial === "function" ? initial() : initial;
         return [state[i], next => { state[i] = next; }];
       },
-      useEffect() {},
+      useEffect(run) { run(); },
+      useId: () => "sync-details",
       useSyncExternalStore: (_, read) => read(),
     },
     "next/link": { default: "a" },
-    "next/navigation": { useRouter: () => ({ replace: path => requests.push(path) }) },
+    "next/navigation": {
+      useRouter: () => ({ replace: path => requests.push(path) }),
+      useSearchParams: () => new URLSearchParams(search),
+    },
     "./AuthProvider": { useAuth: () => ({
-      user: component === "AuthForm" ? null : user, syncStatus: "ready", refresh: async () => user,
+      user: component === "AuthForm" ? null : session.user ?? user, syncStatus: session.syncStatus ?? "ready", refresh: async () => session.user ?? user,
       logout: () => { requests.push("/api/auth/logout"); return logout?.(); },
     }) },
+    "../hooks/useUnsavedChanges": { useUnsavedChanges(dirty, message) { navigationGuard = { dirty, message }; } },
     "./AppearanceProvider": { useAppearance: () => ({ appearance: "light" }) },
     "./SiteBanner": { default: () => null },
     "./AccountSync": { AccountSyncHistory: () => null },
     "./PositionRecovery": { default: () => null },
     "./Auth.module.css": { default: {} },
-    "../lib/authClient": { ...auth, authRequest: url => { requests.push(url); return request?.(url); } },
-    "../lib/accountComparison": { accountCategory },
+    "../lib/authClient": { ...auth, authRequest: (url, init) => { requests.push(url); return request?.(url, init); } },
+    "../lib/accountComparison": { accountCategory, differingFields },
     "../lib/accountStorage": {
       listAccountStorageKeys: () => rows.slice(),
       getAccountStorageStatus: () => ({ userId: user.id, pending: rows.filter(row => row.editedAt).length }),
@@ -54,15 +60,16 @@ function screen(component, { props, rows = [], entries = [], confirm, logout, re
   const exports = {};
   vm.runInNewContext(compiled, {
     exports, require: name => imports[name], Blob, Error, URLSearchParams,
-    window: { location: { search: "?next=%2Freview" }, setTimeout() {}, confirm },
+    window: { location: { search: "?stock=600519" }, setTimeout() {}, confirm },
     URL: { createObjectURL(blob) { download = blob; return "blob:test"; } },
-    document: { createElement: () => ({ click() {} }) },
+    document: { createElement: () => ({ click() {} }), querySelector: selector => ({ focus() { focused = selector; } }) },
   });
-  const render = () => { cursor = 0; return (exports.default ?? exports.AccountSyncHistory)(props); };
+  const render = () => { cursor = 0; return (exports.default ?? exports[exportName])(props); };
   const input = name => nodes(render()).find(node => node.props.name === name)?.props;
   const form = i => nodes(render()).filter(node => node.type === "form")[i].props;
   return {
     input, requests, html: () => renderToStaticMarkup(render()), download: () => download,
+    guard() { render(); return navigationGuard; },
     button: label => nodes(render()).find(node => node.type === "button" && node.props.children === label)?.props,
     edit(name, value, i = 0) {
       const event = { target: { name, value } };
@@ -72,10 +79,32 @@ function screen(component, { props, rows = [], entries = [], confirm, logout, re
     async submit(i = 0) {
       const currentTarget = { querySelector: selector => ({ focus() { focused = selector; } }) };
       await form(i).onSubmit({ preventDefault() {}, currentTarget });
+      render();
       return focused;
     },
   };
 }
+
+test("overflowing account comparisons are keyboard reachable and distinguish each side", () => {
+  const ui = screen("AccountSync", { exportName: "AccountDifference", props: { local: "本地", server: "较长的内容".repeat(250) } });
+  assert.match(ui.html(), /<pre tabindex="0" role="group" aria-label="本机 · 内容">本地<\/pre>/i);
+  assert.match(ui.html(), /<pre tabindex="0" role="group" aria-label="服务器 · 内容">较长的内容/i);
+});
+
+test("collapsing a sync alert keeps the conflict visible and the existing preview and recovery controls mounted", () => {
+  const rows = [{ key: "ticklens.appearance.v1", conflict: true, editedAt: "2026-12-29T10:00:00Z" }];
+  const ui = screen("AccountSync", { exportName: "AccountSyncNotice", rows, props: { children: "未保存的更改" } });
+  const toggle = ui.button("收起详情");
+  assert.equal(toggle["aria-expanded"], true);
+  assert.equal(toggle["aria-controls"], "sync-details");
+  toggle.onClick();
+  assert.equal(ui.button("展开详情")["aria-expanded"], false);
+  assert.match(ui.html(), /1 类数据有版本冲突[\s\S]*id="sync-details" hidden=""[\s\S]*对照服务器差异[\s\S]*未保存的更改/);
+  ui.button("展开详情").onClick();
+  assert.doesNotMatch(ui.html(), /id="sync-details" hidden/);
+  assert.match(ui.html(), /导出本机版本/);
+  assert.deepEqual(ui.requests, []);
+});
 
 test("login keeps a visible page title, a separate password toggle and the destination when switching modes", () => {
   const ui = screen("AuthForm", { props: { mode: "login" } });
@@ -89,6 +118,25 @@ test("login keeps a visible page title, a separate password toggle and the desti
   ui.button("隐藏").onClick();
   assert.equal(ui.input("password").type, "password");
   assert.deepEqual(ui.requests, []);
+});
+
+test("client navigation preserves the routed security and nested view through login and registration", async () => {
+  const next = "/?stock=600519&tab=financials&finance=trends";
+  const search = "?next=" + encodeURIComponent(next);
+  for (const mode of ["login", "register"]) {
+    const form = screen("AuthForm", { props: { mode }, search, request: async () => ({ user }) });
+    const alternate = mode === "login" ? "/register" : "/login";
+    assert.ok(form.html().includes('href="' + alternate + search + '"'));
+    if (mode === "register") {
+      form.edit("displayName", "账户");
+      form.edit("passwordConfirmation", "password8");
+    }
+    form.edit("password", "password8");
+    await form.submit();
+    assert.equal(form.requests.at(-1), next);
+    const unsafe = screen("AuthForm", { props: { mode }, search: "?next=%2F%2Fexample.org" });
+    assert.ok(unsafe.html().includes('href="' + alternate + '"'));
+  }
 });
 
 test("registration focuses the incorrect field, clears stale feedback and preserves the return path", async () => {
@@ -250,4 +298,130 @@ test("registration and password changes guide confirmation without submitting cr
     assert.match(ui.html(), /两次密码输入一致/);
     assert.deepEqual(ui.requests, []);
   }
+});
+
+test("profile keeps the original per-field values through a session refresh and never overwrites without confirmation", async () => {
+  const session = { user: { ...user } };
+  const writes = [];
+  let accepted = false;
+  const ui = screen("AccountProfile", {
+    session,
+    confirm: message => { assert.match(message, /昵称.*覆盖/); return accepted; },
+    request: async (_, init) => {
+      writes.push(JSON.parse(init.body));
+      session.user = { ...session.user, displayName: "本页昵称" };
+      return { user: session.user };
+    },
+  });
+  ui.edit("displayName", "本页昵称");
+  session.user = { ...user, displayName: "另一个窗口", bio: "新简介" };
+  assert.match(ui.html(), /服务器当前值.*另一个窗口/);
+  assert.equal(ui.input("bio").value, "新简介");
+  await ui.submit();
+  assert.deepEqual(writes, []);
+  assert.equal(ui.input("displayName").value, "本页昵称");
+  accepted = true;
+  await ui.submit();
+  assert.deepEqual(writes, [{ userId: user.id, displayName: "本页昵称", expected: { displayName: "另一个窗口" } }]);
+  assert.equal(ui.guard().dirty, false);
+});
+
+test("409 keeps the local profile and accepting server conflicts still allows saving disjoint edits", async () => {
+  const session = { user: { ...user } };
+  const writes = [];
+  const ui = screen("AccountProfile", {
+    session,
+    request: async (_, init) => {
+      writes.push(JSON.parse(init.body));
+      if (writes.length === 1) {
+        session.user = { ...user, displayName: "更新过的昵称" };
+        throw new auth.ProfileUpdateError("已修改", "PROFILE_CONFLICT", session.user);
+      }
+      session.user = { ...session.user, bio: "本地简介" };
+      return { user: session.user };
+    },
+  });
+  ui.edit("displayName", "旧窗口的昵称");
+  ui.edit("bio", "本地简介");
+  await ui.submit();
+  assert.deepEqual(writes[0].expected, { displayName: user.displayName, bio: "" });
+  assert.equal(ui.input("displayName").value, "旧窗口的昵称");
+  assert.equal(ui.guard().dirty, true);
+  assert.match(ui.html(), /服务器当前值.*更新过的昵称/);
+  ui.button("采用服务器的冲突项").onClick();
+  assert.equal(ui.input("displayName").value, "更新过的昵称");
+  assert.equal(ui.input("bio").value, "本地简介");
+  await ui.submit();
+  assert.deepEqual(writes[1], { userId: user.id, bio: "本地简介", expected: { bio: "" } });
+  assert.equal(ui.guard().dirty, false);
+});
+
+test("the account leave guard only covers changed values, suspends for explicit logout and returns after a failed logout", async () => {
+  const pending = Promise.withResolvers();
+  const session = { syncStatus: "error" };
+  const ui = screen("AccountProfile", { session, confirm: () => true, logout: () => pending.promise });
+  assert.equal(ui.guard().dirty, false);
+  ui.edit("bio", "草稿");
+  assert.equal(ui.guard().dirty, true);
+  ui.edit("bio", "");
+  assert.equal(ui.guard().dirty, false);
+  ui.edit("newPassword", "draftSecret", 1);
+  assert.equal(ui.guard().dirty, true);
+  assert.doesNotMatch(ui.guard().message, /draftSecret/);
+  ui.button("退出登录").onClick();
+  assert.equal(ui.guard().dirty, false);
+  pending.reject(Object.assign(new Error("需要同步"), { code: "SYNC_REQUIRED" }));
+  await new Promise(setImmediate);
+  assert.equal(ui.guard().dirty, true);
+  assert.match(ui.html(), /需要同步/);
+  session.syncStatus = "ready";
+  assert.equal(ui.guard().dirty, true);
+  assert.doesNotMatch(ui.html(), /需要同步/);
+  session.syncStatus = "error";
+  assert.doesNotMatch(ui.html(), /需要同步/);
+  ui.edit("newPassword", "", 1);
+  assert.equal(ui.guard().dirty, false);
+});
+
+test("a logout error independent of workspace synchronization survives sync recovery", async () => {
+  const session = { syncStatus: "error" };
+  const ui = screen("AccountProfile", { session, logout: async () => { throw new Error("退出服务失败"); } });
+  ui.button("退出登录").onClick();
+  await new Promise(setImmediate);
+  session.syncStatus = "ready";
+  assert.match(ui.html(), /退出服务失败/);
+});
+
+test("incorrect email verification focuses and describes the password field without losing the new email", async () => {
+  const ui = screen("AccountProfile", {
+    request: async () => { throw new auth.ProfileUpdateError("当前密码不正确", "INVALID_PASSWORD"); },
+  });
+  ui.edit("email", "new@example.org");
+  ui.edit("emailCurrentPassword", "incorrect");
+  assert.match(await ui.submit(), /"emailCurrentPassword"/);
+  assert.equal(ui.input("emailCurrentPassword")["aria-invalid"], true);
+  assert.equal(ui.input("emailCurrentPassword")["aria-describedby"], "profile-error");
+  assert.match(ui.html(), /id="profile-error".*当前密码不正确/);
+  assert.equal(ui.input("email").value, "new@example.org");
+  ui.edit("emailCurrentPassword", "corrected");
+  assert.equal(ui.input("emailCurrentPassword")["aria-invalid"], false);
+  assert.doesNotMatch(ui.html(), /当前密码不正确/);
+});
+
+test("the registration toggle announces both password fields without changing either value or submitting", () => {
+  const ui = screen("AuthForm", { props: { mode: "register" } });
+  ui.edit("password", "sample-passcode1");
+  ui.edit("passwordConfirmation", "sample-passcode2");
+  const show = ui.button("显示");
+  assert.equal(show["aria-label"], "显示密码和确认密码");
+  assert.equal(show["aria-controls"], [ui.input("password").id, ui.input("passwordConfirmation").id].join(" "));
+  show.onClick();
+  assert.equal(ui.input("passwordConfirmation").type, "text");
+  const hide = ui.button("隐藏");
+  assert.equal(hide["aria-label"], "隐藏密码和确认密码");
+  hide.onClick();
+  assert.equal(ui.input("passwordConfirmation").type, "password");
+  assert.equal(ui.input("password").value, "sample-passcode1");
+  assert.equal(ui.input("passwordConfirmation").value, "sample-passcode2");
+  assert.deepEqual(ui.requests, []);
 });

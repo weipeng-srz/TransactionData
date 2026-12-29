@@ -1,5 +1,5 @@
 import { marketCadence } from "./marketCadence.ts";
-import { unresolvedQuoteConflict, type QuoteCheckStamp } from "./quoteEvidence.ts";
+import { preferIncomingQuote, rechecksCnClose, unresolvedQuoteConflict, type QuoteCheckStamp } from "./quoteEvidence.ts";
 import type { StockMarket } from "./security.ts";
 import type { RealtimeSnapshot } from "./realtimeMarket.ts";
 
@@ -7,6 +7,15 @@ import type { RealtimeSnapshot } from "./realtimeMarket.ts";
 // holdings, pending promises, responses or caller abort signals are retained.
 type Entry = { value?: string | RealtimeSnapshot; at: number; phase: string; disputed?: QuoteCheckStamp };
 const snapshots = new Map<string, Entry>();
+
+function reachesDisputedPrint(prior: QuoteCheckStamp | undefined, next: QuoteCheckStamp) {
+  if (!prior) return true;
+  if (next.date !== prior.date) return next.date > prior.date;
+  // Agreement on an earlier trade says nothing about the disputed print.
+  // The two CN sources may timestamp the same close differently.
+  return Boolean(next.time) && (next.time.padEnd(8, ":00") >= prior.time.padEnd(8, ":00")
+    || rechecksCnClose(prior.time, next));
+}
 
 function remember(key: string, entry: Entry) {
   snapshots.delete(key);
@@ -32,7 +41,10 @@ async function shared<T extends string | RealtimeSnapshot>(market: StockMarket, 
   const cacheable = typeof value === "string" ? value.length < 200_000
     : value.price > 0 && value.minuteStatus !== "error"
       && value.crossCheck?.status !== "conflict" && value.crossCheck?.status !== "unavailable"
-      && (!current?.disputed || (value.date >= current.disputed.date && !unresolvedQuoteConflict(current.disputed, value)))
+      // A later HTTP capture can still contain an older trade. Keep the last
+      // watermark without extending its TTL so the next poll can recover.
+      && (!current?.value || typeof current.value === "string" || preferIncomingQuote(current.value, value))
+      && reachesDisputedPrint(current?.disputed, value) && !unresolvedQuoteConflict(current?.disputed, value)
       && (!value.quoteKind || (value.quoteKind === "delayed" && value.date && value.time));
   if (cacheable && at >= now - ttl && at <= Date.now() && (!current || at > current.at)) {
     remember(key, { at, phase, value });
@@ -50,7 +62,8 @@ export function sharedQuote(market: StockMarket, code: string, request: Request,
       // still warm. Retain just the disputed stamp so an older response or
       // inconclusive retry cannot mask recovery for the full closed-session TTL.
       const at = Date.parse(value.fetchedAt);
-      if (at <= Date.now() && at >= (snapshots.get(key)?.at ?? 0)) {
+      const current = snapshots.get(key);
+      if (at <= Date.now() && at >= (current?.at ?? 0) && reachesDisputedPrint(current?.disputed, value)) {
         const { date, time, quoteKind } = value;
         const disputed: QuoteCheckStamp | undefined = date && time ? { date, time, quoteKind, crossCheck: { status: "conflict" } } : undefined;
         remember(key, { at, phase: "", disputed });

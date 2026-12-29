@@ -1,6 +1,6 @@
 import { selectTimelineCategory, signalArrival, timelineCategories, type SignalTimelineFilters, type SignalTimelinePage, type TimelineCategory } from "../../lib/holdingSignalTimeline.ts";
 import { signalStateLabels } from "../../lib/signalEvidence.ts";
-import { confirmationDelivery } from "../../lib/holdingSignalLatency.ts";
+import { confirmationDelivery, minuteTimingLabel } from "../../lib/holdingSignalLatency.ts";
 
 export const signalCoverageLabels = {
   evaluated: "已完整核验",
@@ -27,10 +27,13 @@ export function exportHoldingSignalCsv(
       "首次确认本机可用（UTC）", "首次确认账户接收（UTC）", "分钟触发到确认快照（毫秒）", "确认快照到本机（毫秒）",
       "本机到账户（毫秒）", "分钟触发到账户（毫秒）", "重传变更数", "撤回次数", "补录依据", "事件 ID", "首次规则版本", "首次确认来源",
       "首次观测本机入队（UTC）", "最近撤销（UTC）", "失效 K（当地）", "最近恢复（UTC）", "数据质量", "观测及入队接收证据",
-      "分钟首次确认计算完成（UTC）", "本页时间线首次可见（UTC）", "通知送达（UTC）", "投递状态", "时效"],
+      "分钟首次确认计算完成（UTC）", "本页时间线首次可见（UTC）", "通知送达（UTC）", "投递状态", "时效",
+      "首现到首确快照（毫秒）", "首确快照到计算完成（毫秒）", "计算完成到入队（毫秒）", "接收到通知送达（毫秒）", "首确重传",
+      "首次观测计算完成（UTC）"],
     ...selected.map((entry) => {
       const { stockKey, record, reversal, sameDirection, atClose, source } = entry;
       const delivery = confirmationDelivery(entry);
+      const timing = delivery.timing;
       return [
         stockKey, record.date, record.period, record.time, record.side, record.score, signalStateLabels[record.state],
         record.price ?? "未取得", record.firstConfirmedAt ?? "未知", record.lastReviewedAt ?? "未知", record.observedAt, reversal, sameDirection ? "是" : "",
@@ -46,7 +49,11 @@ export function exportHoldingSignalCsv(
         record.quality ?? "未知", record.confirmationSource === "recorded" && record.firstAvailableAt
           && delivery.availableAt && delivery.receivedAt && record.ruleVersion ? "齐全" : "缺证据",
         delivery.evaluatedAt ?? "未知", visible.get(entry.timelineKey + "|" + record.firstConfirmedAt) ?? "未知", entry.notifiedAt ?? "未知", delivery.deliveryStatus,
-        signalArrival(entry).historical ? "补录或迟到，仅供复盘" : delivery.arrivalMs == null ? "未知" : "120 秒内",
+        ...(record.period === "1m" ? [
+          minuteTimingLabel(timing), timing.firstSeenToConfirmationMs ?? "未知", timing.confirmationToCalculationMs ?? "未知",
+          timing.calculationToQueueMs ?? "未知", timing.receiptToNoticeMs ?? "未知",
+          timing.firstConfirmedAt ? timing.retried ? "是" : "否" : "未知", timing.firstEvaluatedAt ?? "未知",
+        ] : ["未知", "", "", "", "", "", ""]),
       ];
     }),
     [],

@@ -15,6 +15,7 @@ import { fetchText } from "../app/lib/screenerData.ts";
 import { fetchUSDailyRows } from "../app/lib/usStockMarket.ts";
 import { fetchUSFinancials } from "../app/lib/usStockFinancials.ts";
 import { fetchGlobalIndexFeed } from "../app/lib/globalIndexes.ts";
+import * as navigation from "../app/lib/workspaceNavigation.ts";
 
 const rows = Array.from({ length: 30 }, (_, index) => ({
   d: new Date(Date.UTC(2026, 8, 1 + index)).toISOString().slice(0, 10),
@@ -173,7 +174,7 @@ test("US history, SEC financials and global index requests honor caller cancella
   assert.ok(signals.length >= 5 && signals.every((signal) => signal.aborted));
 });
 
-function pageHarness({ cache, view = "candidates", browser, storage } = {}) {
+function pageHarness({ cache, view = "candidates", browser, storage, account } = {}) {
   const source = readFileSync(new URL("../app/screener/page.tsx", import.meta.url), "utf8");
   const names = [...source.matchAll(/const \[(\w+), \w+\] = useState/g)].map((match) => match[1]);
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
@@ -184,7 +185,8 @@ function pageHarness({ cache, view = "candidates", browser, storage } = {}) {
   let effects = [];
   const exports = {};
   vm.runInNewContext(code, {
-    exports, AbortController, DOMException, Error, Promise, Date, crypto: globalThis.crypto, window: browser, document: browser,
+    exports, AbortController, DOMException, Error, Promise, Date, URL, URLSearchParams, Event, crypto: globalThis.crypto,
+    window: { location: new URL("http://localhost/screener"), history: { pushState() {} }, dispatchEvent() {}, ...browser }, document: browser,
     fetch: (...args) => globalThis.fetch(...args),
     require(name) {
       if (name === "react") return {
@@ -196,8 +198,14 @@ function pageHarness({ cache, view = "candidates", browser, storage } = {}) {
         useRef(initial) { const index = refIndex++; refs[index] ??= { current: initial }; return refs[index]; },
         useMemo(compute) { return compute(); },
         useEffect(effect) { effects.push(effect); },
+        useEffectEvent(callback) {
+          const index = refIndex++;
+          refs[index] = callback;
+          return (...args) => refs[index](...args);
+        },
       };
       if (name === "react/jsx-runtime") return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
+      if (name.endsWith("/AppSelect")) return { AppSelect: "AppSelect", SelectOption: "SelectOption" };
       if (name.includes("requestDeadline")) return { createRequestDeadline };
       if (name.includes("browserCache")) return cache ?? { readCachedText: async () => null, writeCachedText: async () => {} };
       if (name.endsWith("useCandidateQuotes")) return { useCandidateQuotes: () => undefined };
@@ -206,6 +214,8 @@ function pageHarness({ cache, view = "candidates", browser, storage } = {}) {
       if (name.endsWith("scanRanking")) return ranking;
       if (name.endsWith("screenerAssessment")) return assessment;
       if (name.endsWith("ResearchPoolView")) return { default: "ResearchPoolView" };
+      if (name.endsWith("workspaceNavigation")) return navigation;
+      if (name.endsWith("accountStorage") && account) return account;
       if (name.endsWith("accountStorage") && storage) return { accountStorage: storage, flushAccountStorageKey: async () => {} };
       if (name.endsWith("candidateValidation")) return { roundStatus };
       if (name.endsWith("RoundScan")) return { default: "RoundScan" };
@@ -223,6 +233,10 @@ function pageHarness({ cache, view = "candidates", browser, storage } = {}) {
     startRequest() { return effects[1](); },
     readCache() { return effects[2](); },
     watchRound() { return effects[5](); },
+    syncLocation() { return effects[6](); },
+    positionRow() { return effects[7](); },
+    positionChapter() { return effects[8](); },
+    remount() { states.length = 0; refs.length = 0; },
     get(name) { assert.ok(names.includes(name)); return states[names.indexOf(name)]; },
     set(name, value) { assert.ok(names.includes(name)); states[names.indexOf(name)] = value; },
   };
@@ -242,6 +256,137 @@ function elementText(node) {
   if (typeof node === "string" || typeof node === "number") return String(node);
   return [node?.props?.children].flat(Infinity).map((child) => child == null ? "" : elementText(child)).join("");
 }
+
+test("price evidence opens in its own row and spans the visible columns in both layouts", async context => {
+  const page = pageHarness();
+  const feed = await pagePayload(context, "US");
+  const first = { ...feed.opportunities[0], score: 85, strategies: ["今日精选"] };
+  page.set("feeds", { US: { ...feed, opportunities: [first, { ...first, symbol: "NVDA" }] } });
+  page.set("market", "US");
+  page.set("loadingMarket", null);
+  const toggle = (tree, symbol) => {
+    const evidence = findElement(tree, item => item.type?.name === "CandidateEvidence" && item.props.row && item.props.stock.symbol === symbol);
+    return findElement(evidence.type(evidence.props), item => item.type === "button");
+  };
+  const detail = (tree, id) => findElement(tree, item => item.type === "tr" && item.props.id === id);
+  const button = toggle(page.render(), "AAPL");
+  assert.equal(button.props["aria-expanded"], false);
+  button.props.onClick();
+  const opened = page.render();
+  const control = toggle(opened, "AAPL");
+  assert.equal(control.props["aria-expanded"], true);
+  const id = control.props["aria-controls"];
+  assert.ok(id);
+  const row = detail(opened, id);
+  assert.equal(findElement(row, item => item.type === "td").props.colSpan, 7);
+  assert.equal(row.props["data-candidate-key"], undefined);
+  assert.ok(findElement(opened, item => item.props?.["data-candidate-key"] === "US:AAPL"));
+  const body = findElement(row, item => item.type?.name === "PriceEvidence");
+  assert.match(elementText(body.type(body.props)), /AAPL · 前高与报价/);
+  assert.equal(toggle(opened, "NVDA").props["aria-expanded"], false);
+  page.set("professionalMode", false);
+  const compact = page.render();
+  assert.equal(findElement(detail(compact, id), item => item.type === "td").props.colSpan, 5);
+  toggle(compact, "AAPL").props.onClick();
+  assert.equal(detail(page.render(), id), null);
+});
+
+test("expanding focuses the first new candidate and collapsing restores the original pager position", async context => {
+  const feed = await pagePayload(context, "US");
+  const opportunities = Array.from({ length: 64 }, (_, index) => ({
+    ...feed.opportunities[0], symbol: `A${index}`, score: 85, strategies: ["今日精选"],
+  }));
+  const calls = [];
+  const page = pageHarness({ browser: {
+    innerHeight: 840,
+    requestAnimationFrame(fn) { fn(); return 1; },
+    scrollBy({ top }) { calls.push(top); },
+  } });
+  page.set("market", "US");
+  page.set("loadingMarket", null);
+  page.set("feeds", { US: { ...feed, opportunities, diagnostics: { ...feed.diagnostics, monitor: { version: "sample" } } } });
+  const focusable = (label, top) => ({
+    getClientRects: () => [{}],
+    getBoundingClientRect: () => ({ top, bottom: top + 32 }),
+    focus({ preventScroll }) { assert.equal(preventScroll, true); calls.push(label); },
+  });
+  const pager = {
+    isConnected: true,
+    previousElementSibling: { querySelectorAll: () => opportunities.map((_, index) => ({ querySelector: () => focusable(index, 450) })) },
+    querySelector: () => focusable("more", -610),
+  };
+  const currentTarget = { closest: () => pager, getBoundingClientRect: () => ({ top: 390 }) };
+  for (const [name, initial] of [["desktopRows", 60], ["mobileVisibleStockCount", 4]]) {
+    const click = label => {
+      const controls = findElement(page.render(), item => item.props?.["data-ranking-pager"]
+        && elementText(item).startsWith(initial === 60 ? "表格已显示" : "已显示"));
+      findElement(controls, item => item.type === "button" && elementText(item).startsWith(label)).props.onClick({ currentTarget });
+    };
+    click("再显示");
+    assert.equal(page.get(name), initial + 4);
+    click("收起");
+    assert.equal(page.get(name), initial);
+    assert.deepEqual(calls.splice(0), [initial, -1000, "more"]);
+  }
+});
+
+test("delayed chapter links open the research section once unless the reader has moved on", async context => {
+  const feed = await pagePayload(context, "US");
+  for (const moved of [false, true]) {
+    const events = new EventTarget();
+    const details = { open: false };
+    const scrolls = [];
+    const page = pageHarness({ browser: {
+      location: new URL("http://localhost/screener?market=US#phase-scanner-title"),
+      innerHeight: 840,
+      addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
+      requestAnimationFrame(fn) { fn(); return 1; },
+      cancelAnimationFrame() {},
+      getElementById(id) {
+        if (id === "screener-tab-candidates") return { closest: () => ({ getBoundingClientRect: () => ({ bottom: 136 }) }) };
+        if (id === "phase-scanner-title") return { closest: () => details, getBoundingClientRect: () => ({ top: 1780, bottom: 1810 }) };
+        return null;
+      },
+      scrollBy({ top }) { scrolls.push(top); },
+    } });
+    page.set("market", "US");
+    page.set("loadingMarket", "US");
+    page.render();
+    const stop = page.positionChapter();
+    if (moved) events.dispatchEvent(new Event("wheel"));
+    assert.deepEqual(scrolls, []);
+    stop();
+    page.set("feeds", { US: feed });
+    page.set("loadingMarket", null);
+    page.render();
+    const finish = page.positionChapter();
+    events.dispatchEvent(new Event("hashchange"));
+    finish();
+    assert.equal(details.open, !moved);
+    assert.deepEqual(scrolls, moved ? [] : [1780 - 136 - 12]);
+  }
+});
+
+test("screener dropdowns keep numeric thresholds and market-specific choices through the shared control", async context => {
+  const { fetchScreenerFeed } = await import(`../app/lib/screenerData.ts?filters=${Date.now()}`);
+  context.mock.method(globalThis, "fetch", async input => fixture(input));
+  const feed = await fetchScreenerFeed("US");
+  const page = pageHarness();
+  page.set("market", "US");
+  page.set("feeds", { US: feed });
+  const dropdown = label => {
+    const field = findElement(page.render(), item => item.type === "label" && elementText(item).startsWith(label));
+    return findElement(field, item => item.type === "AppSelect");
+  };
+  const score = dropdown("最低评分");
+  assert.ok(findElement(score, item => item.type === "SelectOption" && item.props.value === 70));
+  score.props.onChange({ target: { value: "70" } });
+  assert.equal(dropdown("最低评分").props.value, 70);
+  dropdown("证券类型").props.onChange({ target: { value: "ETF" } });
+  assert.equal(dropdown("证券类型").props.value, "ETF");
+  assert.doesNotMatch(elementText(dropdown("跟踪状态")), /涨停不可追/);
+});
 
 test("first screen distinguishes quotes read, completed scores and the filtered list", async (context) => {
   const { fetchScreenerFeed } = await import(`../app/lib/screenerData.ts?coverage-page=${Date.now()}`);
@@ -1042,4 +1187,123 @@ test("monitor ranking renders once, board switches stay local, explicit new scan
   assert.equal(calls[2].url, "/api/screener?market=CN&refresh=1");
   assert.equal(calls[2].headers["X-TrendSight-Prefer"], undefined);
   restart();
+});
+
+test("market history preserves the active chapter and anchor without serializing selections", async () => {
+  const location = new URL("http://localhost/screener?view=evidence#evidence-title");
+  const events = new EventTarget();
+  const entries = [], state = { route: "screener" };
+  const page = pageHarness({ view: "evidence", account: { getAccountStorageStatus: () => ({ userId: null }) }, browser: {
+    location, history: { state, pushState(next, _, url) { assert.equal(next, state); entries.push(location.href = url.href); } },
+    addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
+  } });
+  const button = label => findElement(page.render(), node => node.type === "button" && elementText(node) === label);
+  page.render();
+  const stop = page.syncLocation();
+  await setImmediate();
+  page.set("minimumScore", 70);
+  button("美股").props.onClick();
+  assert.equal(page.get("market"), "US");
+  assert.equal(page.get("minimumScore"), 60);
+  page.set("strategy", "放量上涨");
+  page.set("compareKeys", ["US:NVDA"]);
+  button("A股").props.onClick();
+  assert.deepEqual(entries, ["US", "CN"].map(market => `http://localhost/screener?view=evidence&market=${market}#evidence-title`));
+  assert.equal(page.get("minimumScore"), 70);
+  assert.equal(page.get("compareKeys").length, 0);
+  for (const target of ["US", "CN"]) {
+    page.render();
+    location.href = entries[target === "US" ? 0 : 1];
+    events.dispatchEvent(new Event("popstate"));
+    assert.equal(page.get("market"), target);
+    assert.deepEqual(Array.from(page.get("compareKeys")), target === "US" ? ["US:NVDA"] : []);
+    assert.equal(page.get("strategy"), target === "US" ? "放量上涨" : "今日精选");
+  }
+  assert.equal(entries.length, 2);
+  stop();
+});
+
+test("returning from research restores only this session's keys, filters and row offset against fresh quotes", async context => {
+  const feed = await pagePayload(context, "US");
+  const first = { ...feed.opportunities[0], strategies: ["放量上涨"], score: 85 };
+  const listeners = new Set();
+  let userId = "account-a", top = 265, scrolled = 0;
+  const account = {
+    getAccountStorageStatus: () => ({ userId }),
+    subscribeAccountStorage(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+  };
+  const location = new URL("http://localhost/screener?market=US");
+  const row = { dataset: { candidateKey: "US:AAPL" }, getBoundingClientRect: () => ({ top, height: 110, bottom: top + 110 }), querySelector: () => null };
+  const page = pageHarness({ account, browser: {
+    location, innerHeight: 840, addEventListener() {}, removeEventListener() {},
+    querySelectorAll: () => [row], requestAnimationFrame(fn) { fn(); }, scrollBy({ top }) { scrolled += top; },
+  } });
+  async function visit() {
+    page.remount();
+    page.render();
+    page.startRequest(); // The initial US link must not issue a CN request.
+    const stop = page.syncLocation();
+    await setImmediate();
+    assert.equal(page.get("market"), "US");
+    assert.equal(Object.keys(page.get("feeds")).length, 0);
+    return stop;
+  }
+  const stop = await visit();
+  page.set("strategy", "放量上涨");
+  page.set("minimumScore", 70);
+  page.set("compareKeys", ["US:AAPL", "US:NVDA"]);
+  page.set("feeds", { US: { ...feed, opportunities: [first] } });
+  page.set("selected", first);
+  findElement(page.render(), item => item.type?.name === "OpportunityDrawer").props.onResearch();
+  stop();
+  const finish = await visit();
+  assert.equal(page.get("minimumScore"), 70);
+  assert.equal(page.get("strategy"), "放量上涨");
+  assert.deepEqual(Array.from(page.get("compareKeys")), ["US:AAPL", "US:NVDA"]);
+  assert.equal(page.get("selected"), null);
+  top = 490;
+  page.set("loadingMarket", "US");
+  page.set("feeds", { US: { ...feed, opportunities: [{ ...first, price: 299 }] } });
+  page.render();
+  page.positionRow();
+  assert.equal(scrolled, 0);
+  page.set("loadingMarket", null);
+  const returned = page.render();
+  assert.match(elementText(returned), /NVDA 未在当前快照中评分/);
+  assert.match(elementText(returned), /\$299/);
+  page.positionRow();
+  page.positionRow();
+  assert.equal(scrolled, 225);
+  finish();
+  for (const next of [null, "account-b", "account-a"]) {
+    userId = next;
+    for (const listener of listeners) listener();
+    const leave = await visit();
+    assert.equal(page.get("minimumScore"), 60);
+    assert.equal(page.get("compareKeys").length, 0);
+    assert.equal(page.get("strategy"), "今日精选");
+    leave();
+  }
+});
+
+test("one candidate opens a preview, two or three compare, and a fourth requires a replacement", async context => {
+  const feed = await pagePayload(context, "US");
+  const stocks = ["AAPL", "NVDA", "MSFT", "AMZN"].map(symbol => ({
+    ...feed.opportunities[0], symbol, score: 87, strategies: ["今日精选"],
+  }));
+  const page = pageHarness();
+  page.set("market", "US");
+  page.set("feeds", { US: { ...feed, opportunities: stocks } });
+  const button = text => findElement(page.render(), item => item.type === "button" && elementText(item) === text);
+  for (const count of [1, 2, 3]) {
+    button("对比").props.onClick();
+    button(`已选 ${count}/3 · ${count === 1 ? "预览已选" : "去对比"}`).props.onClick();
+    const compare = findElement(page.render(), item => item.type?.name === "ComparePanel");
+    assert.match(elementText(compare.type(compare.props)), count === 1 ? /已选候选预览/ : /候选横向比较/);
+    compare.props.onClose();
+  }
+  button("对比").props.onClick();
+  assert.equal(page.get("compareKeys").length, 3);
+  findElement(page.render(), item => item.props?.["aria-label"] === "用AMZN替换NVDA").props.onClick();
+  assert.deepEqual(Array.from(page.get("compareKeys")), ["US:AAPL", "US:AMZN", "US:MSFT"]);
 });

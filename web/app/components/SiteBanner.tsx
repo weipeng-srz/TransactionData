@@ -1,5 +1,6 @@
 "use client";
 
+import { AppSelect, SelectOption } from "./AppSelect";
 import Link from "next/link";
 import { useAuth } from "./AuthProvider";
 import { accountStorage } from "../lib/accountStorage";
@@ -136,7 +137,7 @@ export default function SiteBanner({
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        const modalOpen = Array.from(document.querySelectorAll<HTMLElement>('[aria-modal="true"]'))
+        const modalOpen = Array.from(document.querySelectorAll<HTMLElement>('dialog[open], [aria-modal="true"]'))
           .some((dialog) => dialog.getClientRects().length > 0);
         if (event.isComposing || composingRef.current) return;
         event.preventDefault();
@@ -301,10 +302,10 @@ export default function SiteBanner({
 
   return (
     <>
-    <header className={styles.banner} data-site-banner data-compact={mobile && compact} data-search-open={mobile && searchOpen}>
+    <header className={styles.banner} data-site-banner data-compact={mobile && compact} data-search-open={mobile && searchOpen} data-guest={!user}>
       <Link className={styles.brand} href="/" aria-label="TrendSight 工作台首页" onClick={openPortfolioClick}>
         <span className={styles.brandMark} aria-hidden="true" />
-        <span><strong>TrendSight</strong><small>市场研究工作台</small></span>
+        <strong>TrendSight</strong>
       </Link>
 
       <nav className={styles.navigation} aria-label="全站页面导航">
@@ -313,11 +314,11 @@ export default function SiteBanner({
           href="/"
           aria-current={activePage === "portfolio" ? "page" : undefined}
           onClick={openPortfolioClick}
-        >{user ? "工作台" : "股票查询"}</Link>
+        ><NavIcon name={user ? "home" : "stock"} />{user ? "工作台" : "股票查询"}</Link>
         {user && <>
-        <Link className={activePage === "screener" ? styles.activeNav : ""} href="/screener" aria-current={activePage === "screener" ? "page" : undefined}>选股</Link>
-        <Link className={activePage === "global" ? styles.activeNav : ""} href={globalHref} aria-current={activePage === "global" ? "page" : undefined}>全球</Link>
-        <Link className={activePage === "review" ? styles.activeNav : ""} href="/review" aria-current={activePage === "review" ? "page" : undefined}>复盘</Link>
+        <Link className={activePage === "screener" ? styles.activeNav : ""} href="/screener" aria-current={activePage === "screener" ? "page" : undefined}><NavIcon name="screener" />选股</Link>
+        <Link className={activePage === "global" ? styles.activeNav : ""} href={globalHref} aria-current={activePage === "global" ? "page" : undefined}><NavIcon name="global" />全球</Link>
+        <Link className={activePage === "review" ? styles.activeNav : ""} href="/review" aria-current={activePage === "review" ? "page" : undefined}><NavIcon name="journal" />复盘</Link>
         </>}
       </nav>
 
@@ -342,8 +343,8 @@ export default function SiteBanner({
         }}
       >
         <div className={styles.mobileSearchHeading}><strong>搜索股票</strong><button type="button" onClick={closeSearch} aria-label="关闭股票搜索">关闭</button></div>
-        <div className={styles.searchField}>
-          <select className={styles.marketChoice} aria-label="搜索市场" value={marketFilter} disabled={busy} onChange={(event) => {
+        <div className={styles.searchField} data-empty={!query.trim() && !busy}>
+          <AppSelect className={styles.marketChoice} aria-label="搜索市场" value={marketFilter} disabled={busy} onChange={(event) => {
             dismissSuggestions();
             setMarketFilter(event.target.value as MarketChoice);
             setSuggestionsOpen(true);
@@ -351,8 +352,9 @@ export default function SiteBanner({
             setMessageIsError(false);
             searchRef.current?.focus();
           }}>
-            <option value="all">全部</option><option value="CN">A 股</option><option value="US">美股</option>
-          </select>
+            <SelectOption value="all">全部</SelectOption><SelectOption value="CN">A 股</SelectOption><SelectOption value="US">美股</SelectOption>
+          </AppSelect>
+          <svg className={styles.searchIcon} viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
           <label className={styles.srOnly} htmlFor={`site-stock-search-${activePage}`}>输入股票名称或代码</label>
           <input
             ref={searchRef}
@@ -420,7 +422,7 @@ export default function SiteBanner({
               </div>
             </div>
           ) : null}
-          <kbd aria-hidden="true">⌘ K</kbd>
+          <kbd aria-hidden="true">⌘ / Ctrl K</kbd>
           {user && <button className={styles.addButton} type="button" disabled={blocked} onMouseDown={keepSearchFocus} onClick={() => void addStock()} aria-label="添加自选股">{phase === "adding" ? "添加中…" : "添加自选"}</button>}
           <button type="submit" disabled={blocked} onMouseDown={keepSearchFocus}>
             <span className={styles.desktopButtonLabel}>{phase === "opening" ? "打开中…" : activePage === "stock" ? "切换个股" : "查看个股"}</span>
@@ -437,8 +439,10 @@ export default function SiteBanner({
       </form>
 
       <div className={styles.bannerActions}>
-        <span className={styles.dataState} data-sync={user ? syncStatus : undefined} title={statusText} aria-live="polite"><i /><span>{user ? syncLabels[syncStatus] : statusText}</span></span>
-        <Link className={styles.accountLink} href={user ? "/account" : `/login${authQuery}`} aria-current={activePage === "account" ? "page" : undefined} aria-label={user ? "个人中心" : "登录"}><span className={styles.accountAvatar} aria-hidden="true">{user ? Array.from(user.displayName || user.email)[0]?.toLocaleUpperCase() : "访"}</span><span className={styles.accountLabel}>{user ? "个人中心" : "登录"}</span></Link>
+        {user
+          ? <span className={styles.dataState} data-sync={syncStatus} title={statusText} aria-live="polite"><i /><span>{syncLabels[syncStatus]}</span></span>
+          : <span className={styles.srOnly} aria-live="polite">{statusText}</span>}
+        <Link className={styles.accountLink} href={user ? "/account" : `/login${authQuery}`} aria-current={activePage === "account" ? "page" : undefined} aria-label={user ? "个人中心" : "登录"} title={user ? "个人中心" : "登录"}><span className={styles.accountAvatar} aria-hidden="true">{user ? Array.from(user.displayName || user.email)[0]?.toLocaleUpperCase() : "访"}</span><span className={styles.accountLabel}>{user ? "个人中心" : "登录"}</span></Link>
         {!user && <Link className={styles.registerLink} href={`/register${authQuery}`}>注册</Link>}
         <button className={styles.iconButton} type="button" onClick={onToggleAppearance} aria-label={`切换到${appearance === "light" ? "深色" : "浅色"}外观`} title={`切换到${appearance === "light" ? "深色" : "浅色"}外观`}>
           <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" fill="none" aria-hidden="true">
@@ -452,6 +456,20 @@ export default function SiteBanner({
     <div className={styles.mobileSpacer} aria-hidden="true" />
     </>
   );
+}
+
+const navPaths = {
+  home: "M3 4h7v7H3zM14 4h7v4h-7zM3 15h7v5H3zM14 12h7v8h-7z",
+  stock: "M3 4v16h18M6 15l5-6 4 4 6-8",
+  screener: "M3 5h18M3 12h18M3 19h18M8 3v4m8 3v4m-6 3v4",
+  global: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM3 12h18M12 3c-5.6 4.5-5.6 13.5 0 18 5.6-4.5 5.6-13.5 0-18Z",
+  journal: "M5 3h13a2 2 0 0 1 2 2v16H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM7 3v18M11 8h5m-5 4h4",
+};
+
+function NavIcon({ name }: { name: keyof typeof navPaths }) {
+  return <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    <path d={navPaths[name]} />
+  </svg>;
 }
 
 async function lookupStock(query: string, filter: MarketChoice, signal?: AbortSignal): Promise<SearchResults> {

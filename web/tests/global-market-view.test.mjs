@@ -16,6 +16,7 @@ import * as deadlines from "../app/lib/requestDeadline.ts";
 import * as security from "../app/lib/security.ts";
 import * as projection from "../app/lib/robinsonProjection.ts";
 import * as format from "../app/features/global-markets/format.ts";
+import * as navigation from "../app/lib/workspaceNavigation.ts";
 
 const compile = (path) => ts.transpileModule(readFileSync(new URL(path, import.meta.url), "utf8"), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
@@ -24,14 +25,16 @@ const page = compile("../app/global-markets/page.tsx");
 const overview = compile("../app/features/global-markets/MarketOverview.tsx");
 const map = compile("../app/features/global-markets/MarketMap.tsx");
 
-function mount(context, now = Date.parse("2026-12-14T02:00:00Z")) {
+function mount(context, now = Date.parse("2026-12-14T02:00:00Z"), browser = {}) {
   const state = [], refs = [], timers = [], effects = [], pending = [];
   let slot = 0, active = "overview", inPage = false, interval, visibility;
   const document = { visibilityState: "visible", addEventListener(_, fn) { visibility = fn; }, removeEventListener() {} };
   const window = {
     location: { search: "?stock=US%3AAAPL" },
     setTimeout(fn) { timers.push(fn); }, setInterval(fn) { interval = fn; }, clearTimeout() {}, clearInterval() {},
+    ...browser.window,
   };
+  Object.assign(document, browser.document);
   // Run the page's real timer callbacks; child panels render with React's server hooks.
   const hooks = {
     useState(value) {
@@ -49,6 +52,7 @@ function mount(context, now = Date.parse("2026-12-14T02:00:00Z")) {
     "../components/SiteBanner": { default: ({ currentStockMarket, currentStockCode }) => `${currentStockMarket}:${currentStockCode}` },
     "../components/WorkspaceTabs": { WorkspacePanel: ({ view, children }) => view === active ? children : null, WorkspaceTabs: () => null },
     "../hooks/useWorkspaceView": { useWorkspaceView: () => [active, () => {}] },
+    "../lib/workspaceNavigation": navigation,
     "../lib/globalIndexes": indexes, "../lib/usMarketIndexes": usIndexes, "../lib/klineViewport": viewport,
     "../lib/requestDeadline": deadlines, "../lib/security": security, "../lib/equitySessions": sessions,
     "../../lib/robinsonProjection": projection,
@@ -79,7 +83,14 @@ function mount(context, now = Date.parse("2026-12-14T02:00:00Z")) {
   const cleanups = effects.map((fn) => fn());
   context.after(() => cleanups.forEach((fn) => fn?.()));
   timers.forEach((fn) => fn());
-  return { render, pending, tick: () => interval(), resume: () => visibility(), advance: ms => { now += ms; } };
+  return { render, pending, tick: () => interval(), resume: () => visibility(), advance: ms => { now += ms; },
+    layoutQuotes() {
+      const index = effects.length;
+      render("regions");
+      cleanups[0]?.();
+      cleanups[0] = effects[index]();
+    },
+  };
 }
 
 const shanghai = indexes.GLOBAL_INDEXES.find(({ id }) => id === "shanghai");
@@ -89,6 +100,37 @@ const feed = {
   }],
   usQuotes: [], fearGauges: [], shanghaiHistory: [], historyIssues: ["VIX 历史刷新失败，沿用 2026-12-11 日线"],
 };
+
+test("a delayed first layout repositions a displaced quote once unless the reader has moved", async context => {
+  for (const [top, action, expected] of [[874, null, 1], [320, null, 0], [874, "wheel", 0], [874, "touchmove", 0], [874, "keydown", 0], [874, "hashchange", 0]]) {
+    const events = new EventTarget();
+    let scrolls = 0;
+    const target = {
+      getBoundingClientRect: () => ({ top, bottom: top + 78, height: 78 }),
+      scrollIntoView: () => { scrolls += 1; },
+    };
+    const app = mount(context, undefined, {
+      window: {
+        location: { hash: "#quote-bovespa", search: "?view=map" }, innerHeight: 840,
+        addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
+        requestAnimationFrame(fn) { fn(); }, cancelAnimationFrame() {},
+      },
+      document: { getElementById: id => id === "quote-bovespa" ? target : null },
+    });
+    await setImmediate();
+    if (action) events.dispatchEvent(new Event(action));
+    app.pending[0].resolve(Response.json(feed));
+    await setImmediate();
+    app.layoutQuotes();
+    assert.equal(scrolls, expected);
+    app.tick();
+    await setImmediate();
+    app.pending[1].resolve(Response.json(feed));
+    await setImmediate();
+    app.layoutQuotes();
+    assert.equal(scrolls, expected, "polling must leave the viewport alone");
+  }
+});
 
 test("global polling lets a slow body finish, reports partial coverage and keeps dated evidence on failure", async (context) => {
   const app = mount(context);

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import SiteBanner from "../components/SiteBanner";
+import { AppSelect, SelectOption } from "../components/AppSelect";
 import { useAppearance } from "../components/AppearanceProvider";
 import MinuteReplay from "../features/portfolio/MinuteReplay";
 import PerspectiveGrid from "../features/trade-pivot/PerspectiveGrid";
@@ -11,7 +12,7 @@ import { realtimeFeed } from "../lib/realtimeFeed";
 import { loadLevelOneFile } from "../lib/levelOneFlow";
 import { receiveTradePivot } from "../lib/tradePivotTransfer";
 import {
-  parsePivotFile, pivotMaxBytes, pivotMaxFiles, mergePivotFiles, markPivotStale, pivotSelection, pivotBands,
+  parsePivotFile, pivotFileError, pivotMaxBytes, pivotMaxFiles, mergePivotFiles, markPivotStale, pivotSelection, pivotBands,
   pivotColumns, pivotDimensions, type PivotFile, type PivotRow,
 } from "../lib/tradePivot";
 import styles from "./page.module.css";
@@ -26,6 +27,22 @@ const presets = [
 const money = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const count = new Intl.NumberFormat("zh-CN");
 const format = (amount: number) => money.format(amount / 10000);
+
+function coverageLabel({ coverage, unknown }: ReturnType<typeof pivotSelection>["totals"]) {
+  if (coverage == null) return "—";
+  const percent = (coverage * 100).toFixed(1);
+  if (unknown > 0 && percent === "100.0") return "大于 99.9%";
+  if (coverage > 0 && percent === "0.0") return "小于 0.1%";
+  return percent + "%";
+}
+
+function netHint({ totals, net, paused }: ReturnType<typeof pivotSelection>) {
+  if (!totals.count) return "当前筛选没有匹配的切片";
+  if (paused) return "请查看下方金额核验说明";
+  if (net == null) return "仅连续竞价的已知方向计入净差";
+  if (net === 0) return "主动买入与主动卖出金额相等";
+  return "";
+}
 
 async function fetchPivot(code: string, signal: AbortSignal) {
   const quote = await realtimeFeed.request({ code, market: "CN" }, signal);
@@ -53,15 +70,14 @@ export default function TradePivotPage() {
       file.id === latest.current[index].id && (file.origin === "模拟样本") === (latest.current[index].origin === "模拟样本"));
     latest.current = list;
     setFiles(list);
-    setFilters(previous => {
-      if (!sameSelection) return emptyFilters;
-      if (previous.session && !list.some(f => f.rows.some(row => row.交易时段 === previous.session))) return { ...previous, session: "" };
-      return previous;
-    });
+    setFilters(previous => !list.length ? emptyFilters : sameSelection ? previous : { ...previous, id: "" });
     setError("");
   }, []);
 
-  const read = useCallback(async (label: string, task: (signal: AbortSignal) => Promise<PivotFile[]>, refreshCode?: string) => {
+  const read = useCallback(async (
+    label: string, task: (signal: AbortSignal) => Promise<PivotFile[]>,
+    { refreshCode, importNames }: { refreshCode?: string; importNames?: string[] } = {},
+  ) => {
     current.current?.abort();
     const active = new AbortController();
     current.current = active;
@@ -69,11 +85,12 @@ export default function TradePivotPage() {
     setError("");
     try {
       const batch = await task(active.signal);
-      if (!active.signal.aborted) apply(mergePivotFiles(latest.current, batch));
+      if (!active.signal.aborted) apply(mergePivotFiles(latest.current, batch, importNames));
     } catch (e) {
       if (!active.signal.aborted) {
         if (refreshCode) apply(markPivotStale(latest.current, refreshCode));
-        setError(e instanceof Error ? e.message : "成交明细读取失败");
+        const reason = e instanceof Error ? e.message : "成交明细读取失败";
+        setError(importNames ? "本批未导入。" + reason : reason);
       }
     } finally {
       if (current.current === active) {
@@ -87,7 +104,7 @@ export default function TradePivotPage() {
     const symbol = parseCnStockCode(raw);
     if (!symbol) return setError("请输入 6 位沪深股票代码");
     setCode(symbol);
-    void read("正在获取 " + symbol + " 的报价与 L1 明细…", async signal => [await fetchPivot(symbol, signal)], symbol);
+    void read("正在获取 " + symbol + " 的报价与 L1 明细…", async signal => [await fetchPivot(symbol, signal)], { refreshCode: symbol });
   }, [read]);
 
   useEffect(() => {
@@ -115,15 +132,21 @@ export default function TradePivotPage() {
         throw new Error("一次最多导入 12 份 CSV，总计不超过 12 MiB");
       }
       const batch = [];
-      for (const file of list) {
+      for (const [index, file] of list.entries()) {
         signal.throwIfAborted();
-        batch.push(parsePivotFile(await file.text(), "本地文件"));
+        try {
+          batch.push(parsePivotFile(await file.text(), "本地文件"));
+        } catch (error) {
+          throw pivotFileError(error instanceof Error ? error.message : "文件读取失败", index, file.name);
+        }
       }
       return batch;
-    });
+    }, { importNames: list.map(file => file.name) });
   }
 
-  const { rows, totals, net, paused } = useMemo(() => pivotSelection(files, filters), [files, filters]);
+  const selection = useMemo(() => pivotSelection(files, filters), [files, filters]);
+  const { rows, totals, net, paused } = selection;
+  const hint = netHint(selection);
   const sessions = useMemo(() => Array.from(new Set(files.flatMap(f => f.rows.map(row => row.交易时段)))), [files]);
   const hasFiles = files.length > 0;
   const active = files.find(f => f.id === filters.id) ?? (files.length === 1 ? files[0] : null);
@@ -136,7 +159,7 @@ export default function TradePivotPage() {
       <header className={styles.head}>
         <div>
           <h1>成交透视</h1>
-          <p>按证券、时段、方向和金额拆解沪深 L1 成交明细</p>
+          <p>沪深 L1 明细 · 按证券、时段、方向和金额分析</p>
         </div>
         <form className={styles.actions} onSubmit={e => { e.preventDefault(); online(code); }}>
           <input value={code} onChange={e => setCode(e.target.value)} placeholder="6 位沪深代码" aria-label="沪深股票代码" maxLength={10} />
@@ -154,6 +177,12 @@ export default function TradePivotPage() {
         {loading || error}{hasFiles && " · 下方仍为上次载入的数据"}
       </p>}
       {!hasFiles && !loading && <section className={styles.empty}>
+        <svg aria-hidden="true" viewBox="0 0 80 60" fill="none" stroke="currentColor" strokeWidth="2">
+          <rect x="8" y="5" width="58" height="45" rx="6" fill="var(--accent-soft)" />
+          <path d="M8 18h58M22 5v45" />
+          <path d="M32 28h24M32 38h13" stroke="var(--teal)" strokeLinecap="round" strokeWidth="4" />
+          <circle cx="60" cy="42" r="10" fill="var(--apple-surface)" /><path d="m68 50 7 7" strokeLinecap="round" />
+        </svg>
         <strong>选择一只股票，或导入个股页下载的 L1 文件</strong>
         <p>支持多股、多日对照。文件在本页处理，关闭后清除。</p>
         <button className={styles.primary} type="button" onClick={() => apply(pivotSample())}>查看双股模拟样本</button>
@@ -161,11 +190,13 @@ export default function TradePivotPage() {
 
       {hasFiles && <>
         <section className={styles.sources} aria-label="已载入明细">
-          <div className={styles.tags}>
+          <div className={styles.tags} role="group" aria-label="切换单份明细，再次选择可取消">
             {example && <strong className={styles.mock}>模拟样本 · 非实际行情</strong>}
+            {files.length > 1 && <button type="button" aria-pressed={!filters.id}
+              onClick={() => setFilters({ ...filters, id: "" })}>全部明细</button>}
             {files.map(file => <span key={file.id}>
               <button type="button" title="单独查看或取消选择" aria-pressed={filters.id === file.id} onClick={() =>
-                setFilters({ ...emptyFilters, id: filters.id === file.id ? "" : file.id })}>
+                setFilters({ ...filters, id: filters.id === file.id ? "" : file.id })}>
                 {file.name} {file.code} · {file.date} {file.last}
                 <b data-warning={!file.allowNet}>{file.status}</b>
               </button>
@@ -189,27 +220,32 @@ export default function TradePivotPage() {
 
         <section className={styles.panel} aria-label="成交概览">
           <div className={styles.filters}>
-            <strong>{active ? active.name : "全部明细"}</strong>
-            <label>时段<select value={filters.session} onChange={e => setFilters({ ...filters, session: e.target.value })}>
-              <option value="">全部时段</option>{sessions.map(v => <option key={v}>{v}</option>)}
-            </select></label>
-            <label>金额<select value={filters.band} onChange={e => setFilters({ ...filters, band: e.target.value })}>
-              <option value="">全部金额</option>{pivotBands.map(v => <option key={v}>{v}</option>)}
-            </select></label>
+            <h2>{active ? active.name : "全部明细"}<small>金额单位 · 万元</small></h2>
+            <label>时段<AppSelect value={filters.session} onChange={e => setFilters({ ...filters, session: e.target.value })}>
+              <SelectOption value="">全部时段</SelectOption>{sessions.map(v => <SelectOption key={v} value={v}>{v}</SelectOption>)}
+              {filters.session && !sessions.includes(filters.session) && <SelectOption value={filters.session}>{filters.session}</SelectOption>}
+            </AppSelect></label>
+            <label>金额<AppSelect value={filters.band} onChange={e => setFilters({ ...filters, band: e.target.value })}>
+              <SelectOption value="">全部金额</SelectOption>{pivotBands.map(v => <SelectOption key={v} value={v}>{v}</SelectOption>)}
+            </AppSelect></label>
             <button type="button" onClick={() => setFilters(emptyFilters)}>重置筛选</button>
             {active && !example && <a href={"/?stock=" + active.code}>返回个股 ↗</a>}
           </div>
           <div className={styles.stats}>
             <div><span>成交额（万元）</span><strong title={money.format(totals.amount) + " 元"}>{rows.length ? format(totals.amount) : "—"}</strong></div>
             <div><span>{observing ? "已取净差" : "主动净差"}（万元）</span><strong className={net ? net > 0 ? "is-up" : "is-down" : ""}>
-              {paused ? "暂停" : net == null ? "—" : (net > 0 ? "+" : "") + format(net)}</strong></div>
-            <div><span>方向可识别金额占比</span><strong>{totals.coverage == null ? "—" : (totals.coverage * 100).toFixed(1) + "%"}</strong></div>
+              {paused ? "暂停" : net == null ? "—" : (net > 0 ? "+" : "") + format(net)}</strong>
+              {hint && <small>{hint}</small>}</div>
+            <div><span>方向可识别金额占比</span><strong>{coverageLabel(totals)}</strong></div>
             <div><span>切片数</span><strong>{count.format(totals.count)}</strong></div>
           </div>
           <div className={styles.bar} aria-hidden="true">{[totals.buy, totals.sell, totals.unknown].map((n, i) =>
             <i key={i} style={{ width: (totals.amount ? n / totals.amount * 100 : 0) + "%" }} />)}</div>
           <div className={styles.legend}>
-            {["主动买入", "主动卖出", "方向未知"].map((label, i) => <span key={label}>{label} {format([totals.buy, totals.sell, totals.unknown][i])} 万</span>)}
+            {["主动买入", "主动卖出", "方向未知"].map((label, i) => {
+              const value = [totals.buy, totals.sell, totals.unknown][i];
+              return <span key={label}>{label} {value > 0 && value < 50 ? money.format(value) + " 元" : format(value) + " 万"}</span>;
+            })}
           </div>
           <p className={styles.caption}>金额核验 · {active?.status ?? Array.from(new Set(files.map(f => f.status))).join(" / ")}</p>
           {paused && <div role="status" className={styles.warning}>
@@ -230,10 +266,10 @@ export default function TradePivotPage() {
 
         <section className={styles.panel} aria-label="Perspective 交互透视表">
           <div className={styles.presets}>
-            <h2>交叉分析</h2>
+            <h2>交叉分析<small>金额单位 · 元</small></h2>
             {presets.map(p => <button key={p.label} type="button" aria-pressed={p === layout} onClick={() => setLayout(p)}>{p.label}</button>)}
           </div>
-          <p className={styles.caption}>上方概览跟随证券、时段和金额筛选。表内可单独调整分组、列和过滤条件，金额单位为元。</p>
+          <p className={styles.caption}>透视表使用上方筛选后的切片。表内分组、列和筛选只影响此表。</p>
           <PerspectiveGrid rows={rows} groupBy={layout.rows} splitBy={layout.columns}
             columns={layout.columns.length ? ["成交额(元)", "切片数"] : pivotColumns} />
           <details className={styles.notes}>
@@ -252,17 +288,22 @@ export default function TradePivotPage() {
 
 function SliceTable({ rows }: { rows: PivotRow[] }) {
   const [page, setPage] = useState(0);
+  const scroll = useRef<HTMLDivElement>(null);
   const size = 50;
   const columns = pivotDimensions;
+  function changePage(next: number) {
+    if (scroll.current) scroll.current.scrollTop = 0;
+    setPage(next);
+  }
   return <>
-    <div className={styles.scroll}><table><thead><tr>{columns.map(c => <th key={c}>{c}</th>)}</tr></thead>
+    <div className={styles.scroll} ref={scroll}><table><thead><tr>{columns.map(c => <th key={c}>{c}</th>)}</tr></thead>
       <tbody>{rows.slice(page * size, (page + 1) * size).map(r =>
         <tr key={r.证券 + r.交易日 + r.文件序号}>{columns.map(c => <td key={c}>{c === "成交额(元)" ? money.format(r[c]) : r[c]}</td>)}</tr>)}</tbody>
     </table></div>
     {rows.length > size && <div className={styles.actions}>
-      <button disabled={!page} onClick={() => setPage(page - 1)}>上一页</button>
+      <button disabled={!page} onClick={() => changePage(page - 1)}>上一页</button>
       {page + 1} / {Math.ceil(rows.length / size)}
-      <button disabled={(page + 1) * size >= rows.length} onClick={() => setPage(page + 1)}>下一页</button>
+      <button disabled={(page + 1) * size >= rows.length} onClick={() => changePage(page + 1)}>下一页</button>
     </div>}
   </>;
 }

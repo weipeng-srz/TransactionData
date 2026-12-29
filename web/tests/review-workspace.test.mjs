@@ -9,6 +9,7 @@ import * as journal from "../app/lib/tradingJournal.ts";
 import * as tradeIntel from "../app/lib/tradeIntel.ts";
 import * as security from "../app/lib/security.ts";
 import { currentObservationQuote } from "../app/features/review/useReviewQuotes.ts";
+import * as reviewTags from "../app/features/review/reviewTags.ts";
 
 const compiled = ts.transpileModule(readFileSync(new URL("../app/features/review/ReviewWorkspace.tsx", import.meta.url), "utf8"), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
@@ -84,6 +85,7 @@ function workspace(accountStorage = memoryStorage(), href = "https://example.tes
     require(name) {
       if (name === "react") return hooks;
       if (name === "react/jsx-runtime") return jsxRuntime;
+      if (name === "../../components/AppSelect") return { AppSelect: "AppSelect", SelectOption: "SelectOption" };
       if (name.endsWith(".css")) return { default: new Proxy({}, { get: (_, key) => key }) };
       if (name === "../../lib/tradingJournal") return journal;
       if (name === "../../lib/tradeIntel") return tradeIntel;
@@ -102,6 +104,7 @@ function workspace(accountStorage = memoryStorage(), href = "https://example.tes
       if (name === "./ReviewInsights") return { MarketSamples, RuleScores: () => null };
       if (name === "../../components/AccountSync") return { AccountConflicts: () => null, AccountDifference: () => null };
       if (name === "./ReviewEditor") return { default: ReviewEditor };
+      if (name === "./reviewTags") return reviewTags;
       if (name === "./ReviewDialog") return { default: ReviewDialog };
       if (name === "./StrategyLibrary") return { default: StrategyLibrary };
       if (name === "./useReviewQuotes") return { currentObservationQuote, useReviewQuotes: () => ({ quotes, loading: false, error: "", refresh() {} }) };
@@ -698,7 +701,7 @@ test("rule search combines category, wording and status without modifying the sa
   const harness = workspace(storage);
   nodes(harness.render(), node => node.type === WorkspaceTabs)[0].props.onChange("rules");
   const control = label => nodes(nodes(harness.render(), node => node.type === "label" && text(node).startsWith(label))[0],
-    node => node.type === "select" || node.type === "input")[0];
+    node => node.type === "AppSelect" || node.type === "input")[0];
   const titles = () => nodes(harness.render(), node => node.type === "article").map(node => text(nodes(node, child => child.type === "h3")[0]));
   control("搜索规则").props.onChange({ target: { value: "风险" } });
   assert.deepEqual(titles(), ["控制仓位"]);
@@ -984,4 +987,57 @@ test("Trade Intel links only the selected market and appends confirmed observati
   assert.deepEqual(saved.entries, [updated, other, observations[0]]);
   assert.match(text(harness.render()), /已新增 1 条 Trade Intel 观察草稿/);
   harness.unmount();
+});
+
+test("unconfirmed labels persist in autosave, drafts, completed reviews and subsequent edits", async () => {
+  const app = workspace();
+  button(app.render(), "＋ 写一篇复盘").props.onClick();
+  editor(app).props.onChange(validEntry({ id: editor(app).props.entry.id, tags: ["原标签"], mistakes: ["原失误"] }));
+  editor(app).props.onTagInputsChange({ tagInput: "原标签、重点,季度，重点", mistakeInput: " 未复核 " });
+  await app.flushDraft();
+  const previous = app.accountStorage.getItem("trendsight.review-draft.v1");
+  editor(app).props.onTagInputsChange({ tagInput: "长".repeat(101), mistakeInput: "" });
+  await app.flushDraft();
+  assert.equal(app.accountStorage.getItem("trendsight.review-draft.v1"), previous);
+  assert.match(text(app.render()), /本次更改未暂存/);
+  app.unmount();
+  const restored = workspace(app.accountStorage);
+  const entry = editor(restored).props.entry;
+  assert.deepEqual(entry.tags, ["原标签", "重点", "季度"]);
+  assert.deepEqual(entry.mistakes, ["原失误", "未复核"]);
+  for (const [label, complete] of [["保存草稿", false], ["完成", true], ["更新", true]]) {
+    editor(restored).props.onTagInputsChange({ tagInput: label + ",重点", mistakeInput: label + "失误" });
+    await editor(restored).props.onSave(complete);
+    const record = journal.readJournal(restored.accountStorage).entries[0];
+    assert.equal(record.status, complete ? "complete" : "draft");
+    assert.equal(record.tags.at(-1), label);
+    assert.equal(record.tags.filter(tag => tag === "重点").length, 1);
+    assert.equal(record.mistakes.at(-1), label + "失误");
+    button(restored.render(), "查看刚保存的记录").props.onClick();
+    assert.equal(editor(restored).props.entry.id, entry.id);
+    assert.deepEqual(editor(restored).props.tagInputs, reviewTags.emptyTagInputs);
+  }
+  editor(restored).props.onTagInputsChange({ tagInput: "仅改标签", mistakeInput: "仅改失误" });
+  await restored.flushDraft();
+  const reloaded = workspace(restored.accountStorage);
+  assert.equal(editor(reloaded).props.entry.tags.at(-1), "仅改标签");
+  assert.equal(editor(reloaded).props.entry.mistakes.at(-1), "仅改失误");
+});
+
+test("receipt opens a restored cross-stock draft while retaining the requested stock filter", async () => {
+  const storage = memoryStorage();
+  const edited = validEntry({ id: "prior-draft" });
+  storage.setItem("trendsight.review-draft.v1", JSON.stringify({ entry: edited, base: "" }));
+  const app = workspace(storage, "https://example.test/review?compose=1&stock=US%3AAAPL", false);
+  const dialog = nodes(app.render(), n => n.type === ReviewDialog && n.props.open)[0];
+  assert.match(dialog.props.title, /A 股 600519/);
+  await editor(app).props.onSave(false);
+  assert.match(text(app.render()), /当前列表未显示这篇复盘/);
+  button(app.render(), "查看刚保存的记录").props.onClick();
+  assert.equal(editor(app).props.entry.id, edited.id);
+  editor(app).props.onCancel();
+  assert.match(text(app.render()), /0 \/ 1 篇 · AAPL/);
+  button(app.render(), "重置筛选").props.onClick();
+  assert.equal(nodes(app.render(), n => n.type === ReviewFollowUp)[0].props.entry.id, edited.id);
+  assert.doesNotMatch(text(app.render()), /当前列表未显示这篇复盘/);
 });

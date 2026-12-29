@@ -131,6 +131,7 @@ function workbenchModule(current, now, fetch) {
     react: { ...React, useState: initial => [initial?.feeds ? {
       feeds: { [current.market]: current }, markets: { CN: "ready", US: "ready" }, errors: {},
     } : typeof initial === "function" ? now : initial, () => {}] },
+    "./AppSelect": { AppSelect: "app-select", SelectOption: "select-option" },
     "next/link": "a", "../lib/portfolioWorkbench": workbench, "../lib/security": security,
     "../features/portfolio/formatting": formatting, "../lib/requestDeadline": {},
     "../features/screener/useCandidateQuotes": { useCandidateQuotes: targets => targets && Object.fromEntries(

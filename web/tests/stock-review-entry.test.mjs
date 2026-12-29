@@ -81,6 +81,17 @@ test("new and edit links preserve stock identity, prefill names, and use the sha
   assert.doesNotMatch(text(tree), /已同步至个人数据库/);
 });
 
+test("the price move and its currency belong to one description list value", () => {
+  const quote = { price: 110, asOfDate: "2026-10-02", updatedAt: "2026-10-02 15:00 北京时间" };
+  const tree = stockReviews([entry()], { "CN:600519": quote }).render();
+  const [prices] = nodes(tree, node => node.type === "dl" && node.props.className === "prices");
+  for (const group of React.Children.toArray(prices.props.children)) {
+    assert.deepEqual(React.Children.toArray(group.props.children).map(item => item.type), ["dt", "dd"]);
+  }
+  const [move] = nodes(prices, node => node.type === "dd" && node.props["data-direction"] === "up");
+  assert.match(text(move), /10\.00%.*10\.00 CNY/);
+});
+
 test("operation changes show price movement with quote time and suppress future operations", () => {
   const quote = { price: 110, asOfDate: "2026-10-02", updatedAt: "2026-10-02 15:00 北京时间" };
   const tree = stockReviews([entry()], { "CN:600519": quote }).render();

@@ -13,9 +13,9 @@ const bannerStyles = read("../app/components/SiteBanner.module.css");
 test("defines one responsive border scale for the platform", () => {
   assert.match(appleStyles, /--platform-border-width: 1px;/);
   assert.match(appleStyles, /--platform-border-style: solid;/);
-  assert.match(appleStyles, /--platform-panel-radius: 28px;/);
-  assert.match(appleStyles, /--platform-inset-radius: 18px;/);
-  assert.match(appleStyles, /@media \(max-width: 820px\)[\s\S]*?--platform-panel-radius: 20px;[\s\S]*?--platform-inset-radius: 16px;/);
+  assert.match(appleStyles, /--platform-panel-radius: 14px;/);
+  assert.match(appleStyles, /--platform-inset-radius: 10px;/);
+  assert.match(appleStyles, /@media \(max-width: 820px\)[\s\S]*?--platform-panel-radius: 12px;[\s\S]*?--platform-inset-radius: 8px;/);
   assert.match(appleStyles, /--apple-border: var\(--platform-border-color\);/);
   assert.match(appleStyles, /--apple-border-strong: var\(--platform-border-strong\);/);
 });

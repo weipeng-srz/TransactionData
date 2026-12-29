@@ -146,9 +146,10 @@ export default function MinuteReplay({ userId, sampleOnly }: { userId: string; s
         </details></>}
         <div className={styles.config}>{settings.map(([key, label]) => <label key={key}>{label}
           <input type="number" required name={key} defaultValue={replayDefaults[key]} min={key === "shares" ? 200 : 0}
+            title={key === "shares" ? "200 至 100000 股，按 100 股递增" : undefined}
             max={key === "shares" ? 100000 : 1000} step={key === "shares" ? 100 : "any"} />
         </label>)}</div>
-        <p>迟到超过 120 秒、策略版本未知或时钟证据不足的确认仅供审计，不生成委托。</p>
+        <p>建仓股数为 200 至 100000 股，按 100 股递增。迟到超过 120 秒、策略版本未知或时钟证据不足的确认仅供审计，不生成委托。</p>
         <button type="submit" ref={submit}>{sampleOnly ? "重跑样例" : loading ? "回放中…" : canResume ? "从断点续读并回放" : state.phase === "error" ? "重新读取并回放" : "读取并回放"}</button>
         {!sampleOnly && !canResume && <button type="button" onClick={() => {
           setPage(0);

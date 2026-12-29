@@ -31,6 +31,12 @@ function Breadth({ label, values, empty, excluded = false }: { label: string; va
   </article>;
 }
 
+function CashStamp({ stamp }: { stamp: string }) {
+  // Keep both full and month-day source dates intact, including when the time wraps.
+  const [prefix, date, suffix] = stamp.split(/((?:\d{4}-)?\d{2}-\d{2})/);
+  return date ? <>{prefix}<time className={styles.quoteDate}>{date}</time>{suffix}</> : stamp;
+}
+
 function Movers({ rankedMoves }: Pick<Props, "rankedMoves">) {
   const peak = Math.abs(rankedMoves[0]?.changePct ?? 0);
   if (!peak) return null;
@@ -38,10 +44,15 @@ function Movers({ rankedMoves }: Pick<Props, "rankedMoves">) {
     {["涨幅居前", "跌幅居前"].map((title, index) => {
       const rows = rankedMoves.filter(({ changePct }) => index === 0 ? changePct > 0 : changePct < 0).slice(0, 3);
       return <div key={title}>
-        <h2>{title}<small>最近现货快照</small></h2>
+        <h2>
+          <svg aria-hidden="true" className={index ? "is-down" : "is-up"} width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d={index ? "M2 6l7 7 4-4 9 9m-7 0h7v-7" : "M2 18l7-7 4 4 9-9m-7 0h7v7"} />
+          </svg>
+          {title}<small>最近现货快照</small>
+        </h2>
         {rows.length ? rows.map(({ id, name, changePct, status, stamp }) => (
           <a key={id} href={`#quote-${id}`} title={status && `采集时段 · ${status}`}>
-            <span className={styles.indexName}>{name}<small>{status === "报价待核验" && "报价待核验 · "}{stamp}</small></span>
+            <span className={styles.indexName}>{name}<small>{status === "报价待核验" && "报价待核验 · "}{stamp && <CashStamp stamp={stamp} />}</small></span>
             <div aria-hidden="true"><i className={tone(changePct)} style={{ width: `${Math.abs(changePct) / peak * 100}%` }} /></div>
             <strong className={tone(changePct)}>{signedPercent(changePct)}</strong>
             <span aria-hidden="true">›</span>
@@ -71,7 +82,7 @@ function DailyPreview({ candles = [] }: { candles?: FearGaugeCandle[] }) {
         </g>;
       })}
     </svg>
-    <span>日 K {bars.length} 根 · {bars[0].date} 至 {last.date}</span>
+    <span>日 K {bars.length} 根 · <time>{bars[0].date}</time> 至 <time>{last.date}</time></span>
   </div>;
 }
 
@@ -89,7 +100,14 @@ export default function MarketOverview({ loading, hasMarketData, open, snapshot,
         empty={empty ?? (venues.length ? undefined : pendingCalendars ? "暂无已核实开市的交易所" : "暂无开市交易所")} />
       <Breadth label="跨市场最近快照" values={snapshot} empty={empty} />
       <article><span>开市交易所 · 去重</span><strong>{hasMarketData ? venues.length : "—"}</strong><small>{empty ?? (venues.join("、") || (pendingCalendars ? "部分日历待核验" : "常规时段内暂无开市"))}</small></article>
-      <article><span>波动焦点 · 现货</span><strong className={tone(leader?.changePct)}>{leader ? signedPercent(leader.changePct) : "—"}</strong><small>{leader ? [leader.name, leader.status === "报价待核验" ? leader.status : leader.stamp].filter(Boolean).join(" · ") : unavailable}</small></article>
+      <article>
+        <span>波动焦点 · 现货</span>
+        <strong className={tone(leader?.changePct)}>{leader ? signedPercent(leader.changePct) : "—"}</strong>
+        <small>{leader ? <>
+          <a href={`#quote-${leader.id}`}>{leader.name} <span aria-hidden="true">›</span></a>
+          {leader.status === "报价待核验" ? " · 报价待核验" : leader.stamp && <><br /><CashStamp stamp={leader.stamp} /></>}
+        </> : unavailable}</small>
+      </article>
       <article><span>覆盖指数 · 可用 / 全部</span><strong>{hasMarketData ? snapshot.available : "—"} / {snapshot.available + snapshot.missing}</strong><small>仅计现货 · 不含延长时段代理</small></article>
     </div>
     {hasMarketData && issues.length > 0 && <details className={styles.gaps}>
@@ -101,23 +119,25 @@ export default function MarketOverview({ loading, hasMarketData, open, snapshot,
         </nav>
       </div>)}
     </details>}
-    <div className={styles.highlights} aria-label="市场重点指标">
-      <a href="#shanghai-index">
-        <span>上证指数</span>
-        <strong>{shanghaiQuote ? formatPrice(shanghaiQuote.price) : "—"}<em className={tone(shanghaiQuote?.changePct)}>{shanghaiQuote ? signedPercent(shanghaiQuote.changePct) : unavailable}</em></strong>
-        <span>{staleMoves.some(move => move.id === "shanghai") && "报价待核验 · "}{shanghaiSource(shanghaiQuote)}</span>
-        <small>查看日 K 与沪深两市成交额 →</small>
-        <DailyPreview candles={shanghaiHistory} />
-      </a>
-      <a href="#us-volatility">
-        <span>美股波动 · VIX</span>
-        <strong>{usFearGauge ? formatPrice(usFearGauge.value) : "—"}<em className={usFearGauge ? fearTone(usFearGauge.value) : "is-flat"}>{usFearGauge?.level ?? unavailable}</em></strong>
-        <span>{usFearGauge ? `${usFearGauge.source} · ${usFearGauge.updatedAt}` : "暂无快照"}</span>
-        <small>查看 VIX 日 K 与计算口径 →</small>
-        <DailyPreview candles={usFearGauge?.history} />
-      </a>
+    <div className={styles.dashboard}>
+      <div className={styles.highlights} aria-label="市场重点指标">
+        <a href="#shanghai-index">
+          <span>上证指数</span>
+          <strong>{shanghaiQuote ? formatPrice(shanghaiQuote.price) : "—"}<em className={tone(shanghaiQuote?.changePct)}>{shanghaiQuote ? signedPercent(shanghaiQuote.changePct) : unavailable}</em></strong>
+          <span>{staleMoves.some(move => move.id === "shanghai") && "报价待核验 · "}{shanghaiSource(shanghaiQuote)}</span>
+          <small>查看日 K 与沪深两市成交额 →</small>
+          <DailyPreview candles={shanghaiHistory} />
+        </a>
+        <a href="#us-volatility">
+          <span>美股波动 · VIX</span>
+          <strong>{usFearGauge ? formatPrice(usFearGauge.value) : "—"}<em className={usFearGauge ? fearTone(usFearGauge.value) : "is-flat"}>{usFearGauge?.level ?? unavailable}</em></strong>
+          <span>{usFearGauge ? `${usFearGauge.source} · ${usFearGauge.updatedAt}` : "暂无快照"}</span>
+          <small>查看 VIX 日 K 与计算口径 →</small>
+          <DailyPreview candles={usFearGauge?.history} />
+        </a>
+      </div>
+      <Movers rankedMoves={rankedMoves} />
     </div>
-    <Movers rankedMoves={rankedMoves} />
     {pendingCalendars > 0 && <p className={styles.calendarWarning}>{pendingCalendars} 个指数的日历待核验，已排除在开市统计外。</p>}
     <details className={styles.scope}>
       <summary>广度、快照与场所口径</summary>

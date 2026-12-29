@@ -18,6 +18,7 @@ import * as priceMonitor from "../app/lib/priceMonitor.ts";
 
 const require = createRequire(import.meta.url);
 const imports = { security, portfolioEarnings: earnings, holdings, holdingTrades, TradeFields: { default: () => null }, holdingReconciliation: reconciliation,
+  AppSelect: { AppSelect: "app-select", SelectOption: "select-option" },
   formatting, holdingRowEvidence: evidence, quoteEvidence, holdingSignalCsv: signalCsv };
 
 // Run the actual components with local state only, without opening an account or polling upstream.
@@ -127,6 +128,7 @@ test("the price monitor pauses both automatic and manual writes while the positi
   });
   const render = paused => monitor.render({ stocks: [us], quotes: {}, positions: true, userId: "test", paused, holdings: { "US:ABC": us } });
   const waiting = render(true);
+  assert.equal(control(waiting, "监控证券").disabled, true);
   assert.doesNotMatch(html(waiting), /达到加仓观察价/);
   assert.match(html(waiting), /暂停/);
   const actions = nodes(waiting).filter(node => node.type === "button");
@@ -135,6 +137,7 @@ test("the price monitor pauses both automatic and manual writes while the positi
   nodes(waiting).find(node => node.type === "form").props.onSubmit({ preventDefault() {} });
   assert.equal(writes.length, 0);
   const active = render(false);
+  assert.equal(control(active, "监控证券").disabled, false);
   assert.match(html(active), /达到加仓观察价/);
   assert.match(html(active), /USD/);
   assert.equal(writes.length, 1);
@@ -175,6 +178,41 @@ test("hiding matched CSV rows keeps opt-in updates intact and adding to watchlis
   assert.ok(checkbox("更新 · US:ABC").checked);
   assert.ok(checkbox("隐藏 1 条一致记录").disabled);
   assert.equal(checkbox("确认更新 US:ABC").checked, false);
+});
+
+test("balance import preview retains confirmed trades and the shared editor requires a verified opening for a legacy balance", () => {
+  const day = "2026-12-29", updatedAt = day + "T06:00:00Z";
+  const prior = { ...cn, updatedAt, trades: [{ date: day, side: "buy", before: 0, shares: 100, price: 10, priorCost: 0 }] };
+  const csv = holdings.parseHoldingsCsv("code,name,shares,cost\n000001,样本甲,300,12", updatedAt);
+  const preview = fixture("features/portfolio/HoldingImportPreview");
+  const rendered = html(preview.render({ csv, holdings: { "000001": prior }, watchlist: [], revision: 2 }));
+  assert.match(rendered, /保留 1 笔成交/);
+  assert.match(rendered, /股数差待解释/);
+  assert.doesNotMatch(rendered, /原成交流水将移除/);
+  const editor = fixture("components/TradeFields");
+  let value = { mode: "balance", date: "2026-12-30" };
+  const render = holding => editor.render({ holding, value, onChange: next => { value = next; } });
+  const position = { ...cn, updatedAt, origin: "csv", shares: 800 };
+  const first = render(position);
+  assert.match(html(first), /补录余额已含的成交/);
+  control(first, "记录类型").onChange({ target: { value: "included" } });
+  assert.equal(value.date, day);
+  assert.match(html(render(position)), /确认隔夜股数.*隔夜每股成本/);
+  value.openingShares = "600";
+  assert.match(html(render(position)), /请核实买入 200 股.*保存后仍为 800 股/);
+  const pending = reconciliation.reconcileHoldings(csv, { "000001": prior }, []).changes.updates["000001"];
+  assert.match(html(render(pending)), /待核对原余额 100 股.*请核实买入 200 股/);
+  assert.doesNotMatch(html(render(pending)), /确认隔夜股数/);
+});
+
+test("the earnings disclosure separates the formula, coverage, verification and trading assumptions", () => {
+  const calendar = fixture("components/PortfolioEarnings");
+  const tree = calendar.render({ holdings: {}, recorder: { current: {}, history: { days: [] }, now: new Date("2026-01-07T03:00:00Z") } });
+  const method = nodes(tree).find(node => node.type === "details" && node.props.className === "method");
+  const markup = html(method);
+  assert.match(markup, /<summary>统计口径与记录范围<\/summary>/);
+  assert.equal((markup.match(/<dt>/g) ?? []).length, 4);
+  for (const term of ["隔夜股数", "日收益 =", "不进行汇率换算", "暂估金额不计入收益日历", "未扣手续费和税费"]) assert.ok(markup.includes(term));
 });
 
 test("month buttons cross year boundaries, compare one currency and reset a stale selection", () => {
