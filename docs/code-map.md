@@ -75,7 +75,15 @@
 | F02/F07 除息、拆合股 | [美股因子与日 K](../web/app/lib/usCorporateActions.ts) → [权益核验](../web/app/lib/corporateActions.ts) → [组合价格](../web/app/features/portfolio/reviewPrices.ts) / [价格说明](../web/app/components/PriceReviewNote.tsx) | [价格与盈亏](../web/tests/corporate-actions.test.mjs) |
 | F03/F06 共用报价 | [实时行情](../web/app/lib/realtimeFeed.ts)向个股工作区和[持仓轮询](../web/app/lib/portfolioRealtimePoller.ts)提供同证券快照。[分钟检查](../web/app/lib/minuteQuality.ts)识别缺口、延迟和倒退，[持仓快照](../web/app/features/portfolio/quoteSnapshot.ts)的 `currentMinuteSignals` 隔离过期信号 | [共享与过期](../web/tests/realtime-feed.test.mjs)、[轮询](../web/tests/portfolio-realtime-poller.test.mjs) |
 | F03 沪深尾盘分钟 | [分钟区间与竞价汇总](../web/app/lib/cnTradingSession.ts)的 `cnMinuteBarWindow`、`describeCnMinuteBar`、`cnClosingAuction` → [分时面板](../web/app/components/RealtimeTradingPanel.tsx) | [分钟边界](../web/tests/cn-trading-session.test.mjs)、[竞价卡渲染](../web/tests/realtime-chart-presentation.test.mjs) |
-| F03 L1 与交易时段 | [分时面板](../web/app/components/RealtimeTradingPanel.tsx) → [成交明细](../web/app/lib/dailyTrades.ts) → [解析与分窗](../web/app/lib/levelOneFlow.ts) → [差额与覆盖](../web/app/components/LevelOneFlow.tsx)及[样式](../web/app/components/LevelOneFlow.module.css) | [切片与时段](../web/tests/level-one-flow.test.mjs) |
+| F03 [中美多源报价](quote-trade-verification.md) | [沪深实时接口](../web/app/api/realtime-market/route.ts)与[沪深行情](../web/app/lib/realtimeMarket.ts) → [沪深比对](../web/app/lib/cnQuoteCrossCheck.ts)。[美股行情](../web/app/lib/usStockRealtime.ts) → [美股常规盘比对](../web/app/lib/usQuoteCrossCheck.ts)。共用[证据字段](../web/app/lib/quoteCrossCheck.ts) → [分时面板](../web/app/components/RealtimeTradingPanel.tsx)的[逐源详情](../web/app/components/QuoteCrossCheckDetails.tsx)和[样式](../web/app/components/QuoteCrossCheckDetails.module.css) | [沪深来源](../web/tests/cn-provider-integrity.test.mjs)、[时刻与量额](../web/tests/cn-quote-cross-check.test.mjs)、[美股时段与日 K](../web/tests/us-quote-cross-check.test.mjs) |
+| F03/F06/F08 报价冲突与恢复 | [公共快照](../web/app/lib/marketSnapshotCache.ts) → [共享行情](../web/app/lib/realtimeFeed.ts)和[证据替换](../web/app/lib/quoteEvidence.ts) → [日 K 核验](../web/app/lib/dailyCloseReview.ts)、[收盘沿用](../web/app/lib/closeContinuity.ts)、[信号](../web/app/lib/signalEvidence.ts)。后台另查[盯盘采集](../web/app/lib/monitorMarket.ts)和[跨轮记录](../web/app/lib/monitorStore.ts) | [冲突传播与恢复](../web/tests/quote-cross-check-flow.test.mjs)、[后台采集](../web/tests/monitor-service.test.mjs) |
+| F03/F06/F07 持仓报价与收益冲突 | [持仓快照](../web/app/features/portfolio/quoteSnapshot.ts)的[PortfolioQuote](../web/app/features/portfolio/types.ts) → [收盘状态](../web/app/features/portfolio/portfolioClose.ts)、[覆盖](../web/app/features/portfolio/portfolioFeedStatus.ts)、[逐源价格](../web/app/features/portfolio/PortfolioStockList.tsx) → [收益观察与冲突时点](../web/app/lib/portfolioEarnings.ts) | [跨窗口和跨日修正](../web/tests/portfolio-earnings-conflict.test.mjs)、[行情覆盖](../web/tests/portfolio-feed-status.test.mjs) |
+| F03/F10/F12 独立取价 | [选股候选](../web/app/lib/candidateQuote.ts)、[复盘自动填价](../web/app/features/review/useReviewQuotes.ts)分别核对接口的 `crossCheck` | [候选与行情](../web/tests/quote-cross-check-flow.test.mjs)、[复盘轮询](../web/tests/review-quotes.test.mjs) |
+| F03 [L1 下载与金额核验](quote-trade-verification.md) | [成交接口](../web/app/api/local-stock-trades/route.ts) → [来源选择和 CSV](../web/app/lib/dailyTrades.ts) / [腾讯整秒交叠分页](../web/app/lib/tencentTradeBatches.ts) → [前后快照、分段金额和文件回读](../web/app/lib/tradeIntegrity.ts) → [解析与分窗](../web/app/lib/levelOneFlow.ts) → [差额与覆盖](../web/app/components/LevelOneFlow.tsx)及[样式](../web/app/components/LevelOneFlow.module.css) | [抓取与降级](../web/tests/daily-trades-fetch.test.mjs)、[跨页拼接](../web/tests/tencent-trade-batches.test.mjs)、[分段核验](../web/tests/trade-integrity.test.mjs)、[切片与时段](../web/tests/level-one-flow.test.mjs) |
+| F02/F03 L1 文件回读 | [parseMarketCsv](../web/app/lib/market.ts) 对含核验元数据的文件调用 [readTradeAudit](../web/app/lib/tradeIntegrity.ts)，区分原始切片查看与完整行情导入 | [成交格式](../web/tests/daily-trades.test.mjs)、[核验字段](../web/tests/trade-integrity.test.mjs) |
+| F03/F04/F09 [收盘与 PB 复算](research-evidence.md) | [个股页](../web/app/page.tsx)的 `researchInputs` 汇集收盘依据及[沪深财务](../web/app/lib/financials.ts) / [美股财务](../web/app/lib/usStockFinancials.ts) → [buildResearchEvidence](../web/app/lib/researchEvidence.ts) → [数字核验卡](../web/app/components/ResearchEvidenceCard.tsx)与[样式](../web/app/components/ResearchEvidenceCard.module.css)、[Markdown 报告](../web/app/lib/research.ts) | [数值与来源冲突](../web/tests/research-evidence.test.mjs)、[报告导出](../web/tests/research-report-export.test.mjs) |
+| F06/F07 [风险贡献与相关性](portfolio-risk-contribution.md) | [持仓首页](../web/app/components/PortfolioHome.tsx) → [复核报价](../web/app/features/portfolio/reviewPrices.ts) → [风险面板](../web/app/features/portfolio/PortfolioRiskPanel.tsx)与[样式](../web/app/features/portfolio/PortfolioRiskPanel.module.css) → [共同样本、权重与协方差](../web/app/features/portfolio/portfolioRisk.ts) | [贡献、覆盖与相关性](../web/tests/portfolio-risk.test.mjs)、[收盘证据](../web/tests/close-continuity.test.mjs) |
+| F05/F10/F12/F13 [产业事件与假设复核](research-event-review.md) | [研究池](../web/app/features/screener/ResearchPoolView.tsx)与[到期复核](../web/app/features/review/ReviewFollowUp.tsx)共用[事件面板](../web/app/features/review/ReviewEvents.tsx)及[样式](../web/app/features/review/ReviewEvents.module.css) → [报道与公告](../web/app/lib/reviewEvents.ts) → [引用校验](../web/app/lib/reviewCitation.ts) → [复盘记录](../web/app/lib/tradingJournal.ts) | [时区、降级与引用](../web/tests/review-events.test.mjs)、[研究池](../web/tests/screener-views.test.mjs)、[复核保存](../web/tests/review-workspace.test.mjs)、[账户往返](../web/tests/review-account-database.test.mjs) |
 | F03/F07 同刻量能、换手与披露 | [个股面板](../web/app/components/StockFlowEvidence.tsx)与[样式](../web/app/components/StockFlowEvidence.module.css) → [量能请求](../web/app/features/portfolio/useHoldingTurnover.ts) / [同刻指标](../web/app/features/portfolio/HoldingTurnoverMetric.tsx) / [披露 API](../web/app/api/stock-disclosures/route.ts) → [龙虎榜与股通](../web/app/lib/stockDisclosures.ts) | [量能口径](../web/tests/holding-turnover.test.mjs)、[重试与跨日](../web/tests/holding-turnover-lifecycle.test.mjs)、[披露边界](../web/tests/stock-disclosures.test.mjs) |
 | F03/F08 美股分钟及扩展时段 | [美股实时路由](../web/app/api/us-stock-realtime/route.ts) → [分钟源与缓存](../web/app/lib/usMinuteMarket.ts) / [时段与有效性](../web/app/lib/usMinuteSession.ts) → [缺口、零成交与轮询](../web/app/lib/minuteQuality.ts) → [常规盘信号](../web/app/lib/signalEvidence.ts) / [分时段报价和 ETF 信息](../web/app/components/USSessionQuotes.tsx) | [分钟与时段](../web/tests/us-minute-market.test.mjs)、[分钟时钟](../web/tests/minute-evidence-clock.test.mjs) |
 | F04 美股 ETF | [基金识别与档案](../web/app/lib/usFundProfiles.ts) → [财务页基金面板](../web/app/components/USFundPanel.tsx) → [美股财务路由](../web/app/api/us-stock-financials/route.ts) → [发行人净值](../web/app/lib/usFundNav.ts) | [档案与净值](../web/tests/us-fund-profiles.test.mjs)、[个股请求](../web/tests/stock-page-lifecycle.test.mjs) |
@@ -123,8 +131,10 @@ app/page.tsx: resolveStockQuery
       → parseMarketCsv / parseNewsCsv(csv, normalizedCode) / FinancialDataset，分别核对证券身份
   → requestDeadline 统一 15 秒预算（识别、响应体、缓存读取），各面板独立更新与重试
   → requestVersion 与 AbortController 阻止旧查询回写；初始 effect 支持开发模式重放
-  → 个股与组合通过 realtimeFeed 复用同页行情，独立加载 L1 和日 K
+  → 个股与组合通过 realtimeFeed 复用同页行情，检查 crossCheck 两源状态
+  → 另取日 K 和沪深 L1，后者用取数前后快照分段核验金额
   → reviewDailyClose 核对原始日 K 和独立常规收盘报价，dailyRefreshDue 判断重取
+  → buildResearchEvidence 汇集常规收盘和 PB 依据，用于核验卡、打印与报告
 ```
 
 [cnMarketValidation.ts](../web/app/lib/cnMarketValidation.ts) 的 `parseCnStockCode` 供全站检索、沪深行情、财报、新闻和持仓共用。选股还覆盖北交所，只复用日期、数值与 OHLC 校验。[fetchRemoteMarketCsv](../web/app/lib/remoteMarket.ts) 读取日 K、复权因子、市场概要和名称，输出代理 CSV。[aggregateCandles](../web/app/lib/market.ts) 生成图表与研究输入。字段见[数据契约](./data-formats.md)。
@@ -150,6 +160,7 @@ layout.tsx → AuthProvider → GET /api/auth/me
 PortfolioHome → watchlist + holdings → 历史报价/新闻/模型输入
   → createPortfolioRealtimePoller.refresh → realtimeFeed → quoteSnapshot / quoteEvidence
   → reviewPortfolioPrices → 逐只报价、权益事件与分市场交易日盈亏
+  → PortfolioRiskPanel 展开后按币种调用 buildPortfolioRisk，不写收益记录
   → realtimeSignals / signalEvidence → HoldingSignals / SignalInspection
   → usePortfolioEarningsRecorder → recordPortfolioEarnings → accountStorage
   → PortfolioEarnings 展示日/月记录
@@ -183,6 +194,7 @@ K 线 + 市场/新闻时点 + 实时快照 → buildNextDayPrediction
 ```text
 ReviewWorkspace → readJournal(accountStorage) → 记录/策略/规则视图
   → ReviewEditor + reviewValidation → validateReviewEntry
+  → 到期复核时由 ReviewFollowUp 选择引用与判定 → followUpReview 追加历史
   → saveJournal / 草稿键 → accountStorage → account-data API
   → API 再次 parseJournal 校验 → D1
 备份 JSON → parseJournal → previewBackup / mergeJournal → 预览新增、重复与冲突

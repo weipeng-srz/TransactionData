@@ -33,6 +33,7 @@ const empty = { default: () => null };
 const panelDependencies = {
   "./KlineViewportControls": await component("KlineViewportControls"),
   "./USSessionQuotes": await component("USSessionQuotes"),
+  "./QuoteCrossCheckDetails": await component("QuoteCrossCheckDetails", { "./QuoteCrossCheckDetails.module.css": { default: {} } }),
   "./LevelOneFlow": await component("LevelOneFlow", { "./LevelOneFlow.module.css": { default: {} } }),
   "../features/portfolio/useArchivedSignals": { useArchivedSignals: () => row => row },
   "./StockFlowEvidence": empty, "./SignalInspection": empty,
@@ -270,4 +271,14 @@ test("the lower panel fits moving volume and positions RSI/KDJ labels at their a
         lowerIndicator + " threshold " + level + " must align with its label");
     }
   }
+});
+
+test("a disputed quote keeps both raw tapes in the minute panel and identifies the paused signal", () => {
+  const html = show({ crossCheck: { status: "conflict", detail: "新浪与腾讯现价冲突",
+    primary: { ...snapshot, provider: "新浪" }, secondary: { ...snapshot, provider: "腾讯", price: 10.01, high: 10.01 },
+  } }, { signalPauseReason: "多源报价冲突" });
+  assert.match(html, /data-state="conflict"/);
+  assert.match(html, /新浪与腾讯现价冲突/);
+  assert.match(html, /新浪 · 600000.*现价 10　.*腾讯 · 600000.*现价 10.01/);
+  assert.match(html, /多源报价冲突/);
 });

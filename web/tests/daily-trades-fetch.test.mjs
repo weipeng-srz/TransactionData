@@ -14,14 +14,17 @@ test("checks the dated timeline before exporting the primary latest-day feed", a
     const url = new URL(input);
     calls.push(url);
     if (url.searchParams.get("action") === "timeline") return new Response(matchingTimeline);
+    if (url.hostname === "qt.gtimg.cn") return new Response("", { status: 503 });
     if (url.hostname === "push2.eastmoney.com") return Response.json(primaryTrades);
     throw new Error(`Unexpected test request: ${url}`);
   });
 
   const csv = await fetchDailyTradesCsv(tradeRequest);
   assert.equal(calls[0].searchParams.get("action"), "timeline");
-  assert.equal(calls[1].hostname, "push2.eastmoney.com");
-  assert.equal(calls.length, 2);
+  assert.equal(calls[1].hostname, "qt.gtimg.cn");
+  assert.equal(calls[2].hostname, "push2.eastmoney.com");
+  assert.equal(calls.length, 3);
+  assert.match(csv, /净差口径=暂停/);
   assert.match(csv, /2026-08-17,09:30:03,1,000001,平安银行,11\.190/);
 });
 
@@ -45,15 +48,14 @@ test("rejects a stale snapshot date without requesting or exporting primary trad
 });
 
 test("refuses an export when the trading date cannot be confirmed", async (t) => {
-  let calls = 0;
+  const calls = [];
   t.mock.method(globalThis, "fetch", async (input) => {
-    calls += 1;
-    assert.equal(new URL(input).searchParams.get("action"), "timeline");
+    calls.push(new URL(input).hostname);
     return new Response("temporarily unavailable", { status: 503 });
   });
 
   await assert.rejects(fetchDailyTradesCsv(tradeRequest), /腾讯成交时间线请求失败/);
-  assert.equal(calls, 1);
+  assert.deepEqual(calls, ["stock.gtimg.cn", "qt.gtimg.cn"]);
 });
 
 test("reuses the confirmed timeline for the fallback without repeating the lookup", async (t) => {
@@ -62,6 +64,7 @@ test("reuses the confirmed timeline for the fallback without repeating the looku
     const url = new URL(input);
     calls.push(url);
     if (url.searchParams.get("action") === "timeline") return new Response(matchingTimeline);
+    if (url.hostname === "qt.gtimg.cn") return new Response("", { status: 503 });
     if (url.hostname === "push2.eastmoney.com") return new Response("unavailable", { status: 503 });
     if (url.searchParams.get("action") === "data") return new Response('v_detail_data_sz000001=[0,"0/09:25:00/11.20/0.09/10/11200/B"]');
     throw new Error(`Unexpected test request: ${url}`);
@@ -71,5 +74,5 @@ test("reuses the confirmed timeline for the fallback without repeating the looku
   assert.match(csv, /2026-08-17,09:25:00,1,000001,平安银行,11\.200/);
   assert.match(csv, /腾讯公开Level-1成交明细/);
   assert.equal(calls.filter((url) => url.searchParams.get("action") === "timeline").length, 1);
-  assert.equal(calls.length, 3);
+  assert.deepEqual(calls.map(url => url.hostname), ["stock.gtimg.cn", "qt.gtimg.cn", "push2.eastmoney.com", "stock.gtimg.cn"]);
 });

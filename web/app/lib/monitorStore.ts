@@ -7,6 +7,7 @@ import { validReceipt } from "./signalReceipt.ts";
 import { advanceScan } from "./monitorScan.ts";
 import type { ScreenerFeed } from "./screenerTypes.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
+import { rechecksCnClose } from "./quoteEvidence.ts";
 
 export type MonitorRow = { key: string; captured_at: string; revision: number; payload: string; delivery_id: string | null };
 export type PositionRow = { value: string | null; revision: number };
@@ -37,12 +38,14 @@ export async function capturePosition(db: D1Database, user: string, key: string,
   const prior = await db.prepare("SELECT payload,captured_at FROM monitor_snapshots WHERE user_key=? AND key=?")
     .bind(user, key).first<{ payload: string; captured_at: string }>();
   const previous = prior && JSON.parse(prior.payload);
-  const { observations, snapshot } = await collect(stock, signal);
+  const { observations, snapshot } = await collect(stock, signal, previous?.watermark);
   const now = new Date().toISOString();
   const watermark = previous?.watermark;
-  const sameDay = watermark?.date === snapshot.date;
-  const regressed = watermark && snapshot.date && (snapshot.date < watermark.date || (sameDay &&
-    (snapshot.time < watermark.time || (snapshot.fetchedAt ?? "") < watermark.fetchedAt)));
+  const sameDay = !!watermark && watermark.date === snapshot.date;
+  const rechecked = sameDay && rechecksCnClose(watermark.time, { ...snapshot, crossCheck: snapshot.evidence.crossCheck });
+  const olderCapture = sameDay && !(Date.parse(snapshot.fetchedAt ?? "") >= Date.parse(watermark.fetchedAt));
+  const regressed = watermark && snapshot.date && (snapshot.date < watermark.date || olderCapture
+    || (sameDay && snapshot.time < watermark.time && !rechecked));
   const minuteBack = sameDay && (snapshot.evidence.lastMinute && snapshot.evidence.lastMinute < watermark.lastMinute
     || snapshot.evidence.minuteFetchedAt && snapshot.evidence.minuteFetchedAt < watermark.minuteFetchedAt);
   if (regressed) {
@@ -60,6 +63,7 @@ export async function capturePosition(db: D1Database, user: string, key: string,
   const advance = !minuteBack && snapshot.quality.continuous;
   const next = regressed || !snapshot.fetchedAt ? watermark : {
     date: snapshot.date, time: snapshot.time, fetchedAt: snapshot.fetchedAt,
+    ...(snapshot.evidence.crossCheck?.status === "conflict" ? { crossCheck: snapshot.evidence.crossCheck, quoteKind: snapshot.quoteKind } : {}),
     lastMinute: advance ? snapshot.evidence.lastMinute : sameDay ? watermark.lastMinute : undefined,
     minuteFetchedAt: advance ? snapshot.evidence.minuteFetchedAt : sameDay ? watermark.minuteFetchedAt : undefined,
   };

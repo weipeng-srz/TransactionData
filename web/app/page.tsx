@@ -19,6 +19,8 @@ import HoldingSyncReceipt from "./features/portfolio/HoldingSyncReceipt";
 import HistoricalNews from "./features/portfolio/HistoricalNews";
 import AnnouncementAlignment from "./features/portfolio/AnnouncementAlignment";
 import SignalInspection from "./components/SignalInspection";
+import ResearchEvidenceCard from "./components/ResearchEvidenceCard";
+import { buildResearchEvidence, dailyProvider } from "./lib/researchEvidence";
 import "./components/research-tools.css";
 import { guideSample, sampleChange, studyUrl, locateStudyRange, type StudyLibrary, type StudyView, type LayerPreset } from "./lib/studyView";
 import { StudyShare } from "./components/StudyShare";
@@ -835,7 +837,9 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     date: latestDaily.date, time: "", price: latestDaily.close, previousClose: dailyCandles.at(-2)?.close ?? null,
     source: marketSourceLabel, quoteKind: dailySignalSeries.closed ? "daily-close" : "daily-bar",
   } : undefined), selectedMarket);
-  const closeQuoteLabel = closeReview.evidence?.valuationOnly ? "收盘交叉核对 · 仅估值" : closeReview.conflict ? "收盘价冲突 · 仅供核对"
+  const quoteConflict = displaySnapshot?.crossCheck?.status === "conflict";
+  const closeQuoteLabel = quoteConflict ? "多源报价冲突 · 仅供核对"
+    : closeReview.evidence?.valuationOnly ? "收盘交叉核对 · 仅估值" : closeReview.conflict ? "收盘价冲突 · 仅供核对"
     : retainedClose && verifiedDate ? "沿用已核验收盘" : closeReview.evidence?.independentClose ? "独立收盘已核对"
     : closeDate && closeDate === closeReview.date && !staleQuote
     ? selectedMarket === "US" ? "常规收盘报价已到（延时源）" : "收盘报价已到"
@@ -1050,7 +1054,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
           const resultCandles = aggregateCandles(parsed.rows, resultCode, "1d");
           const source = `${resultName ? `${resultName} · ` : ""}${resultCode} · ${market === "US" ? "美股日 K" : "最多5年前复权日K"}`;
           const receivedAt = cachedAt ?? new Date().toISOString();
-          const dailyHistory = readHoldingDailyHistory(parsed, resultCode, market, source, receivedAt, csv);
+          const dailyHistory = readHoldingDailyHistory(parsed, resultCode, market, dailyProvider(csv, parsed.priceBasis), receivedAt, csv);
           const previous = dataset.dailyHistory;
           const clock = exchangeClock(market, new Date(receivedAt));
           if (dailyHistory.dataAt > clock.date || dailyHistory.observedAt > clock.date + " " + clock.time) {
@@ -1386,25 +1390,22 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   };
 
   const exportResearchReport = () => {
+    const exportedAt = new Date().toISOString();
     const report = buildResearchReport({
       benchmarkName: `${benchmarkName} (${benchmarkCode})${benchmarkPending ? " · 复权待核验，已排除" : benchmarkCandles.length ? "" : " · 数据缺失"}`,
-      code: selectedCode,
+      ...researchInputs,
       name: selectedName,
       timeframe,
       candles,
       conclusion: klineConclusion,
       backtest: signalBacktest,
-      priceBasis: dataset.priceBasis,
-      financialDataset, newsDataset, market: selectedMarket, marketLoad, newsLoad, financialLoad,
-      pricePending, pricePendingReason: closeReview.conflict || closeReview.pendingUSClose ? closeReview.reason : undefined,
-      marketObservedAt: freshness.market, isFund: showFund,
-      generatedAt: new Date().toLocaleString("zh-CN", { hour12: false }),
+      newsDataset, newsLoad, marketObservedAt: freshness.market, generatedAt: exportedAt,
     });
     const blob = new Blob([report], { type: "text/markdown;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = `${selectedCode}-${timeframe}-research-report.md`;
+    anchor.download = `${selectedCode}-${timeframe}-${exportedAt.replaceAll(":", "-")}-research-report.md`;
     anchor.click();
     URL.revokeObjectURL(url);
     setWorkspaceNotice("研究报告已导出；也可使用“打印 / PDF”生成版式化文件。");
@@ -1455,6 +1456,16 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
 
   const fund = selectedMarket === "US" ? fundObjectives.get(selectedCode) : undefined;
   const showFund = Boolean(fund) || (selectedMarket === "US" && identifiedFundCode === selectedCode);
+  const researchInputs = {
+    code: selectedCode, market: selectedMarket, marketLoad, priceBasis: dataset.priceBasis,
+    pricePending, pricePendingReason: closeReview.conflict || closeReview.pendingUSClose ? closeReview.reason : undefined,
+    financialDataset, financialLoad, isFund: showFund,
+    observations: {
+      history: retainedClose?.history ?? dataset.dailyHistory,
+      quote: retainedClose?.quote ?? liveQuote ?? (displaySnapshot ? { ...displaySnapshot, quoteRefreshFailed: true } : null),
+      retainedAt: retainedClose?.at, demo: isDemo,
+    },
+  };
   const sources = showFund ? [marketLoad, newsLoad] : [marketLoad, financialLoad, newsLoad];
   const cachedSources = [marketLoad, newsLoad].flatMap(({ cachedAt }, index) => {
     if (!cachedAt) return [];
@@ -1530,7 +1541,8 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
       {shareNotice?.tab === stockView && <p className="study-note" role="status">{shareNotice.text}</p>}
       {workspaceNotice && <p className="study-note" role="status">{workspaceNotice}</p>}
       {priceReview && !closeReview.conflict && <PriceReviewNote review={priceReview} />}
-      {closeReview.conflict ? <p className="study-note" role="alert">{closeReview.evidence?.date || closeReview.date} {selectedMarket === "US" ? "美东" : "北京"} · 日 K 未定稿 · {closeReview.reason}。
+      {quoteConflict ? <p className="study-note" role="alert">{displaySnapshot?.date} · {displaySnapshot?.crossCheck?.detail}。暂停估值、当日盈亏、B/S、评分和回测，等待新报价。可在分时行情查看两源原始数据。</p>
+      : closeReview.conflict ? <p className="study-note" role="alert">{closeReview.evidence?.date || closeReview.date} {selectedMarket === "US" ? "美东" : "北京"} · 日 K 未定稿 · {closeReview.reason}。
         {isolated ? "暂停估值、B/S、评分和回测。" : "仅限估值，暂停日收益定稿、B/S、评分和回测。"}{stopReviewDate ? "已停止本交易日自动日 K 复核，取得新证据后请手动刷新。" : "等待独立收盘证据，将自动重试。"}{reviewFailed && "上次复核失败，保留旧行情。"}</p>
         : pricePending && !closeReview.pendingUSClose && <p className="study-note" role="status">权益或价格口径待核验，暂停日线信号、评分、持仓参考和回测。{!priceReview?.valuationBlocked && displayPrice != null && !staleQuote && "原始报价可用于估算市值和成本浮盈，不代表含权益的总回报。"}</p>}
       {retainedClose && <p className="study-note" role="status">本次刷新未取得完整证据，沿用 {new Date(retainedClose.at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })}（北京时间）的收盘核验。</p>}
@@ -1973,7 +1985,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
           </details> : null}
           <RealtimeTradingPanel userId={user?.id} snapshot={displaySnapshot} priceReview={priceReview} minuteSignals={activeRealtime?.minutes} minutesStale={activeRealtime?.view.minutesStale} lastDailyDate={latestDaily?.date}
             minuteIssue={activeRealtime?.view.minuteIssue}
-            signalPauseReason={closeReview.conflict ? "收盘价冲突"
+            signalPauseReason={quoteConflict ? "多源报价冲突" : closeReview.conflict ? "收盘价冲突"
               : closeReview.pendingUSClose ? "等待收盘价核验" : undefined}
             minuteDaily={liveQuote && dataset.priceBasis === "前复权" && marketLoad.phase === "success" && realtimeLoad.phase === "success" ? {
               candles: dailyCandles, factorOn: (date: string) => dataset.dailyContexts[date]?.adjustmentFactor,
@@ -2019,6 +2031,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
       </WorkspacePanel>
 
       <WorkspacePanel id="stock" view="notes" active={stockView}>
+        {user && (stockView === "notes" || printing) && <ResearchEvidenceCard evidence={buildResearchEvidence(researchInputs)} />}
         {user ? <StockReviewEntry
           key={`${selectedMarket}:${selectedCode}`}
           code={selectedCode}

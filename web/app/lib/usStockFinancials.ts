@@ -152,7 +152,8 @@ async function loadUSCompany(normalized: string, signal: AbortSignal, researchQu
   const ttmRevenue = latest.ttm.revenue;
   const ttmProfit = latest.ttm.parentNetProfit;
   const ttmCashFlow = latest.ttm.operatingCashFlow;
-  const asOfDate = quote?.code === normalized && validFactDate(quote.date) && quote.date >= latest.noticeDate
+  const asOfDate = quote?.code === normalized && !("crossCheck" in quote && quote.crossCheck?.status === "conflict")
+    && validFactDate(quote.date) && quote.date >= latest.noticeDate
     ? quote.date : "";
   const price = asOfDate ? quote?.price ?? null : null;
   // A later share-count filing cannot be priced with an earlier close.
@@ -186,6 +187,10 @@ async function loadUSCompany(normalized: string, signal: AbortSignal, researchQu
     analysis: { periods, latestReportDate: latest.reportDate, sourceScope: "SEC Company Facts · USD · 公司财政年度 FY · 正式申报" },
     source: "美国 SEC Company Facts（美元口径）",
     fetchedAt: filing.fetchedAt,
+    valuationEvidence: asOfDate && quote && "fetchedAt" in quote ? {
+      code: normalized, market: "US", currency: "USD", asOfDate,
+      source: quote.source, time: quote.time, fetchedAt: quote.fetchedAt, sharesFiled: filing.shares?.filed,
+    } : undefined,
   };
 }
 

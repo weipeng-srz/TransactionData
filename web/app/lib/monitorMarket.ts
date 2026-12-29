@@ -16,7 +16,8 @@ import { createRequestDeadline } from "./requestDeadline.ts";
 import { sharedDaily } from "./marketSnapshotCache.ts";
 import { marketCadence } from "./marketCadence.ts";
 import { equitySessionClose } from "./equitySessions.ts";
-import { hasQuotePrice, provisionalProfitReason, sessionHoldingProfit, staleTradingQuote } from "./quoteEvidence.ts";
+import { hasQuotePrice, provisionalProfitReason, sessionHoldingProfit, staleTradingQuote, unresolvedQuoteConflict,
+  type QuoteEvidence } from "./quoteEvidence.ts";
 import { buildSignalObservation, type SignalObservation } from "./holdingSignalTimeline.ts";
 import { inspectDailySignals } from "./signalEvidence.ts";
 import { marketOf, stockStorageKey, type StockMarket } from "./security.ts";
@@ -46,6 +47,7 @@ export function parseMonitorDaily(body: string, stock: StockHolding, now: Date) 
 }
 
 type Daily = ReturnType<typeof parseMonitorDaily>;
+type QuoteWatermark = Pick<QuoteEvidence, "date" | "time" | "crossCheck" | "quoteKind">;
 const dailyCache = new Map<string, { data: Daily; at: number; session: string }>();
 
 async function loadDaily(stock: StockHolding, signal: AbortSignal) {
@@ -69,9 +71,15 @@ async function loadDaily(stock: StockHolding, signal: AbortSignal) {
   return data;
 }
 
-export function evaluateHolding(stock: StockHolding, snapshot: SharedRealtimeSnapshot | null, daily: Daily | null, now: Date) {
+export function evaluateHolding(stock: StockHolding, snapshot: SharedRealtimeSnapshot | null, daily: Daily | null, now: Date,
+  watermark?: QuoteWatermark) {
   const key = stockStorageKey(stock), market = marketOf(stock);
   const clock = monitorCadence(market, now);
+  // A scheduled capture starts a fresh feed. Carry forward a disputed print
+  // before deriving valuation, signals and feed labels from a single-source retry.
+  if (watermark && snapshot && !("quoteUnavailable" in snapshot) && unresolvedQuoteConflict(watermark, snapshot)) {
+    snapshot = { ...snapshot, crossCheck: watermark.crossCheck };
+  }
   const raw: PortfolioQuote = snapshot ? applyPortfolioSnapshot(empty, snapshot, market)
     : { ...empty, status: "error", quoteRefreshFailed: true, realtimeFetch: "error" };
   const quote = { ...raw, candles: daily?.candles ?? [], dailyHistory: daily?.history,
@@ -111,7 +119,7 @@ export function evaluateHolding(stock: StockHolding, snapshot: SharedRealtimeSna
   return {
     observations,
     snapshot: {
-      date: quote.date, time: quote.time, fetchedAt: quote.fetchedAt, price: view.price, rawPrice: quote.price,
+      date: quote.date, time: quote.time, fetchedAt: quote.fetchedAt, price: view.price, rawPrice: quote.price, quoteKind: quote.quoteKind,
       previousClose: view.previousClose, changePct: view.changePct, volume: quote.volume, source: quote.source,
       profit: profitIssue ? null : profit, estimatedProfit: profitIssue ? profit : null, profitIssue,
       quality: {
@@ -122,7 +130,7 @@ export function evaluateHolding(stock: StockHolding, snapshot: SharedRealtimeSna
         issues,
       },
       evidence: {
-        feeds, book: view.book, close: { verified: close.verified, conflict: close.conflict, reason: close.reason,
+        feeds, book: view.book, crossCheck: quote.crossCheck, close: { verified: close.verified, conflict: close.conflict, reason: close.reason,
           dailyPrice: daily?.history.bars.get(quote.date)?.close, minutePrice: last?.close },
         minuteCoverage: minuteCoverage(market, snapshot),
         minuteCount: quote.minuteSignals?.count ?? 0, firstMinute: quote.minuteSignals?.firstTime,
@@ -132,7 +140,7 @@ export function evaluateHolding(stock: StockHolding, snapshot: SharedRealtimeSna
   };
 }
 
-export async function collectHolding(stock: StockHolding, signal: AbortSignal) {
+export async function collectHolding(stock: StockHolding, signal: AbortSignal, watermark?: QuoteWatermark) {
   // Invoke the same provider routes and feed validation without a loopback HTTP
   // fetch. Never share an in-flight request across Worker execution contexts.
   const feed = createRealtimeFeed(async (url, init) => {
@@ -146,6 +154,6 @@ export async function collectHolding(stock: StockHolding, signal: AbortSignal) {
       deadline.run(() => loadDaily(stock, deadline.signal)).catch(() => null),
     ]);
     signal.throwIfAborted();
-    return evaluateHolding(stock, snapshot, daily, new Date());
+    return evaluateHolding(stock, snapshot, daily, new Date(), watermark);
   } finally { deadline.dispose(); }
 }

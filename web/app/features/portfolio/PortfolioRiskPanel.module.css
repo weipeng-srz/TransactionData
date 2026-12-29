@@ -1,0 +1,57 @@
+.panel {
+  min-width: 0;
+  margin-block: 10px;
+  padding: 0 16px;
+  border: 1px solid var(--portfolio-border);
+  border-radius: 12px;
+  background: var(--portfolio-surface);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.panel[open] { padding-bottom: 8px; }
+.panel summary { cursor: pointer; padding-block: 11px; font-weight: 600; }
+.panel > summary > span { margin-inline-start: 10px; font-weight: 400; color: var(--portfolio-secondary); }
+.panel :is(summary, .scroll):focus-visible { outline: 2px solid var(--portfolio-blue); outline-offset: 1px; }
+.panel summary:hover, .panel[open] > summary { color: var(--portfolio-blue); }
+.panel p { margin: 7px 0; color: var(--portfolio-secondary); }
+.panel label { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; white-space: nowrap; }
+.panel select {
+  min-width: 0;
+  max-width: 16rem;
+  min-height: 36px;
+  padding: 4px 8px;
+  border: 1px solid var(--portfolio-border-strong);
+  border-radius: 8px;
+  background: var(--portfolio-surface-solid);
+  color: inherit;
+}
+.group { margin-top: 12px; padding-block: 12px 4px; border-top: 1px solid var(--portfolio-border); }
+.group header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; }
+.group h3 { margin: 0; font-size: 15px; }
+.group button { color: var(--portfolio-blue); cursor: pointer; background: none; border: 0; padding: 0; text-align: left; }
+.group button:hover { text-decoration: underline; }
+.scrollHint { display: none; }
+.scroll, .issues ul { overflow: auto; max-height: min(48vh, 440px); margin: 10px 0; }
+.scroll table { width: 100%; min-width: 34rem; border-spacing: 0; text-align: right; }
+.scroll :is(th, td) { padding: 5px 10px; border-bottom: 1px solid var(--portfolio-border); }
+.scroll thead th { position: sticky; top: 0; background: var(--portfolio-surface-solid); color: var(--portfolio-secondary); z-index: 1; }
+.scroll th:first-child { text-align: left; }
+.scroll small { display: inline-block; margin-left: 8px; color: var(--portfolio-secondary); font-size: 12px; font-weight: 400; }
+.scroll tbody tr:is(:hover, :focus-within) { background: var(--portfolio-muted-surface); }
+.issues summary, .caution { color: var(--portfolio-amber); }
+.issues ul { list-style: none; padding: 0; }
+.issues li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
+.issues li span { color: var(--portfolio-secondary); }
+@media (max-width: 600px) {
+  .panel { padding-inline: 10px; }
+  .panel > summary > span { display: block; margin-left: 1em; }
+  .panel select { min-height: 44px; }
+  .scrollHint { display: block; font-size: 12px; }
+  .scroll table:has(thead th:nth-child(3):last-child) { min-width: 0; }
+  .scroll :is(th, td) { padding-inline: 5px; }
+  .scroll td { white-space: nowrap; }
+  .scroll th:first-child { position: sticky; left: 0; max-width: 9rem; background: var(--portfolio-surface-solid); }
+  .scroll thead th:first-child { z-index: 2; }
+  .scroll small { display: block; margin: 0; }
+}

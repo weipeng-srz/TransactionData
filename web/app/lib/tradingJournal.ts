@@ -2,6 +2,7 @@
 import { cnStockCodePattern, usStockSymbolPattern } from "./security.ts";
 import { equitySessionClose } from "./equitySessions.ts";
 import { accountDataMaxBytes } from "./accountData.ts";
+import { maxReviewCitations, reviewCitationId, validReviewCitation, type ReviewCitation } from "./reviewCitation.ts";
 
 export const JOURNAL_STORAGE_KEY = "trendsight.trading-journal.v1";
 const MAX_ENTRIES = 10_000;
@@ -29,12 +30,18 @@ export type RuleCheck = {
   note: string;
 };
 
+export type ReviewDecision = {
+  verdict: "confirmed" | "refuted" | "undetermined";
+  citations: ReviewCitation[];
+};
+
 export type FollowUp = {
   plannedDate: string;
   reviewedDate: string;
   action: "done" | "postpone" | "observe";
   result: string;
   nextDate: string;
+  assessment?: ReviewDecision & { thesis: string; nextAction: string; reviewedAt: string };
 };
 
 export type ReviewEntry = {
@@ -305,11 +312,38 @@ function parseCheck(value: unknown): RuleCheck {
   return { ...check } as RuleCheck;
 }
 
-function parseFollowUps(value: unknown, date: string): FollowUp[] {
+function parseAssessment(raw: unknown, check: FollowUp, entry: ReviewEntry) {
+  const data = object(raw, ["verdict", "citations", "thesis", "nextAction", "reviewedAt"], "复核判定");
+  oneOf(data.verdict, check.action === "done" ? ["confirmed", "refuted", "undetermined"] : ["undetermined"], "假设判定");
+  string(data.thesis, "复核时的假设", MAX_TEXT_LENGTH, data.verdict !== "undetermined");
+  string(data.nextAction, "复核时的下一步");
+  timestamp(data.reviewedAt, "复核时刻");
+  const reviewed = new Date(String(data.reviewedAt));
+  if (chinaDateFormatter.format(reviewed) !== check.reviewedDate) throw new Error("复核时刻与复核日期不符");
+  if (reviewed.valueOf() > Date.now() || reviewed.valueOf() > Date.parse(entry.updatedAt)) {
+    throw new Error("复核时刻不能晚于现在或记录更新时间");
+  }
+  list(data.citations, "复核事件", maxReviewCitations);
+  const ids = new Set<string>();
+  const citations = data.citations.map(item => {
+    if (!validReviewCitation(item, entry.market, entry.code) || Date.parse(item.receivedAt) > reviewed.valueOf()) {
+      throw new Error("复核事件的证券、来源或时刻无效，请核对证券与原记录");
+    }
+    const id = reviewCitationId(item);
+    if (ids.has(id)) throw new Error("复核事件重复");
+    ids.add(id);
+    return { ...item };
+  });
+  return { ...data, citations } as NonNullable<FollowUp["assessment"]>;
+}
+
+function parseFollowUps(value: unknown, entry: ReviewEntry): FollowUp[] {
   list(value, "复核历史", 1000);
-  let planned = date;
+  let planned = entry.reviewDate;
   return value.map((row) => {
-    const item = object(row, ["plannedDate", "reviewedDate", "action", "result", "nextDate"], "复核");
+    const keys = ["plannedDate", "reviewedDate", "action", "result", "nextDate"];
+    if (row && typeof row === "object" && Object.hasOwn(row, "assessment")) keys.push("assessment");
+    const item = object(row, keys, "复核");
     oneOf(item.action, ["done", "postpone", "observe"], "复核操作");
     string(item.result, "复核结果", 2000, true);
     for (const key of ["plannedDate", "reviewedDate", "nextDate"]) string(item[key], "复核日期", 10);
@@ -320,7 +354,7 @@ function parseFollowUps(value: unknown, date: string): FollowUp[] {
       throw new Error("请为延期或再次观察选择晚于复核日的日期");
     }
     planned = check.nextDate;
-    return { ...check };
+    return "assessment" in item ? { ...check, assessment: parseAssessment(item.assessment, check, entry) } : { ...check };
   });
 }
 
@@ -328,9 +362,16 @@ export function nextReviewDate(entry: ReviewEntry): string {
   return entry.followUps?.at(-1)?.nextDate ?? entry.reviewDate;
 }
 
-export function followUpReview(entry: ReviewEntry, action: FollowUp["action"], result: string, nextDate: string): ReviewEntry {
-  const check = { plannedDate: nextReviewDate(entry), reviewedDate: todayInChina(), action, result: result.trim(), nextDate: action === "done" ? "" : nextDate };
-  return { ...entry, followUps: parseFollowUps([...(entry.followUps ?? []), check], entry.reviewDate), updatedAt: new Date().toISOString() };
+export function followUpReview(entry: ReviewEntry, action: FollowUp["action"], result: string, nextDate: string, decision?: ReviewDecision): ReviewEntry {
+  const now = new Date();
+  const updatedAt = now.toISOString();
+  const check: FollowUp = {
+    plannedDate: nextReviewDate(entry), reviewedDate: chinaDateFormatter.format(now), action,
+    result: result.trim(), nextDate: action === "done" ? "" : nextDate,
+    ...(decision && { assessment: { ...decision, thesis: entry.thesis, nextAction: entry.nextAction, reviewedAt: updatedAt } }),
+  };
+  const updated = { ...entry, updatedAt };
+  return { ...updated, followUps: parseFollowUps([...(entry.followUps ?? []), check], updated) };
 }
 
 function parseEntry(value: unknown, validate = true): ReviewEntry {
@@ -365,7 +406,7 @@ function parseEntry(value: unknown, validate = true): ReviewEntry {
   timestamp(entry.createdAt, "创建时间");
   timestamp(entry.updatedAt, "更新时间");
   const result = { ...entry, tags: [...entry.tags as string[]], mistakes: [...entry.mistakes as string[]], ruleChecks } as ReviewEntry;
-  if ("followUps" in entry) result.followUps = parseFollowUps(entry.followUps, result.reviewDate);
+  if ("followUps" in entry) result.followUps = parseFollowUps(entry.followUps, result);
   if ("quoteTime" in entry) string(entry.quoteTime, "行情时点", 120, true);
   const errors = validate ? validateReviewEntry(result) : [];
   if (errors.length) throw new Error(`复盘「${result.title || result.id}」：${errors.join("；")}`);

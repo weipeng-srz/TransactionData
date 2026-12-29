@@ -66,6 +66,7 @@ import { summarizePortfolioFeeds, type PortfolioRetryTarget } from "../features/
 import { requestPortfolioText, runPortfolioLoads } from "../features/portfolio/portfolioLoads";
 import { createRequestDeadline } from "../lib/requestDeadline";
 import PositionMonitor from "../features/portfolio/PositionMonitor";
+import PortfolioRiskPanel from "../features/portfolio/PortfolioRiskPanel";
 import { annotateMinuteObservation, buildHoldingRowEvidence, matchesHoldingFilter, filterHoldingLevels, type HoldingQuickFilter } from "../features/portfolio/holdingRowEvidence";
 import { buildSignalObservation } from "../lib/holdingSignalTimeline";
 import { useHoldingSignalTimeline } from "../features/portfolio/useHoldingSignalTimeline";
@@ -496,6 +497,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
           amount: latest?.amount ?? null,
           time: "",
           fetchedAt: undefined,
+          crossCheck: undefined,
           quoteKind: latest && latest.date < exchangeClock(market, now).date ? "daily-close" : "daily-bar",
           marketStatus: "日 K 回退",
           source,
@@ -1126,6 +1128,10 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
                 showStockList();
               }} />}
           </div>
+          {hydrated && user && workspaceView === "holdings" && holdingStocks.length > 0 && !holdingsSync.invalidBook &&
+            <PortfolioRiskPanel key={user.id} holdings={holdings} quotes={quotes} feedQuotes={feedQuotes}
+              paused={holdingsSync.pending || holdingsSync.undoPending}
+              open={key => onOpenStock(key, undefined, holdingStocks.map(stockRouteKey))} />}
           <div className={styles.monitorBar}>
           {hydrated && user && (workspaceView === "holdings" || portfolioStocks.length > 0 || holdingsSync.closed.length > 0 ||
             holdingsSync.pending || holdingsSync.invalidBook) && <PositionMonitor sync={holdingsSync} stocks={holdingStocks} watchlist={watchlist}

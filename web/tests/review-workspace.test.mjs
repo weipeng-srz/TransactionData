@@ -899,3 +899,29 @@ test("backup preview checks compact UTF-8 bytes and cannot offer to undo an alre
   assert.match(text(harness.render()), /不会撤回/);
   assert.ok(button(harness.render(), "关闭预览"));
 });
+
+test("research handoff retains sector locally; stale account controls cannot submit a decision", async () => {
+  const storage = memoryStorage();
+  storage.setItem("ticklens.screener-research-pool.v1", JSON.stringify([
+    { symbol: "AAPL", market: "US", hypothesis: "利润率修复", invalidation: "毛利率下滑", sector: "消费电子", reviewDate: "2099-01-01" },
+  ]));
+  const pool = workspace(storage, "https://example.test/review?stock=US%3AAAPL&from=pool&compose=1");
+  assert.equal(editor(pool).props.entry.tags[0], "行业·消费电子");
+  assert.doesNotMatch(decodeURIComponent(pool.location.href), /利润率|消费电子/);
+  pool.unmount();
+
+  const original = validEntry({ reviewDate: "2026-10-15", status: "complete" });
+  journal.saveJournal(storage, { ...journal.emptyJournal(), entries: [original] });
+  const harness = workspace(storage);
+  const submit = nodes(harness.render(), node => node.type === ReviewFollowUp)[0].props.onSubmit;
+  const decision = { verdict: "refuted", citations: [] };
+  harness.setUser("bob");
+  assert.equal(await submit("done", "推翻", "", decision), false);
+  assert.equal(journal.readJournal(storage).entries[0].followUps, undefined);
+  harness.setUser("alice");
+  assert.equal(await submit("done", "推翻", "", decision), true);
+  const recorded = journal.readJournal(storage).entries[0].followUps[0];
+  assert.equal(recorded.assessment.verdict, "refuted");
+  assert.equal(recorded.assessment.thesis, original.thesis);
+  assert.equal(recorded.assessment.nextAction, original.nextAction);
+});

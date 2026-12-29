@@ -341,3 +341,28 @@ test("a source review deleted in one window cannot be auto-merged with a new rul
   assert.equal(compatible.overlaps, 0);
   assert.equal(JSON.parse(compatible.combined).rules[0].sourceEntryId, entry.id);
 });
+
+test("scheduled decisions and citations survive authenticated storage and reject a substituted source on PUT", async t => {
+  const { followUpReview } = await import("../app/lib/tradingJournal.ts");
+  const api = database(t);
+  const alice = await api.register("alice");
+  const bob = await api.register("bob");
+  const state = journal();
+  state.entries[0] = followUpReview(state.entries[0], "done", "已核对原始报道", "", {
+    verdict: "confirmed",
+    citations: [{ stock: "600519", kind: "news", source: "样例", title: "订单公告",
+      url: "https://example.test/event", publishedAt: "2026-01-13", receivedAt: "2026-01-14T01:00:00.000Z" }],
+  });
+  assert.equal((await put(alice.fetch, write(alice.user.id, state))).status, 200);
+  api.reopen();
+  const reloaded = createAccountStorageClient(alice.fetch);
+  await reloaded.hydrate(alice.user.id);
+  assert.deepEqual(readJournal(reloaded.storage), state);
+  const other = createAccountStorageClient(bob.fetch);
+  await other.hydrate(bob.user.id);
+  assert.equal(readJournal(other.storage).entries.length, 0);
+  const corrupt = structuredClone(state);
+  corrupt.entries[0].followUps[0].assessment.citations[0].url = "data:text/html,foo";
+  assert.equal((await put(alice.fetch, write(alice.user.id, corrupt, { revision: 1 }))).status, 400);
+  assert.deepEqual(JSON.parse(api.rows()[0].value), state);
+});

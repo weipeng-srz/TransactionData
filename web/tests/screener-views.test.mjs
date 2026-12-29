@@ -23,6 +23,8 @@ function loadView(name) {
       if (module === "next/link") return { default: (props) => React.createElement("a", props) };
       if (module.endsWith("security")) return { stockRouteKey };
       if (module.endsWith("screenerAssessment")) return assessment;
+      if (module.endsWith("ReviewEvents")) return { default: ({ code, market, sector }) =>
+        React.createElement("span", { "data-event-key": market + ":" + code }, sector) };
       if (module.endsWith(".css")) return { default: new Proxy({}, { get: (_, key) => key }) };
       throw new Error(`Unexpected view dependency: ${module}`);
     },
@@ -137,4 +139,13 @@ test("narrow desktop candidate tables allow scores to fit before sticky actions"
   assert.match(narrow, /\.tableWrap:not\(\.compactResults\) table\s*\{[^}]*min-width: 0;/);
   assert.match(narrow, /\.tableWrap \.stockCell > span\s*\{[^}]*display: none;/);
   assert.match(narrow, /\.tableWrap \.scoreButton\s*\{[^}]*white-space: nowrap;/);
+});
+
+test("research event panels receive a scoped symbol and sector and exclude research-only Beijing listings", () => {
+  const html = renderToStaticMarkup(React.createElement(ResearchPoolView, { ...poolProps, entries: [
+    { ...entries[0], market: "US", symbol: "AAPL", sector: "消费电子" },
+    { ...entries[0], symbol: "920982" },
+  ] }));
+  assert.match(html, /data-event-key="US:AAPL">消费电子/);
+  assert.doesNotMatch(html, /data-event-key="CN:920982"/);
 });

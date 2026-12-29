@@ -73,11 +73,13 @@ Web 页面通过同域 API 获取数据。历史行情、成交下载和新闻�
 
 ## 单日成交明细 CSV
 
-[`POST /api/local-stock-trades`](../web/app/api/local-stock-trades/route.ts) 接收 `{ code, date, name?, previousClose? }`，正文最多 2048 字节。`date` 为当前快照的北京时间交易日，须与腾讯成交时间线日期一致。时间线不可用或错日时返回 502，不能以请求日期替上游补日期。成功响应为带 BOM 的 UTF-8 CSV，附件名为 `<code>-<date>-level1-trades.csv`，不缓存。
+[`POST /api/local-stock-trades`](../web/app/api/local-stock-trades/route.ts) 接收 `{ code, date, name?, previousClose? }`，正文最多 2048 字节。`date` 为当前快照的北京时间交易日，须与有效时间线一致。时间线不可用时需同日快照与带日期的分批源。错日或无法确认日期返回 502，不能以请求日期替上游补日期。成功响应为带 BOM 的 UTF-8 CSV，附件名为 `<code>-<date>-level1-trades.csv`，不缓存。
 
 [生成器](../web/app/lib/dailyTrades.ts)先写 `#META`，再按交易日期、成交时间、数据序号、股票代码、股票名称、成交价格（元）、价格变动（元）、涨跌幅（%）、成交量（手）、成交量（股）、成交笔数、成交金额（元）、性质、原始性质代码、交易时段、数据级别输出。1 手折 100 股。价格和变动保留三位小数，金额两位。变动优先使用来源字段，否则与前一条比较，首条优先对比昨收。缺昨收时涨跌幅留空。
 
-两路均为 L1 聚合切片。`#META` 标明实际来源、粒度、成交笔数与金额口径、末条时刻（北京时间）和采集时间（UTC）。东方财富排除零笔快照，提供切片成交笔数，金额按成交价乘股数估算。主源无有效数据、切片重复或时点倒退时尝试腾讯分页明细，约 3 秒一片，沿用上游金额，成交笔数留空。分页须核对证券、页码、跨页序号和时间顺序，失败不拼接残缺文件。见[沪深源回归](../web/tests/cn-provider-integrity.test.mjs)。
+东财和腾讯都提供 L1 聚合切片。东财排除零笔快照，提供切片成交笔数，金额按价格乘股数估算。腾讯约 3 秒一片，沿用上游金额，笔数留空。数据序号表示文件内顺序，原始分页连续性另核对。收盘后有元级快照时优先取腾讯。见[核验流程](quote-trade-verification.md#怎样核对成交明细)。
+
+`#META` 记录来源、粒度、成交笔数和金额口径、末条时间、采集时间，新增核验源、序号核验、核验说明与净差口径（暂停、仅观察、常规段金额相符）。常规段和盘后段分别记录状态、条数、合计、快照、差额和容差，取数前后分别保留北京时间、UTC 采集时间、日额和盘后额。金额以元计，缺失留空。暂停时各窗口净差均为空。回读校验各段与原始行，带核验字段的文件仅在两段均相符时允许按完整行情导入。兼容缺少核验字段的旧 CSV，未授予核验状态。
 
 [切片资金统计](../web/app/lib/levelOneFlow.ts)复用下载文件的 16 列和 `#META` 交易时段口径。按全量、单条 ≥300 万元、单条 ≥500 万元分别统计，三组有重叠。连续竞价中 `2/B` 为主动买、`1/S` 为主动卖，其他方向及非连续竞价记录计入未知。净差为已分类买额减卖额，未取得已分类金额时留空。覆盖率以已分类金额占总额的比例计算。累计含所有时段，最近 5/15 自然分钟以最后一条常规记录为右端点，左开右闭，与紧邻等长前窗比较。分段趋势按上午、下午分别起算。
 
@@ -171,6 +173,8 @@ A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次�
 
 ### 实时快照与分钟行情
 
+可选 [`crossCheck`](../web/app/lib/quoteCrossCheck.ts) 含 `status/detail/primary/secondary?`。状态为 `matched/conflict/incomparable/unavailable`。各源各自记录代码、来源、交易日、时钟、采集时刻和可用量价，`volumeStep/amountStep` 为换算至股、原币后的精度。日 K 来源没有报价时刻时留空。可比报价冲突会阻断计价与信号。盯盘快照 `evidence.crossCheck` 与 `quoteKind` 兼容已有记录，详见[争议处理](quote-trade-verification.md#冲突解除)。
+
 两市的 `date/time` 表示交易所当地报价时点，`fetchedAt` 和 `minuteFetchedAt` 分别为报价、分钟的 UTC ISO 采集时间。各自按响应完成时计时。价格与 `change` 为每股原币，`changePct` 为百分数，`volume` 按股，`amount` 按人民币元或美元。五档 `bids/asks` 按 `level` 标识原始档位，缺档不可按数组位置推断。美股无盘口时返回空数组。
 
 [美股常规盘](../web/app/lib/usStockRealtime.ts)延时报价带 `quoteKind: "delayed"`，来源时点无法核实时保留空日期和时间。缺失开高低的零占位不能用于 OHLC 核验。日 K 备用价带 `"daily-close"` 或 `"daily-bar"`，只提供交易日，昨收须来自紧邻的上一交易日。从该前一交易日起，只要已观测的日线存在价量异常便拒绝备用价，不能用两个更早的交易日掩盖最新坏行。更早的价量异常不单独阻断这一对价格。`amountEstimated: true` 标记按常规报价或日 K 原始收价乘股数估算的金额。`usExtended` 可携带最新一条扩展时段的 `date/time/session/price/volumeVerified`，不覆盖常规盘。`minuteCandles` 仅含同报价日的常规盘分钟，按美东分钟末标识。无分钟时返回空数组。
@@ -202,6 +206,8 @@ A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次�
 - `shanghaiHistory[]` 按已结束的共同交易日保留上证指数 OHLC，`amountCny` 为上证和深证综指同日成交额合计，单位元。客户端量价分析缺相邻前一交易日时返回 `null`。此前连续 5 或 20 个交易日不足时，分别将 `amountVs5DayPct`、`fiveDayPriceChangePct` 或 `amountVs20DayPct` 置为 `null`。
 
 ### 公司财务与估值
+
+可选 `valuationEvidence` 保留证券、市场、币种、估值日、来源和采集时间，美股另列来源时点及股数申报日。旧缓存缺凭据不补授核验。个股复盘与导出共用[收盘和 PB 核验规则](research-evidence.md)，导出文件名含 UTC 生成时刻。
 
 两市财务接口均传 `{ code }`。公司结果为 [FinancialDataset](../web/app/lib/financials.ts)，含 `code/name`、`reports`、`analysis`、`snapshot`、`holderStructure`、`source` 和 UTC ISO `fetchedAt`。财报期末日 `reportDate`、披露日 `noticeDate`、估值快照日 `snapshot.asOfDate` 分开记录。缺失数值用 `null`，未知日期用空字符串，真实零保留。
 
@@ -250,6 +256,7 @@ A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次�
 
 [收益记录](../web/app/lib/portfolioEarnings.ts)沿用 `ticklens.portfolio-earnings.v1`，每个市场日按币种记录。快照的 `observedAt` 是 UTC 观察时刻，`quoteTime` 是计入持仓中最早的市场当地报价时刻。`priced/positions` 表示快照覆盖，`closeVerified: true` 表示快照当时全部持仓的收盘核验通过，金额为税费前估算。`observePortfolioEarnings` 另返回本轮 `current`，只在内存中展示。
 
+- 可选 `disputedClocks` 按持仓签名顺序记录各证券争议的交易所时刻，与 `closeTimes` 的采集毫秒一起防止同刻单源或旧标签恢复被撤销的收益。跨日只更正同持仓签名且同币种的已有记录。
 - 可选 `holdingsRevision` 为观察时已确认的持仓版本（正整数）。旧记录缺省保留未知，待保存的更改不借用旧版本。
 - 可选 `retainedCloses` 为已计入的同日沿用核验收盘只数，取值从 1 至 `priced`。与整日沿用早先完整快照分开显示。
 - 可选 `priceIssue: true` 仅用于 `incomplete_quotes` 的价格或权益冲突。`holdings_changed` 表示持仓变化缺少完整流水，其中 `unrecordedExit: true` 表示移除持仓却缺少卖出流水。以上两类状态的盈亏均为空，不计入合计。
@@ -312,7 +319,7 @@ A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次�
 - 日 K 导出含币种、市场、行情口径、采集时间和逐行状态。历史行使用来源元数据，实时拼接行使用对应快照。美东与北京本地时间分别标在列名中。默认排除未定稿，可选“含暂态”。若筛选后为空，只提示原因。末列新增 `成交额口径`，取值为“估算”“实时快照”或“来源提供”。成交量为零时 VWAP 留空。首行或紧邻的前一根尚未定稿时，涨跌和涨跌幅均留空，不跨过争议行另找基准。
 - 财务所见表格采用当前区间和显示模式。原值 CSV 每行包含指标、数值、币种、单位、报告期末日、披露日、财政年度、财季、口径和字段。金额无缩写，比例按表内百分值，零保留，缺失留空。
 - 持仓导入显式市场、币种、货币符号冲突会拒绝对应行。信号 CSV 附带日期、市场、证券、方向、周期、状态、未读等筛选、时间与条数。首见时间缺失保留未知。
-- `ticklens.screener-research-pool.v1` 条目兼容可选 `renewedAt/hypothesis/invalidation/reviewDate/outcome`。交易复盘兼容可选 `quoteTime/followUps`。复盘恢复仍需通过领域校验。
+- `ticklens.screener-research-pool.v1` 条目兼容可选 `renewedAt/hypothesis/invalidation/reviewDate/outcome`。交易复盘兼容可选 `quoteTime/followUps`。每次复核的 `assessment` 可保存假设、判定和至多 3 个原文引用，字段与校验见[事件复核](research-event-review.md)。复盘恢复仍需通过领域校验。
 
 ## 本机盯盘接口
 

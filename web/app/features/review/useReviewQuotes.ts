@@ -2,12 +2,23 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { equitySessionClose } from "../../lib/equitySessions.ts";
-import { exchangeClock } from "../../lib/quoteEvidence.ts";
+import { exchangeClock, rechecksCnClose, unresolvedQuoteConflict, type QuoteCheckStamp } from "../../lib/quoteEvidence.ts";
+import type { QuoteCrossCheck } from "../../lib/quoteCrossCheck.ts";
 import { isUSStockSymbol, normalizeUSSymbol } from "../../lib/security.ts";
 
 export type ReviewQuoteEntry = { market: "CN" | "US"; code: string };
 export type ReviewQuote = { price: number; updatedAt: string; asOfDate: string; asOfTime?: string; dailyClose?: true; stale?: true };
-type QuoteResponse = { code?: unknown; price?: unknown; date?: unknown; time?: unknown; source?: unknown; quoteKind?: unknown; fetchedAt?: unknown; error?: unknown };
+type QuoteResponse = { code?: unknown; price?: unknown; date?: unknown; time?: unknown; source?: unknown; quoteKind?: unknown; fetchedAt?: unknown; error?: unknown; crossCheck?: QuoteCrossCheck };
+
+type ReviewConflictStamp = QuoteCheckStamp & { capturedAt?: number };
+
+class ReviewQuoteConflict extends Error {
+  stamp: ReviewConflictStamp;
+  constructor(stamp: ReviewConflictStamp) {
+    super("多源报价冲突");
+    this.stamp = stamp;
+  }
+}
 
 export function uniqueReviewQuoteEntries(entries: ReviewQuoteEntry[]): ReviewQuoteEntry[] {
   const unique = new Map<string, ReviewQuoteEntry>();
@@ -45,6 +56,10 @@ export function reviewQuoteFromResponse(entry: ReviewQuoteEntry, snapshot: Quote
   if (date > received.date || (date === received.date && normalizedTime > received.time)) {
     throw new Error("行情时间晚于采集时点");
   }
+  if (snapshot.crossCheck?.status === "conflict") {
+    throw new ReviewQuoteConflict({ date, time: normalizedTime, quoteKind: entry.market === "US" ? "delayed" : undefined,
+      capturedAt: fetchedAt?.valueOf(), crossCheck: { status: "conflict" } });
+  }
   const dailyClose = snapshot.quoteKind === "daily-close" || (snapshot.quoteKind == null && /日\s*K/.test(String(snapshot.source)));
   let updatedAt = "行情时间未提供";
   if (entry.market === "CN" && date) {
@@ -77,11 +92,12 @@ export function currentObservationQuote(quote: ReviewQuote | undefined, market: 
 
 export async function loadReviewQuotes(
   entries: ReviewQuoteEntry[],
-  { signal, onQuote, onFailure, previous, fetchImpl = fetch, timeoutMs = 25_000 }: {
+  { signal, onQuote, onFailure, previous, conflicts, fetchImpl = fetch, timeoutMs = 25_000 }: {
     signal: AbortSignal;
     onQuote: (key: string, quote: ReviewQuote) => void;
     onFailure?: (key: string) => void;
     previous?: Readonly<Record<string, ReviewQuote>>;
+    conflicts?: Map<string, ReviewConflictStamp>;
     fetchImpl?: typeof fetch;
     timeoutMs?: number;
   },
@@ -121,7 +137,12 @@ export async function loadReviewQuotes(
           cancelled,
         ]);
         const quote = reviewQuoteFromResponse(entry, snapshot);
-        const last = previous?.[key];
+        const pending = conflicts?.get(key);
+        const stamp: QuoteCheckStamp = { date: quote.asOfDate, time: quote.asOfTime ?? "",
+          quoteKind: entry.market === "US" ? "delayed" : undefined, crossCheck: snapshot.crossCheck };
+        if (unresolvedQuoteConflict(pending, stamp) || (pending?.capturedAt && pending.date === stamp.date
+          && !(Date.parse(String(snapshot.fetchedAt)) >= pending.capturedAt))) throw new Error("多源报价冲突尚待核验");
+        const last = pending ? { asOfDate: pending.date, asOfTime: pending.time, dailyClose: false } : previous?.[key];
         if (last && quote.asOfDate < last.asOfDate) throw new Error("行情日期倒退");
         if (last && quote.asOfDate === last.asOfDate && !quote.dailyClose) {
           // A daily close has no source time. Only a print at the verified
@@ -129,11 +150,16 @@ export async function loadReviewQuotes(
           if (last.dailyClose && (!quote.asOfTime || quote.asOfTime !== equitySessionClose(entry.market, quote.asOfDate))) {
             throw new Error("收盘价不可被较早的报价覆盖");
           }
-          if (last.asOfTime && (!quote.asOfTime || quote.asOfTime < last.asOfTime)) throw new Error("行情时点倒退");
+          if (last.asOfTime && (!quote.asOfTime || quote.asOfTime < last.asOfTime)
+            && !rechecksCnClose(last.asOfTime, stamp)) throw new Error("行情时点倒退");
         }
-        if (!signal.aborted && !controller.signal.aborted) onQuote(key, quote);
-      } catch {
+        if (!signal.aborted && !controller.signal.aborted) {
+          conflicts?.delete(key);
+          onQuote(key, quote);
+        }
+      } catch (error) {
         if (!signal.aborted) {
+          if (error instanceof ReviewQuoteConflict) conflicts?.set(key, error.stamp);
           failed.push(key);
           onFailure?.(key);
         }
@@ -155,6 +181,7 @@ export function useReviewQuotes(entries: ReviewQuoteEntry[]): {
 } {
   const [quotes, setQuotes] = useState<Record<string, ReviewQuote>>({});
   const latest = useRef(quotes);
+  const conflicts = useRef(new Map<string, ReviewConflictStamp>());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
@@ -178,14 +205,22 @@ export function useReviewQuotes(entries: ReviewQuoteEntry[]): {
         const failed = await loadReviewQuotes(stocks, {
           signal: controller.signal,
           previous: latest.current,
+          conflicts: conflicts.current,
           onQuote: update,
           onFailure: (key) => {
             const last = latest.current[key];
-            if (last && !last.stale) update(key, { ...last, stale: true });
+            if (last && conflicts.current.has(key)) {
+              // A stale quote is still available for historical comparisons.
+              // A disputed price must also be removed from those comparisons.
+              latest.current = { ...latest.current };
+              delete latest.current[key];
+              setQuotes(latest.current);
+            } else if (last && !last.stale) update(key, { ...last, stale: true });
           },
         });
         if (!controller.signal.aborted) {
-          setError(failed.length ? `${failed.length} 只股票行情暂未更新（${failed.join("、")}）。` : "");
+          const names = failed.map(key => conflicts.current.has(key) ? key + " 多源报价冲突" : key);
+          setError(failed.length ? `${failed.length} 只股票行情暂未更新（${names.join("、")}）。` : "");
         }
       } finally {
         active = false;

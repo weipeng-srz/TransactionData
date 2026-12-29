@@ -94,8 +94,9 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
   const feedRows = [["报价", feeds.quote], ["分钟 K", feeds.minute], ["日 K", feeds.daily]] as const;
   const { retryDaily, retryRealtime } = portfolioFeedAvailability(feedQuote, feeds);
   const priceStamp = [feeds.quote.dataTime, feeds.quote.source].filter(Boolean).join(" · ");
+  const check = feedQuote.crossCheck;
   const blocked = quote.priceReview?.valuationBlocked;
-  const valuationStatus = blocked ? (feeds.quote.state === "unavailable" ? "收盘价待核验" : "股数待核验") : "待报价";
+  const valuationStatus = check?.status === "conflict" ? "报价冲突" : blocked ? (feeds.quote.state === "unavailable" ? "收盘价待核验" : "股数待核验") : "待报价";
   const sameDayFloat = quote.candles.findLast((bar) => bar.date === quote.date)?.listedAShares;
   const quoteTurnover = marketOf(stock) === "US" ? quote.turnoverPct
     : sameDayFloat && sameDayFloat > 0 && quote.volume != null && quote.volume > 0 ? quote.volume / sameDayFloat * 100 : null;
@@ -232,6 +233,12 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
     </> : null}
     <details className={styles.rowDetails} open={expanded} onToggle={onToggle ? (event) => onToggle(event.currentTarget.open) : undefined}>
       <summary>{view === "watchlist" ? "持仓与报价明细" : "预测、趋势、报价明细与同行"}</summary>
+      {check && <div className={styles.checkDetails} data-status={check.status}>
+        <strong>报价交叉核验 · {check.detail}</strong>
+        {[check.primary, check.secondary].map((q, i) => q && <span key={i}>
+          {q.provider} {q.date} {q.time || "日 K"} {currency === "USD" ? "美东" : "北京"} · {q.price} {currency} · {q.volume.toLocaleString("zh-CN")} 股
+        </span>)}
+      </div>}
       <div className={styles.detailGrid}>
         {view === "watchlist" ? <>
           <section className={styles.detailItem}><h3>持仓 / 市值</h3>{holdingCell}</section>

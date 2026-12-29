@@ -4,6 +4,7 @@ import Link from "next/link";
 import { stockRouteKey } from "../../lib/security";
 import { isBeijingListing } from "../../lib/screenerAssessment";
 import type { ScreenerOpportunity } from "../../lib/screenerTypes";
+import ReviewEvents from "../review/ReviewEvents";
 import styles from "../../screener/screener.module.css";
 
 export type ResearchPoolEntry = Pick<ScreenerOpportunity, "market" | "symbol" | "name" | "sector" | "risk" | "score"> & {
@@ -67,6 +68,7 @@ export default function ResearchPoolView({ entries, averageRisk, sector, dateLab
             {item.outcome && <div><dt>回看</dt><dd>{item.outcome}</dd></div>}
           </dl>
           <small>复核 {item.reviewDate || "未安排"} · {dateLabel(new Date(expires).toISOString())} 到期</small>
+          {!researchOnly && <ReviewEvents code={item.symbol} market={item.market} sector={item.sector} />}
           {onEdit ? <div>
             <button type="button" onClick={() => onEdit(item)}>编辑记录</button>
             {!researchOnly && <Link href={`/review?compose=1&from=pool&stock=${encodeURIComponent(routeKey)}&name=${encodeURIComponent(item.name)}`}>转复盘</Link>}

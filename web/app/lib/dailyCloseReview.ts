@@ -35,6 +35,13 @@ export function reviewDailyClose(
   const session = dailyReviewSession(market, now);
   const target = session ? `${session.date} ${session.closeTime}` : "";
   const postClose = Boolean(session && `${session.localDate} ${session.localTime}` >= target);
+  // A direct disagreement between two comparable quotes is stronger than a
+  // daily bar that happens to agree with one of them, even for valuation.
+  if (quote?.crossCheck?.status === "conflict") {
+    return { date: session?.date ?? "", postClose, verified: false, conflict: true, conflictDate: quote.date,
+      pendingUSClose: market === "US" && postClose, evidence: undefined,
+      reason: quote.crossCheck.detail || "多源报价冲突，暂停估值与信号" };
+  }
   const verified = postClose && verifyHoldingDailyClose(history, quote, market, now);
   const asOf = session ? session.localDate + " " + session.localTime : "";
   const previous = quote?.date || history?.dataAt;

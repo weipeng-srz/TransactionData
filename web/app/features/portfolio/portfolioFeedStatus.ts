@@ -114,7 +114,7 @@ export function describePortfolioFeeds(quote: PortfolioQuote | undefined, market
   if (review.conflict) {
     quoteStatus = review.evidence?.valuationOnly
       ? { ...quoteStatus, state: "close", label: review.evidence.official ? "官方核对 · 仅估值" : "公开核对 · 仅估值", finality: review.reason }
-      : { ...quoteStatus, state: "unavailable", label: "收盘价冲突", finality: review.reason };
+      : { ...quoteStatus, state: "unavailable", label: quote?.crossCheck?.status === "conflict" ? "多源报价冲突" : "收盘价冲突", finality: review.reason };
     dailyStatus = { ...dailyStatus, state: "pending", label: "日 K 未定稿", finality: review.reason };
   }
   if ((quoteFailed || quote?.dailyFetch === "error" || quote?.dailyFetch === "delayed" || quote?.dailyHistoryRetained)
@@ -122,7 +122,8 @@ export function describePortfolioFeeds(quote: PortfolioQuote | undefined, market
     minuteStatus = { ...minuteStatus, finality: "报价或日 K 待恢复 · 暂停分钟 B/S 判断" };
   }
   if ((review.conflict || review.pendingUSClose) && minuteFetch?.status === "ready" && minuteStatus.state !== "not-covered") {
-    minuteStatus = { ...minuteStatus, state: "pending", label: "分钟 B/S 暂停", finality: "等待收盘价核验" };
+    minuteStatus = { ...minuteStatus, state: "pending", label: "分钟 B/S 暂停",
+      finality: quote?.crossCheck?.status === "conflict" ? "等待多源报价核验" : "等待收盘价核验" };
   }
   if (retained) {
     const at = exchangeClock(market, new Date(retained.at));
@@ -142,7 +143,7 @@ export type PortfolioRetryTarget = "daily" | "realtime";
 // A retained cache or a daily fallback price must not mask a failed network request.
 export function portfolioFeedAvailability(quote: PortfolioQuote | undefined, feeds: ReturnType<typeof describePortfolioFeeds>) {
   const history = quote?.dailyHistory;
-  const direct = quote?.realtimeFetch === "ready" && !quote.quoteRefreshFailed && hasQuotePrice(quote)
+  const direct = quote?.realtimeFetch === "ready" && !quote.quoteRefreshFailed && quote.crossCheck?.status !== "conflict" && hasQuotePrice(quote)
     && quote.quoteKind !== "daily-close" && quote.quoteKind !== "daily-bar";
   const daily = quote?.dailyFetch === "ready" && !quote.dailyHistoryRetained && history?.covered !== false
     && !!history?.dataAt && history.bars.has(history.dataAt) && feeds.daily.state !== "delayed";

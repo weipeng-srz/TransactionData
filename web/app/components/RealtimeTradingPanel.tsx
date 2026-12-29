@@ -26,6 +26,7 @@ import { usDataAge } from "../lib/usMinuteSession";
 import USSessionQuotes from "./USSessionQuotes";
 import { loadLevelOneFile, type LevelOneFile } from "../lib/levelOneFlow";
 import LevelOneFlow from "./LevelOneFlow";
+import QuoteCrossCheckDetails from "./QuoteCrossCheckDetails";
 import StockFlowEvidence from "./StockFlowEvidence";
 import { useArchivedSignals } from "../features/portfolio/useArchivedSignals";
 import SignalInspection from "./SignalInspection";
@@ -126,7 +127,7 @@ export default function RealtimeTradingPanel({
     observedTime: clock && clock.date === series?.date ? clock.time : undefined,
   };
   const lastCnBar = market === "CN" && lastMinute ? describeCnMinuteBar(lastMinute, false, cnReview) : "";
-  const quoteStatus = quoteStale ? "过期快照" : dailyFallback ? "日 K 备用价"
+  const quoteStatus = snapshot?.crossCheck?.status === "conflict" ? "多源报价冲突" : quoteStale ? "过期快照" : dailyFallback ? "日 K 备用价"
     : quote?.kind === "previous" || quote?.kind === "stale" || quote?.kind === "unverified" ? quote.label : snapshot?.marketStatus;
   const chartStatus = quoteStale ? "过期快照" : signalPauseReason ? "待核验报价"
     : market === "US" && quote?.kind === "delayed" && !dailyFallback ? "常规盘" : quoteStatus;
@@ -165,7 +166,7 @@ export default function RealtimeTradingPanel({
         setDownload((current) => current.requestKey === snapshotKey ? { ...current, stale: true, phase: "error", detail } : current);
       }
       const now = exchangeClock("CN");
-      if (now.date === date && (marketStatus === "交易中" || (now.time >= "15:00:00" && now.time <= "15:30:00"))) {
+      if (now.date === date && (marketStatus === "交易中" || (now.time >= "15:00:00" && now.time <= "15:31:00"))) {
         timer = window.setTimeout(tick, 60_000);
       }
     };
@@ -212,13 +213,14 @@ export default function RealtimeTradingPanel({
               disabled={exportLoading}
               aria-busy={exportLoading}
             >
-              {exportLoading ? "正在准备…" : exportStale ? "下载过期 L1 快照" : exportMetadata?.label ?? "准备 L1 成交明细"}
+              {exportLoading ? "正在准备…" : exportStale ? "下载过期 L1 快照" : exportMetadata?.audit?.mode === "暂停" ? "下载待核验明细" : exportMetadata?.label ?? "准备 L1 成交明细"}
             </button>
           ) : null}
           <button type="button" onClick={onRefresh} disabled={load.phase === "loading"}>{load.phase === "loading" ? "刷新中…" : "立即刷新"}</button>
           {download.phase === "success" && sameExport ? <span role="status">{download.detail}</span> : null}
         </div>
       </header>
+      {snapshot?.crossCheck && <QuoteCrossCheckDetails check={snapshot.crossCheck} market={market} stale={quoteStale} />}
       {snapshot && market === "CN" && <div className="realtime-source-row">
         <span>分钟 K 按结束时间标记 · {lastCnBar || "未覆盖"}</span>
         <span>L1 {exportMetadata?.cutoff || (sameExport && download.phase === "error" ? "获取失败" : "准备后显示截止时刻")}{exportStale && " · 过期快照"}</span>
@@ -299,7 +301,7 @@ export default function RealtimeTradingPanel({
       {snapshot && market === "CN" && <StockFlowEvidence
         key={`flow-${snapshotKey}`} code={snapshot.code} date={snapshot.date}
         candles={series?.date === snapshot.date ? series.candles : []} stale={Boolean(minutesStale || issue)}
-        flow={exportMetadata?.flow} staleFlow={exportStale}
+        flow={exportMetadata?.audit?.mode === "常规段金额相符" ? exportMetadata.flow : undefined} staleFlow={exportStale}
       />}
     </section>
   );

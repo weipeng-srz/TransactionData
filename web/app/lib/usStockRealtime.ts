@@ -6,6 +6,7 @@ import { fetchUSHistory } from "./usStockMarket.ts";
 import { resolveUSName } from "./usStockLookup.ts";
 import { equitySessionClose, equitySessionLabel, previousEquitySessions } from "./equitySessions.ts";
 import { cancelledUSPrint, extendedQuote } from "./usMinuteSession.ts";
+import { crossCheckUSQuote } from "./usQuoteCrossCheck.ts";
 
 const quoteEndpoint = "https://hq.sinajs.cn/list=gb_";
 const maxResponseBytes = 512 * 1024;
@@ -89,7 +90,7 @@ async function fetchUSRealtimeSnapshotInternal(code: string, signal?: AbortSigna
   const budget = createRequestDeadline(signal, 10_000);
   const deadline = createRequestDeadline(budget.signal, 6_000);
   try {
-    return await deadline.run(async () => {
+    const quote = await deadline.run(async () => {
       const quoteSymbol = code.toLowerCase().replaceAll(".", "$");
       const response = await fetch(`${quoteEndpoint}${quoteSymbol}`, {
         cache: "no-store",
@@ -104,11 +105,14 @@ async function fetchUSRealtimeSnapshotInternal(code: string, signal?: AbortSigna
       const body = await readProviderText(response, maxResponseBytes, deadline.signal, "gbk");
       return parseUSQuoteResponse(body, code);
     });
+    deadline.dispose();
+    return { ...quote, crossCheck: await crossCheckUSQuote(quote, budget.signal) };
   } catch (quoteReason) {
     signal?.throwIfAborted();
     deadline.dispose();
     try {
-      return await fallbackFromDaily(code, budget.signal);
+      const fallback = await fallbackFromDaily(code, budget.signal);
+      return { ...fallback, crossCheck: await crossCheckUSQuote(fallback, budget.signal) };
     } catch (dailyReason) {
       signal?.throwIfAborted();
       throw new Error(`美股报价服务不可用：报价源 ${errorMessage(quoteReason)}；日线备用源 ${errorMessage(dailyReason)}`);

@@ -10,9 +10,9 @@ export type PortfolioCloseProof = CloseProof<ClosingQuote>;
 // Keep the proof separate from acquisition state. Never save derived P&L,
 // holdings, models, other account data or a recursive reference to the row.
 function closingFields(quote: PortfolioQuote): ClosingQuote {
-  const { code, date, time, fetchedAt, price, previousClose, change, changePct, open, high, low, volume, amount,
+  const { code, date, time, fetchedAt, crossCheck, price, previousClose, change, changePct, open, high, low, volume, amount,
     marketStatus, source, quoteKind, quoteRefreshFailed, minuteCandles, minuteSource, minuteFetchedAt, minuteStatus } = quote;
-  return { code, date, time, fetchedAt, price, previousClose, change, changePct, open, high, low, volume, amount,
+  return { code, date, time, fetchedAt, crossCheck, price, previousClose, change, changePct, open, high, low, volume, amount,
     marketStatus, source, quoteKind, quoteRefreshFailed, minuteCandles, minuteSource, minuteFetchedAt, minuteStatus };
 }
 
@@ -29,7 +29,7 @@ export function updatePortfolioFeeds(current: Quotes, update: (rows: Quotes) => 
     // Provider corrections can keep the original quote and collection timestamps.
     const changed = !prior || (["code", "date", "time", "fetchedAt", "price", "previousClose", "open", "high", "low",
       "volume", "quoteKind", "minuteCandles", "minuteStatus", "minuteFetchedAt", "minuteSource", "quoteRefreshFailed",
-      "dailyHistory", "dailyFetch", "dailyHistoryRetained", "realtimeFetch"] as const).some(field => row[field] !== prior[field]);
+      "dailyHistory", "dailyFetch", "dailyHistoryRetained", "realtimeFetch", "crossCheck"] as const).some(field => row[field] !== prior[field]);
     if (!changed) continue;
     const history = stock.market === "US" && row.dailyHistory?.code === stock.code
       ? retainUSHistoryEvidence(prior?.dailyHistory, row.dailyHistory) : row.dailyHistory;
@@ -49,7 +49,7 @@ export function updatePortfolioFeeds(current: Quotes, update: (rows: Quotes) => 
 
 export function portfolioCloseView(row: PortfolioQuote, market: StockMarket, now: Date) {
   const proof = row.closeProof;
-  if (!proof || !row.retainedClose || proof.market !== market || proof.code !== row.code
+  if (!proof || !row.retainedClose || row.crossCheck?.status === "conflict" || proof.market !== market || proof.code !== row.code
     || dailyReviewSession(market, now)?.date !== proof.quote.date || Date.parse(proof.at) > now.getTime()) return row;
   // Recalculate corporate actions and holdings against the original close.
   // Fetch counters and retries continue to read the raw row, not this view.

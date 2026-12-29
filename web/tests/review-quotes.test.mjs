@@ -199,3 +199,29 @@ test("an untimed US closing fallback resists older intraday prices while admitti
     assert.equal(updates[0].asOfTime, close);
   }
 });
+
+test("review comparisons and quick entries reject conflicting prices until the disputed print is rechecked", async () => {
+  for (const entry of [cn, us]) {
+    const key = entry.market + ":" + entry.code;
+    const close = { ...snapshot(entry.code), fetchedAt: "2026-10-12T20:35:00Z",
+      ...(entry === us ? { time: "16:00:00", quoteKind: "delayed" } : {}) };
+    const disputed = { ...close, crossCheck: { status: "conflict" } };
+    assert.throws(() => reviewQuoteFromResponse(entry, disputed), /多源报价冲突/);
+    const conflicts = new Map();
+    const updates = [];
+    const load = payload => loadReviewQuotes([entry], {
+      signal: new AbortController().signal, conflicts,
+      fetchImpl: async () => Response.json(payload), onQuote: (_, quote) => updates.push(quote),
+    });
+    assert.deepEqual(await load(disputed), [key]);
+    assert.deepEqual(await load(close), [key]);
+    assert.deepEqual(await load({ ...close, crossCheck: { status: "unavailable" } }), [key]);
+    assert.deepEqual(await load({ ...close, fetchedAt: "2026-10-12T20:34:00Z", crossCheck: { status: "matched" } }), [key]);
+    if (entry === cn) assert.deepEqual(await load({ ...close, time: "15:32:00" }), [key]);
+    assert.equal(conflicts.has(key), true);
+    assert.deepEqual(updates, []);
+    assert.deepEqual(await load({ ...close, crossCheck: { status: "matched" } }), []);
+    assert.equal(conflicts.size, 0);
+    assert.equal(updates.length, 1);
+  }
+});

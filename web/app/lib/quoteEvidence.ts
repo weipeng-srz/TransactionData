@@ -4,6 +4,7 @@ import { currencyOf, marketOf, stockStorageKey, type StockMarket } from "./secur
 import { attributeDay } from "./holdingTrades.ts";
 export { attributeDay };
 import type { StockHolding, StockHoldings } from "./holdings.ts";
+import type { QuoteCrossCheck } from "./quoteCrossCheck.ts";
 
 export type ProfitEvidence = {
   profitPending?: string;
@@ -14,6 +15,7 @@ export type ProfitEvidence = {
 
 export type QuoteEvidence = ProfitEvidence & {
   code?: string;
+  crossCheck?: QuoteCrossCheck;
   minuteSource?: string;
   minuteCandles?: readonly { time: string; close: number; volume: number }[];
   minuteStatus?: "ready" | "empty" | "error";
@@ -44,7 +46,7 @@ export function hasQuotePrice(quote: QuoteEvidence | undefined): quote is QuoteE
 }
 
 export function wasQuoteObserved(quote: QuoteEvidence, market: StockMarket): boolean {
-  if (!hasQuotePrice(quote) || !quote.date || !/^\d{2}:\d{2}(?::[0-5]\d)?$/.test(quote.time)
+  if (!hasQuotePrice(quote) || quote.crossCheck?.status === "conflict" || !quote.date || !/^\d{2}:\d{2}(?::[0-5]\d)?$/.test(quote.time)
     || clockMinuteOfDay(quote.time) == null || !quote.fetchedAt
     || quote.quoteKind === "daily-bar" || quote.quoteKind === "daily-close") return false;
   const fetched = new Date(quote.fetchedAt);
@@ -65,6 +67,9 @@ function validQuoteClock(quote: QuoteEvidence, market: StockMarket, now: Date, c
 
 export function describeQuote(quote: QuoteEvidence | undefined, market: StockMarket, newestDate = "", now = new Date()) {
   const zone = market === "CN" ? "北京时间" : "美东时间";
+  if (quote?.crossCheck?.status === "conflict") {
+    return { kind: "unverified", label: "多源报价冲突", stamp: `${quote.date} ${quote.time} · ${zone}`, source: quote.source } as const;
+  }
   if (!hasQuotePrice(quote)) {
     const loading = !quote || quote.status === "idle" || quote.status === "loading";
     return { kind: loading ? "pending" : "missing", label: loading ? "报价加载中" : "未取得报价", stamp: "", source: quote?.source || "" } as const;
@@ -138,7 +143,7 @@ export function provisionalProfitReason(quote: ProfitEvidence) {
 }
 
 export function sessionHoldingProfit(holding: Pick<StockHolding, "shares" | "trades">, quote: QuoteEvidence | undefined) {
-  if (!hasQuotePrice(quote) || !quote.date || quote.priceReview?.issue || quote.quoteRefreshFailed || quote.previousClose == null
+  if (!hasQuotePrice(quote) || quote.crossCheck?.status === "conflict" || !quote.date || quote.priceReview?.issue || quote.quoteRefreshFailed || quote.previousClose == null
     || !Number.isFinite(quote.previousClose) || quote.previousClose <= 0) return null;
   return attributeDay(holding, quote.date, quote.price, quote.previousClose,
     quote.priceReview?.result?.change ?? (quote.price - quote.previousClose))?.profit ?? null;
@@ -175,17 +180,42 @@ export function buildSessionProfits(holdings: StockHoldings, quotes: Record<stri
   return byMarket;
 }
 
+export type QuoteCheckStamp = Pick<QuoteEvidence, "date" | "time" | "quoteKind"> & {
+  crossCheck?: Pick<QuoteCrossCheck, "status">;
+};
+
+// A switch back from a CN fallback at 15:31 to the primary's 15:00
+// regular close can bring newer evidence. Still compare acquisition times.
+export function rechecksCnClose(priorTime: string, incoming: QuoteCheckStamp) {
+  if (incoming.quoteKind || !priorTime || !incoming.time
+    || (incoming.crossCheck?.status !== "conflict" && incoming.crossCheck?.status !== "matched")) return false;
+  const close = equitySessionClose("CN", incoming.date);
+  return !!close && priorTime.padEnd(8, ":00") >= close && incoming.time.padEnd(8, ":00") >= close;
+}
+
+// Retrieving just one side of the same disputed print is not a correction.
+// A CN quote clock may advance after 15:00 without changing the regular close.
+export function unresolvedQuoteConflict(previous: QuoteCheckStamp | undefined, incoming: QuoteCheckStamp) {
+  if (!previous || previous.crossCheck?.status !== "conflict" || previous.date !== incoming.date
+    || incoming.crossCheck?.status === "matched" || incoming.crossCheck?.status === "conflict") return false;
+  const close = equitySessionClose(previous.quoteKind === "delayed" ? "US" : "CN", previous.date);
+  const priorTime = previous.time.padEnd(8, ":00");
+  return !incoming.time || incoming.time.padEnd(8, ":00") <= priorTime || Boolean(close && priorTime >= close);
+}
+
 export function preferIncomingQuote(current: QuoteEvidence | undefined, incoming: QuoteEvidence) {
   const received = Date.parse(incoming.fetchedAt ?? "");
   if (!hasQuotePrice(incoming) || (current?.code && incoming.code && current.code !== incoming.code)
-    || (incoming.fetchedAt && !Number.isFinite(received))) return false;
-  if (!hasQuotePrice(current)) return true;
+    || (incoming.fetchedAt && !Number.isFinite(received)) || unresolvedQuoteConflict(current, incoming)) return false;
+  if (!current || (!hasQuotePrice(current) && current.crossCheck?.status !== "conflict")) return true;
   if (incoming.date !== current.date) return incoming.date > current.date;
   if (Boolean(incoming.time) !== Boolean(current.time)) return Boolean(incoming.time);
   if (incoming.time && current.time) {
     const nextTime = incoming.time.padEnd(8, ":00");
     const lastTime = current.time.padEnd(8, ":00");
-    if (nextTime !== lastTime) return nextTime > lastTime;
+    const rechecked = rechecksCnClose(lastTime, incoming);
+    if (nextTime < lastTime && !rechecked) return false;
+    if (nextTime > lastTime && !rechecked && current.crossCheck?.status !== "conflict") return true;
   }
   const previous = Date.parse(current.fetchedAt ?? "");
   return !Number.isFinite(previous) || received >= previous;

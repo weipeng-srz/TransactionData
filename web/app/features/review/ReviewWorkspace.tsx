@@ -88,9 +88,12 @@ function prefillFromPool(entry: ReviewEntry): ReviewEntry {
     if (!Array.isArray(rows)) return entry;
     const row = rows.find((item) => item?.market === entry.market && item.symbol === entry.code);
     if (!row) return entry;
+    const sector = typeof row.sector === "string" ? row.sector.trim() : "";
     const reviewDate = typeof row.reviewDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(row.reviewDate) ? row.reviewDate : "";
     return {
       ...entry,
+      tags: sector && sector.length <= 97 && !["沪深A股", "其他行业", "股票", "ETF", "杠杆ETF", "信托"].includes(sector)
+        ? [`行业·${sector}`] : entry.tags,
       thesis: typeof row.hypothesis === "string" ? row.hypothesis.slice(0, 20000) : "",
       nextAction: typeof row.invalidation === "string" && row.invalidation.trim() ? `失效条件 · ${row.invalidation}`.slice(0, 20000) : "",
       reviewDate: reviewDate >= entry.date ? reviewDate : "",
@@ -267,6 +270,7 @@ export default function ReviewWorkspace() {
   }, [entry, rule, quickStart]);
 
   const currentDate = today();
+  const reviewOwner = getAccountStorageStatus().userId;
   const dueNow = (item: ReviewEntry) => Boolean(nextReviewDate(item) && nextReviewDate(item) <= currentDate);
   const latestEntry = entry && baseEntry ? state.entries.find((item) => item.id === entry.id) : null;
   const changedElsewhere = entry && baseEntry && (latestEntry ? JSON.stringify(latestEntry) : "") !== baseEntry;
@@ -635,11 +639,15 @@ export default function ReviewWorkspace() {
                     ? <details className={styles.thesis}><summary>核心经验</summary><p>{item.lesson}</p></details>
                     : <p className={styles.lesson}>{item.lesson}</p>)}
                   {item.nextAction && <p className={styles.next}><span>下一步</span>{item.nextAction}</p>}
-                  <ReviewFollowUp entry={item} today={currentDate} disabled={saving || blocked}
-                    onSubmit={async (action, result, nextDate) => {
+                  <ReviewFollowUp key={`${reviewOwner}:${item.id}:${item.updatedAt}`} entry={item} today={currentDate} disabled={saving || blocked}
+                    onSubmit={async (action, result, nextDate, decision) => {
+                      if (reviewOwner !== getAccountStorageStatus().userId) {
+                        setError("登录账户已变化，请在当前账户重新打开复盘。");
+                        return false;
+                      }
                       const saved = await commit((latest) => {
                         const current = latest.entries.find((record) => record.id === item.id);
-                        const next = followUpReview(item, action, result, nextDate);
+                        const next = followUpReview(item, action, result, nextDate, decision);
                         assertUnchanged(`entry:${item.id}`, current, JSON.stringify(item), next);
                         return { ...latest, entries: latest.entries.map((record) => record.id === item.id ? next : record) };
                       });

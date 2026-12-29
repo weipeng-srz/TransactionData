@@ -1,3 +1,4 @@
+import { readTradeAudit } from "./tradeIntegrity.ts";
 import { parseCsvRecords } from "./csv.ts";
 import { marketNumber, validMarketDay, validMarketTime } from "./cnMarketValidation.ts";
 import { cnStockCodePattern, usStockSymbolPattern } from "./security.ts";
@@ -220,6 +221,11 @@ export function parseMarketCsv(content: string): ParsedDataset {
     const marker = record[0]?.trim();
     if (marker === "#META") {
       parseKeyValueCells(record, metadata);
+      if (metadata.has("净差口径") || metadata.has("核验源") || metadata.has("常规段核验")) {
+        const audit = readTradeAudit(record, records.slice(index + 2));
+        if (audit?.mode === "常规段金额相符" && audit.parts.every(p => p.status === "相符")) continue;
+        throw new Error("L1 成交明细仍待核验，仅供对照原始切片，不能作为完整行情导入");
+      }
       continue;
     }
     if (marker === "#DAY") {

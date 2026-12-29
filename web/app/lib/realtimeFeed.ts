@@ -1,7 +1,7 @@
 import { validMarketDay } from "./cnMarketValidation.ts";
 import { cnMinuteBarWindow } from "./cnTradingSession.ts";
 import { equitySessionClose } from "./equitySessions.ts";
-import { exchangeClock, preferIncomingQuote } from "./quoteEvidence.ts";
+import { exchangeClock, preferIncomingQuote, unresolvedQuoteConflict } from "./quoteEvidence.ts";
 import { minuteRefreshIssue, type MinuteIssue } from "./minuteQuality.ts";
 import type { PortfolioRealtimeSnapshot, RealtimeSnapshot } from "./realtimeMarket.ts";
 import { marketOf, stockStorageKey, type StockMarket } from "./security.ts";
@@ -174,10 +174,11 @@ function updateView(previous: RealtimeView | undefined, incoming: PortfolioRealt
   const partial = minuteIssue === "gap" || minuteIssue === "delayed" || minuteIssue === "no-trade" || minuteIssue === "supplemented" ? incoming : null;
   const minutes = minuteIssue ? good ?? partial ?? sameDay : incoming;
   const minutesStale = Boolean(minuteIssue && (minutes || !incoming || incoming.minuteStatus));
+  const conflict = quote?.crossCheck?.status === "conflict";
   return {
-    quote, minutes, quoteStale, minutesStale, minuteIssue: minutesStale ? minuteIssue : undefined,
+    quote, minutes, quoteStale: quoteStale || conflict, minutesStale, minuteIssue: minutesStale ? minuteIssue : undefined,
     partialMinutes: Boolean(minuteIssue && minutes && !good),
-    issue: issue || (quoteStale ? "报价未取得" : ""),
+    issue: conflict ? quote.crossCheck?.detail || "多源报价冲突" : issue || (quoteStale ? "报价未取得" : ""),
   };
 }
 
@@ -214,6 +215,9 @@ export function createRealtimeFeed(fetchImpl: typeof fetch = fetch, timeoutMs = 
     const promise = Promise.race([fetchSnapshot(stock, controller.signal, fetchImpl), aborted]).then((snapshot) => {
       controller.signal.throwIfAborted();
       const previous = cache.get(key);
+      if (!("quoteUnavailable" in snapshot) && unresolvedQuoteConflict(previous?.quote ?? undefined, snapshot)) {
+        throw new Error("多源报价冲突尚待核验");
+      }
       if (snapshot.date < (previous?.minutes?.date ?? previous?.quote?.date ?? "")
         || (!("quoteUnavailable" in snapshot) && !preferIncomingQuote(previous?.quote ?? undefined, snapshot))) {
         throw new Error("报价时点倒退");

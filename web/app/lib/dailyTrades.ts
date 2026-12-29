@@ -1,3 +1,5 @@
+import { fetchTencentTradeBatches } from "./tencentTradeBatches.ts";
+import { amountCutoff, parseTradeReference, reviewTradeIntegrity, tradeAuditCells, type TradeIntegrity, type SequenceIssue } from "./tradeIntegrity.ts";
 import { providerOk, readProviderText } from "./boundedText.ts";
 import { parseCsvRecords } from "./csv.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
@@ -50,33 +52,121 @@ export function normalizeDailyTradesRequest(value: unknown): DailyTradesRequest 
 
 export async function fetchDailyTradesCsv(request: DailyTradesRequest, signal?: AbortSignal): Promise<string> {
   if (!request.code || request.code !== parseCnStockCode(request.code)) throw new Error("沪深成交明细代码无效");
-  // Leave room in the browser's 30-second request budget for delivery. A
-  // stalled primary must also leave time to try the dated paginated feed.
+  const expiresAt = Date.now() + 28_000;
   const deadline = createRequestDeadline(signal, 28_000);
+  const reference = async () => {
+    const symbol = cnStockVenue(request.code) + request.code;
+    const url = new URL("https://qt.gtimg.cn/q=" + symbol);
+    const snapshot = await fetchProviderText(url, "https://gu.qq.com/", "腾讯成交额快照", deadline.signal, 1_800)
+      .then(body => parseTradeReference(body, request)).catch(() => null);
+    deadline.signal.throwIfAborted();
+    if (snapshot && snapshot.date !== request.date) throw new Error("腾讯成交额快照与请求交易日期不符，停止导出");
+    return snapshot;
+  };
   try {
-    const timeline = await fetchTencentTradeTimeline(request.code, deadline.signal);
-    if (timeline.date !== request.date) throw new Error(`成交明细日期为 ${timeline.date}，请先刷新单日行情后再下载`);
-    let parsed: ParsedDailyTrades;
-    try {
-      parsed = await fetchEastmoneyDailyTrades(request.code, deadline.signal);
-      if (parsed.code !== request.code) throw new Error("成交明细服务返回了不匹配的股票代码");
-      if (!parsed.trades.length) throw new Error("该交易日暂未返回可下载的 L1 成交明细");
-    } catch (primaryError) {
+    let timeline: Awaited<ReturnType<typeof fetchTencentTradeTimeline>> | undefined;
+    let timelineError: unknown;
+    try { timeline = await fetchTencentTradeTimeline(request.code, deadline.signal); }
+    catch (error) { timelineError = error; deadline.signal.throwIfAborted(); }
+    if (timeline && timeline.date !== request.date) throw new Error(`成交明细日期为 ${timeline.date}，请先刷新单日行情后再下载`);
+    // Bracket the actual collection. A standalone quote cannot date the
+    // undated Eastmoney response, and neither can the browser's request.
+    const before = await reference();
+    const collectBatches = async (why: string, minTime = timeline?.lastTime ?? "") => {
+      if (!before) return null;
+      // Only transport / batch errors can degrade to the original file.
+      // A date change on the final snapshot must abort the whole export.
+      // Leave room for the final snapshot. A slow recovery must not destroy
+      // the original, inspectable file on the outer request deadline.
+      const remaining = expiresAt - Date.now() - 2_100;
+      if (remaining <= 0) return null;
+      const recovery = createRequestDeadline(deadline.signal, remaining);
+      const result = await fetchTencentTradeBatches(request, recovery.signal).catch(() => null).finally(recovery.dispose);
       deadline.signal.throwIfAborted();
+      if (!result) return null;
+      const audit = reviewTradeIntegrity(result, before, await reference(), undefined, minTime);
+      audit.reason = why + "，已改用整秒交叠分批。" + audit.reason;
+      return { result, audit };
+    };
+    if (!timeline) {
+      const retry = await collectBatches("旧时间线不可用");
+      if (!retry) throw timelineError;
+      return buildDailyTradesCsv(request, retry.result, retry.audit);
+    }
+
+    let parsed: ParsedDailyTrades | undefined;
+    let sequenceIssue: SequenceIssue | undefined;
+    let failure = "";
+    let retried = false;
+    // Only Tencent supplies actual amounts. Prefer that evidence after
+    // the close, keeping the dated Eastmoney estimate as a last resort.
+    const preferActual = before && before.time >= "15:00:00" && before.amount != null;
+    if (!preferActual) {
+      try { parsed = await validatedEastmoney(request, deadline.signal); }
+      catch (error) { failure = errorMessage(error); deadline.signal.throwIfAborted(); }
+    }
+    if (!parsed) {
+      const pages = createRequestDeadline(deadline.signal, 16_000);
       try {
-        parsed = await fetchTencentDailyTrades(request, timeline, deadline.signal);
-      } catch (fallbackError) {
-        throw new Error(`L1 成交明细主备服务均不可用：主源 ${errorMessage(primaryError)}；备用源 ${errorMessage(fallbackError)}`);
+        const result = await fetchTencentDailyTrades(request, timeline, pages.signal);
+        parsed = result.parsed;
+        sequenceIssue = result.sequenceIssue;
+      } catch (error) {
+        deadline.signal.throwIfAborted();
+        failure = [failure, errorMessage(error)].filter(Boolean).join("，");
+      } finally {
+        pages.cancel();
+        pages.dispose();
+      }
+      if (!parsed) {
+        retried = true;
+        const retry = await collectBatches("旧分页异常");
+        if (retry) return buildDailyTradesCsv(request, retry.result, retry.audit);
+        if (!preferActual) throw new Error("L1 成交明细主备服务均不可用：" + failure);
+        parsed = await validatedEastmoney(request, deadline.signal);
       }
     }
-    return buildDailyTradesCsv(request, parsed);
+    let end = before ? await reference() : null;
+    let clockNote = "";
+    // Intraday replicas can return a slightly older print on the second
+    // read. Retry only the counter, never discard the original baseline.
+    if (before && end && before.time < "15:00:00" && end.time < before.time
+        && end.amount != null && before.amount != null && end.amount <= before.amount && expiresAt - Date.now() > 2_100) {
+      const refresh = await reference();
+      if (refresh && refresh.time >= before.time && refresh.amount != null && refresh.amount >= before.amount) {
+        clockNote = "取数后首次快照 " + end.time + " 倒退，已重新读取同日快照。";
+        end = refresh;
+      }
+    }
+    const audit = reviewTradeIntegrity(parsed, before, end, sequenceIssue, timeline.lastTime);
+    audit.reason = clockNote + audit.reason;
+    if (retried) audit.reason = "腾讯分页与整秒交叠分批均不可用，降级为东财估算。" + audit.reason;
+    // A replacement file cannot reconcile a clock or counter that retreated.
+    if (!retried && before && end && before.amount != null && end.amount != null && end.time >= before.time
+        && end.amount >= before.amount && (audit.regular.status === "冲突" || audit.after.status === "冲突"
+          || (audit.counterLag && parsed.trades[0].amount == null))) {
+      const last = parsed.trades.at(-1)!.time;
+      const retry = await collectBatches(audit.reason, last > timeline.lastTime ? last : timeline.lastTime);
+      if (retry && retry.audit.regular.status !== "待核验" && ![retry.audit.regular, retry.audit.after].some(p => p.status === "冲突")) {
+        return buildDailyTradesCsv(request, retry.result, retry.audit);
+      }
+      audit.reason += "，整秒交叠重试未取得可核对的明细";
+    }
+    return buildDailyTradesCsv(request, parsed, audit);
   } finally {
     deadline.cancel();
     deadline.dispose();
   }
 }
 
-async function fetchEastmoneyDailyTrades(code: string, signal: AbortSignal): Promise<ParsedDailyTrades> {
+async function validatedEastmoney(request: DailyTradesRequest, signal: AbortSignal) {
+  const parsed = await fetchEastmoneyDailyTrades(request.code, signal, request.date);
+  if (parsed.code !== request.code) throw new Error("成交明细服务返回了不匹配的股票代码");
+  if (!parsed.trades.length) throw new Error("该交易日暂未返回可下载的 L1 成交明细");
+  return parsed;
+}
+
+async function fetchEastmoneyDailyTrades(code: string, signal: AbortSignal, date: string): Promise<ParsedDailyTrades> {
   const endpoint = new URL(eastmoneyDailyTradesEndpoint);
   endpoint.searchParams.set("secid", `${eastmoneyStockMarket(code)}.${code}`);
   endpoint.searchParams.set("fields1", "f1,f2,f3,f4,f5");
@@ -85,22 +175,24 @@ async function fetchEastmoneyDailyTrades(code: string, signal: AbortSignal): Pro
   endpoint.searchParams.set("iscca", "1");
   endpoint.searchParams.set("ndays", "1");
   endpoint.searchParams.set("_", Date.now().toString());
-  return parseDailyTradesResponse(await fetchProviderText(endpoint, "https://quote.eastmoney.com/", "东方财富 L1 成交明细", signal));
+  return parseDailyTradesResponse(await fetchProviderText(endpoint, "https://quote.eastmoney.com/", "东方财富 L1 成交明细", signal), date);
 }
 
-async function fetchTencentTradeTimeline(code: string, signal: AbortSignal): Promise<ReturnType<typeof parseTencentTradeTimeline>> {
+async function fetchTencentTradeTimeline(code: string, signal: AbortSignal) {
   const symbol = cnStockVenue(code) + code;
   const timelineEndpoint = new URL(tencentDailyTradesEndpoint);
   timelineEndpoint.searchParams.set("appn", "detail");
   timelineEndpoint.searchParams.set("action", "timeline");
   timelineEndpoint.searchParams.set("c", symbol);
-  return parseTencentTradeTimeline(await fetchProviderText(timelineEndpoint, "https://gu.qq.com/", "腾讯成交时间线", signal), symbol);
+  const body = await fetchProviderText(timelineEndpoint, "https://gu.qq.com/", "腾讯成交时间线", signal);
+  return parseTencentTradeTimeline(body, symbol);
 }
 
-async function fetchTencentDailyTrades(request: DailyTradesRequest, timeline: ReturnType<typeof parseTencentTradeTimeline>, signal: AbortSignal): Promise<ParsedDailyTrades> {
+async function fetchTencentDailyTrades(request: DailyTradesRequest, timeline: ReturnType<typeof parseTencentTradeTimeline>, signal: AbortSignal) {
   const symbol = cnStockVenue(request.code) + request.code;
   const trades: DailyTrade[] = [];
   const seen = new Set<number>();
+  const sequences: number[][] = [];
   const concurrency = 8;
   for (let start = 0; start < timeline.pageCount; start += concurrency) {
     signal.throwIfAborted();
@@ -112,31 +204,43 @@ async function fetchTencentDailyTrades(request: DailyTradesRequest, timeline: Re
       endpoint.searchParams.set("c", symbol);
       endpoint.searchParams.set("p", String(page));
       const body = await fetchProviderText(endpoint, "https://gu.qq.com/", `腾讯成交明细第 ${page + 1} 页`, signal);
-      return parseTencentDailyTradePage(body, symbol, page, seen);
+      const ids: number[] = [];
+      sequences[page] = ids;
+      return parseTencentDailyTradePage(body, symbol, page, seen, ids);
     }));
     batches.forEach((batch) => trades.push(...batch));
   }
   if (trades.some((trade, index) => index > 0 && trade.time < trades[index - 1].time)) {
     throw new Error("腾讯成交明细时点倒退");
   }
-  return {
+  let expected = 0;
+  let sequenceIssue: SequenceIssue | undefined;
+  for (const id of sequences.flat()) {
+    if (id !== expected) {
+      sequenceIssue = { late: trades[expected].time > amountCutoff, expected, actual: id };
+      break;
+    }
+    expected++;
+  }
+  const parsed: ParsedDailyTrades = {
     code: request.code,
     previousClose: request.previousClose,
     trades,
-    source: "腾讯公开Level-1成交明细（东方财富主源不可用时自动降级）",
+    source: "腾讯公开Level-1成交明细（按页核对）",
     recordKind: "aggregate",
     granularity: "约 3 秒聚合切片",
     tradeCountBasis: "备用源不提供切片内成交笔数，字段留空",
     amountBasis: "上游成交额",
   };
+  return { parsed, sequenceIssue };
 }
 
-async function fetchProviderText(endpoint: URL, referer: string, label: string, signal: AbortSignal): Promise<string> {
-  const deadline = createRequestDeadline(signal, 8_000);
+async function fetchProviderText(endpoint: URL, referer: string, label: string, signal: AbortSignal, timeout = 8_000): Promise<string> {
+  const deadline = createRequestDeadline(signal, timeout);
   try {
     return await deadline.run(async () => {
       const response = await fetch(endpoint, {
-        cache: "no-store",
+        cache: "no-store", redirect: "manual",
         headers: {
           Accept: "application/json,text/plain,*/*",
           Referer: referer,
@@ -155,14 +259,14 @@ async function fetchProviderText(endpoint: URL, referer: string, label: string, 
   }
 }
 
-export function parseDailyTradesResponse(body: string): ParsedDailyTrades {
+export function parseDailyTradesResponse(body: string, expectedDay?: string): ParsedDailyTrades {
   let payload: unknown;
   try {
     payload = JSON.parse(body);
   } catch {
     throw new Error("成交明细数据无法解析");
   }
-  const root = payload as { rc?: unknown; data?: { code?: unknown; market?: unknown; prePrice?: unknown; details?: unknown } } | null;
+  const root = payload as { rc?: unknown; data?: { code?: unknown; market?: unknown; date?: unknown; tradeDate?: unknown; prePrice?: unknown; details?: unknown } } | null;
   if (finiteNumber(root?.rc) !== 0 || !root?.data || !Array.isArray(root.data.details)) {
     throw new Error("成交明细服务返回了异常内容");
   }
@@ -171,6 +275,11 @@ export function parseDailyTradesResponse(body: string): ParsedDailyTrades {
   if (!/^\d{6}$/.test(code) || !previousClose) throw new Error("成交明细基础字段不完整");
   if (root.data.market !== undefined && String(root.data.market) !== eastmoneyStockMarket(code)) {
     throw new Error("成交明细市场与股票代码不符");
+  }
+  for (const date of [root.data.date, root.data.tradeDate]) {
+    if (date != null && expectedDay && String(date) !== expectedDay && String(date) !== expectedDay.replaceAll("-", "")) {
+      throw new Error("东方财富成交明细交易日期不符");
+    }
   }
   let previousTime = "";
   const seen = new Set<string>();
@@ -204,19 +313,22 @@ export function parseDailyTradesResponse(body: string): ParsedDailyTrades {
   };
 }
 
-export function parseTencentTradeTimeline(body: string, symbol?: string): { date: string; pageCount: number } {
+export function parseTencentTradeTimeline(body: string, symbol?: string) {
   const value = parseJavascriptArray(body, "腾讯成交时间线", symbol && "v_detail_time_" + symbol);
   const compactDate = String(value[0] ?? "");
   const date = `${compactDate.slice(0, 4)}-${compactDate.slice(4, 6)}-${compactDate.slice(6)}`;
   const ranges = String(value[1] ?? "").split("|");
+  let previous = "";
   if (!validMarketDay(date) || equitySessionClose("CN", date) === null || ranges.length > 120 || ranges.some(range => {
     const [start, end, extra] = range.split("~");
-    return extra !== undefined || !validMarketTime(start) || !validMarketTime(end) || start > end;
+    if (extra !== undefined || !validMarketTime(start) || !validMarketTime(end) || start > end || start < previous) return true;
+    previous = end;
+    return false;
   })) throw new Error("腾讯成交时间线字段不完整");
-  return { date, pageCount: ranges.length };
+  return { date, pageCount: ranges.length, lastTime: ranges.at(-1)!.split("~")[1] };
 }
 
-export function parseTencentDailyTradePage(body: string, symbol?: string, page?: number, seen?: Set<number>): DailyTrade[] {
+export function parseTencentDailyTradePage(body: string, symbol?: string, page?: number, seen?: Set<number>, ids?: number[]): DailyTrade[] {
   const value = parseJavascriptArray(body, "腾讯成交明细", symbol && "v_detail_data_" + symbol);
   if (page !== undefined && nonNegativeInteger(value[0]) !== page) throw new Error("腾讯成交明细页码不匹配");
   const rows = String(value[1] ?? "").split("|");
@@ -225,20 +337,22 @@ export function parseTencentDailyTradePage(body: string, symbol?: string, page?:
     const sequence = nonNegativeInteger(fields[0]);
     if (sequence == null || seen?.has(sequence)) throw new Error("腾讯成交明细序号无效或跨页重复");
     seen?.add(sequence);
+    ids?.push(sequence);
     const time = String(fields[1] ?? "").trim();
     const price = positiveNumber(fields[2]);
     const priceChange = finiteNumber(fields[3]);
     const volumeLots = nonNegativeInteger(fields[4]);
     const amount = finiteNumber(fields[5]);
     const sideCode = String(fields[6] ?? "").trim();
-    if (!validMarketTime(time) || !price || volumeLots == null || amount == null || amount < 0) {
+    if (fields.length !== 7 || !validMarketTime(time) || !price || volumeLots == null || !Number.isSafeInteger(volumeLots * 100)
+        || amount == null || !/^\d+(?:\.\d{1,2})?$/.test(fields[5]) || !Number.isSafeInteger(Math.round(amount * 100))) {
       throw new Error("腾讯成交明细分页为空或量价异常");
     }
     return { time, price, priceChange, volumeLots, tradeCount: null, amount, sideCode };
   });
 }
 
-export function buildDailyTradesCsv(request: DailyTradesRequest, parsed: ParsedDailyTrades): string {
+export function buildDailyTradesCsv(request: DailyTradesRequest, parsed: ParsedDailyTrades, audit?: TradeIntegrity): string {
   const fetchedAt = new Date().toISOString();
   const lastTradeTime = parsed.trades.reduce((latest, trade) => trade.time > latest ? trade.time : latest, "");
   const dataLevel = parsed.recordKind === "individual" ? "公开Level-1逐笔成交" : "公开Level-1成交明细";
@@ -257,6 +371,7 @@ export function buildDailyTradesCsv(request: DailyTradesRequest, parsed: ParsedD
     `成交金额口径=${parsed.amountBasis}`,
     "交易时段口径=按原始北京时间划分，性质码不代表时段。15:00 后至 15:05 前的记录待核验",
     `数据来源=${parsed.source}`,
+    ...(audit ? tradeAuditCells(audit) : []),
     `采集时间=${fetchedAt}`,
   ], [
     "交易日期", "成交时间", "数据序号", "股票代码", "股票名称", "成交价格(元)", "价格变动(元)", "涨跌幅(%)",

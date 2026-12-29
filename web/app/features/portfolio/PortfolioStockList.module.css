@@ -595,3 +595,16 @@
 .dayProfitCell summary, .reviewEvidence summary { color: var(--portfolio-blue); cursor: pointer; }
 .dayProfitCell details small, .reviewEvidence small { display: block; color: var(--portfolio-secondary); font-size: .8rem; }
 .reviewEvidence summary { font-weight: 650; }
+
+.checkDetails {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--apple-secondary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.checkDetails[data-status="conflict"] strong { color: var(--apple-warning); }

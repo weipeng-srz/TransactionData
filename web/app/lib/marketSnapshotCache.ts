@@ -1,10 +1,18 @@
 import { marketCadence } from "./marketCadence.ts";
+import { unresolvedQuoteConflict, type QuoteCheckStamp } from "./quoteEvidence.ts";
 import type { StockMarket } from "./security.ts";
 import type { RealtimeSnapshot } from "./realtimeMarket.ts";
 
 // Server-only, same-isolate reuse of completed public values. No credentials,
 // holdings, pending promises, responses or caller abort signals are retained.
-const snapshots = new Map<string, { value: string | RealtimeSnapshot; at: number; phase: string }>();
+type Entry = { value?: string | RealtimeSnapshot; at: number; phase: string; disputed?: QuoteCheckStamp };
+const snapshots = new Map<string, Entry>();
+
+function remember(key: string, entry: Entry) {
+  snapshots.delete(key);
+  snapshots.set(key, entry);
+  if (snapshots.size > 128) snapshots.delete(snapshots.keys().next().value!);
+}
 
 async function shared<T extends string | RealtimeSnapshot>(market: StockMarket, key: string, signal: AbortSignal,
   load: () => Promise<T>, daily: boolean) {
@@ -14,7 +22,7 @@ async function shared<T extends string | RealtimeSnapshot>(market: StockMarket, 
   const phase = date + session + settling;
   const cached = snapshots.get(key);
   const ttl = daily ? (settling ? 15_000 : 120_000) : active ? 10_000 : settling ? 15_000 : session === "休市" ? 300_000 : 60_000;
-  if (cached?.phase === phase && cached.at <= now && now - cached.at < ttl) return cached.value as T;
+  if (cached?.value !== undefined && cached.phase === phase && cached.at <= now && now - cached.at < ttl) return cached.value as T;
   const value = await load();
   signal.throwIfAborted();
   const current = snapshots.get(key);
@@ -23,18 +31,35 @@ async function shared<T extends string | RealtimeSnapshot>(market: StockMarket, 
   // some minutes accompanied a daily fallback or an unstamped price.
   const cacheable = typeof value === "string" ? value.length < 200_000
     : value.price > 0 && value.minuteStatus !== "error"
+      && value.crossCheck?.status !== "conflict" && value.crossCheck?.status !== "unavailable"
+      && (!current?.disputed || (value.date >= current.disputed.date && !unresolvedQuoteConflict(current.disputed, value)))
       && (!value.quoteKind || (value.quoteKind === "delayed" && value.date && value.time));
   if (cacheable && at >= now - ttl && at <= Date.now() && (!current || at > current.at)) {
-    snapshots.delete(key);
-    snapshots.set(key, { at, phase, value });
-    if (snapshots.size > 128) snapshots.delete(snapshots.keys().next().value!);
+    remember(key, { at, phase, value });
   }
   return value;
 }
 
 export function sharedQuote(market: StockMarket, code: string, request: Request, load: () => Promise<RealtimeSnapshot>) {
-  if (request.headers.get("X-TrendSight-Snapshot") !== "shared") return load();
-  return shared(market, market + ":" + code, request.signal, load, false);
+  const key = market + ":" + code;
+  const read = async () => {
+    const value = await load();
+    request.signal.throwIfAborted();
+    if (value.crossCheck?.status === "conflict") {
+      // A direct refresh may find a disagreement while an old shared quote is
+      // still warm. Retain just the disputed stamp so an older response or
+      // inconclusive retry cannot mask recovery for the full closed-session TTL.
+      const at = Date.parse(value.fetchedAt);
+      if (at <= Date.now() && at >= (snapshots.get(key)?.at ?? 0)) {
+        const { date, time, quoteKind } = value;
+        const disputed: QuoteCheckStamp | undefined = date && time ? { date, time, quoteKind, crossCheck: { status: "conflict" } } : undefined;
+        remember(key, { at, phase: "", disputed });
+      }
+    }
+    return value;
+  };
+  if (request.headers.get("X-TrendSight-Snapshot") !== "shared") return read();
+  return shared(market, key, request.signal, read, false);
 }
 
 export function sharedDaily(market: StockMarket, input: { code: string; days: number; kind?: string },

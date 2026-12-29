@@ -62,7 +62,7 @@ export type SignalSeries = {
 
 type SignalBar = { date: string; time: string; close: number; guide: GuidePoint | null; provisional: boolean };
 type MinuteSignalInput = Pick<RealtimeSnapshot, "date" | "fetchedAt" | "minuteCandles" | "source">
-  & Partial<Pick<RealtimeSnapshot, "code" | "time" | "price" | "minuteSource" | "minuteFetchedAt" | "minuteStatus" | "quoteKind" | "noTradeMinutes">>;
+  & Partial<Pick<RealtimeSnapshot, "code" | "time" | "price" | "minuteSource" | "minuteFetchedAt" | "minuteStatus" | "quoteKind" | "noTradeMinutes" | "crossCheck">>;
 export type MinuteSignalSeries = SignalSeries & { analysis: RealtimeSignalAnalysis; candles: RealtimeSnapshot["minuteCandles"] };
 
 export const signalStateLabels: Record<SignalState, string> = {
@@ -118,6 +118,7 @@ function updateSignals(bars: SignalBar[], period: SignalPeriod, observedAt: stri
 }
 
 export function isCnMinuteCloseConfirmed(snapshot: MinuteSignalInput) {
+  if (snapshot.crossCheck?.status === "conflict") return false;
   const last = snapshot.minuteCandles.at(-1);
   const fetched = new Date(snapshot.fetchedAt);
   if (!last || !Number.isFinite(last.volume) || last.volume <= 0 || snapshot.price == null
@@ -160,7 +161,7 @@ export function inspectMinuteSignals(snapshot: MinuteSignalInput, market: StockM
   // prefix before a gap. A cache read is also display-only until refreshed.
   const minuteIssue = minuteRefreshIssue({ ...snapshot, minuteCandles: candles }, market,
     previous?.minuteIssue ? undefined : previous);
-  const eligible = paused || minuteIssue ? [] : candles;
+  const eligible = paused || minuteIssue || snapshot.crossCheck?.status === "conflict" ? [] : candles;
   const closeTime = us ? nextUSClose(snapshot.date) : null;
   const last = eligible.at(-1);
   const quoteClock = Number.isFinite(Date.parse(snapshot.fetchedAt)) ? exchangeClock(market, new Date(snapshot.fetchedAt)) : null;

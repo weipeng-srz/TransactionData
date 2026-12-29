@@ -100,6 +100,10 @@ node --experimental-strip-types --test tests/{auth-session-reliability,account-s
 
 A 股选股支持同一轮连续评分，用户可在报价有效期内暂停或继续。使用 `node --experimental-strip-types --test tests/round-and-trades.test.mjs` 检查报价复用、累计排名、建仓盈亏、信号时效和独立监控。规则与记录按账户写入 `ticklens.price-monitors.v1`，可选成交流水沿用 `ticklens.holdings.v1`，无需 D1 表迁移。更新前的客户端无法保留新字段，请先刷新所有编辑窗口。
 
+个股分时与持仓行显示[多源报价状态](../docs/quote-trade-verification.md)，分时区另列沪深切片的核验结果。带核验字段的 L1 CSV 在统计和历史行情导入时都会复核。检查成交下载时应使用本地 Worker，验证重定向策略、实际响应和浏览器下载一致性。
+
+[组合风险](../docs/portfolio-risk-contribution.md)在浏览器按币种计算。[收盘与 PB 依据](../docs/research-evidence.md)随手动导出的研究报告保存。[到期复核](../docs/research-event-review.md)把判定、原假设和至多 3 条原文引用写入原有账户记录。复盘与收益均以可选字段兼容旧格式，无需新 D1 迁移。
+
 持仓页展示逐只行情时点、按市场交易日的浮动盈亏和持仓信号。展开时间线可按周期、未读、方向反转与收盘确认筛选、分页及导出。首次确认和最近复核独立记录，采集覆盖按实际核验的 K 线计算。账本通过 `/api/holding-signals` 保存到 D1。每次读写限 15 秒，可用时，未确认批次在当前浏览器中按账户加密暂存，重试沿用原可用时刻。
 
 持仓行展示前一交易日低点、前 10 日低点和前 20 日高点，并分别支持 ±2% 筛选。持仓可沿用个股详情缓存中的已核验历史日 K。盘中同刻量额与盘后全天成交量比分开显示。跨日盈亏分列，除息日派现与原始价、复权价分别核对。分钟回放可从账户读取历史变更，盘口 CSV 只在当前页面内处理。时间线中的单条信号可展开「公告与信号时间对照」。同行与公告覆盖有可核验数据的沪深 A 股。

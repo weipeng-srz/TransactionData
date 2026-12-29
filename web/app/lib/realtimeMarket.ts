@@ -5,6 +5,8 @@ import { createRequestDeadline } from "./requestDeadline.ts";
 import { cnStockVenue, eastmoneyStockMarket, marketNumber, matchesCnSeries, parseCnStockCode, validCnPrices, validMarketDay, validMarketTime } from "./cnMarketValidation.ts";
 import { equitySessionClose, equitySessionLabel } from "./equitySessions.ts";
 import { visibleCnMinute } from "./signalEvidence.ts";
+import { cnObservation, compareCNQuotes } from "./cnQuoteCrossCheck.ts";
+import type { QuoteCrossCheck } from "./quoteCrossCheck.ts";
 
 const minuteEndpoint = "https://quotes.sina.cn/cn/api/jsonp_v2.php/ticklens=/CN_MarketDataService.getKLineData";
 const quoteEndpoint = "https://hq.sinajs.cn/list=";
@@ -59,6 +61,9 @@ export type RealtimeSnapshot = {
   minuteFetchedAt?: string;
   usExtended?: import("./usMinuteSession.ts").USExtendedQuote;
   amountEstimated?: boolean;
+  crossCheck?: QuoteCrossCheck;
+  volumeStep?: number;
+  amountStep?: number;
   source: string;
   fetchedAt: string;
   quoteKind?: "delayed" | "daily-close" | "daily-bar";
@@ -132,7 +137,14 @@ async function fetchRealtimeSnapshotWithFallback(normalized: string, signal?: Ab
       if (last && Date.parse(last.time.replace(" ", "T") + "+08:00") - Date.parse(primary.date + "T" + primary.time + "+08:00") > 120_000) {
         const newer = await fetchFallbackSnapshot(normalized, signal, minutes).catch(() => undefined);
         signal?.throwIfAborted();
-        if (newer && newer.date + newer.time > primary.date + primary.time) primary = newer;
+        if (!newer) {
+          primary.crossCheck = { status: "unavailable", primary: cnObservation(primary, "新浪"), detail: "腾讯备用报价不可用" };
+        } else {
+          const sina = cnObservation(primary, "新浪");
+          const tencent = cnObservation(newer, "腾讯");
+          if (newer.date + newer.time > primary.date + primary.time) primary = newer;
+          primary.crossCheck = primary === newer ? compareCNQuotes(tencent, sina) : compareCNQuotes(sina, tencent);
+        }
       }
       sinaUnavailableUntil = 0;
       if (!minutesExpected(primary) || !minuteRefreshIssue(primary, "CN")) return primary;
@@ -220,21 +232,48 @@ function fetchEastmoneyMinuteBars(normalized: string, signal?: AbortSignal) {
     .then(body => parseEastmoneyMinuteResponse(body, normalized));
 }
 
-async function fetchFallbackSnapshot(normalized: string, signal?: AbortSignal, samePoll?: MinuteBatch): Promise<RealtimeSnapshot> {
+async function fetchTencentQuote(normalized: string, signal?: AbortSignal) {
   const symbol = cnStockVenue(normalized) + normalized;
-  const [quoteBody, minutes] = await Promise.all([
-    fetchProviderText(`${tencentQuoteEndpoint}${symbol}`, "gbk", "https://gu.qq.com/", signal).then(timestampResponse),
-    samePoll ?? fetchEastmoneyMinuteBars(normalized, signal).catch(() => null).then(timestampResponse),
-  ]);
+  const quoteBody = await fetchProviderText(`${tencentQuoteEndpoint}${symbol}`, "gbk", "https://gu.qq.com/", signal).then(timestampResponse);
   const quote = parseTencentQuoteResponse(quoteBody.value, symbol);
   verifyQuoteCapture(quote, quoteBody.fetchedAt);
+  return { code: normalized, ...quote, fetchedAt: quoteBody.fetchedAt };
+}
+
+// The public API runs this inside the completed-snapshot cache loader. Reuse a
+// fallback attempt from this poll; never request a second book or minute series.
+export async function checkCNQuote(snapshot: RealtimeSnapshot, signal: AbortSignal): Promise<QuoteCrossCheck> {
+  signal.throwIfAborted();
+  if (snapshot.crossCheck) return snapshot.crossCheck;
+  if (snapshot.source.startsWith("腾讯")) {
+    return { status: "unavailable", primary: cnObservation(snapshot, "腾讯"), detail: "新浪报价不可用，仅有腾讯报价" };
+  }
+  if (!snapshot.source.startsWith("新浪")) {
+    return { status: "incomparable", primary: cnObservation(snapshot, snapshot.source), detail: "当前报价来源未核实" };
+  }
+  const primary = cnObservation(snapshot, "新浪");
+  const deadline = createRequestDeadline(signal, 1500);
+  try {
+    const quote = await deadline.run(() => fetchTencentQuote(snapshot.code, deadline.signal));
+    return compareCNQuotes(primary, cnObservation(quote, "腾讯"));
+  } catch (error) {
+    signal.throwIfAborted();
+    return { status: "unavailable", primary, detail: "腾讯核对未完成：" + errorMessage(error) };
+  } finally {
+    deadline.dispose();
+  }
+}
+
+async function fetchFallbackSnapshot(normalized: string, signal?: AbortSignal, samePoll?: MinuteBatch): Promise<RealtimeSnapshot> {
+  const [quote, minutes] = await Promise.all([
+    fetchTencentQuote(normalized, signal),
+    samePoll ?? fetchEastmoneyMinuteBars(normalized, signal).catch(() => null).then(timestampResponse),
+  ]);
   return {
-    code: normalized,
     ...quote,
     marketStatus: marketStatus(quote.date, quote.time),
     ...minuteFields(minutes, quote.date, samePoll ? "新浪分钟 K" : "东方财富分钟 K"),
     source: "腾讯 HTTPS 实时盘口（新浪主源自动降级）",
-    fetchedAt: quoteBody.fetchedAt,
   };
 }
 
@@ -350,6 +389,8 @@ export function parseTencentQuoteResponse(body: string, expectedSymbol?: string)
     changePct: ((current / previousClose) - 1) * 100,
     volume,
     amount,
+    volumeStep: volume === Number(fields[6]) ? 1 : 100,
+    amountStep: positiveNumber(amountParts[2]) ? 1 : 10_000,
     bids: orderLevels(fields, 9, 10, 100),
     asks: orderLevels(fields, 19, 20, 100),
   };

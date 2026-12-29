@@ -8,8 +8,11 @@ import type { ScreenerOpportunity } from "./screenerTypes.ts";
 
 export function checkCandidate(stock: ScreenerOpportunity, snapshot: PortfolioRealtimeSnapshot, now = new Date()) {
   if (isBeijingListing(stock)) return { ready: false, reason: "北交所暂不支持独立行情核验" };
-  if (stock.market !== "CN" || snapshot.code !== stock.symbol || "quoteUnavailable" in snapshot
-    || !wasQuoteObserved(snapshot, "CN")) return { ready: false, reason: "未取得可核验的同证券报价" };
+  if (stock.market !== "CN" || snapshot.code !== stock.symbol || "quoteUnavailable" in snapshot) {
+    return { ready: false, reason: "未取得可核验的同证券报价" };
+  }
+  if (snapshot.crossCheck?.status === "conflict") return { ready: false, reason: snapshot.crossCheck.detail || "多源报价冲突" };
+  if (!wasQuoteObserved(snapshot, "CN")) return { ready: false, reason: "未取得可核验的同证券报价" };
   const day = exchangeClock("CN", now);
   const status = describeQuote(snapshot, "CN", day.date, now);
   const candles = snapshot.minuteCandles;

@@ -305,6 +305,7 @@ test("a stuck L1 body leaves time to fall back, and a bad page cancels sibling r
   let broken = false;
   t.mock.method(globalThis, "fetch", async (input, { signal }) => {
     const url = new URL(input);
+    if (url.hostname === "qt.gtimg.cn") return new Response("", { status: 503 });
     if (url.searchParams.get("action") === "timeline") return new Response(timeline);
     if (url.searchParams.get("action") === "data") {
       if (url.searchParams.get("p") === "0") return new Response(broken ? "invalid" : first);
@@ -393,12 +394,18 @@ test("aborting a realtime HTTP request releases its own providers and cannot ret
   const controller = new AbortController();
   const signals = [];
   let fallbackCalls = 0;
+  let checkCalls = 0;
   t.mock.method(globalThis, "fetch", async (input, { signal }) => {
     const host = new URL(input).hostname;
     if (host === "hq.sinajs.cn") {
       signals.push(signal);
       if (signals.length === 1) { started.resolve(); return gate.promise; }
       return quote();
+    }
+    if (host === "qt.gtimg.cn") {
+      checkCalls++;
+      assert.equal(signals.length, 2);
+      return new Response(tencent("sz000001", { 3: "11", 35: "11/1/1050" }));
     }
     if (host !== "quotes.sina.cn") fallbackCalls++;
     return Response.json([{ day: date + " 15:00:00", open: 10, high: 11, low: 9, close: 11, volume: 100, amount: 1000 }]);
@@ -410,7 +417,10 @@ test("aborting a realtime HTTP request releases its own providers and cannot ret
   await new Promise(resolve => setImmediate(resolve));
   gate.resolve(quote("sz000001", { 3: 10 }));
   await old;
-  assert.equal((await (await current).json()).price, 11);
+  const latest = await (await current).json();
+  assert.equal(latest.price, 11);
+  assert.equal(latest.crossCheck.status, "matched");
+  assert.equal(checkCalls, 1, "only the fresh request cross-checks the quote");
   assert.equal(signals[0].aborted, true);
   assert.equal(fallbackCalls, 0);
 });

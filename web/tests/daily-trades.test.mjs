@@ -44,7 +44,7 @@ test("parses Level-1 slices and excludes zero-trade auction snapshots", () => {
 test("parses the Tencent timeline and paged fallback rows", () => {
   assert.deepEqual(
     parseTencentTradeTimeline('v_detail_time_sz000001=[20260817,"09:25:00~09:33:24|09:33:27~09:36:54"]'),
-    { date: "2026-08-17", pageCount: 2 },
+    { date: "2026-08-17", pageCount: 2, lastTime: "09:36:54" },
   );
   const trades = parseTencentDailyTradePage('v_detail_data_sz000001=[0,"0/09:25:00/11.20/0.01/21048/23573760/B|1/09:30:03/11.19/-0.01/8879/9942002/S"]');
   assert.deepEqual(trades[0], {

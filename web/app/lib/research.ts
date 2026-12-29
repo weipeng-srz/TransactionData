@@ -2,6 +2,7 @@ import type { FinancialDataset } from "./financials.ts";
 import type { Candle, GuidePoint, IndicatorSet, Timeframe } from "./market.ts";
 import type { NewsItem, NewsSource, ParsedNewsDataset } from "./news.ts";
 import { groupNewsEvents } from "./newsEvents.ts";
+import { buildResearchEvidence, evidenceMarkdown, type ResearchEvidence, type ResearchObservations } from "./researchEvidence.ts";
 import type { StockMarket } from "./security.ts";
 
 export type ChartEventKind = "news" | "report" | "dividend";
@@ -496,19 +497,29 @@ function reportLoadIssue(label: string, load?: ReportLoad): string {
   return label + ({ idle: "未加载", loading: "加载中", error: "加载失败" })[load.phase];
 }
 
-function reportFinancialLines(code: string, data: FinancialDataset, load?: ReportLoad, isFund?: boolean): string[] {
+function reportFinancialLines(
+  code: string, data: FinancialDataset, load?: ReportLoad, isFund?: boolean, evidence?: ResearchEvidence, priceUncertain = false,
+): string[] {
   if (isFund) return ["- 当前证券为基金，公司财报不适用。"];
   const issue = reportLoadIssue("基本面", load);
   if (issue) return [`- ${issue}。`];
   if (!data.code) return ["- 暂无可用的基本面数据。"];
   if (data.code !== code) return ["- 基本面数据与当前证券不匹配，已排除。"];
   const { snapshot, analysis } = data;
+  const reportDay = `- 财报截至：${analysis?.latestReportDate || "—"}`;
+  if (evidence?.close.status === "conflict" || evidence?.valuation.status === "conflict") {
+    return ["- 行情或估值依据冲突，暂停引用估值。", reportDay];
+  }
+  if (priceUncertain) return ["- 行情或权益待核验，暂停引用估值。", reportDay];
+  if (evidence?.valuation.status === "unavailable" && !evidence.valuation.onlyPBMissing) {
+    return ["- 估值输入未核验，暂停引用估值。", reportDay];
+  }
   return [
     `- 估值截至：${snapshot?.asOfDate || "—"}`,
     `- PE TTM：${formatMultiple(snapshot?.peTtm ?? null)}`,
-    `- PB：${formatMultiple(snapshot?.pb ?? null)}`,
+    evidence && evidence.valuation.status !== "checked" ? "- PB 暂停引用，见数字核验依据。" : `- PB：${formatMultiple(snapshot?.pb ?? null)}`,
     `- 股息率 TTM：${formatPercent(snapshot?.dividendYieldTtm ?? null)}`,
-    `- 财报截至：${analysis?.latestReportDate || "—"}`,
+    reportDay,
   ];
 }
 
@@ -539,6 +550,7 @@ function reportNewsLines(code: string, data: ParsedNewsDataset, load?: ReportLoa
 
 export function buildResearchReport({
   benchmarkName,
+  observations,
   priceBasis,
   pricePending,
   pricePendingReason,
@@ -568,6 +580,7 @@ export function buildResearchReport({
   newsDataset: ParsedNewsDataset;
   generatedAt: string;
   benchmarkName?: string;
+  observations?: ResearchObservations;
   priceBasis?: string;
   pricePending?: boolean;
   pricePendingReason?: string;
@@ -585,9 +598,15 @@ export function buildResearchReport({
   const changePct = close != null && previous && !previous.provisional && Number.isFinite(previous.close) && previous.close > 0
     ? latest?.changePct ?? null : null;
   const marketIssue = reportLoadIssue("行情", marketLoad);
-  const pause = pricePending || priceBasis?.includes("待核验")
+  const evidence = observations && market ? buildResearchEvidence({
+    code, market, observations, marketLoad, priceBasis, pricePending, pricePendingReason, financialDataset, financialLoad, isFund,
+  }) : undefined;
+  const priceUncertain = Boolean(pricePending || priceBasis?.includes("待核验"));
+  const pause = evidence?.close.status === "conflict" ? evidence.close.reason : priceUncertain
     ? pricePendingReason || "价格口径待核验"
     : marketIssue;
+  const priceLabel = latest?.provisional ? "未定稿价格"
+    : evidence && evidence.close.status !== "checked" ? "图表期末价（常规收盘未核验）" : "最新收盘";
   const excluded = backtest.excludedDate ? `，未计入 ${backtest.excludedDate} 未定稿 K 线` : "";
   const rule = backtest.ruleVersion || "未指定";
   const method = pause || !backtest.throughDate ? "" :
@@ -600,10 +619,11 @@ export function buildResearchReport({
     ...(marketObservedAt && !marketIssue ? [`- 日 K 采集时间${market ? market === "US" ? "（美东）" : "（北京）" : ""}：${marketObservedAt}`] : []),
     ...(marketLoad?.cachedAt ? [`- 行情来自只读缓存，保存时间：${marketLoad.cachedAt}`] : []),
     `- K线周期：${timeframe}`,
+    ...(evidence ? [`- 图表价格口径：${priceBasis || "未标明"}`] : []),
     `- 日 K 计算基准 ${benchmarkName || "未提供"} · 规则 ${rule} · 往返摩擦基础值 ${backtest.roundTripCostPct}%`,
     `- 数据区间：${candles.at(0)?.key ?? "—"} 至 ${latest?.key ?? "—"}`,
     ...(pause ? [`- ${pause}`, "- 最新价格与涨跌幅未确认。"] : [
-      `- ${latest?.provisional ? "未定稿价格" : "最新收盘"}：${close?.toFixed(market === "US" ? 4 : 3) ?? "—"}`,
+      `- ${priceLabel}：${close?.toFixed(market === "US" ? 4 : 3) ?? "—"}`,
       `- ${latest?.provisional ? "未定稿涨跌幅" : "最新涨跌幅"}：${formatPercent(changePct)}`,
     ]),
     "",
@@ -630,8 +650,9 @@ export function buildResearchReport({
     "",
     "## 估值与基本面",
     "",
-    ...reportFinancialLines(code, financialDataset, financialLoad, isFund),
+    ...reportFinancialLines(code, financialDataset, financialLoad, isFund, evidence, priceUncertain),
     "",
+    ...(evidence ? evidenceMarkdown(evidence) : []),
     "## 舆情",
     "",
     ...reportNewsLines(code, newsDataset, newsLoad),

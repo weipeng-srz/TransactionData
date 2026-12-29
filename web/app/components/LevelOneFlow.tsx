@@ -15,7 +15,7 @@ function netCell(bucket: FlowBucket, previous?: FlowBucket) {
   const change = net != null && previous?.net != null ? net - previous.net : null;
   return <td>
     <strong className={net ? net > 0 ? "is-up" : "is-down" : ""}>{amount(net, true)}</strong>
-    {previous && <small>{change == null ? (net == null ? bucket.count ? "方向未知" : "无样本" : "前窗缺证据") : `较前窗 ${amount(change, true)}`}</small>}
+    {previous && <small>{change == null ? (net == null ? bucket.count ? bucket.coverage ? "净差暂停" : "方向未知" : "无样本" : "前窗缺证据") : `较前窗 ${amount(change, true)}`}</small>}
   </td>;
 }
 
@@ -53,6 +53,9 @@ function LevelOneFlow({ metadata, loading, stale, reload, message }: {
   message: string;
 }) {
   const flow = metadata?.flow;
+  const audit = metadata?.audit;
+  const paused = audit?.mode === "暂停";
+  const observing = audit?.mode === "仅观察";
   const total = flow?.totals[0];
   return <section className={styles.panel} aria-label="L1 资金切片" id="level1-flow" tabIndex={-1}>
     <header>
@@ -62,10 +65,25 @@ function LevelOneFlow({ metadata, loading, stale, reload, message }: {
       <button type="button" onClick={reload} disabled={loading}>{loading ? "正在更新…" : "刷新 L1"}</button>
     </header>
     {metadata && flow && total && <>
+      {audit ? <div className={styles.audit} data-paused={paused}>
+        <div role="status">
+          <strong>{paused ? "净差暂停 · 仅供核对原始切片" : observing ? "盘中观察 · 仅统计已收到的切片" : "常规段金额在容差内"}</strong>
+          {audit.parts.map(part => <span key={part.name}>{part.name} {part.status}</span>)}
+        </div>
+        <p>{audit.reason}</p>
+        <details>
+          <summary>核对金额、容差与快照时间</summary>
+          <p>{audit.source} · 北京时间 {audit.before} → {audit.end} · 序号 {audit.sequence}</p>
+          {audit.parts.map(part => <p key={part.name}>{part.name} {part.count} 条 · 合计 {part.sum} 元
+            {part.target && ` · 快照 ${part.target} 元 · 差额 ${part.diff} 元`}
+            {part.tolerance && ` · 容差 ±${part.tolerance} 元`}</p>)}
+          <p>按快照口径将截至 15:00:59 的金额和后续金额分开核对。切片的交易时段、方向仍按原始时间判断。金额相符无法排除等额错漏，也不确认收盘价。</p>
+        </details>
+      </div> : <p>旧版明细缺少完整性证据，仅展示已收到的切片。</p>}
       <div className={styles.scroll} tabIndex={0} role="region" aria-label="分档净差、买卖额与覆盖率">
         <table aria-label="分档主动买卖与相邻窗口趋势">
           <thead><tr>
-            <th>切片金额</th><th>累计净差</th>
+            <th>切片金额</th><th>{observing ? "已取净差" : "累计净差"}</th>
             {flow.windows.map(({ minutes }) => <th key={minutes}>近 {minutes} 分钟净差</th>)}
             <th>主动买</th><th>主动卖</th><th>方向未知</th><th>方向覆盖</th>
           </tr></thead>
@@ -97,7 +115,7 @@ function LevelOneFlow({ metadata, loading, stale, reload, message }: {
             </tr>)))}</tbody>
         </table></div>
       </details>
-      {flow.trend.length > 0 && <details>
+      {!paused && flow.trend.length > 0 && <details>
         <summary>查看 5 / 15 分钟分段趋势</summary>
         <p>按上午 09:30、下午 13:00 起算，段末时刻归入本段，午休跳过。首段包含起始时刻。各表用全量净差最大绝对值作刻度，空缺不补零。</p>
         <div className={styles.trend}>

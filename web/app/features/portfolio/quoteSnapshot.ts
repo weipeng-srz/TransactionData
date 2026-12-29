@@ -18,7 +18,7 @@ function observedBook(snapshot: Exclude<SharedRealtimeSnapshot, { quoteUnavailab
 
 // The retained series is evidence for display, never a new observation.
 export function currentMinuteSignals(quote?: PortfolioQuote) {
-  if (quote?.minuteFetch?.status !== "ready" || quote.quoteRefreshFailed || quote.priceReview?.issue
+  if (quote?.minuteFetch?.status !== "ready" || quote.quoteRefreshFailed || quote.priceReview?.issue || quote.crossCheck?.status === "conflict"
     || quote.retainedClose || quote.dailyFetch === "error" || quote.dailyFetch === "delayed" || quote.dailyHistoryRetained
     || quote.quoteKind === "daily-bar" || quote.quoteKind === "daily-close" || !quote.minuteSignals
     || quote.minuteSignals.minuteIssue || quote.minuteSignals.date !== quote.date) return;
@@ -35,7 +35,8 @@ export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: SharedRe
   const previousAt = Date.parse(quote.fetchedAt ?? "");
   const unavailable = "quoteUnavailable" in snapshot;
   const corrected = incomingAt === previousAt && !unavailable
-    && (["price", "previousClose", "open", "high", "low", "volume", "time"] as const).some(field => snapshot[field] !== quote[field]);
+    && (snapshot.crossCheck?.status !== quote.crossCheck?.status
+      || (["price", "previousClose", "open", "high", "low", "volume", "time"] as const).some(field => snapshot[field] !== quote[field]));
   const newerQuote = !Number.isFinite(previousAt) || incomingAt > previousAt || corrected
     || (incomingAt === previousAt && quote.realtimeFetch !== "ready");
   const next: PortfolioQuote = newerQuote && unavailable ? {
@@ -58,9 +59,10 @@ export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: SharedRe
     time: snapshot.time,
     marketStatus: snapshot.marketStatus,
     source: snapshot.source,
+    crossCheck: snapshot.crossCheck,
     fetchedAt: snapshot.fetchedAt,
     lastQuoteSuccess: snapshot.fetchedAt,
-    book: market === "CN" ? observedBook(snapshot) : undefined,
+    book: market === "CN" && snapshot.crossCheck?.status !== "conflict" ? observedBook(snapshot) : undefined,
     quoteKind: snapshot.quoteKind,
     // These belong to this quote response only. Never use retained chart data to verify a newer close.
     minuteCandles: snapshot.minuteCandles,
@@ -83,7 +85,7 @@ export function applyPortfolioSnapshot(quote: PortfolioQuote, snapshot: SharedRe
     ? quote.minuteSignals : undefined;
   const hasMinutes = snapshot.minuteCandles?.length || ("noTradeMinutes" in snapshot && snapshot.noTradeMinutes?.length);
   const incoming = snapshot.date && snapshot.minuteStatus !== "error" && snapshot.minuteStatus !== "empty" && hasMinutes
-    ? inspectMinuteSignals({ ...snapshot, source }, market, retained, Boolean(snapshot.sharedMinuteIssue)) : undefined;
+    ? inspectMinuteSignals({ ...snapshot, source }, market, retained, Boolean(snapshot.sharedMinuteIssue) || next.crossCheck?.status === "conflict") : undefined;
   if (incoming && snapshot.sharedMinuteIssue) incoming.minuteIssue = snapshot.sharedMinuteIssue;
   const correctedTrade = market === "US" && !unavailable && snapshot.quoteKind === "delayed" && next.fetchedAt === snapshot.fetchedAt
     && incoming && incoming.lastTime === retained?.lastTime && snapshot.time === incoming.lastTime + ":00"

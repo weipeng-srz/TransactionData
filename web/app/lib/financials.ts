@@ -88,6 +88,17 @@ export type FinancialDataset = {
   analysis: FinancialAnalysis;
   source: string;
   fetchedAt: string;
+  // A filing can be cached while its valuation is refreshed. Keep the clocks separate.
+  valuationEvidence?: {
+    code: string;
+    market: "CN" | "US";
+    currency: "CNY" | "USD";
+    asOfDate: string;
+    source: string;
+    fetchedAt: string;
+    time?: string;
+    sharesFiled?: string;
+  };
 };
 
 type EastMoneyFinancialRow = Record<string, unknown>;
@@ -211,6 +222,7 @@ export function parseFinancialResponse(
 
   if (reports.length === 0) throw new Error("财报服务未返回可用的定期报告数据");
   const firstRow = rows.find((row) => toDate(row.REPORT_DATE) === reports[0].reportDate);
+  const fetchedAt = new Date().toISOString();
   return {
     code: normalizedCode,
     name: String(firstRow?.SECURITY_NAME_ABBR ?? "").trim(),
@@ -219,7 +231,11 @@ export function parseFinancialResponse(
     holderStructure,
     analysis,
     source: "东方财富公开财务报表、估值、分红与流通股东数据",
-    fetchedAt: new Date().toISOString(),
+    fetchedAt,
+    valuationEvidence: snapshot.asOfDate ? {
+      code: normalizedCode, market: "CN", currency: "CNY", asOfDate: snapshot.asOfDate,
+      source: "东方财富 RPT_VALUEANALYSIS_DET", fetchedAt,
+    } : undefined,
   };
 }
 

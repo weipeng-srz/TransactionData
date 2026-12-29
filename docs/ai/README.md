@@ -23,10 +23,15 @@
 | 关页盯盘、投递、历史快照、续评与 AI 只读接口 | [本机服务](../local-monitor.md)、[接口契约](../data-formats.md#本机盯盘接口)、[验证](verification.md#本地盯盘回归) | `scripts/monitor.mjs`、`worker/index.ts`、`monitorService.ts`、`signalArchive.ts`、`monitorScan.ts`、`signalOutbox.ts` |
 | 除息、持仓对账、信号可用时间、盘口回放、评分分批 | [工作流与验收](../market-workflows.md)、[领域约束](domain-invariants.md)、[验证指南](verification.md) | `corporateActions.ts`、`holdingReconciliation.ts`、`minuteReplay.ts`、`screenerScan.ts` |
 | 行情、实时轮询、K 线、成交明细 | [研究地图](../feature-research-map.md)、[数据格式](../data-formats.md)、[约束](domain-invariants.md) | `web/app/lib/market.ts`、`remoteMarket.ts`、`realtimeMarket.ts`、`dailyTrades.ts` |
+| L1 漏行、重复、金额与净差暂停 | [行情与成交核验](../quote-trade-verification.md)、[F03 排障](../feature-research-map.md#f03-实时行情与成交下载) | `dailyTrades.ts`、`tencentTradeBatches.ts`、`tradeIntegrity.ts`、`levelOneFlow.ts` |
+| 中美多源报价、冲突保留与恢复 | [行情与成交核验](../quote-trade-verification.md)、[跨模块回归](../code-map.md#行情持仓与策略核验入口) | `cnQuoteCrossCheck.ts`、`usQuoteCrossCheck.ts`、`quoteEvidence.ts`、`realtimeFeed.ts`、`dailyCloseReview.ts` |
 | 财务、新闻、上游失败与缓存 | [研究地图](../feature-research-map.md)、[数据来源](../data-sources.md)、[数据格式](../data-formats.md) | 对应 CN/US 数据客户端、API 与解析器 |
+| 研究报告中的收盘依据与 PB 复算 | [数字核验](../research-evidence.md)、[F09 研究导出](../feature-research-map.md#f09-研究记录历史标注与导出) | `researchEvidence.ts`、`components/ResearchEvidenceCard.tsx`、`research.ts` |
 | 持仓、收益、风控、自选 | [代码地图](../code-map.md)、[研究地图](../feature-research-map.md)、[约束](domain-invariants.md) | `holdings.ts`、`portfolioEarnings.ts`、`holdingRisk.ts`、`watchlist.ts` |
+| 分币种风险贡献、相关性与样本缺口 | [组合风险贡献](../portfolio-risk-contribution.md)、[F07 持仓风控](../feature-research-map.md#f07-持仓收益与风控) | `features/portfolio/PortfolioRiskPanel.tsx`、`features/portfolio/portfolioRisk.ts` |
 | 隔日统计、评分、B/S、回测 | [研究地图](../feature-research-map.md)、[约束](domain-invariants.md)、[验证指南](verification.md) | `nextDayPrediction.ts`、`stockScore.ts`、`market.ts`；历史报告仅按需读 |
 | 选股、研究池、全球指数 | [代码地图](../code-map.md)、[研究地图](../feature-research-map.md)、[数据来源](../data-sources.md) | `screener/`、`global-markets/`、`screenerData.ts`、`globalIndexes.ts` |
+| 产业线索、复核引用与判定历史 | [产业事件与假设复核](../research-event-review.md)、[复盘专题](../trading-review.md) | `features/review/ReviewEvents.tsx`、`reviewEvents.ts`、`reviewCitation.ts`、`tradingJournal.ts` |
 | 复盘、草稿、策略、规则、导入 | [复盘专题](../trading-review.md)、[研究地图](../feature-research-map.md) | `features/review/`、`tradingJournal.ts`、`accountStorage.ts` |
 | 登录、身份、保存失败、跨账户/多窗口冲突 | [架构](../architecture.md)、[数据格式](../data-formats.md)、[约束](domain-invariants.md) | `web/middleware.ts`、`accessPolicy.ts`、`authServer.ts`、`accountStorage.ts`、`api/account-data/route.ts` |
 | 纯文档或交付收尾 | [文档目录](../README.md)、[维护矩阵](documentation-maintenance.md) | 确认引用、命令和 Git 差异 |

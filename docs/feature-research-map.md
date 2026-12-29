@@ -33,6 +33,8 @@
 
 ## F02 历史行情与 K 线
 
+- **成交文件导入**　[parseMarketCsv](../web/app/lib/market.ts) 对带核验元数据的 L1 文件重新检查实际行与各段证据。常规段和盘后段均相符才能作为完整行情导入。能下载待核验切片不代表可导入，见 F03。
+
 - 个股页头显示价格和时点，紧邻的「数据来源」列出各分支状态、价格口径与定稿信息，展开可查来源和历史区间。日 K 与末分钟可以得到不同结论，检查同日冲突时两者都要看。拖动区间任一端后用方向键微调，再验证复位。
 - 沪深名称或流通股本超时仍应取得可验证的日线。美股请求窗口内出现已识别的无效价量时，检查 CSV 和评分是否拒绝使用这段日线。见[上游异常回归](../web/tests/market-upstream-resilience.test.mjs)。
 
@@ -52,6 +54,12 @@
 
 ## F03 实时行情与成交下载
 
+- **两源报价**　先展开[逐源详情](../web/app/components/QuoteCrossCheckDetails.tsx)，按证券、交易日、报价时刻与采集时刻分别核对新浪和腾讯。区分 `matched`、`conflict`、`incomparable`、`unavailable`。后两种保留主源状态，均不能证明相符。即使两源相符，常规收盘仍需[日 K 独立核验](../web/app/lib/dailyCloseReview.ts)。详见[行情与成交核验](quote-trade-verification.md)。
+- **可比范围**　[沪深](../web/app/lib/cnQuoteCrossCheck.ts)检查未复权价、前收、开高低、股数与原币成交额，辨别整手和万元取整。盘中来源时刻不同时，要求同交易阶段、相差不超过 5 秒且累计量额对齐。万元取整的金额不能用来对齐不同时刻。[美股](../web/app/lib/usQuoteCrossCheck.ts)盘中核对常规盘同分钟、同累计股数，收盘满 20 分钟后才用同日不复权日 K 对照常规收盘。提前收盘按交易日历，扩展时段不参与。回归见[沪深](../web/tests/cn-quote-cross-check.test.mjs)和[美股](../web/tests/us-quote-cross-check.test.mjs)。
+- **已知冲突**　沿[共享快照](../web/app/lib/realtimeFeed.ts)和[替换规则](../web/app/lib/quoteEvidence.ts)检查是否仍是同一笔或同日收盘。只重取到单源不能消除同一时点的已知冲突。核对冲突价是否被挡在估值、持仓盈亏、候选与信号之外，另查复盘独立轮询与后台盯盘跨轮记录。见[传播与恢复](../web/tests/quote-cross-check-flow.test.mjs)、[收益记录](../web/tests/portfolio-earnings-conflict.test.mjs)、[复盘报价](../web/tests/review-quotes.test.mjs)、[盯盘服务](../web/tests/monitor-service.test.mjs)。
+- **L1 分页与核额**　从[成交下载](../web/app/lib/dailyTrades.ts)检查请求日、时间线末条、序号、取数前后腾讯快照。收盘后有元级快照时优先取腾讯源金额。旧分页异常或核验冲突时检查[整秒交叠分批](../web/app/lib/tencentTradeBatches.ts)，核对完整秒内各条记录，不能按相同时间或相同价格直接去重。东方财富以价乘量估算，不授予金额相符状态。见[来源与日期](../web/tests/daily-trades-fetch.test.mjs)、[分页缺失和重复](../web/tests/tencent-trade-batches.test.mjs)。
+- **金额与时段**　[分段核验](../web/app/lib/tradeIntegrity.ts)按快照计数口径将截至 15:00:59 的金额与后续金额分开。盘后另需 15:31 起两次稳定的盘后字段。这个分界不改变切片原始时段或方向。展开面板核对各段条数、合计、目标、差额与容差，并用下载 CSV 回读复查。盘中只观察已取记录，冲突时暂停净差，旧文件不能补授相符状态。金额在容差内仍可能等额错漏。见[核验回归](../web/tests/trade-integrity.test.mjs)与[CSV 解析](../web/tests/daily-trades.test.mjs)。
+
 - [共享行情回归](../web/tests/realtime-resilience.test.mjs)分别检查报价、分钟与信号。分钟损坏时可显示独立有效报价和同日上次有效曲线，沿用曲线原时点并暂停相应信号。再注入正常响应，确保错误时间戳没有挡住恢复。沪深明确零成交和美股多源补缺均不能用来补造连续成交。
 - 页头刷新会请求实时行情，复用同证券在途请求。行情、财务、新闻任一失败均可单独重试。财务或新闻重试不能中断已开始的收盘复核，见[个股生命周期回归](../web/tests/stock-page-lifecycle.test.mjs)。
 - 按分钟源采集时刻过滤沪深分钟 K。盘前响应若带有 09:31 标签，开盘前不得进入图表和信号。五分钟累计量只与同一已结束时段的分钟量对照。L1 切片、分时与实时盘口分别采集，跨秒比较必须保留来源和时刻。
@@ -62,7 +70,7 @@
 
 - **研究问题**：为何盘口为空、行情刷新停顿、午休状态不对、成交下载缺行或降级？
 - **读取顺序**：[realtimeMarket.ts](../web/app/lib/realtimeMarket.ts) / `usStockRealtime.ts` → `cnTradingSession.ts` → `dailyTrades.ts` → `RealtimeTradingPanel.tsx`；组合轮询另读 `portfolioRealtimePoller.ts`。
-- **数据流与口径**：服务端快照/分钟线 → 市场时段归一化 → 轮询展示；单日明细独立走 `/api/local-stock-trades`，主源失败可降级备用源。
+- **数据流与口径**　实时快照和分钟线按市场时段分别检查，报价比对结果随 `crossCheck` 返回。单日明细走 `/api/local-stock-trades`，文件保留分段金额证据。快照对账与两家报价源交叉核验各有独立结论。
 - **证据**：保存 `source/date/time/fetchedAt`、数据级别与降级说明；运行 `realtime-market.test.mjs`、`cn-trading-session.test.mjs`、`daily-trades.test.mjs`、`daily-trades-fetch.test.mjs`。
 - **共用快照**　`quoteEvidence.ts` 判断时效，`portfolioFeedStatus.ts` 分开报价、分钟和日 K。[共享行情](../web/app/lib/realtimeFeed.ts)限同页同证券。[分钟检查](../web/app/lib/minuteQuality.ts)发现失败、空数据、缺口、倒退或延迟时，核对同日旧曲线、原采集时刻、过期标记和重试。首次取得残缺曲线只展示实有记录。恢复前个股隐藏分钟 B/S，持仓不提交分钟观察，缺口前的片段也不补判。有效报价可独立更新，旧报价不参与实时合并、风控或预测。L1 独立重试。见[共享行情回归](../web/tests/realtime-feed.test.mjs)。
 
@@ -74,6 +82,8 @@
 - **同日证据**　登录后从[个股量能与披露面板](../web/app/components/StockFlowEvidence.tsx)核对 F07 截点量能、分时与 L1，展开龙虎榜、沪深股通十大成交股和当日巨潮原文。检查[披露接口](../web/app/api/stock-disclosures/route.ts)证券、日期、通道及各组空数组与未知的区别。多日榜保留统计期，净额只用同一行齐全的买卖额。榜单、通道、切片不相加。采集时刻不代表原始披露时间，不进回测。见[披露用例](../web/tests/stock-disclosures.test.mjs)。
 
 ## F04 财务诊断
+
+- **估值出处**　从 F09 的[数字核验依据](research-evidence.md)检查估值日、报价来源、财报期末、已知披露日、采集时刻和币种。用总市值除以归母权益复算 PB，区分 A 股估值快照与美股报价、SEC 股数和财报。美股参考值与复算可能共用输入。缺字段、日期矛盾、估值冲突或基金不适用时查看具体原因。
 
 - 用两市样本单独断开财务请求，再点「重试失败项」。检查关键指标、趋势和明细恢复，行情与新闻保留原数据、采集时间和筛选条件。
 - 核对报告期、披露日、估值日和币种。沪深财报自动打开可复用同一实例的完整结果，手动刷新重新请求。美股只复用已解析的 SEC 摘要，常规报价另取。行身份、估值冲突和日期检查见[财报来源](data-sources.md#财报复用与估值时点)。
@@ -126,6 +136,10 @@
 - **独立监控**　已持有和仅自选的证券按身份选择不同阈值。检查持仓变动后旧身份规则停止触发。仅页面运行时获得的新鲜盘中证据可触发记录。观察价不提交交易。
 
 ## F07 持仓收益与风控
+
+- **收益冲突与恢复**　[收益观察](../web/app/lib/portfolioEarnings.ts)按证券记录冲突时点，核对 `disputedClocks`、持仓签名和收盘证据。特别复查旧标签页迟到、盘中重载、收盘后单源重试及节假日纠错。休市日只修正已有且仓位一致的记录。见[收益冲突回归](../web/tests/portfolio-earnings-conflict.test.mjs)。
+
+- **风险贡献与相关性**　展开[组合面板](../web/app/features/portfolio/PortfolioRiskPanel.tsx)，按 CNY、USD 检查有效报价、纳入只数和占有效报价市值。列表筛选不改变样本。用[共同样本](../web/app/features/portfolio/portfolioRisk.ts)核对 61 或 121 个连续交易日的前复权收盘价、60 或 120 组日收益及按当前市值固定的权重。缺口、权益异常或报价冲突须披露排除原因。贡献可为负，组合零方差时无定义。详见[公式与手算](portfolio-risk-contribution.md)及[样本和界面回归](../web/tests/portfolio-risk.test.mjs)。
 
 - 在汇率输入旁核对来源和时间，展开查看折算依据。持仓编辑与价格监控分组显示，检查折叠前后的数量、成本、币种和监控条件。
 - 持仓汇总分别显示有价格的证券数和计入交易日盈亏的证券数，暂估单列。折算只改变展示，分市场结果继续使用原币。测试时应以持仓数量、成本、报价及界面汇率独立复算，并核对筛选前后的合计。
@@ -189,6 +203,8 @@
 
 ## F09 研究记录、历史标注与导出
 
+- **数字核验与报告**　登录后在个股「交易复盘」打开[数字核验依据](../web/app/components/ResearchEvidenceCard.tsx)。[核验逻辑](../web/app/lib/researchEvidence.ts)由卡片与[报告导出](../web/app/lib/research.ts)共用。对照未复权常规收盘、原始日 K、报价交叉核验与 F04 的 PB 输入。已知报价或收盘冲突时，检查报告是否暂停引用受影响的价格、趋势、回测及估值。只发生 PB 冲突时保留独立核验的收盘。见[证据边界](research-evidence.md)、[复算与冲突](../web/tests/research-evidence.test.mjs)、[报告兼容](../web/tests/research-report-export.test.mjs)。
+
 - **恢复与打印**　分享参数不合法时提示沿用当前基准、规则或费用。重复触发打印准备，或浏览器打印抛错，均须保留原本打开的详情并还原临时展开项。
 - **研究问题**：旧标注/投资备忘录是否收在历史记录中，个股复盘是否隔离市场与证券，保存视图/打印为何丢布局，旧研究接口如何兼容？
 - **读取顺序**：[page.tsx](../web/app/page.tsx) 的 `WorkspacePanel view="notes"` → [StockReviewEntry.tsx](../web/app/features/review/StockReviewEntry.tsx) → `/review` 的 [ReviewEditor.tsx](../web/app/features/review/ReviewEditor.tsx)；研究工具回调回到 `page.tsx` 的保存/恢复/导出与 `useResearchPrint.ts` → F13。旧接口另读 `api/research-state/route.ts`。
@@ -200,6 +216,8 @@
 - **分享恢复**：仅含 `stock/tab` 的普通个股链接不提示恢复；兼容 `tf/lower/ov/from+to/mode/benchmark`。新链接通过 `first/last` 匹配实际 K 线，缺失时提示并使用默认区间。规则、交易摩擦和叠图见 [studyView.ts](../web/app/lib/studyView.ts)。行情成功后即可恢复，不等待财务/新闻；非法参数忽略。`stock-page-lifecycle.test.mjs` 覆盖普通链接、非法参数、真实分享、首屏重试与开发模式 effect 重放。
 
 ## F10 智能选股
+
+- **从研究池转复盘**　在[研究池](../web/app/features/screener/ResearchPoolView.tsx)展开产业线索与公司事件。标题线索限于该证券相关报道及已覆盖公告。转复盘后按账户、市场、代码核对假设、失效条件、行业标签和复核日。核查[研究池入口](../web/tests/screener-views.test.mjs)与[交接用例](../web/tests/review-workspace.test.mjs)，到期处理见 F12。
 
 - 扫描摘要分别核对已扫、已评分、未评分和筛后数量。策略与范围集中设置，批次明细中检查缺页与未评分原因。研究池编辑备忘录后检查返回列表和键盘焦点。
 - `rules-2026.12.3` 沿用前高窗口，修正补充评分的估值日期和资料选择。沪深京日 K 混入已知休市日、重复日或倒序时整只排除。美股涨幅榜缺报价字段保留未知。策略页展示筛后与原始数量，送评结果须与失败原因逐项对账。可用[选股来源回归](../web/tests/screener-source-integrity.test.mjs)和[批次恢复](../web/tests/screener-rounds.test.mjs)区分缺页、历史不足与价格口径问题。
@@ -247,6 +265,8 @@
 - **边界**　时段判断不覆盖所有临时停市。ETF/期货代理与现货指数新成交分开，自算压力代理与官方 VIX 分开。
 
 ## F12 交易复盘
+
+- **到期假设与证据**　复核到期按北京日期判断。[事件面板](../web/app/features/review/ReviewEvents.tsx)按交易所当地日期展示[报道与公告](../web/app/lib/reviewEvents.ts)，核对各来源覆盖期、截断、预约和修订。仅日期的披露不能推断盘中先后，本面板首读时间也不能当历史首发。由用户在[复核操作](../web/app/features/review/ReviewFollowUp.tsx)填写判定与理由，继续观察或延期需选未来日期。旧历史兼容，新的 `followUps[].assessment` 保存当时假设、下一步及最多 3 条[引用](../web/app/lib/reviewCitation.ts)。见[核验边界](research-event-review.md)、[事件回归](../web/tests/review-events.test.mjs)和[数据库读写](../web/tests/review-account-database.test.mjs)。
 
 - 从到期卡片进入待复核列表，检查长经验和策略说明可展开。快速记录与完整表单分别验证必填项、规则关联、复核日期和错误定位，布局见[复盘专题](trading-review.md#页面布局)。
 - 洞察按市场和盈亏分组追溯平仓记录。个股与复盘中心都检查观察后行情时点。备份合并核对重复、冲突、合并字节数和同版本规则内容。暂存和清除前核对账户及原草稿，详见[保存与恢复](trading-review.md#保存与恢复)。

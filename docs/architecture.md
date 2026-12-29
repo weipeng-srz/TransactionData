@@ -85,6 +85,7 @@ flowchart LR
 - 个股和组合按证券键复用同页在途请求和最多 256 份内存快照，容纳一轮 200 只持仓和 50 只自选。超限时优先淘汰最早更新且无人订阅的快照，全有订阅时淘汰最早更新的一份。首次读取旧快照仅供展示。请求含响应体限时 25 秒，最后一位请求者退出才取消。
 - [页面时段调度](../web/app/lib/marketCadence.ts)按市场分开计算，组合盘中 15 秒，个股交易中 10 秒，交易时段报价失败或分钟异常约 3 秒重试，恢复前台时复查。收盘核对期 15 秒，盘前盘后和夜盘等 60 秒，其余休市与午休 5 分钟，临近开盘或午间复市缩短等待。美股常规盘外单独的分钟异常不加快报价刷新。
 - 两市报价接口各自按 HTTP 请求隔离取消信号。服务端只有未传入信号的库内调用按证券合并在途报价。[沪深报价](../web/app/lib/realtimeMarket.ts)并行取新浪报价和分钟，每次上游请求含正文限 5 秒。报价失败或本轮有量分钟领先报价超过两分钟时尝试腾讯，仍可采用本轮取得的合格新浪分钟。仅分钟异常时可保留有效报价，另取东方财富分钟。报价主备均失败时，设置 `includeMinuteFallback` 的请求可单独返回当日分钟，标记 `quoteUnavailable`。
+- [报价交叉核验](quote-trade-verification.md)在沪深路由复用本轮新浪与腾讯或补查腾讯，在美股常规报价入口核对腾讯同分钟报价或同日原始日 K。额外预算分别为 1.5 和 1.9 秒。[服务端缓存](../web/app/lib/marketSnapshotCache.ts)不复用争议报价，未解除的冲突保留时点。前端共享快照、持仓计价、日 K 定稿、信号、候选和复盘报价同步检查。盯盘另保留核验记录，收益历史按证券保存争议时刻和采集时间，较旧证据不能覆盖。
 - [美股路由](../web/app/api/us-stock-realtime/route.ts)并行请求[延时报价](../web/app/lib/usStockRealtime.ts)和[常规盘分钟](../web/app/lib/usMinuteMarket.ts)。主报价限 6 秒，失败时在报价总计 10 秒内尝试日 K 备用价。备用价须有相邻前一交易日的原始收盘，前一交易日起至本次可观测时点的日线不得有已识别的价量异常。备用价不生成盘中报价时刻，也不能充当独立收盘旁证。
 - 美股分钟在同一服务实例按证券缓存，通常复用 10 秒。常规盘或提前收盘结束至少一分钟后采集的历史缺口、零成交或[双源补缺](data-sources.md#美股价格权益与时段)序列，最多复用 5 分钟。下一交易日开盘后跳过前一交易日的缓存。并发写入比较交易日和主源采集时刻，迟到的补缺结果不能覆盖较新的分钟数据。
 - [美股分钟归档](../web/app/lib/usMinuteArchive.ts)在报价和分钟返回后单独等待 D1，打开、读取与写入合计最多 1.2 秒。归档失败或超时沿用本轮上游结果，调用方取消则中止。逾时返回的打开或读取操作不能再启动写入，已发起的写入不保证回滚。
@@ -94,7 +95,7 @@ flowchart LR
 - 日 K 另由 `dailyRefreshDue` 判断复查时机，可见页面按市场时段检查。跨过收盘立即重取，未核实时在收盘后首 10 分钟、首小时剩余时间、之后分别间隔 1、5、30 分钟。成功后停止，非交易日不持续轮询。个股仅重新获取日 K，15 秒预算，保持视窗和其他面板。组合使用[最多四路并发队列](../web/app/features/portfolio/portfolioLoads.ts)，每路完成即取下一只，盘中保留 15 分钟更新频率。单只日 K 含正文和重试共 25 秒。网络异常、408 或 5xx 可在 800 毫秒后重试一次，429 或带 Retry-After 不自动重试。报价和分钟使用独立的共享行情通道。
 - [美股日 K 服务](../web/app/lib/usStockMarket.ts)并发读取可选的部署方 HTTPS 接口 `US_OFFICIAL_CLOSE_URL`，与 `US_OFFICIAL_CLOSES` 合并后按证券、交易日、交易所和发布时间校验，仅把当前证券和返回日期的公开字段写入 CSV。[美股收盘核验](../web/app/lib/usCloseEvidence.ts)在个股与持仓共用。与新浪日 K 并行读取最近完整会话的 Yahoo Finance 公开记录。冲突未取得独立证据时按日 K 节流规则重试，已有官方或公开交叉证据时停止当日自动复核，可手动刷新。按[分级规则](ai/domain-invariants.md)仅恢复估值时仍隔离日 K。
 - [收盘证据](../web/app/lib/closeContinuity.ts)只随已挂载的个股或工作台保留。组合的 [updatePortfolioFeeds](../web/app/features/portfolio/portfolioClose.ts) 在每次证据变动时保存已核验的报价与日 K 对。刷新失败时仍按原采集时点和当前持仓重算，禁止用部分新响应拼出定稿状态。原始请求的失败状态、重试和覆盖统计独立保留。完整重载后须重新核验，收益日历可另示账户保存的旧快照。
-- L1 请求独立于报价、分钟和日 K。取得沪深快照后自动准备同证券同日文件，统计和下载共用。[dailyTrades.ts](../web/app/lib/dailyTrades.ts) 先用腾讯时间线核对日期，再取东方财富明细，失败时转腾讯分页，最多八页并发。服务端总计 28 秒，单次上游请求 8 秒，缺页或身份冲突不导出部分文件。页面前台交易中及收盘至 15:30 间隔约一分钟刷新。单次 30 秒，网络、超时、5xx 或解析失败时隔 1.2 秒重试一次。切股取消，截止倒退或失败保留同日旧快照并提示过期。
+- L1 请求独立于报价、分钟和日 K。个股取得沪深快照后自动准备同证券同日 CSV。[取数](../web/app/lib/dailyTrades.ts)检查交易日并在取数前后读腾讯快照。盘中优先东财估算，收盘后有元级快照优先腾讯分页，必要时[按整秒交叠重取](../web/app/lib/tencentTradeBatches.ts)。总预算 28 秒。已知身份不符的结果不采纳，序号或金额异常的可解析行保留用于排查。[完整性核验](../web/app/lib/tradeIntegrity.ts)写入元数据，统计和下载复用原文件，完整行情导入另查两段金额。前台交易中及收盘至 15:31 约一分钟刷新。单次 30 秒，网络、超时、5xx 或解析失败时隔 1.2 秒重试一次。切股取消，截止倒退或失败保留同日旧快照并提示过期。
 
 相关契约：`market.ts` 的 `TickRow` / `Candle` / `ParsedDataset`，`news.ts` 的 `ParsedNewsDataset`，`financials.ts` 的 `FinancialDataset`，`realtimeMarket.ts` 的 `RealtimeSnapshot`。字段含义见 [数据格式](data-formats.md)，上游限制见 [数据来源](data-sources.md)。
 
@@ -124,6 +125,10 @@ flowchart LR
 可选历史失败、少于 20 根或末日倒退时，`historyIssues` 标明沿用数据的截止日或暂不可用。[全球日历](../web/app/lib/globalMarketCalendars.ts)和[中美交易日历](../web/app/lib/equitySessions.ts)以采集时刻判定各场所当地时段。开市广度还要核验现货源时间，待核验的报价可留在最近快照。美股[时段代理](../web/app/lib/usMarketIndexes.ts)不参与现货广度。见[数据回归](../web/tests/global-data-integrity.test.mjs)。
 
 ### 组合与复盘
+
+- [研究数字](research-evidence.md)从个股原始报价、日 K、财务证据复算。卡片与 Markdown 共用计算，版本由带导出时间的文件留存。
+- [风险贡献](portfolio-risk-contribution.md)在持仓页展开时，按币种从已复核报价和连续复权历史计算，同时读取最新日 K 的异议。无额外上游查询或持久化。
+- [事件复核](research-event-review.md)在打开时按代码查询现有报道和公告接口，本地按标题筛选。保存判定时将假设和选中引用写入原有账户复盘记录，兼容旧备份。
 
 - [PortfolioHome.tsx](../web/app/components/PortfolioHome.tsx) 的 `loadQuote` 并行加载日 K、共享行情、新闻和市场基准。新闻和基准各限 15 秒，基准按市场复用 5 分钟。仅页面接受的日 K 可更新公共缓存。日期倒退或沿用历史记录时，拒绝以本次响应发布评分或预测。
 - 组合报价由 [quoteSnapshot.ts](../web/app/features/portfolio/quoteSnapshot.ts) 合并，[行情覆盖](../web/app/features/portfolio/portfolioFeedStatus.ts)基于原始快照计算，[估值和收益](../web/app/features/portfolio/reviewPrices.ts)另行核验股数、价格、权益及日 K。[quoteEvidence.ts](../web/app/lib/quoteEvidence.ts) 提供逐只状态与分市场日收益口径。持仓账本无法完整解析时暂停自动录制收益。

@@ -1,6 +1,7 @@
 import { parseCsvRecords } from "./csv.ts";
 import { readDailyTradesMetadata, type DailyTradesRequest } from "./dailyTrades.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
+import { readTradeAudit } from "./tradeIntegrity.ts";
 
 const thresholds = [0, 3_000_000, 5_000_000];
 
@@ -102,6 +103,7 @@ export function analyzeLevelOneCsv(csv: string, request: Pick<DailyTradesRequest
     throw new Error("L1 文件缺少匹配的证券、交易日或有效明细");
   }
   const slices = rows.map((row) => asSlice(row, request)).sort((a, b) => a.seconds - b.seconds);
+  const audit = readTradeAudit(meta, rows);
   const last = slices[slices.length - 1];
   // Anchor intraday comparisons to the last regular print, even if the
   // latest file contains subsequent fixed-price trades after the close.
@@ -128,7 +130,13 @@ export function analyzeLevelOneCsv(csv: string, request: Pick<DailyTradesRequest
     uncertainCount: closingRows.filter((row) => row[14].includes("待核验")).length,
   };
   const recordKind = meta.find((cell) => cell.startsWith("记录类型="))?.slice("记录类型=".length) || "类型待核验";
-  return { ...readDailyTradesMetadata(csv), recordKind, flow, count: slices.length };
+  // Guard the data, not just the main table. The evidence panel, threshold
+  // bands, trend and previous-window deltas must all see the same gap.
+  if (audit?.mode === "暂停") {
+    const buckets = [flow.totals, ...flow.windows.flatMap(w => [w.latest, w.previous]), ...flow.trend.map(t => t.buckets)];
+    for (const group of buckets) for (const bucket of group) bucket.net = null;
+  }
+  return { ...readDailyTradesMetadata(csv), recordKind, audit, flow, count: slices.length };
 }
 
 export type LevelOneFile = { csv: string; metadata: ReturnType<typeof analyzeLevelOneCsv> };

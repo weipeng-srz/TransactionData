@@ -18,7 +18,8 @@ export function selectCloseProof<T extends HoldingLevelQuote>(
   previous: CloseProof<T> | undefined, code: string, market: StockMarket,
   history: HoldingDailyHistory | undefined, quote: T | null, ready: boolean, now = new Date(),
 ): CloseProof<T> | undefined {
-  if ((history?.code && history.code !== code) || (quote?.code && quote.code !== code)) return;
+  if ((history?.code && history.code !== code) || (quote?.code && quote.code !== code)
+    || quote?.crossCheck?.status === "conflict") return;
   const review = reviewDailyClose(history, quote, market, now);
   if (!review.postClose) return;
   const date = review.date;

@@ -428,3 +428,63 @@ test("unchanged CN cumulative volume and amount explain a gap only across matchi
   data.data[2] = "0933 10.02 51 51010.00";
   assert.equal(read(),quote);
 });
+
+test("scheduled captures keep disputed quote evidence through failed polls and single-source retries", async t => {
+  const { db, sql } = fixture(t);
+  const signal = new AbortController().signal;
+  const prior = { date: "2026-12-18", open: 9, high: 10, low: 8, close: 10, volume: 10000 };
+  const daily = { history: { code: key, priceBasis: "不复权", covered: true, dataAt: prior.date,
+    observedAt: date + " 09:34:11", source: "fixture", bars: new Map([[prior.date,prior]]) }, candles: [prior], guides: [] };
+  const quote = { code: key, date, time: "09:34:10", fetchedAt: now, marketStatus: "交易中", price: 11, previousClose: 10,
+    volume: 500, open: 10, high: 11, low: 10, amount: 5200, change: 1, changePct: 10, source: "报价",
+    bids: [{ level: 1, price: 10.99, volume: 100 }], asks: [{ level: 1, price: 11, volume: 200 }],
+    minuteStatus: "ready", minuteCandles: ["09:31", "09:32", "09:33", "09:34"].map(time =>
+      ({ time, open: 10, high: 11, low: 10, close: 11, volume: 100, amount: 1100 })) };
+  const capture = async incoming => {
+    await capturePosition(db, "alice", key, signal, async (stock, _, watermark) => evaluateHolding(stock, incoming, daily, new Date(now), watermark));
+    return JSON.parse(sql.prepare("SELECT payload FROM monitor_snapshots WHERE user_key=? AND key=?").get("alice", key).payload);
+  };
+  const conflict = { status: "conflict", detail: "多源报价冲突", primary: { price: 11 }, secondary: { price: 10.5 } };
+  const disputed = await capture({ ...quote, crossCheck: conflict });
+  assert.equal(disputed.price, null);
+  assert.equal(disputed.watermark.crossCheck.status, "conflict");
+  await capture(null);
+  const retry = await capture({ ...quote, crossCheck: { status: "unavailable" } });
+  assert.equal(retry.evidence.crossCheck.secondary.price, 10.5);
+  assert.equal(retry.evidence.feeds.quote.state, "unavailable");
+  assert.equal(retry.quality.book, "unavailable");
+  assert.equal(retry.quality.minuteSignal, false);
+  assert.equal(retry.price, null);
+  assert.equal(retry.profit, null);
+  assert.equal((await monitorBrief(db, "alice", new Date(now), null)).signals.revision, 0);
+  const corrected = await capture({ ...quote, crossCheck: { status: "matched" } });
+  assert.equal(corrected.watermark.crossCheck, undefined);
+  assert.equal(corrected.quality.minuteSignal, true);
+  assert.equal(corrected.price, 11);
+  assert.equal(corrected.profit, 100);
+});
+
+test("a newer check of the same CN close may move the display clock back to 15:00 but never the capture time", async t => {
+  const { db, sql } = fixture(t);
+  const signal = new AbortController().signal;
+  const candle = { date, open: 10, high: 11, low: 10, close: 11, volume: 5000, amount: 53000 };
+  const quote = { ...candle, code: key, price: 11, change: 1, changePct: 10, previousClose: 10, source: "报价",
+    minuteStatus: "ready", minuteFetchedAt: time("07:31:00"), minuteCandles: [{ ...candle, time: "15:00" }], bids: [], asks: [] };
+  const daily = { history: { code: key, priceBasis: "不复权", covered: true, dataAt: date,
+    observedAt: date + " 15:30:00", source: "fixture", bars: new Map([[date,candle]]) }, candles: [candle], guides: [] };
+  const capture = async (clock, fetchedAt, status) => {
+    const incoming = { ...quote, time: clock, fetchedAt, crossCheck: { status, detail: status } };
+    await capturePosition(db, "alice", key, signal, async (stock, _, watermark) =>
+      evaluateHolding(stock, incoming, daily, new Date(time("07:40:00")), watermark));
+    return JSON.parse(sql.prepare("SELECT payload FROM monitor_snapshots WHERE user_key=? AND key=?").get("alice", key).payload);
+  };
+  assert.equal((await capture("15:31:02", time("07:31:10"), "unavailable")).price, 11);
+  const disputed = await capture("15:00:00", time("07:33:00"), "conflict");
+  assert.equal(disputed.price, null);
+  assert.equal(disputed.watermark.crossCheck.status, "conflict");
+  const old = await capture("15:31:02", time("07:32:00"), "matched");
+  assert.equal(old.price, null);
+  assert.equal(old.watermark.crossCheck.status, "conflict");
+  assert.equal((await capture("15:31:02", time("07:34:00"), "unavailable")).price, null);
+  assert.equal((await capture("15:00:00", time("07:35:00"), "matched")).price, 11);
+});
