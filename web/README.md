@@ -73,17 +73,19 @@ node --experimental-strip-types --test tests/api-endpoint-matrix.test.mjs tests/
 - 持仓清仓归档沿用 `ticklens.holdings.v1`，信号时钟和版本沿用 D1 变更 JSON，均无需新增迁移。上线时刷新旧页面，避免旧版写入端丢掉归档字段。参见[持仓契约](../docs/data-formats.md#持仓导入和选股跟踪)。
 - `middleware.ts` 与 `accessPolicy.ts` 保护非公开页面和接口。认证请求、账户数据首载和每次保存各限 20 秒，单键读取限 10 秒，均含响应体。账户数据按用户、键、版本与 `mutationId` 核验回执。超时或回执丢失时先重试原写入，手工编辑遇到 409 保留本机差异。个人中心的已确认备份只含本窗口确认的服务器版本。
 - `/api/telemetry` 对访客开放，只接收白名单事件的每日次数/耗时，不收集证券查询或个人研究内容；其他账户接口仍需登录。
-- 个股查询共用 15 秒预算，超时可重试，切换或离开页面取消旧请求。个股页历史行情和新闻 CSV 通过解析与证券核对且无跳过行时才写入公共缓存。同页同键写入按顺序完成，缓存时间不能代替行情采集时刻。仅在预算内发生网络异常时才回退到七天内的只读缓存。HTTP 错误、取消与整体超时不回退，账户保存与财务请求不用此缓存。
+- 个股查询共用 15 秒预算，切换或离开页面取消旧请求。同一证券已加载后，「重试失败项」只重发失败分支，保留已成功内容与只读缓存。页头刷新会重新查询该证券的全部适用分支，同时复用在途报价或发起新报价请求。见[行情缓存与重试](../docs/architecture.md#行情缓存与重试)。
+- 个股页历史行情和新闻 CSV 通过解析与证券核对且无跳过行时才写入公共缓存。同页同键写入按顺序完成，缓存时间不能代替行情采集时刻。仅在预算内发生网络异常时才回退到七天内的只读缓存。HTTP 错误、取消与整体超时不回退，账户保存与财务请求不用此缓存。
 - 旧 `research-state` 接口保留兼容清理逻辑；旧浏览器/`local-preview` 数据不自动归属新账户。`ticklens.*` 是仍在使用的兼容标识。
 - 预测、评分与回测口径见 [功能研究地图](../docs/feature-research-map.md) 和 [领域约束](../docs/ai/domain-invariants.md)，不要把历史报告结论当成当前模型保证。
 - 个股日 K 的 V3 是手动选择的研究版。运行 `node --experimental-strip-types --test tests/bs-signal-v3.test.mjs` 可检查定稿、信号分级及样本切分。离线重跑 `node --experimental-strip-types scripts/validate-bs-daily.mjs` 需额外的[清单和行情缓存](../docs/ai/verification.md#研究脚本不是日常回归测试)，不联网、不写模型。
 
 ### 故障恢复与数据截止回归
 
-以下命令在 Bash 或 Zsh 中逐行运行，分别检查行情来源与收盘核验、选股和持仓恢复、账户切换与复盘写入。财务、新闻、全球市场等单项检查见[定向验证](../docs/ai/verification.md#按风险定向验证)。
+以下命令在 Bash 或 Zsh 中逐行运行，分别检查行情来源与收盘核验、行情降级与重试、选股和持仓恢复、账户切换与复盘写入。财务、新闻、全球市场等单项检查见[定向验证](../docs/ai/verification.md#按风险定向验证)。
 
 ```bash
 node --experimental-strip-types --test tests/{cn-provider-integrity,us-provider-integrity,network-integrity,close-evidence-integrity}.test.mjs
+node --experimental-strip-types --test tests/{market-upstream-resilience,realtime-resilience,stock-page-lifecycle}.test.mjs
 node --experimental-strip-types --test tests/{screener-checkpoint,screener-request-lifecycle,portfolio-coverage,portfolio-return-coverage,minute-replay-ui}.test.mjs
 node --experimental-strip-types --test tests/{auth-session-reliability,account-sync-reliability,review-account-database,review-workspace}.test.mjs
 ```

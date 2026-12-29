@@ -441,7 +441,11 @@ export default function SiteBanner({
         <Link className={styles.accountLink} href={user ? "/account" : `/login${authQuery}`} aria-current={activePage === "account" ? "page" : undefined} aria-label={user ? "个人中心" : "登录"}><span className={styles.accountAvatar} aria-hidden="true">{user ? Array.from(user.displayName || user.email)[0]?.toLocaleUpperCase() : "访"}</span><span className={styles.accountLabel}>{user ? "个人中心" : "登录"}</span></Link>
         {!user && <Link className={styles.registerLink} href={`/register${authQuery}`}>注册</Link>}
         <button className={styles.iconButton} type="button" onClick={onToggleAppearance} aria-label={`切换到${appearance === "light" ? "深色" : "浅色"}外观`} title={`切换到${appearance === "light" ? "深色" : "浅色"}外观`}>
-          <span aria-hidden="true">{appearance === "light" ? "◐" : "☀"}</span>
+          <svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" fill="none" aria-hidden="true">
+            {appearance === "light" ? <path d="M20.7 14A9 9 0 0 1 10 3.3 9 9 0 1 0 20.7 14Z" /> : <>
+              <circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />
+            </>}
+          </svg>
         </button>
       </div>
     </header>

@@ -161,3 +161,27 @@
   .research-page .quote-stats .stat strong { font-size: 12px; }
   .research-page .research-section-jump { gap: 6px; padding-left: 10px; }
 }
+
+.research-page :is(.research-method, .stock-score-disclaimer, .dimension-reasons) { text-align: left; width: 100%; color: var(--apple-secondary); font-size: 13px; line-height: 1.6; }
+.research-page :is(.research-method, .stock-score-disclaimer, .dimension-reasons) summary { color: var(--apple-accent); padding-block: 7px; width: fit-content; font-size: 13px; }
+.research-page .stock-score-disclaimer summary { margin-inline: auto; }
+.research-page .stock-score-disclaimer p, .research-page .research-method ul { margin-block: 4px 10px; }
+.research-page .research-method ul { padding-inline-start: 20px; display: grid; gap: 6px; }
+.research-page .stock-score-breakdown { align-content: start; align-items: start; }
+.research-page .stock-score-copy strong { font-size: 15px; }
+.research-page .stock-score-header { padding: 14px 20px; }
+.research-page .stock-score-header h2 { font-size: 18px; }
+.research-page .stock-score-meta > span { font-size: 13px; }
+.research-page .holding-input-grid label > div:has([aria-invalid="true"]) { border-color: var(--apple-rise); }
+.research-page .holding-input-grid input[aria-invalid="true"] { outline: none; }
+.research-page .holding-actions button.secondary { color: var(--apple-rise); }
+.research-page .holding-actions button.secondary:hover { background: color-mix(in srgb, var(--apple-rise) 9%, transparent); }
+@media (min-width: 821px) {
+  .research-page .stock-score-number { width: 118px; height: 118px; }
+  .research-page .stock-score-layout { padding: 14px 18px; }
+  .research-page .finance-filter-bar { align-items: center; gap: 12px 24px; padding: 12px 18px; }
+  .research-page :is(.next-day-controls, .finance-filter-bar) :is(select, button) { min-height: 34px; font-size: 13px; }
+  .research-page .news-item { padding-block: 18px; }
+  .research-page .news-item h4 { font-size: 16px; line-height: 1.55; }
+  .research-page .news-item-meta { line-height: 1.6; gap: 6px 12px; }
+}

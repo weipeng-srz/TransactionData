@@ -769,6 +769,7 @@ export default function ScreenerPage() {
                 <span>{market === "CN" ? "沪深京行情" : "美股涨幅榜"} <b>{coverageCount(feed.diagnostics.scannedCount)}</b></span>
                 <span>已评分 <b>{coverageCount(feed.diagnostics.analyzedCount)}</b></span>
                 <span>未评分 <b>{coverageCount(feed.diagnostics.scannedCount - feed.diagnostics.analyzedCount)}</b></span>
+                <span>筛后候选 <b>{coverageCount(visibleStocks.length)}</b></span>
               </span>
               {hasPageCount && <span className={styles.scanRatio}>
                 报价页 {pageCount - failedPages}/{pageCount}
@@ -779,7 +780,7 @@ export default function ScreenerPage() {
                 <progress aria-label="入样后已评分证券" max={diagnostics.prefilterCount} value={diagnostics.analyzedCount} />
               </span>}
               {coverage?.balanced && (market === "US" || scope !== "all") && <span>{market === "US" ? "有效候选" : "沪深主板"} {coverage.scored}/{coverage.total}（{coverage.coverage}）</span>}
-              <span className={styles.scanMore}>采集说明与未入选原因</span>
+              <span className={styles.scanMore}>查询未入选原因</span>
             </summary>
             {coverage && <span>已读报价评分率 {coverage.global}，包含未通过预筛和超出样本限额的证券。</span>}
             <strong>读取报价 {coverageCount(feed.diagnostics.scannedCount)} → 实际日 K 评分 {coverageCount(feed.diagnostics.analyzedCount)} → 当前筛后候选 {visibleStocks.length}</strong>
@@ -789,13 +790,6 @@ export default function ScreenerPage() {
             <ScanDetails key={market} feed={feed} visible={visibleStocks} />
             <span>来源 {feed.source || "未知"} · 快照采集 {formatScreenerTime(feed.fetchedAt, market)} · 采集时段 {feed.session || "未知"} · 页面刷新 {formatScreenerTime(pageRefreshAt[market], market)}</span>
           </details>
-          {market === "CN" && <div className={styles.batchScan}>
-            <div>{(["all", "main", "close"] as const).map(value => <button type="button" key={value}
-              aria-pressed={scope === value} disabled={scope === value} onClick={() => {
-                setScope(value); setStrategy("全部评分"); setMobileVisibleStockCount(4);
-              }}>{value === "all" ? "全部板块" : value === "main" ? "仅沪深主板" : "尾盘主板"}</button>)}</div>
-            {scope === "close" && <small>主板非 ST、已排除涨停，涨幅 1%–5%，量比 ≥1.2，距模型突破位 0–3%，盈亏比 ≥1.5。叠加下方筛选，仍须分时核验。</small>}
-          </div>}
           {primaryFeed && !isRefreshing && !showingPrevious ? <RoundScan key={`supplement:${market}:${primaryFeed.fetchedAt}:${scope}`}
             mainOnly={market === "CN" && scope !== "all"} closed={closed} first={primaryFeed} current={feed}
             page={activeBatch?.page ?? 0} onResult={(result, page) => {
@@ -808,10 +802,20 @@ export default function ScreenerPage() {
               setPageRefreshAt((current) => ({ ...current, [market]: new Date().toISOString() }));
             }} /> : null}
               <section className={styles.stockPool} aria-labelledby="stock-pool-title">
+                <header className={styles.poolHeader}>
+                  <h2 id="stock-pool-title" tabIndex={-1}>策略股票池</h2>
+                  <strong role="status">策略原始 {strategyStocks.length} 只 → 筛后 {visibleStocks.length} 只</strong>
+                  {market === "CN" && <div className={styles.boardScope} role="group" aria-label="板块范围">
+                    {(["all", "main", "close"] as const).map(value => <button type="button" key={value}
+                      aria-pressed={scope === value} disabled={scope === value} onClick={() => {
+                        setScope(value); setStrategy("全部评分"); setMobileVisibleStockCount(4);
+                      }}>{value === "all" ? "全部板块" : value === "main" ? "仅沪深主板" : "尾盘主板"}</button>)}
+                  </div>}
+                </header>
+                {market === "CN" && scope === "close" && <p className={styles.scopeNote}>
+                  主板非 ST，排除涨停 · 涨幅 1%–5% · 量比 ≥1.2 · 距模型突破位 0–3% · 盈亏比 ≥1.5 · 仍须分时核验
+                </p>}
                 <div className={styles.strategyBar}>
-                  <header className={styles.poolHeader}>
-                    <div><span>STRATEGY POOL</span><h2 id="stock-pool-title" tabIndex={-1}>策略股票池</h2></div>
-                  </header>
                   <div className={styles.strategyTabs} role="group" aria-label="选股策略">
                     {strategyTabs[market].map((tab) => {
                       const count = filteredStocks.filter((stock) => matchesStrategy(stock, tab)).length;
@@ -826,7 +830,6 @@ export default function ScreenerPage() {
                 </div>
 
                 <div className={styles.executionFilters} role="group" aria-label="候选跟踪与交易限制">
-                  <strong role="status">策略原始 {strategyStocks.length} 只 → 筛后 {visibleStocks.length} 只</strong>
                   <label>排序 <select value={sort} onChange={(event) => setSort(event.target.value as SortKey)}>
                     <option value="score">机会评分</option><option value="mainUptrend">主升迹象</option><option value="accumulation">建仓迹象</option>
                     <option value="confidence">信号一致性</option><option value="relativeStrength">相对强弱</option><option value="rewardRisk">计划盈亏比</option>
@@ -842,27 +845,22 @@ export default function ScreenerPage() {
                     <label><input type="checkbox" checked={excludeSt} onChange={(event) => setExcludeSt(event.target.checked)} />排除 ST</label>
                   </> : null}
                   <label><input type="checkbox" checked={excludeBlocked} onChange={(event) => setExcludeBlocked(event.target.checked)} />排除{market === "CN" ? "涨停、" : ""}停牌或无成交</label>
-                  <small>评分仅用于样本排序，报价、盘口和交易权限仍需核实。{sort === "relativeStrength" && " 报价日期或基准窗口未对齐的候选排在末尾。"}</small>
+                  {!professionalMode && <button type="button" className={styles.resultDepthControl} aria-expanded={detailedResults}
+                    onClick={() => setShowDetailedResults((value) => !value)}>{detailedResults ? "收起扩展指标" : "展开完整指标"}</button>}
+                  {sort === "relativeStrength" && <small>报价日期或基准窗口未对齐的候选排在末尾。</small>}
                 </div>
-                <details className={styles.filterDisclosure}>
-                  <summary>筛选与方案 · {minimumScore ? `机会分 ≥${minimumScore}` : "评分不限"} · {maximumRisk < 100 ? `风险 ≤${maximumRisk}` : "风险不限"}</summary>
-                <div className={styles.filters}>
-                  <label><span>板块/题材</span><select value={theme} onChange={(event) => setTheme(event.target.value)}><option>全部题材</option>{theme !== "全部题材" && !availableThemes.includes(theme) && <option value={theme}>{theme}（本批未列出）</option>}{availableThemes.map((item) => <option key={item}>{item}</option>)}</select></label>
-                  <label><span>最低评分</span><select value={minimumScore} onChange={(event) => setMinimumScore(Number(event.target.value))}><option value={0}>不限</option><option value={60}>60+</option><option value={70}>70+</option><option value={80}>80+</option><option value={90}>90+</option></select></label>
-                  <label><span>最高风险</span><select value={maximumRisk} onChange={(event) => setMaximumRisk(Number(event.target.value))}><option value={100}>不限</option><option value={70}>≤ 70</option><option value={55}>≤ 55</option><option value={40}>≤ 40</option></select></label>
-                  <div className={styles.filterActions}>
-                    <button type="button" onClick={applyProfessionalPreset}>专业预设</button>
-                    {!activeFilterChips.length && <button type="button" onClick={clearFilters}>恢复默认</button>}
-                  </div>
-                  <span className={styles.resultCount} role="status" aria-live="polite">{visibleStocks.length} 只符合条件</span>
-                </div>
-
                 <details className={styles.advancedFilters}>
-                  <summary><span><strong>更多筛选与方案</strong><small>成交额、市值、盈亏比、证券类型与自定义方案</small></span><em>{activeFilterChips.length ? `${activeFilterChips.length} 个条件已调整` : "默认门槛"}</em></summary>
+                  <summary>
+                    <span><strong>更多筛选与方案</strong><small>{minimumScore ? `机会分 ≥${minimumScore}` : "评分不限"} · {maximumRisk < 100 ? `风险 ≤${maximumRisk}` : "风险不限"}</small></span>
+                    <em>评分仅供排序，报价、盘口和交易权限仍需核实</em>
+                  </summary>
                   <div className={styles.advancedFilterBody}>
                     <div className={styles.advancedFilterGrid}>
+                      <label><span>板块/题材</span><select value={theme} onChange={(event) => setTheme(event.target.value)}><option>全部题材</option>{theme !== "全部题材" && !availableThemes.includes(theme) && <option value={theme}>{theme}（本批未列出）</option>}{availableThemes.map((item) => <option key={item}>{item}</option>)}</select></label>
+                      <label><span>最低评分</span><select value={minimumScore} onChange={(event) => setMinimumScore(Number(event.target.value))}><option value={0}>不限</option><option value={60}>60+</option><option value={70}>70+</option><option value={80}>80+</option><option value={90}>90+</option></select></label>
+                      <label><span>最高风险</span><select value={maximumRisk} onChange={(event) => setMaximumRisk(Number(event.target.value))}><option value={100}>不限</option><option value={70}>≤ 70</option><option value={55}>≤ 55</option><option value={40}>≤ 40</option></select></label>
                       <label><span>最低成交额</span><select value={minimumAmount} onChange={(event) => setMinimumAmount(Number(event.target.value))}><option value={0}>不限</option><option value={market === "CN" ? 50_000_000 : 10_000_000}>{market === "CN" ? "0.5亿+" : "$10M+"}</option>{market === "US" ? <option value={20_000_000}>$20M+</option> : null}<option value={market === "CN" ? 100_000_000 : 50_000_000}>{market === "CN" ? "1亿+" : "$50M+"}</option><option value={market === "CN" ? 500_000_000 : 200_000_000}>{market === "CN" ? "5亿+" : "$200M+"}</option></select></label>
-                      <label><span>市值范围</span><select value={marketCapFilter} onChange={(event) => setMarketCapFilter(event.target.value as MarketCapFilter)}>
+                      <label className={styles.capRange}><span>市值范围</span><select value={marketCapFilter} onChange={(event) => setMarketCapFilter(event.target.value as MarketCapFilter)}>
                         <option value="all">全部市值</option>
                         <option value="small">中小盘 · {market === "CN" ? "低于 100 亿元" : "低于 20 亿美元"}</option>
                         <option value="mid">中盘 · {market === "CN" ? "100 至不足 500 亿元" : "20 至不足 100 亿美元"}</option>
@@ -872,16 +870,18 @@ export default function ScreenerPage() {
                       {market === "US" ? <label><span>证券类型</span><select value={securityType} onChange={(event) => setSecurityType(event.target.value as "全部" | ScreenerSecurityType)}><option>全部</option><option>股票</option><option>ETF</option><option>信托</option><option>杠杆ETF</option></select></label> : null}
                       {market === "US" ? <button className={`${styles.qualityToggle} ${qualityGate ? styles.qualityToggleActive : styles.qualityToggleRisk}`} type="button" onClick={() => setQualityGate((value) => !value)} aria-pressed={qualityGate}><i />{qualityGate ? "标准质量门槛" : "扩展池 · 含高风险证券"}</button> : null}
                     </div>
-                    <div className={styles.presetManager}>
-                      <select aria-label="已保存筛选方案" value={selectedPresetId} onChange={(event) => loadNamedPreset(event.target.value)}><option value="">选择保存方案</option>{marketPresets.map((preset) => <option key={preset.id} value={preset.id}>{preset.name}</option>)}</select>
-                      <input aria-label="筛选方案名称" value={presetName} onChange={(event) => setPresetName(event.target.value)} placeholder="方案名称" />
+                    <div className={styles.presetManager} role="group" aria-label="保存与应用筛选方案">
+                      <label>已保存方案<select aria-label="已保存筛选方案" value={selectedPresetId} onChange={(event) => loadNamedPreset(event.target.value)}><option value="">选择方案</option>{marketPresets.map((preset) => <option key={preset.id} value={preset.id}>{preset.name}</option>)}</select></label>
+                      <label>方案名称<input aria-label="筛选方案名称" value={presetName} onChange={(event) => setPresetName(event.target.value)} placeholder="输入方案名称" /></label>
                       <button type="button" onClick={saveNamedPreset} disabled={invalidPresets.includes(market)}>{selectedPresetId ? "更新/重命名" : "保存方案"}</button>
-                      <button type="button" onClick={deleteNamedPreset} disabled={!selectedPresetId}>删除</button>
+                      <button type="button" className={styles.destructive} onClick={deleteNamedPreset} disabled={!selectedPresetId}>删除</button>
+                      <div className={styles.filterActions}>
+                        <button type="button" onClick={applyProfessionalPreset}>专业预设</button>
+                        {!activeFilterChips.length && <button type="button" onClick={clearFilters}>恢复默认</button>}
+                      </div>
                     </div>
                     {invalidPresets.includes(market) && <small role="alert">本市场筛选方案格式异常，已保护原数据。请核对账户备份。</small>}
                   </div>
-                </details>
-
                 </details>
                 {activeFilterChips.length > 0 && <div className={styles.filterStateBar} role="group" aria-label="当前筛选条件">
                   <div className={styles.activeFilters}>
@@ -893,10 +893,6 @@ export default function ScreenerPage() {
                 {market === "US" && !qualityGate ? <div className={styles.expandedPoolWarning} role="status"><strong>扩展池已开启</strong><span>结果可能包含低流动性、小市值、信托或杠杆ETF；每只扩展证券都会标记风险层级。</span><button type="button" onClick={() => setQualityGate(true)}>恢复标准门槛</button></div> : null}
 
 
-                {!professionalMode ? <div className={styles.resultDepthControl}>
-                  <span>{detailedResults ? "完整指标" : "核心指标 · 评分与风险"}</span>
-                  <button type="button" aria-expanded={detailedResults} onClick={() => setShowDetailedResults((value) => !value)}>{detailedResults ? "收起扩展指标" : "展开完整指标"}</button>
-                </div> : null}
                 <div className={styles.results} id="candidate-results" tabIndex={-1} role="group" aria-label="当前筛选结果">
                   <div className={`${styles.tableWrap} ${!detailedResults ? styles.compactResults : ""}`} tabIndex={0} role="region" aria-label="策略股票池，可横向滚动查看更多指标">
                     <table aria-label="策略股票池桌面表格">
@@ -1279,11 +1275,15 @@ function PoolEditor({ entry, onSave, onCancel }: {
         const fields = new FormData(event.currentTarget);
         onSave({ ...entry, ...Object.fromEntries(fields.entries()) });
       }}>
-        <label>研究假设（选填）<input name="hypothesis" maxLength={200} defaultValue={entry.hypothesis} /></label>
-        <label>失效条件（选填）<input name="invalidation" maxLength={200} defaultValue={entry.invalidation} /></label>
-        <label>复核日（选填）<input type="date" name="reviewDate" defaultValue={entry.reviewDate} /></label>
-        <label>回看结果（选填）<input name="outcome" maxLength={200} defaultValue={entry.outcome} /></label>
-        <button type="submit">保存观察记录</button>
+        <small>以下均为选填，每项文字最多 200 字。</small>
+        <label>研究假设<textarea name="hypothesis" rows={2} maxLength={200} defaultValue={entry.hypothesis} placeholder="想验证什么变化？" /></label>
+        <label>失效条件<textarea name="invalidation" rows={2} maxLength={200} defaultValue={entry.invalidation} placeholder="哪些情况会推翻假设？" /></label>
+        <label>复核日<input type="date" name="reviewDate" defaultValue={entry.reviewDate} /></label>
+        <label>回看结果<textarea name="outcome" rows={2} maxLength={200} defaultValue={entry.outcome} placeholder="记录复核时观察到的变化" /></label>
+        <div>
+          <button type="button" onClick={onCancel}>取消</button>
+          <button type="submit">保存观察记录</button>
+        </div>
       </form>
     </section>
   </div>;
@@ -1304,7 +1304,7 @@ function useScreenerDialog(onClose: () => void) {
     const previousInert = siblings.map((element) => element.inert);
     siblings.forEach((element) => { element.inert = true; });
     document.body.style.overflow = "hidden";
-    const focusable = () => Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), [tabindex="0"]'))
+    const focusable = () => Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, [tabindex="0"]'))
       .filter((element) => element.getClientRects().length > 0);
     (focusable()[0] ?? dialog).focus({ preventScroll: true });
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -1365,13 +1365,19 @@ function ScoreEvidence({ stock, count }: { stock: ScreenerOpportunity; count: nu
   const missing = research?.dimensions.filter((item) => item.coverage <= 0).map((item) => item.label);
   return <section className={styles.scoreEvidence} aria-label="评分口径">
     <h3>评分口径 · 均为 0–100 分</h3>
-    <p>机会 {stock.score} · 形态强弱。当前市场 {count} 只评分样本中按条件排序。
-      {stock.scoreContributions?.map((item) => `${item.label} +${item.points}`).join("、") || "贡献明细待更新"}，
-      风险扣分 {stock.riskEvidence?.penalty ?? "未知"}，分项已四舍五入。</p>
-    <p>研究 {research?.score ?? "—"} · 八维综合证据。研究榜取当前质量档且覆盖 ≥50% 的证券，按研究分列前 8。
-      {research ? `覆盖 ${research.coverage}% · 强项 ${leading?.map((item) => `${item.label} ${item.score}`).join("、") || "—"} · 缺失维度 ${missing?.join("、") || "无"}` : "本次没有可用的八维证据，未参与排名。"}</p>
-    <p>阶段 · 规则匹配，按本次有效样本分阶段排序。
-      {Object.entries(stock.phaseAnalysis).map(([key, phase]) => <span key={key}>{key === "mainUptrend" ? "主升" : "建仓"} · {phase.stage} {phase.score} · {phase.rankLabel} · {phase.gateReason}</span>)}</p>
+    <dl>
+      <div><dt>机会 {stock.score}</dt><dd>形态强弱 · {count} 只评分样本 · 风险扣分 {stock.riskEvidence?.penalty ?? "未知"}</dd></div>
+      <div><dt>研究 {research?.score ?? "—"}</dt><dd>{research ? `覆盖 ${research.coverage}% · 缺失维度 ${missing?.join("、") || "无"}` : "本次没有可用的八维证据，未参与排名。"}</dd></div>
+      {Object.entries(stock.phaseAnalysis).map(([key, phase]) => <div key={key}>
+        <dt>{key === "mainUptrend" ? "主升" : "建仓"} {phase.score}</dt><dd>{phase.stage} · {phase.rankLabel} · {phase.gateReason}</dd>
+      </div>)}
+    </dl>
+    <details>
+      <summary>分项贡献与排名方法</summary>
+      <p>机会分按条件排序，分项已四舍五入。{stock.scoreContributions?.map((item) => `${item.label} +${item.points}`).join("、") || "贡献明细待更新"}</p>
+      <p>研究榜取当前质量档且覆盖 ≥50% 的证券，按八维研究分列前 8。{research && `强项 ${leading?.map((item) => `${item.label} ${item.score}`).join("、") || "—"}`}</p>
+      <p>阶段分表示规则匹配程度，仅在本次有效样本中分阶段排序。</p>
+    </details>
   </section>;
 }
 
@@ -1395,19 +1401,22 @@ function OpportunityDrawer({ stock, snapshot, previous, quoteScope, inspectScore
           <div><span>{stock.market === "US" ? "评分参考日 K 价" : "评分使用的公开报价"}</span><strong>{formatChartPrice(stock.price, stock)}</strong><em className={changeClass(stock.change, styles)}>{signedPercent(stock.change)}</em></div>
           <div className={styles.drawerScore}><span>模型机会评分</span><button type="button" className={styles.scoreButton} onClick={() => setActiveSection("evidence")}>机会 {stock.score}/100</button><small>{recommendationIcon(stock.recommendation)} {stock.recommendation}</small></div>
         </div>
-        <dl className={styles.drawerFeedEvidence} aria-label="选股行情证据">
-          <div><dt>原评分报价</dt><dd>{stock.quoteEvidence?.source || "来源未知"} · 数据时间 {stock.quoteEvidence?.time ? `${stock.quoteEvidence.time} ${stock.market === "CN" ? "北京时间" : "美东时间"}` : "未知"} · 交易日 {stock.quoteEvidence?.tradeDate || "未知"} · {stock.quoteEvidence?.session || "时段未知"} · {stock.quoteEvidence?.finality || "定稿待核验"}</dd></div>
-          {isBeijingListing(stock) ? <div><dt>北交所</dt><dd>仅供选股研究。实时核验、分钟 K、自选和完整个股分析暂未覆盖。</dd></div>
-            : stock.market === "CN" ? <>
-            <div><dt>独立核验报价</dt><dd>{stock.check?.date ? `${stock.check.source} · 交易日 ${stock.check.date} ${stock.check.time} · ¥${stock.check.price} · ${stock.check.session}` : previous ? "历史快照" : stock.check?.reason || "核验中"}</dd></div>
-            <div><dt>分钟 K</dt><dd>{stock.check?.count ? `${stock.check.minuteSource || "分时"} · ${stock.check.count} 根 · 截至 ${stock.check.last} · ` : ""}{stock.check?.ready ? "已核验" : stock.check?.reason || "待核验"}</dd></div>
-          </> : <div><dt>分钟 K</dt><dd>本次选股未覆盖 · 来源、数据时间、交易日、时段及定稿状态未知</dd></div>}
-          {stock.plan.reference && <><div><dt>历史结构位</dt><dd>{stock.plan.reference.from} 至 {stock.plan.reference.through} · 前 {stock.plan.reference.count} 根日 K 最高 {formatChartPrice(stock.plan.reference.high, stock)}</dd></div>
-            <div><dt>本轮参考高点</dt><dd>{formatChartPrice(stock.plan.reference.quoteHigh, stock)} · 取评分报价的日内高点</dd></div>
-            <div><dt>模型假设突破位</dt><dd>{stock.plan.breakout} · 上述两者较高值 × 1.003</dd></div></>}
-          <div><dt>日 K</dt><dd>{stock.audit.source || "来源未知"} · 数据日 {stock.audit.lastBarDate || "未知"} · 常规会话 · {stock.audit.finality || "定稿待核验"}</dd></div>
-          {snapshot ? <div><dt>快照</dt><dd>{screenerSnapshotStamp(snapshot)}</dd></div> : null}
-        </dl>
+        <details className={styles.quoteDetails}>
+          <summary>报价日 {stock.quoteEvidence?.tradeDate || "待核实"} · {stock.quoteEvidence?.finality || "定稿待核验"} · 查看行情证据</summary>
+          <dl className={styles.drawerFeedEvidence} aria-label="选股行情证据">
+            <div><dt>原评分报价</dt><dd>{stock.quoteEvidence?.source || "来源未知"} · 数据时间 {stock.quoteEvidence?.time ? `${stock.quoteEvidence.time} ${stock.market === "CN" ? "北京时间" : "美东时间"}` : "未知"} · 交易日 {stock.quoteEvidence?.tradeDate || "未知"} · {stock.quoteEvidence?.session || "时段未知"} · {stock.quoteEvidence?.finality || "定稿待核验"}</dd></div>
+            {isBeijingListing(stock) ? <div><dt>北交所</dt><dd>仅供选股研究。实时核验、分钟 K、自选和完整个股分析暂未覆盖。</dd></div>
+              : stock.market === "CN" ? <>
+              <div><dt>独立核验报价</dt><dd>{stock.check?.date ? `${stock.check.source} · 交易日 ${stock.check.date} ${stock.check.time} · ¥${stock.check.price} · ${stock.check.session}` : previous ? "历史快照" : stock.check?.reason || "核验中"}</dd></div>
+              <div><dt>分钟 K</dt><dd>{stock.check?.count ? `${stock.check.minuteSource || "分时"} · ${stock.check.count} 根 · 截至 ${stock.check.last} · ` : ""}{stock.check?.ready ? "已核验" : stock.check?.reason || "待核验"}</dd></div>
+            </> : <div><dt>分钟 K</dt><dd>本次选股未覆盖 · 来源、数据时间、交易日、时段及定稿状态未知</dd></div>}
+            {stock.plan.reference && <><div><dt>历史结构位</dt><dd>{stock.plan.reference.from} 至 {stock.plan.reference.through} · 前 {stock.plan.reference.count} 根日 K 最高 {formatChartPrice(stock.plan.reference.high, stock)}</dd></div>
+              <div><dt>本轮参考高点</dt><dd>{formatChartPrice(stock.plan.reference.quoteHigh, stock)} · 取评分报价的日内高点</dd></div>
+              <div><dt>模型假设突破位</dt><dd>{stock.plan.breakout} · 上述两者较高值 × 1.003</dd></div></>}
+            <div><dt>日 K</dt><dd>{stock.audit.source || "来源未知"} · 数据日 {stock.audit.lastBarDate || "未知"} · 常规会话 · {stock.audit.finality || "定稿待核验"}</dd></div>
+            {snapshot ? <div><dt>快照</dt><dd>{screenerSnapshotStamp(snapshot)}</dd></div> : null}
+          </dl>
+        </details>
 
         <nav className={styles.drawerTabs} aria-label="机会详情分区"><button type="button" aria-pressed={activeSection === "structure"} onClick={() => setActiveSection("structure")}>结构</button><button type="button" aria-pressed={activeSection === "evidence"} onClick={() => setActiveSection("evidence")}>证据与风险</button><button type="button" aria-pressed={activeSection === "plan"} onClick={() => setActiveSection("plan")}>交易计划</button></nav>
 

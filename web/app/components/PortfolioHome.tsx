@@ -1084,8 +1084,10 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
       <div className={styles.content} id="portfolio-top">
         <header className={styles.workspaceHeading}>
           <h1>我的工作台</h1>
-          {hydrated && portfolioStocks.length > 0 && workspaceView === "watchlist" &&
-            <button type="button" onClick={() => window.dispatchEvent(new Event("trendsight:open-search"))}>＋ 搜索并添加</button>}
+          {hydrated && workspaceView === "watchlist" &&
+            <button type="button" className={styles.addStock} onClick={() => window.dispatchEvent(new Event("trendsight:open-search"))}>
+              <span aria-hidden="true">＋</span> {portfolioStocks.length ? "搜索并添加" : "搜索第一只股票"}
+            </button>}
           {hydrated && workspaceView === "holdings" && <button type="button" onClick={showStockList}>
             {holdingStocks.length || holdingsSync.invalidBook ? "查看持仓明细" : "导入与模板"} ↓
           </button>}
@@ -1102,16 +1104,6 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
           <button type="button" onClick={() => void holdingsSync.verify(true)}>重新核对服务器</button>
           {holdingsSync.verifyMessage && <span>{holdingsSync.verifyMessage}</span>}
         </div>}
-
-        {hydrated && portfolioStocks.length === 0 && workspaceView === "watchlist" ? (
-          <section className={styles.getStarted} aria-labelledby="portfolio-get-started">
-            <div>
-              <h2 id="portfolio-get-started">从一只关注的股票开始</h2>
-              <p>搜索名称或代码，查看行情并加入自选。支持沪深 A 股与美股。</p>
-            </div>
-            <button type="button" onClick={() => window.dispatchEvent(new Event("trendsight:open-search"))}>搜索第一只股票 <span aria-hidden="true">↗</span></button>
-          </section>
-        ) : null}
 
         <WorkspacePanel id="portfolio" view="earnings" active={workspaceView}>
           <PortfolioEarnings holdings={holdings} recorder={earningsRecorder} />
@@ -1149,10 +1141,10 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
             <div>
               <h2>{workspaceView === "holdings" ? "我的持仓" : "我的自选股"}</h2>
               {workspaceView === "holdings" && holdingStocks.length ? <a className={styles.signalJump} href="#holding-signals">查看持仓信号与时间线</a> : null}
-              <span>{sortedWatchlist.length ? `${sortedWatchlist.length} 只股票 · 按交易时段刷新报价` : workspaceView === "holdings" ? "账户持仓独立保存，不受移除自选影响" : "搜索或添加股票，集中跟踪行情与研究结论"}</span>
+              <span>{sortedWatchlist.length ? `${sortedWatchlist.length} 只 · 按交易时段刷新` : "移除自选不影响持仓"}</span>
               {pageRefreshAt ? <span>页面刷新 <time dateTime={pageRefreshAt}>{new Date(pageRefreshAt).toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" })}</time> 北京时间</span> : null}
             </div>
-            <div className={styles.listActions}>
+            <div className={styles.listActions} role="group" aria-label={listView === "holdings" ? "持仓操作" : "自选操作"}>
               <label>排序
                 <select aria-label={workspaceView === "holdings" ? "持仓排序" : "自选股排序"} value={sortBy} onChange={(event) => setSortBy(event.target.value as typeof sortBy)}>
                   <option value="custom">默认顺序</option>
@@ -1180,10 +1172,10 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
               服务器持仓 v{csvReceipt.revision} · {csvReceipt.complete ? "与本次 CSV 完全一致" : "本次 CSV 仅部分匹配"} ·
               {" "}有效记录匹配 {csvReceipt.matched}/{csvReceipt.total} 只 · 账户额外保留 {csvReceipt.extra} 只 · 文件错误 {csvReceipt.rejected} 行
             </p> : null}
-          {sortedWatchlist.length > 0 && <div className={styles.listTools}>
+          {sortedWatchlist.length > 0 && <div className={styles.listTools} role="group" aria-label={listView === "holdings" ? "持仓查找与行情覆盖" : "自选查找与行情覆盖"}>
             <label className={styles.listSearch}>
               <span>查找</span>
-              <input type="search" aria-label={listView === "holdings" ? "查找持仓" : "查找自选股"} placeholder="名称或代码"
+              <input type="search" aria-label={listView === "holdings" ? "查找持仓" : "查找自选股"} placeholder="输入名称或代码"
                 value={listQuery} onChange={(event) => setListQuery(event.target.value)} />
             </label>
             {query && <span role="status">匹配 {visibleStocks.length}/{filteredStocks.length} 只</span>}
@@ -1238,8 +1230,8 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
           ) : (
             <div className={styles.emptyState}>
               <div className={styles.emptyArtwork} aria-hidden="true"><i /><i /><i /><span>＋</span></div>
-              <h3>{workspaceView === "holdings" ? holdingsSync.invalidBook ? "暂无可读取的持仓" : "尚未记录持仓" : "快速加入自选"}</h3>
-              <p>{workspaceView === "holdings" ? holdingsSync.invalidBook ? "请先核对账户持仓记录。" : "在自选股中编辑持仓，或下载模板填写股数和平均成本后导入。" : "点击下方股票即可加入自选，随后可在列表中编辑持仓。"}</p>
+              <h3>{workspaceView === "holdings" ? holdingsSync.invalidBook ? "暂无可读取的持仓" : "尚未记录持仓" : "从一只关注的股票开始"}</h3>
+              <p>{workspaceView === "holdings" ? holdingsSync.invalidBook ? "请先核对账户持仓记录。" : "在自选列表中编辑持仓，或下载模板填写股数和平均成本后导入。" : "搜索沪深 A 股或美股，也可以点击下方股票直接加入自选。"}</p>
               {workspaceView === "holdings" ? <a className={styles.goToWatchlist} href="#watchlist">前往自选</a> : null}
               {workspaceView === "watchlist" ? <div className={styles.exampleStocks}>
                 {searchExamples.map((item) => <button key={item.code} type="button" aria-label={`将${item.label} ${item.code} 加入自选`} onClick={() => addResolvedStock({ code: item.code, name: item.label, addedAt: new Date().toISOString() })}><strong>{item.label}</strong><span>{item.code}</span><em>＋</em></button>)}
@@ -1253,7 +1245,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
         </WorkspacePanel>
 
         <footer className={styles.footer}>
-          <span>持仓同步到账户数据库；预测基于历史 K 线、大盘与消息面概率计算，行情与结论可能存在延迟。</span>
+          <span>持仓同步到账户。行情与模型预测可能延迟。</span>
           <span>仅供研究参考，不构成投资建议。</span>
         </footer>
       </div>
@@ -1287,7 +1279,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
           >
             <header>
               <div className={styles.modalIdentity}>
-                <span className={styles.stockAvatar}>{editor.stock.name.slice(0, 1)}</span>
+                <span className={styles.stockAvatar} aria-hidden="true">{editor.stock.name.slice(0, 1)}</span>
                 <div><p>编辑持仓</p><h2 id="position-title">{editor.stock.name}</h2><small>{editor.stock.code} · {marketLabel(marketOf(editor.stock))}</small></div>
               </div>
               <button className={styles.modalClose} type="button" onClick={() => setEditor(null)} aria-label="关闭编辑持仓">×</button>
@@ -1304,14 +1296,14 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
               setEditor({ ...editor, trade, error: "", ...(trade.mode === editor.trade.mode ? {} : {
                 shares: fill ? "" : String(editor.base?.shares ?? ""), cost: fill ? "" : String(editor.base?.cost ?? ""),
               }) });
-            }} /><div className={styles.positionFields}>
+            }} /><div className={styles.positionFields} role="group" aria-label={editor.trade.mode === "balance" ? "持仓数量与成本" : "成交数量与价格"}>
               <label><span>{editor.trade.mode === "balance" ? "持股数量" : "成交股数"}</span><div><input ref={positionEditorInitialFocusRef} inputMode="numeric" value={editor.shares} onChange={(event) => setEditor({ ...editor, shares: event.target.value, error: "" })} placeholder="例如 1000" /><em>股</em></div></label>
               <label><span>{editor.trade.mode === "balance" ? "平均成本价" : "成交单价"}</span><div><b>{currencyOf(editor.stock) === "USD" ? "$" : "¥"}</b><input inputMode="decimal" value={editor.cost} onChange={(event) => setEditor({ ...editor, cost: event.target.value, error: "" })} placeholder="例如 12.50" /><em>{currencyOf(editor.stock) === "USD" ? "美元" : "元"}</em></div></label>
             </div>
             <div className={styles.positionPreview}>
               <span>{editor.trade.mode === "balance" ? "预计持仓成本" : "本笔成交额"}</span>
               <strong>{Number(editor.shares) > 0 && Number(editor.cost) > 0 ? formatCurrency(Number(editor.shares) * Number(editor.cost), currencyOf(editor.stock)) : "—"}</strong>
-              <small>保存后将结合最新行情计算市值与收益</small>
+              <small>仅为试算，保存后再核对行情。</small>
             </div></>}
             {holdingsSync.invalidBook || editor.error ? <p className={styles.modalError} role="alert">{holdingsSync.invalidBook ? "持仓记录不完整，已暂停写入。" : editor.error}</p> : null}
             <footer>
@@ -1352,13 +1344,14 @@ function QuoteCoverageSummary({ stocks, quotes, onRetry }: {
         <span>分钟 K <b data-partial={minute < items.length}>{minute}/{items.length}</b></span>
       </span>
       {waiting > 0 && <span className={styles.coverageWait}>待收盘 {waiting} 只</span>}
-      {dailyFailed > 0 && <span className={styles.feedFailure}> · 日 K 失败 {dailyFailed} 只</span>}
-      {dailyLoading > 0 && ` · 日 K 加载中 ${dailyLoading} 只`}
-      {older.length > 0 && ` · 旧价或此前交易日 ${older.length} 只`}
+      {dailyFailed > 0 && <span className={styles.feedFailure}>日 K 失败 {dailyFailed} 只</span>}
+      {dailyLoading > 0 && <span className={styles.coverageWait}>日 K 加载中 {dailyLoading} 只</span>}
+      {older.length > 0 && <span className={styles.coverageOld}>旧价或此前交易日 {older.length} 只</span>}
       <span className={styles.coverageAction}>{issues.length ? `核对 ${issues.length} 只` : "查看说明"}</span>
     </summary>
     <p>{[dates.CN ? `A 股最近报价日 ${dates.CN}` : "", dates.US ? `美股最近报价日 ${dates.US}` : ""].filter(Boolean).join(" · ") || "等待各市场有效报价"}</p>
-    <p>覆盖按筛选前的全部证券统计。旧值不计入本次独立报价、日 K 和连续分钟 K 的成功数。日 K 已定稿 {verified}/{items.length}{retained > 0 && `（含同交易日沿用核验 ${retained} 只）`}，估值和收益另行核验。</p>
+    <p>日 K 已定稿 <b>{verified}/{items.length}</b>{retained > 0 && `（含同交易日沿用核验 ${retained} 只）`} · 估值和收益另行核验</p>
+    <p>按筛选前的全部证券统计。沿用旧值不计入本次独立报价、日 K 和连续分钟 K 的成功数。</p>
     {waiting > 0 && <p>{waiting} 只已取得历史日 K，等待交易所收盘后核验当日数据，无需手动重试。</p>}
     {issues.map(({ key, stock, feeds, retryDaily, retryRealtime }) => {
       const quote = quotes[key];
@@ -1418,7 +1411,6 @@ function FxConversionPanel({
     <section className={styles.returnsSummary} aria-labelledby="portfolio-returns-title">
       <header className={styles.returnsHeader}>
         <div>
-          <p>PORTFOLIO RETURNS</p>
           <h2 id="portfolio-returns-title">收益汇总</h2>
           <small>{totals.positioned} 只持仓 · 共跟踪 {totals.tracked} 只证券</small>
         </div>
@@ -1444,8 +1436,8 @@ function FxConversionPanel({
         </div>
         <label className={`${styles.fxRateField} ${validRate ? "" : styles.fxRateInvalid}`}>
           <span>美元兑人民币</span>
-          <div><b>USD/CNY</b><input inputMode="decimal" aria-label="美元兑人民币汇率" aria-invalid={!validRate} value={preference.usdCny} onChange={(event) => onChange({ ...preference, enabled: true, usdCny: event.target.value, updatedAt: new Date().toISOString() })} /></div>
-          <small>{validRate ? `${rateSource} · ${updateTime}` : "汇率须大于 0 且小于 20"}</small>
+          <div><b>USD/CNY</b><input inputMode="decimal" aria-label="美元兑人民币汇率" aria-describedby="portfolio-rate-source" aria-invalid={!validRate} value={preference.usdCny} onChange={(event) => onChange({ ...preference, enabled: true, usdCny: event.target.value, updatedAt: new Date().toISOString() })} /></div>
+          <small id="portfolio-rate-source">{validRate ? <>{rateSource} · {updateTime} · 折算展示用</> : "汇率须大于 0 且小于 20"}</small>
         </label>
       </header>
 
@@ -1510,10 +1502,11 @@ function FxConversionPanel({
         </article>}
       </div>
 
-      <footer className={styles.returnsFormula}>
-        <div><b>换算</b><span>A 股人民币金额 + 美股美元金额 × {validRate ? preference.usdCny : "有效汇率"}</span></div>
-        <small>{rateSource} · {updateTime} · 折算展示用</small>
-      </footer>
+      <details className={styles.returnsFormula}>
+        <summary>折算与盈亏口径</summary>
+        <p>A 股人民币金额 + 美股美元金额 × {validRate ? preference.usdCny : "有效汇率"}。原币成本保持不变。</p>
+        <p>各市场同日、全部持仓均计入且汇率有效时，才合计交易日盈亏。</p>
+      </details>
     </section>
   );
 }
@@ -1551,8 +1544,7 @@ function PortfolioDecisionBrief({ summary }: { summary: PortfolioInsightSummary 
   return (
     <section className={styles.decisionBrief} aria-labelledby="decision-brief-title">
       <header>
-        <div><p>TODAY IN 3</p><h2 id="decision-brief-title">今日三件事</h2></div>
-        <span>先看数据，再看风险，最后决定核验动作</span>
+        <div><h2 id="decision-brief-title">今日三件事</h2></div>
       </header>
       <div className={styles.decisionGrid}>
         <article>
@@ -1574,10 +1566,13 @@ function PortfolioDecisionBrief({ summary }: { summary: PortfolioInsightSummary 
                 <b className={lead.verification.status === "verified" ? styles.verified : styles.needsReview}>{verificationLabel}</b>
                 <span>行情 {leadQuoteTime} · {lead.quoteSource || "来源待确认"}{verificationIssue ? ` · 提示：${verificationIssue}` : ""}</span>
               </p>
-              <small className={styles.performanceNote}>复算口径：(现价 − 平均成本) ÷ 平均成本；成本录入 {lead.holdingUpdatedAt.slice(0, 10)}。未计手续费、税费、分红及公司行动。</small>
+              <details className={styles.performanceNote}>
+                <summary>持仓收益率口径 · 成本录入 {lead.holdingUpdatedAt.slice(0, 10)}</summary>
+                <small>（现价 − 平均成本）÷ 平均成本。未计手续费、税费、分红及公司行动。</small>
+              </details>
             </>
           ) : null}
-          <small>{riskDetails}；风险判断保留原币口径，人民币总计仅采用顶部明确汇率。</small>
+          <small>{riskDetails} · 按原币评估风险</small>
         </article>
         <article>
           <span>3 · 下一步核验</span>

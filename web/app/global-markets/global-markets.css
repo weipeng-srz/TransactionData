@@ -161,20 +161,6 @@ body:has(.global-page-shell) {
 .global-page-shell .is-volume-up { color: var(--apple-accent) !important; }
 .global-page-shell .is-volume-down { color: var(--apple-secondary) !important; }
 
-.global-shanghai-insight {
-  margin: 0;
-  padding: 12px 20px;
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  border-bottom: 1px solid var(--apple-border);
-  color: var(--apple-secondary);
-  background: color-mix(in srgb, var(--apple-accent) 4%, transparent);
-  font-size: 11px;
-  line-height: 1.55;
-}
-
-.global-shanghai-insight strong { flex: 0 0 auto; color: var(--apple-text); font-weight: 670; }
 .global-shanghai-chart-stage {
   position: relative;
   min-width: 0;
@@ -892,7 +878,6 @@ body:has(.global-page-shell) {
   .global-fear-periods button { min-height: 40px; }
   .global-shanghai-analysis article { min-height: 80px; padding: 12px; }
   .global-shanghai-analysis strong { font-size: 16px; }
-  .global-shanghai-insight { flex-direction: column; gap: 3px; }
   .global-shanghai-chart-stage { height: 330px; margin: 10px 8px 0; }
   .global-shanghai-tooltip { min-width: 230px; grid-template-columns: repeat(2, auto); gap: 5px 10px; }
   .global-shanghai-tooltip strong,
@@ -1308,7 +1293,7 @@ body:has(.global-page-shell) {
 .global-heading-status strong { display: flex; align-items: center; gap: 7px; color: var(--apple-text); font-size: 12px; font-weight: 600; }
 .global-heading-status i { width: 6px; height: 6px; border-radius: 50%; background: var(--apple-accent); }
 .global-heading-status.has-error i { background: var(--apple-warning); }
-.global-heading-status small { color: var(--apple-secondary); font-size: 11px; }
+.global-heading-status small { color: var(--apple-secondary); font-size: 12px; }
 .global-main .global-mobile-refresh {
   min-height: 44px;
   margin: 0;
@@ -1330,6 +1315,10 @@ body:has(.global-page-shell) {
 .global-main .global-mobile-refresh:disabled { cursor: progress; opacity: .55; }
 .global-error { margin: 0 0 20px; line-height: 1.6; flex-wrap: wrap; }
 .global-error strong { flex: 0 0 auto; }
+.global-error ul { margin: 0; padding-inline-start: 16px; overflow-wrap: anywhere; }
+.global-error span { overflow-wrap: anywhere; }
+.global-chart-guide summary { cursor: pointer; color: var(--apple-accent); font-size: 13px; }
+.global-chart-guide details[open] p { margin-top: 4px; font-size: 12px; }
 .global-summary small { white-space: normal; line-height: 1.5; }
 .global-summary article { padding: 14px 16px; }
 .global-main section[id] { scroll-margin-top: 100px; }
@@ -1354,10 +1343,9 @@ body:has(.global-page-shell) {
 .global-pressure-details[open] summary { margin-bottom: 4px; }
 .global-pressure-components dd { overflow-wrap: anywhere; }
 .global-page-shell summary:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 3px; border-radius: 6px; box-shadow: var(--apple-focus-ring); }
-.global-chart-guide { margin: 12px 18px 0; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; color: var(--apple-secondary); font-size: 11px; line-height: 1.55; }
+.global-chart-guide { margin: 0 16px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; color: var(--apple-secondary); font-size: 11px; line-height: 1.55; }
 .global-chart-guide > span { color: var(--apple-text); font-weight: 650; white-space: nowrap; }
 .global-chart-guide p { margin: 0; }
-.global-chart-guide small { width: 100%; font-size: 11px; }
 .global-fear-chart .global-chart-guide { margin: 0 0 10px; }
 .global-shanghai-chart-empty,
 .global-fear-chart-empty { padding: 30px 20px; flex-direction: column; text-align: center; }
@@ -1388,9 +1376,9 @@ body:has(.global-page-shell) {
   .global-region-jumps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; }
   .global-region-jumps > span { grid-column: 1 / -1; padding: 6px 8px 2px; font-size: 11px; }
   .global-region-jumps a { min-height: 44px; padding: 0 3px; font-size: 12px; }
-  .global-chart-guide { margin: 12px 12px 0; }
+  .global-chart-guide { margin-inline: 12px; }
   .global-chart-guide p { width: 100%; }
-  .global-chart-guide small { display: none; }
+  .global-chart-guide summary { min-height: 44px; padding-block: 11px; }
   .global-shanghai-chart-empty { min-height: 240px; }
   .global-shanghai-header h2 { font-size: 17px; }
   .global-us-disclosure { align-items: flex-start; flex-direction: column; gap: 6px; }

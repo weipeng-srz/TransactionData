@@ -15,17 +15,19 @@
   backdrop-filter: blur(22px) saturate(160%);
 }
 
-.header p,
 .panelHeader p { margin: 0; color: var(--portfolio-blue); font-size: 11px; font-weight: 740; letter-spacing: .11em; }
 .header h2 { margin: 5px 0 0; font-size: 22px; font-weight: 690; letter-spacing: -.035em; }
 .header > div:first-child > span { margin-top: 6px; display: block; color: var(--portfolio-secondary); font-size: 12px; line-height: 1.5; }
 .asOf { display: grid; gap: 5px; color: var(--portfolio-secondary); font-size: 12px; line-height: 1.45; text-align: right; }
-.asOf small { color: var(--portfolio-secondary); font-size: 11px; }
+.asOf small { color: var(--portfolio-secondary); font-size: 12px; }
+.statusItems { display: flex; gap: 5px 16px; flex-wrap: wrap; align-items: baseline; font-size: 13px; font-variant-numeric: tabular-nums; }
+.asOf .statusItems { justify-content: flex-end; }
+.statusItems strong, .conflictBanner b { color: var(--portfolio-text); }
+.statusItems .issue { color: var(--portfolio-amber); font-weight: 600; }
 
 @media (min-width: 821px) {
   .summary { margin-top: 0; }
   .header { padding: 16px 20px; align-items: center; }
-  .header p { display: none; }
   .header h2 { margin-top: 0; font-size: 20px; }
   .header > div:first-child > span { margin-top: 4px; font-size: 13px; }
 }
@@ -79,9 +81,9 @@
 }
 .panel:focus-visible { outline: 2px solid var(--portfolio-blue); outline-offset: -2px; }
 .priorityPanel { border-color: color-mix(in srgb, var(--portfolio-amber) 20%, var(--portfolio-border)); }
-.panelHeader { min-height: 74px; padding: 16px 18px 14px; display: flex; align-items: end; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--portfolio-border); }
+.panelHeader { min-height: 66px; padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; border-bottom: 1px solid var(--portfolio-border); }
 .panelHeader h3 { margin: 5px 0 0; font-size: 16px; font-weight: 680; letter-spacing: -.025em; }
-.panelHeader > span { max-width: 62%; color: var(--portfolio-secondary); font-size: 11px; line-height: 1.45; text-align: right; }
+.panelHeader > span { max-width: 62%; color: var(--portfolio-secondary); font-size: 12px; line-height: 1.5; text-align: right; }
 
 .conflictBanner,
 .coverageBanner,
@@ -98,13 +100,13 @@
   font-size: 11px;
   line-height: 1.45;
 }
-.conflictBanner strong { flex: none; color: var(--portfolio-amber); font-size: 11px; }
-.conflictBanner span { min-width: 0; }
+.conflictBanner strong { flex: none; color: var(--portfolio-amber); font-size: 13px; }
+.conflictBanner ul { min-width: 0; display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 13px; overflow-wrap: anywhere; }
 .coverageError { background: color-mix(in srgb, var(--portfolio-red) 7%, transparent); color: var(--portfolio-text); }
 .coverageBanner { font-size: 12px; }
 .conflictBanner button,
 .coverageBanner button,
-.discoveryStatus button { min-height: 44px; padding: 0 12px; flex: none; border: 1px solid var(--portfolio-border); border-radius: 10px; background: var(--portfolio-surface-solid); color: var(--portfolio-blue); font-size: 11px; font-weight: 680; cursor: pointer; }
+.discoveryStatus button { min-height: 38px; padding: 0 12px; flex: none; border: 1px solid var(--portfolio-border); border-radius: 10px; background: var(--portfolio-surface-solid); color: var(--portfolio-blue); font-size: 13px; font-weight: 600; cursor: pointer; }
 .discoveryStatus > div { min-width: 0; display: grid; gap: 4px; }
 .discoveryStatus small { color: var(--portfolio-secondary); font-size: 12px; line-height: 1.45; }
 
@@ -275,6 +277,8 @@
 .positionQuickFilters button:hover { background: color-mix(in srgb, var(--portfolio-blue) 7%, var(--portfolio-surface-solid)); }
 
 .discoveryPanel { margin-top: 12px; }
+.discoveryFooter summary { cursor: pointer; color: var(--portfolio-blue); font-size: 13px; }
+.discoveryFooter details p { margin: 6px 0 0; font-size: 13px; line-height: 1.6; }
 .discoveryStatus { background: color-mix(in srgb, var(--portfolio-blue) 5%, transparent); }
 .ideaGrid { padding: 13px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .ideaCard { min-width: 0; padding: 13px; display: grid; gap: 11px; border: 1px solid var(--portfolio-border); border-radius: var(--platform-inset-radius); background: var(--portfolio-muted-surface); }
@@ -314,6 +318,8 @@
 @media (max-width: 760px) {
   .header { align-items: flex-start; flex-direction: column; }
   .asOf { text-align: left; }
+  .asOf .statusItems { justify-content: flex-start; }
+  .discoveryFooter summary { min-height: 44px; align-content: center; }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .kpis button { padding: 13px 12px; }
   .kpis button:nth-child(2) { border-right: 0; }

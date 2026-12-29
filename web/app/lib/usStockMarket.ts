@@ -118,7 +118,10 @@ export async function fetchUSHistory(code: string, days: number, signal?: AbortS
         .filter(row => observed(row.date))
         .slice(-request.days);
       if (!rows.length) throw new Error("美股日线服务未返回可用数据");
-      const invalidDate = [...invalidDates].find(date => observed(date) && (rows.length < request.days || date >= rows[0].date));
+      // The quote fallback cares about the latest two days only. Do not let
+      // an older malformed row hide a newer one in an unsorted response.
+      const invalidDate = [...invalidDates].filter(date => observed(date) && (rows.length < request.days || date >= rows[0].date))
+        .sort().at(-1);
       return { rows, captured, invalidDate };
     });
   } finally {
@@ -202,11 +205,12 @@ async function fetchPublicClose(code: string, signal?: AbortSignal) {
 
 export async function fetchUSMarketCsv(input: unknown, signal?: AbortSignal): Promise<string> {
   const { code, days } = normalizeUSMarketRequest(input);
-  const [{ rows, captured }, name, actions, closingFile, publicClose] = await Promise.all([
+  const [{ rows, captured, invalidDate }, name, actions, closingFile, publicClose] = await Promise.all([
     fetchUSHistory(code, days, signal), resolveUSName(code, signal),
     fetchUSActions(code, signal), fetchClosingFile(code, signal), fetchPublicClose(code, signal),
   ]);
   signal?.throwIfAborted();
+  if (invalidDate) throw new Error("美股日 K 价量异常：" + invalidDate);
   const adjustments = adjustUSDailyRows(rows, code, actions);
   const pending = [...adjustments.values()].some(item => item.uncertain);
   const adjusted = [...adjustments.values()].some(item => item.factor !== 1);

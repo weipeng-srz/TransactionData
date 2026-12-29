@@ -1,12 +1,16 @@
+import { validMarketDay } from "./cnMarketValidation.ts";
+import { cnMinuteBarWindow } from "./cnTradingSession.ts";
 import { equitySessionClose } from "./equitySessions.ts";
 import { exchangeClock, preferIncomingQuote } from "./quoteEvidence.ts";
 import { minuteRefreshIssue, type MinuteIssue } from "./minuteQuality.ts";
 import type { PortfolioRealtimeSnapshot, RealtimeSnapshot } from "./realtimeMarket.ts";
 import { marketOf, stockStorageKey, type StockMarket } from "./security.ts";
 import { visibleCnMinute } from "./signalEvidence.ts";
-import { usableUSMinute } from "./usMinuteSession.ts";
+import { usableUSMinute, usMinuteOffset, usMinuteSources } from "./usMinuteSession.ts";
 
 type Security = { code: string; market?: StockMarket };
+// One complete round of 200 holdings and 50 watchlist entries plus open charts.
+const maxSharedSnapshots = 256;
 export type RealtimeView = {
   quote: RealtimeSnapshot | null;
   minutes: PortfolioRealtimeSnapshot | null;
@@ -43,6 +47,12 @@ async function fetchSnapshot(stock: Security, signal: AbortSignal, fetchImpl: ty
 
 class TransientQuoteError extends Error {}
 
+// Date.parse alone coerces arrays and accepts local dates without a time zone.
+function validCapture(stamp: unknown): stamp is string {
+  return typeof stamp === "string" && /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(stamp)
+    && validMarketDay(stamp.slice(0, 10)) && Number.isFinite(Date.parse(stamp));
+}
+
 async function fetchOnce(stock: Security, signal: AbortSignal, fetchImpl: typeof fetch) {
   const market = marketOf(stock);
   const cn = market === "CN";
@@ -65,9 +75,9 @@ async function fetchOnce(stock: Security, signal: AbortSignal, fetchImpl: typeof
   if ((responseMarket && responseMarket !== market) || ("market" in body && body.market !== market)) {
     throw new Error("实时行情市场不匹配");
   }
-  if (!Array.isArray(body.minuteCandles) || typeof body.date !== "string"
-    || typeof body.fetchedAt !== "string" || !Number.isFinite(Date.parse(body.fetchedAt))
-    || ("quoteUnavailable" in body ? !cn || body.quoteUnavailable !== true || !body.minuteCandles.length
+  if (typeof body.date !== "string" || !validCapture(body.fetchedAt)
+    || ("quoteUnavailable" in body ? !cn || body.quoteUnavailable !== true || body.minuteStatus !== "ready"
+      || !Array.isArray(body.minuteCandles) || !body.minuteCandles.length
       : !Array.isArray(body.bids) || !Array.isArray(body.asks) || typeof body.time !== "string"
         || ![body.price, body.open, body.high, body.low, body.volume, body.amount, body.change, body.changePct, body.previousClose].every(Number.isFinite)
         || body.price <= 0 || body.previousClose <= 0 || body.volume < 0 || body.amount < 0)) {
@@ -75,9 +85,8 @@ async function fetchOnce(stock: Security, signal: AbortSignal, fetchImpl: typeof
   }
   // Invalid dates would become the shared watermark and reject later good quotes as regressions.
   // Untimed US quotes and daily fallback prices deliberately have no intraday clock.
-  const day = new Date(body.date + "T00:00:00Z");
   const captured = exchangeClock(market, new Date(body.fetchedAt));
-  if ((cn || body.date) && (!Number.isFinite(day.valueOf()) || day.toISOString().slice(0, 10) !== body.date
+  if ((cn || body.date) && (!validMarketDay(body.date)
     || body.date > captured.date || equitySessionClose(market, body.date) === null)) throw new Error("实时行情日期无法核验");
   if ("time" in body && (cn || body.time) && (!body.date || !/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(body.time)
     || (body.date === captured.date && body.time > captured.time))) {
@@ -86,23 +95,62 @@ async function fetchOnce(stock: Security, signal: AbortSignal, fetchImpl: typeof
   return validateMinutes(body, market);
 }
 
+function invalidMinutes(body: PortfolioRealtimeSnapshot): RealtimeSnapshot {
+  if ("quoteUnavailable" in body) throw new Error("分钟数据时点或数值无法核验");
+  // Do not pass corrupt metadata to portfolio coverage or advance its clock.
+  return {
+    ...body, minuteCandles: [], minuteStatus: "error",
+    minuteFetchedAt: undefined,
+    minuteSource: typeof body.minuteSource === "string" ? body.minuteSource : undefined,
+    noTradeMinutes: undefined, minuteSupplement: undefined, minuteBackupNote: undefined,
+  };
+}
+
 function validateMinutes(body: PortfolioRealtimeSnapshot, market: StockMarket): PortfolioRealtimeSnapshot {
+  const stamp = "minuteFetchedAt" in body && body.minuteFetchedAt !== undefined ? body.minuteFetchedAt : body.fetchedAt;
+  if (!Array.isArray(body.minuteCandles) || !validCapture(stamp)
+    || (body.minuteStatus !== undefined && !["ready", "empty", "error"].includes(body.minuteStatus))
+    || (body.minuteSource !== undefined && typeof body.minuteSource !== "string")
+    || ("minuteBackupNote" in body && body.minuteBackupNote !== undefined && typeof body.minuteBackupNote !== "string")) {
+    return invalidMinutes(body);
+  }
+  const clock = exchangeClock(market, new Date(stamp));
+  // Zero-volume evidence refers to completed intervals, including CN gaps
+  // verified by Tencent. It never supplies the missing signal candle.
+  const validSlots = (slots: unknown): slots is string[] => Array.isArray(slots)
+    && new Set(slots).size === slots.length && slots.every(time =>
+      typeof time === "string" && /^\d{2}:\d{2}$/.test(time)
+      && (market === "CN" ? cnMinuteBarWindow(time) != null : usMinuteOffset(body.date, time) != null)
+      && body.date + " " + time + ":00" <= clock.date + " " + clock.time);
+  if ("noTradeMinutes" in body && body.noTradeMinutes !== undefined) {
+    if (!validSlots(body.noTradeMinutes)) return invalidMinutes(body);
+  }
+  if ("minuteSupplement" in body && body.minuteSupplement !== undefined) {
+    const extra = body.minuteSupplement;
+    if (!extra || market !== "US" || body.minuteSource !== usMinuteSources.supplemented
+      || !validSlots(extra.traded) || !validSlots(extra.noTrade)
+      || !validCapture(extra.primaryFetchedAt) || !validCapture(extra.fetchedAt)
+      || Date.parse(extra.primaryFetchedAt) > Date.parse(extra.fetchedAt)
+      || Date.parse(extra.fetchedAt) !== Date.parse(stamp)) return invalidMinutes(body);
+    const traded = new Set(body.minuteCandles.filter(bar => bar?.volume > 0).map(bar => bar.time));
+    const zero = new Set(body.noTradeMinutes);
+    if (extra.traded.some(time => !traded.has(time)) || extra.noTrade.some(time => !zero.has(time))) {
+      return invalidMinutes(body);
+    }
+  }
   if (!body.minuteCandles.length) return body;
   const malformed = body.minuteCandles.some(bar => !bar || typeof bar.time !== "string"
     || ![bar.open, bar.high, bar.low, bar.close, bar.volume, bar.amount].every(Number.isFinite)
     || bar.low <= 0 || bar.low > Math.min(bar.open, bar.close) || bar.high < Math.max(bar.open, bar.close)
     || bar.volume < 0 || bar.amount < 0);
   // Future rows must not set the watermark ahead of the next legitimate bar.
-  const stamp = "minuteFetchedAt" in body && body.minuteFetchedAt || body.fetchedAt;
-  const clock = Number.isFinite(Date.parse(stamp)) ? exchangeClock(market, new Date(stamp)) : null;
-  const bars = malformed ? [] : body.minuteCandles.filter(bar => clock && (market === "CN"
+  const bars = malformed ? [] : body.minuteCandles.filter(bar => market === "CN"
     ? visibleCnMinute(body.date, bar.time, clock, true)
-    : usableUSMinute(body.date, bar, clock)));
+    : usableUSMinute(body.date, bar, clock));
   // A chart can sort and deduplicate rows for display. The portfolio must not
   // turn those same ambiguous observations into confirmed B/S signals.
   if (!bars.length || bars.some((bar, i) => i > 0 && bars[i - 1].time.slice(0, 5) >= bar.time.slice(0, 5))) {
-    if ("quoteUnavailable" in body) throw new Error("分钟数据时点或数值无法核验");
-    return { ...body, minuteCandles: [], minuteStatus: "error" };
+    return invalidMinutes(body);
   }
   return bars.length === body.minuteCandles.length ? body : { ...body, minuteCandles: bars };
 }
@@ -146,7 +194,14 @@ export function createRealtimeFeed(fetchImpl: typeof fetch = fetch, timeoutMs = 
       const view = updateView(cache.get(key), incoming, issue, marketOf(stock));
       cache.delete(key);
       cache.set(key, view);
-      if (cache.size > 128) cache.delete(cache.keys().next().value!);
+      // Keep the timestamp and same-day chart of an actively viewed stock.
+      if (cache.size > maxSharedSnapshots) {
+        let oldest = cache.keys().next().value!;
+        for (const candidate of cache.keys()) {
+          if (!listeners.has(candidate)) { oldest = candidate; break; }
+        }
+        cache.delete(oldest);
+      }
       const shared: SharedRealtimeSnapshot | null = incoming && (view.minuteIssue === "gap" || view.minuteIssue === "regressed")
         ? { ...incoming, sharedMinuteIssue: view.minuteIssue } : incoming;
       listeners.get(key)?.forEach((listener) => listener(view, shared, startedAt));

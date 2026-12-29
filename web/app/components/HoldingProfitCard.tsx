@@ -78,7 +78,6 @@ export default function HoldingProfitCard({
     <section className="rail-card holding-card" aria-labelledby="holding-profit-title">
       <div className="rail-heading">
         <div>
-          <p className="eyebrow">MY POSITION</p>
           <h3 id="holding-profit-title">持仓收益</h3>
         </div>
         <span className="holding-sync is-local">{preview && edited ? "未保存试算" : holding ? "账户记录" : "未记录"}</span>
@@ -98,14 +97,14 @@ export default function HoldingProfitCard({
         }
         setTrade(next); setNotice("");
       }} />
-      <div className="holding-input-grid">
+      <div className="holding-input-grid" role="group" aria-label={trade.mode === "balance" ? "持仓余额" : "本次成交"}>
         <label>
           <span>{trade.mode === "balance" ? "持有股数" : "成交股数"}</span>
-          <div><input aria-label={trade.mode === "balance" ? "持有股数" : "成交股数"} min="1" step="1" inputMode="numeric" type="number" value={sharesInput} onChange={(event) => setSharesInput(event.target.value)} placeholder="例如 1000" /><i>股</i></div>
+          <div><input aria-label={trade.mode === "balance" ? "持有股数" : "成交股数"} min="1" step="1" inputMode="numeric" type="number" value={sharesInput} aria-invalid={Boolean(sharesInput) && !(Number.isInteger(shares) && shares > 0)} onChange={(event) => { setSharesInput(event.target.value); setNotice(""); }} placeholder="例如 1000" /><i>股</i></div>
         </label>
         <label>
           <span>{trade.mode === "balance" ? "平均成本" : "成交单价"}</span>
-          <div><input aria-label={trade.mode === "balance" ? "平均成本" : "成交单价"} min="0" step="any" inputMode="decimal" type="number" value={costInput} onChange={(event) => setCostInput(event.target.value)} placeholder="例如 12.500" /><i>{currency === "USD" ? "美元" : "元"}</i></div>
+          <div><input aria-label={trade.mode === "balance" ? "平均成本" : "成交单价"} min="0" step="any" inputMode="decimal" type="number" value={costInput} aria-invalid={Boolean(costInput) && !(Number.isFinite(cost) && cost > 0)} onChange={(event) => { setCostInput(event.target.value); setNotice(""); }} placeholder="例如 12.500" /><i>{currency === "USD" ? "美元" : "元"}</i></div>
         </label>
       </div>
 

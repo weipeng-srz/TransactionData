@@ -150,9 +150,8 @@ function FinancialDashboard({ dataset, load, currency = "CNY" }: { dataset: Fina
     <section className={`finance-dashboard ${styles.dashboard}`} id="stock-financials">
       <header className="finance-dashboard-header">
         <div>
-          <p className="eyebrow">FINANCIAL DIAGNOSTICS</p>
           <h3>财报对比</h3>
-          <p>{dataset.name ? `${dataset.name} · ${dataset.code}` : "输入股票后生成增长、质量、风险与估值诊断"}</p>
+          <p>{dataset.name ? `${dataset.name} · ${dataset.code}` : "增长、质量、风险与估值"}</p>
         </div>
         <div className="finance-header-meta">
           {dataset.snapshot.industry ? <span className="industry-pill">{dataset.snapshot.industry}</span> : null}

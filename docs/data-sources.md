@@ -27,8 +27,9 @@ TrendSight 通过同域 `/api/*` 路由访问公开数据。核对一条读数�
 - [沪深检索](../web/app/lib/stockLookup.ts)查东方财富。多候选名称检索并查新浪类型 11，按代码去重。六位代码只接受同代码、同场所的 A 股结果。[沪深个股入口](../web/app/lib/cnMarketValidation.ts)校验显式前后缀，排除北交所股票和 `399` 开头的深市指数。历史接口用 `kind` 区分同号股票和指数，例如 `000001` 的深市股票和上证指数。选股列表另含北交所。
 - [美股检索](../web/app/lib/usStockLookup.ts)用新浪类型 41，代码匹配保留股份类别。日 K 与备用报价查名限时 1.8 秒，失败保留所查代码。多候选结果另查 [SEC 交易所目录](https://www.sec.gov/files/company_tickers_exchange.json)，限时 1.8 秒。仅缓存完成的结果，成功保留 6 小时，失败后 1 分钟再试。缺交易所时保留未知。
 - [个股查询](../web/app/page.tsx)从证券识别起共用 15 秒，行情、新闻、公司财务并行，分别显示成功或失败。网络异常、408、502–504 可在原预算内重试一次，遇 429 或 `Retry-After` 不自动重试。主动取消或整体超时后不启动缓存回退。
+- 已加载同一证券时，「重试失败项」只重发日 K、新闻和公司财务中的失败请求，保留成功内容及只读缓存。要重新获取全部适用数据和实时报价，使用[个股页头刷新](architecture.md#个股研究)。
 - 仅行情与新闻 CSV 在请求抛出网络或读取异常时尝试[浏览器缓存](../web/app/lib/browserCache.ts)。正常收到的 HTTP 错误不触发这条回退。只读成功响应、写入时间有效且距今 0–7 天的同键记录。同页同键按发起顺序写入，不能据此推断多窗口顺序或供应商数据的新旧。
-- [共享实时行情](../web/app/lib/realtimeFeed.ts)另按证券键保存在页面内存。拒绝证券或市场冲突、已知休市日、晚于采集时点的报价。分钟按自身采集时刻和市场规则过滤，价量异常、重复或倒序会使本轮分钟失效。合格报价仍可更新，同日旧曲线保留原时间只供查看。[分钟检查](../web/app/lib/minuteQuality.ts)未通过时暂停分钟信号。
+- [共享实时行情](../web/app/lib/realtimeFeed.ts)另按证券键保存在页面内存。拒绝证券或市场冲突、已知休市日、晚于采集时点的报价。分钟按自身采集时刻和市场规则过滤，[分钟字段损坏](data-formats.md#实时快照与分钟行情)、价量异常、重复或倒序会使本轮分钟失效。合格报价仍可更新，同日旧曲线保留原时间只供查看。[分钟检查](../web/app/lib/minuteQuality.ts)未通过时暂停分钟信号。
 
 ### 沪深新闻与公告
 
@@ -48,15 +49,16 @@ TrendSight 通过同域 `/api/*` 路由访问公开数据。核对一条读数�
 
 ### 美股价格、权益与时段
 
-[新浪日 K](../web/app/lib/usStockMarket.ts)按美东交易日筛选，排除周末、已知休市日、未来日期与当日开盘前的当日行。来源声明代码冲突或同日有效记录互相矛盾时拒绝整份结果。原始价、图表复权价和原始报价精度分列。成交额优先采用源日金额，有量但缺有效金额时按原始收盘价乘股数估算并逐日标记。CSV 四个合成点只用于还原日 K，成交额保留到 0.0001 美元。
+[新浪日 K](../web/app/lib/usStockMarket.ts)按美东交易日筛选，排除周末、已知休市日、未来日期与当日开盘前的当日行。来源声明代码冲突或同日有效记录互相矛盾时拒绝整份结果。生成日 K CSV 或读取评分日线时，[请求窗口](data-formats.md#美股日-k-和权益事件)内识别出的价量异常会阻断本次结果，避免跳过坏行后以更早的交易日补位。原始价、图表复权价和原始报价精度分列。成交额优先采用源日金额，有量但缺有效金额时按原始收盘价乘股数估算并逐日标记。CSV 四个合成点只用于还原日 K，成交额保留到 0.0001 美元。
 
 [MSOX 发行人资料](https://advisorshares.com/etfs/MSOX/)列出的上市地为 NYSE Arca。按 [NYSE Arca 官方收盘价规则](https://www.nyse.com/data-insights/product-innovation-nyse-arca-official-closing-price-calculation)，ETF 官方收盘价可能与末笔成交不同。报价与日 K 可能同源。服务未自动订阅交易所收盘文件，可选导入[已核实的公开记录](data-formats.md#美股日-k-和权益事件)。可选 `US_OFFICIAL_CLOSE_URL` 由部署方提供授权的交易所记录，按 `code` 请求，单次 2.5 秒，无重定向。只接受校验通过的公开字段。MSOX 美东 2026-12-22 和 SOXL 美东 2026-12-24 的登记仅校验记录的交易所，不预设价格或强制隔离。外部历史行情页用于人工对照。
 
 - [美股日 K 接口](../web/app/lib/usStockMarket.ts)可在收盘至少 20 分钟后并行核对 Yahoo Finance chart 的 USD 常规末笔和同日未调整日线，限最近已结束的交易日，预算 1.9 秒。验证证券、美东开收时点、交易日、正量和开高低，末笔须在收盘前一分钟至收盘之间且与日线收价一致。交易所记录优先。该源是公开交叉证据，不是交易所原始文件。未取得时仍可按原有常规收盘与日 K 规则核验。批量选股不请求此接口。
-- [新浪常规盘延时报价](../web/app/lib/usStockRealtime.ts)核对代码，用字段 25 的美东时间，成交额优先用字段 30，缺失时以价格乘股数估算。字段 21、24、27 用于扩展价格、时刻和成交量核对，只展示最近一条可识别的夜盘、盘前或盘后报价。美股不提供五档。报价失败可取日 K 备用价，必须能找到相邻上一交易日的原始收盘价。备用价只标日期，不能独立核验同一日 K。页面列出的时间差是采集时数据的年龄，不能当作供应商固定延迟。
+- [新浪常规盘延时报价](../web/app/lib/usStockRealtime.ts)核对代码，用字段 25 的美东时间，成交额优先用字段 30，缺失时以价格乘股数估算。字段 21、24、27 用于扩展价格、时刻和成交量核对，只展示最近一条可识别的夜盘、盘前或盘后报价。美股不提供五档。主报价限 6 秒，失败后可取日 K 备用价，两者总计限 10 秒。备用价须有相邻上一交易日的原始收盘价，按[备用价校验](data-formats.md#实时快照与分钟行情)排除近期损坏。备用价只标日期，不能独立核验同一日 K。备用价和缺少日期或时刻的延时报价均不写入 Worker 共享报价缓存，以便后续请求重新核对主源。页面列出的时间差是采集时数据的年龄，不能当作供应商固定延迟。
 - [美股分钟源](../web/app/lib/usMinuteMarket.ts)优先请求新浪 `US_MinKService.getMinK?type=1`。请求失败、空结果、明确零成交、从 09:31 起有缺口、滞后于常规报价或收盘后缺尾段时，核对东方财富代码和市场编号，读取不复权分钟 K。新浪和东方财富各限 1.9 秒。东方财富分钟 K 未取得且新浪已有有效成交时，另用 2.5 秒预算查 `trends2` 分时。其有量分钟须量额均为正且 OHLC 有效，量额双零只记为该源报零。北京时间统一转换为美东常规盘分钟末，提前收盘按日历，扩展报价不参与常规盘估值。
 - **零量时点**　新浪有量 K 仍有缺口时另查同证券 `US_MinlineService.getMinline`，限 1.8 秒。只接受同日 09:30 起的分钟起点序列，转为结束时刻，截到最后一根有效成交及交易所收盘。须至少两个同价同量锚点，重叠成交收价按四位小数一致，量差单列。仅使用明确为零的成交量，沿用原 K，不把重复价格生成 K 线。
 - **分钟补缺**　只合并同证券、同美东交易日的数据。重叠有量分钟的收价按美元四位小数核对，异价时保留新浪并提示时点和两价。东方财富分钟 K 可覆盖主源全部已知时段、保留已有成交且增加覆盖时，优先整段采用。否则必须有同刻成交可核对，才从备用源补未知时段，保留主源已有的成交和零成交记录。`trends2` 仅可参与此补缺。双源曲线只供查看，两源都缺的时段仍为未知。常规报价与分钟日期不符时不合并。分钟缺口不影响独立核实的日 K。盘后[缓存与重试](architecture.md#行情缓存与重试)保留原采集时间。
+- **归档补缺**　[同日 D1 归档](../web/app/lib/usMinuteArchive.ts)只补已有记录可以核对的时段，显示归档来源，整条曲线只供查看。归档合计等待 1.2 秒，失败或超时返回本轮上游分钟结果。超时后返回的读取结果不得引发新写入。
 - [美股复权源](../web/app/lib/usCorporateActions.ts)并行请求新浪 `<代码>_qfq.js`，预算 3.5 秒。按相邻区间的乘数与偏移量推算每旧股派现和换股比，图表按[比例折算](data-formats.md#美股日-k-和权益事件)。现金除息缺已知上一交易日收盘时标记待核验，纯拆合按比例处理。窗口前的拆合股可只保留事件，不补价格。上游可能遗漏或迟报，因子不能代替券商流水。按证券及除息日优先采用有依据的交易所更正，避免后续补录重复计现。
 - [Cboe BZX 2026-12-21 更正](https://www.cboe.com/us/equities/notices/newlistings/)记录 LNOK 每旧股分配 3.77718462 美元。[更正表](../web/app/lib/corporateActions.ts)与[已撤销时段过滤](../web/app/lib/usMinuteSession.ts)只覆盖已登记事件，不保证自动跟踪全部交易所通知。历史权益还原不能证明当时已取得更正。
 
@@ -83,13 +85,13 @@ SEC 公司代码目录与交易所补充目录分别缓存，前者仅在取得�
 
 ### 沪深成交、量能与披露
 
-[沪深日 K](../web/app/lib/remoteMarket.ts)取新浪原始 OHLC 和股数，四个合成点按原价乘分摊股数估算金额。日期无效、重复或晚于采集日、价量不成立时拒绝日线。个股另取新浪前复权因子，证券、声明条数、日期或因子校验失败时不生成前复权 CSV。查名失败可用代码，腾讯流通 A 股本缺失则留空。股本观察日领先末根日 K 且为当天时可单列当日上下文，不能凭此补出行情。
+[沪深日 K](../web/app/lib/remoteMarket.ts)取新浪原始 OHLC 和股数，四个合成点按原价乘分摊股数估算金额。日期无效、重复或晚于采集日、价量不成立时拒绝日线。个股另取新浪前复权因子，证券、声明条数、日期或因子校验失败时不生成前复权 CSV。行情和复权等整批请求限 14 秒。查名和腾讯流通 A 股本并行，在这 14 秒内共用 2.5 秒，超时分别回退到代码和空值。股本观察日领先末根日 K 且为当天时可单列当日上下文，不能凭此补出行情。
 
 沪深与美股日 K 均在读完行情正文时记录采集时间。等待名称、因子或额外收盘证据不会把盘中日 K 变成收盘后采集的日 K。两市持仓关键位均从原始 OHLC 出发，因子可比时折算至评估日单位。独立收盘核验另见[对账与收盘核验](market-workflows.md#2026-12-25-对账与收盘核验)。
 
-[沪深分钟旁证](../web/app/lib/cnMinuteEvidence.ts)只在有分钟缺口时查腾讯同日分时，限 1.8 秒。缺失时点前后必须有同价有量的分钟 K 可核对，前一时点至缺失时点累计量和额均不变，下一时点均增加。仅补充零量说明，原始缺口继续阻断信号。
+[沪深分钟旁证](../web/app/lib/cnMinuteEvidence.ts)只在有分钟缺口时查腾讯同日分时，限 1.8 秒。缺失时点前后必须有同价有量的分钟 K 可核对，前一时点至缺失时点累计量和额均不变，下一时点均增加。[共享行情](../web/app/lib/realtimeFeed.ts)保留 `noTradeMinutes` 和 `minuteBackupNote` 供查看，原始缺口继续阻断信号。
 
-[沪深实时行情](../web/app/lib/realtimeMarket.ts)并行查新浪报价和一分钟 K，分开记录采集时间。报价与分钟每次上游读取限 10 秒，新浪报价遇 403 或 429 后暂停主源 60 秒。
+[沪深实时行情](../web/app/lib/realtimeMarket.ts)并行查新浪报价和一分钟 K，分开记录采集时间。报价与分钟每次上游读取含正文限 5 秒，新浪报价遇 403 或 429 后暂停主源 60 秒。
 
 | 取得的证据 | 如何处理 |
 | --- | --- |
@@ -126,7 +128,7 @@ SEC 公司代码目录与交易所补充目录分别缓存，前者仅在取得�
 
 | 数据链 | 客户端源码 | 对应验证 |
 | --- | --- | --- |
-| 共用行情与缓存 | [market.ts](../web/app/lib/market.ts)、[realtimeFeed.ts](../web/app/lib/realtimeFeed.ts)、[dailyCloseReview.ts](../web/app/lib/dailyCloseReview.ts)、[browserCache.ts](../web/app/lib/browserCache.ts) | `market-csv-integrity`、`network-integrity`、`close-evidence-integrity`、`stock-page-lifecycle` |
+| 共用行情与缓存 | [market.ts](../web/app/lib/market.ts)、[realtimeFeed.ts](../web/app/lib/realtimeFeed.ts)、[dailyCloseReview.ts](../web/app/lib/dailyCloseReview.ts)、[browserCache.ts](../web/app/lib/browserCache.ts) | `market-csv-integrity`、`network-integrity`、`realtime-resilience`、`market-upstream-resilience`、`close-evidence-integrity`、`stock-page-lifecycle` |
 | 沪深行情及成交 | [cnMarketValidation.ts](../web/app/lib/cnMarketValidation.ts)、[remoteMarket.ts](../web/app/lib/remoteMarket.ts)、[realtimeMarket.ts](../web/app/lib/realtimeMarket.ts)、[dailyTrades.ts](../web/app/lib/dailyTrades.ts)、[holdingTurnoverSource.ts](../web/app/lib/holdingTurnoverSource.ts) | `cn-provider-integrity`、`remote-market`、`realtime-market`、`daily-trades-fetch`、`level-one-flow`、`stock-disclosures`、`holding-turnover` |
 | 美股行情 | [usStockMarket.ts](../web/app/lib/usStockMarket.ts)、[usStockRealtime.ts](../web/app/lib/usStockRealtime.ts)、[usMinuteMarket.ts](../web/app/lib/usMinuteMarket.ts) | `us-provider-integrity`、`us-stocks`、`us-minute-market` |
 | 公司财务及 ETF | [financials.ts](../web/app/lib/financials.ts)、[usStockFinancials.ts](../web/app/lib/usStockFinancials.ts)、[usFundProfiles.ts](../web/app/lib/usFundProfiles.ts)、[usFundNav.ts](../web/app/lib/usFundNav.ts) | `financial-integrity`、`financials`、`financial-analysis`、`us-fund-profiles` |

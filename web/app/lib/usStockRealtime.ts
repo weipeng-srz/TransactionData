@@ -84,7 +84,10 @@ export async function fetchUSRealtimeSnapshot(code: string, signal?: AbortSignal
 }
 
 async function fetchUSRealtimeSnapshotInternal(code: string, signal?: AbortSignal): Promise<RealtimeSnapshot> {
-  const deadline = createRequestDeadline(signal, 10_000);
+  // Reserve time for the dated fallback, minute cross-checks and archive
+  // inside the monitor's 18s quote deadline. Do not restart the clock on failure.
+  const budget = createRequestDeadline(signal, 10_000);
+  const deadline = createRequestDeadline(budget.signal, 6_000);
   try {
     return await deadline.run(async () => {
       const quoteSymbol = code.toLowerCase().replaceAll(".", "$");
@@ -105,18 +108,20 @@ async function fetchUSRealtimeSnapshotInternal(code: string, signal?: AbortSigna
     signal?.throwIfAborted();
     deadline.dispose();
     try {
-      return await fallbackFromDaily(code, signal);
+      return await fallbackFromDaily(code, budget.signal);
     } catch (dailyReason) {
       signal?.throwIfAborted();
       throw new Error(`美股报价服务不可用：报价源 ${errorMessage(quoteReason)}；日线备用源 ${errorMessage(dailyReason)}`);
     }
   } finally {
     deadline.dispose();
+    budget.cancel();
+    budget.dispose();
   }
 }
 
 async function fallbackFromDaily(code: string, signal?: AbortSignal): Promise<RealtimeSnapshot> {
-  const [{ rows, captured }, name] = await Promise.all([
+  const [{ rows, captured, invalidDate }, name] = await Promise.all([
     fetchUSHistory(code, 20, signal),
     resolveUSName(code, signal),
   ]);
@@ -125,6 +130,7 @@ async function fallbackFromDaily(code: string, signal?: AbortSignal): Promise<Re
   const previous = rows.at(-2);
   if (!latest) throw new Error("没有最近交易日数据");
   if (!previous || previous.date !== previousEquitySessions("US", latest.date, 1)[0]) throw new Error("日 K 缺少前一交易日收盘价");
+  if (invalidDate && invalidDate >= previous.date) throw new Error("美股日 K 价量异常：" + invalidDate);
   const previousClose = previous.close;
   const closed = latest.date < newYorkExchangeClock(captured).date;
   return {

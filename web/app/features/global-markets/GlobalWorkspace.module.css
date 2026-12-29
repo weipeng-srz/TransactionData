@@ -26,7 +26,7 @@
 .gaps a span { color: var(--apple-secondary); font-size: 18px; }
 .gaps a:hover { color: var(--apple-accent); }
 .movers {
-  margin-bottom: 16px;
+  margin-top: 14px;
   border: 1px solid var(--apple-border);
   border-radius: 14px;
   background: var(--apple-surface);
@@ -62,6 +62,8 @@
 
 .highlights a {
   display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   min-width: 0;
   gap: 8px;
   padding: 16px;
@@ -73,14 +75,45 @@
 }
 
 .highlights a:hover { border-color: var(--apple-accent); }
-.highlights a > span { color: var(--apple-secondary); font-size: 13px; }
+.highlights a > :is(span, strong, small) { grid-column: 1; }
+.highlights a > span { color: var(--apple-secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.highlights a > span:first-child { color: var(--apple-text); font-size: 15px; font-weight: 620; }
 .highlights strong { display: flex; align-items: baseline; flex-wrap: wrap; gap: 14px; font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .highlights em { font-size: 14px; font-style: normal; }
 .highlights small { color: var(--apple-accent); font-size: 12px; }
-.note { margin: 14px 0 0; color: var(--apple-secondary); font-size: 12px; line-height: 1.6; }
+.dailyPreview {
+  grid-column: 2;
+  grid-row: 1 / 5;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  width: clamp(150px, 16vw, 230px);
+  color: var(--apple-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+  text-wrap: balance;
+  font-variant-numeric: tabular-nums;
+}
+.dailyPreview svg { width: 100%; max-height: 74px; }
+.scope, .calendarWarning { margin: 12px 0 0; color: var(--apple-secondary); font-size: 13px; line-height: 1.6; }
+.calendarWarning { color: var(--apple-warning); }
+.scope summary { width: fit-content; padding-block: 8px; color: var(--apple-accent); cursor: pointer; }
+.scope dl { display: grid; gap: 6px; margin: 0; }
+.scope dl > div { display: grid; grid-template-columns: 6em minmax(0, 1fr); }
+.scope dd { margin: 0; }
+.scope dt { font-weight: 600; color: var(--apple-text); }
+.note { margin: 0; padding: 8px 16px; color: var(--apple-secondary); font-size: 12px; line-height: 1.6; }
+.note summary { cursor: pointer; }
+.note p { margin: 4px 0; }
 
 .regions:global(.global-region-board) { margin-top: 0; }
 .regions > :global(.global-a-share-board) { grid-column: 1 / -1; margin: 0; }
+
+@media (min-width: 601px) and (max-width: 960px), (max-width: 430px) {
+  .dailyPreview { grid-column: 1 / -1; grid-row: auto; width: 100%; }
+  .dailyPreview svg { max-height: 56px; }
+}
 
 @media (max-width: 600px) {
   .gaps nav { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
@@ -90,4 +123,5 @@
   .movers a { grid-template-columns: minmax(0, 1fr) minmax(0, .32fr) 5em auto; min-height: 44px; gap: 6px; font-size: 13px; }
   .highlights a { padding: 16px; }
   .highlights strong { font-size: 23px; }
+  .scope summary, .note summary { min-height: 44px; padding-block: 10px; }
 }

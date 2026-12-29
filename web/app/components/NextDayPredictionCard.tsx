@@ -71,9 +71,8 @@ function NextDayPredictionCard({
     <>
       <header className="next-day-header">
         <div>
-          <p className="eyebrow">ADAPTIVE PREDICTION LAB</p>
           <h2 id="next-day-title">统计今日 / 明日概率实验</h2>
-          <span>技术面 × 市场基准 × 消息面 × 轻量 ML · 自动随 {stockName || "当前股票"} 数据滚动重训</span>
+          <span>{stockName || "当前股票"} · 随行情、基准和新闻滚动重训</span>
         </div>
         <div className="next-day-controls" aria-label="隔日预测参数">
           <label>分析窗口
@@ -258,7 +257,7 @@ function NextDayPredictionCard({
         </section>
 
         <button className="next-day-evidence-toggle" type="button" aria-expanded={evidenceExpanded} aria-controls="next-day-evidence" onClick={() => setEvidenceExpanded((current) => !current)}>
-          <span><small>DEEP DIAGNOSTICS</small><strong>模型验证与相似日证据</strong></span>
+          <span><strong>模型验证与相似日证据</strong></span>
           <em>{report.modelValidation.validationSamples} 个滚动样本 · {report.similarDays.count} 个相似日</em>
           <i aria-hidden="true">{evidenceExpanded ? "收起 ↑" : "按需展开 ↓"}</i>
         </button>

@@ -497,15 +497,27 @@ export default function ReviewWorkspace() {
       <header className={styles.hero}>
         <div>
           <h1>交易复盘</h1>
-          <div className={styles.syncStatus}><span role="status">{saveStatus} · {checkStatus}</span><button type="button" onClick={retryCheck}>核对版本</button></div>
+          <div className={styles.syncStatus}>
+            <span role="status"><span>{saveStatus}</span><span>{checkStatus}</span></span>
+            <button type="button" onClick={retryCheck}>核对版本</button>
+          </div>
         </div>
         <button className={styles.primary} disabled={!ready || blocked || saving} onClick={() => openEntry()}>＋ 写一篇复盘</button>
       </header>
-      {readable && <div className={styles.stats}>
-        <button onClick={() => { resetFilters(); setStatus("complete"); revealJournal(); }}><span>已完成复盘</span><strong>{totals.completed}<small> 篇</small></strong><p>查看已完成记录</p></button>
-        <button onClick={() => { resetFilters(); setStatus("draft"); revealJournal(); }}><span>待完成草稿</span><strong>{draftCount}<small> 篇</small></strong><p>查看草稿</p></button>
-        <button disabled={!evaluated} onClick={() => showSample(evaluationFilter())}><span>规则执行率</span><strong>{percent(totals.executionRate)}</strong><p>{evaluated ? `遵守 ${totals.followedChecks} / 已评价 ${evaluated} 次` : "暂无已评价规则"}</p></button>
-        <button onClick={() => { resetFilters(); setDueOnly(true); revealJournal(); }}><span>到期复核</span><strong>{due}<small> 篇</small></strong><p>查看到期记录</p></button>
+      {readable && <div className={styles.stats} role="group" aria-label="按统计筛选复盘">
+        <button onClick={() => { resetFilters(); setStatus("complete"); revealJournal(); }}>
+          <span>已完成复盘</span><strong>{totals.completed}<small> 篇</small></strong>
+        </button>
+        <button onClick={() => { resetFilters(); setStatus("draft"); revealJournal(); }}>
+          <span>待完成草稿</span><strong>{draftCount}<small> 篇</small></strong>
+        </button>
+        <button disabled={!evaluated} onClick={() => showSample(evaluationFilter())}>
+          <span>规则执行率</span>
+          <strong>{percent(totals.executionRate)}<small>{evaluated ? `遵守 ${totals.followedChecks} / 已评价 ${evaluated} 次` : "暂无评价"}</small></strong>
+        </button>
+        <button data-due={due > 0} onClick={() => { resetFilters(); setDueOnly(true); revealJournal(); }}>
+          <span>到期复核</span><strong>{due}<small> 篇</small></strong>
+        </button>
       </div>}
       {notice && <p className={styles.notice} role="status">{notice}<button aria-label="关闭提示" onClick={() => setNotice("")}>×</button></p>}
       {error && <div className={styles.error} role="alert">{error}{entry && <button onClick={() => download(JSON.stringify({ version: 1, entries: [entry], rules: state.rules, strategies: state.strategies }, null, 2), "复盘编辑备份.json")}>导出当前编辑</button>}{blocked && <button onClick={() => { try { download(accountStorage.getItem(JOURNAL_STORAGE_KEY) ?? "null", "复盘原始数据.json"); } catch { setError("账户数据暂不可读，无法导出。请稍后重试。"); } }}>备份原始数据</button>}</div>}
@@ -550,7 +562,10 @@ export default function ReviewWorkspace() {
                   setFromDate(""); setToDate(""); setDate(next === date ? "" : next);
                 }} />
               </div>
-              <section className={styles.tip}><span className={styles.eyebrow}>一个小习惯</span><h3>先复盘过程，再看结果</h3><p>盈利不一定来自好决策，亏损也不一定代表执行有误。把“做得对”和“赚到了”分开记录。</p><ol><li>当时为什么操作？</li><li>有没有遵守自己的规则？</li><li>下次具体做什么？</li></ol></section>
+              <details className={styles.guide}>
+                <summary>复盘时可以问自己</summary>
+                <ol><li>当时为什么操作？</li><li>遵守了哪些规则？</li><li>下次具体做什么？</li></ol>
+              </details>
             </aside>
             <section ref={journalResults} className={styles.records} id="journal-results" tabIndex={-1} aria-label="历史复盘记录">
               {sample && <p className={styles.notice}>{sample.label}<button type="button" onClick={() => setSample(null)} aria-label="清除样本筛选">×</button></p>}
@@ -558,30 +573,36 @@ export default function ReviewWorkspace() {
                 <div><h2>我的复盘</h2><p role="status">{hasFilters ? `筛选出 ${filtered.length} / ${state.entries.length} 篇` : `${filtered.length} 篇记录`}{stockFilter ? ` · ${stockFilter.code}` : ""}{date ? ` · ${date}` : ""}</p></div>
                 <button onClick={refresh} disabled={quotesLoading || !hasStockCodes}>{quotesLoading ? "更新行情…" : "刷新最新价"}</button>
               </div>
-              <div className={styles.filters}>
-                <label className={styles.search}>搜索记录<input type="search" placeholder="股票、策略、标签或正文" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
-                <label>记录状态<select value={status} onChange={(e) => setStatus(e.target.value)}><option value="all">全部状态</option><option value="draft">草稿</option><option value="complete">已完成</option></select></label>
-                <label>市场<select value={market} onChange={(e) => setMarket(e.target.value as typeof market)}><option value="all">全部市场</option><option value="CN">A 股 / CNY</option><option value="US">美股 / USD</option></select></label>
-                <label>开始日期<input type="date" value={fromDate} aria-invalid={invalidDates} aria-describedby={invalidDates ? "review-date-error" : undefined} onChange={(e) => { setFromDate(e.target.value); setDate(""); }} /></label>
-                <label>结束日期<input type="date" value={toDate} aria-invalid={invalidDates} aria-describedby={invalidDates ? "review-date-error" : undefined} onChange={(e) => { setToDate(e.target.value); setDate(""); }} /></label>
+              <div className={styles.filterPanel} role="group" aria-label="筛选复盘记录">
+                <div className={styles.filters}>
+                  <label className={styles.search}>搜索记录<input type="search" placeholder="股票、策略、标签或正文" value={search} onChange={(e) => setSearch(e.target.value)} /></label>
+                  <label>记录状态<select value={status} onChange={(e) => setStatus(e.target.value)}><option value="all">全部状态</option><option value="draft">草稿</option><option value="complete">已完成</option></select></label>
+                  <label>市场<select value={market} onChange={(e) => setMarket(e.target.value as typeof market)}><option value="all">全部市场</option><option value="CN">A 股 / CNY</option><option value="US">美股 / USD</option></select></label>
+                  <label>开始日期<input type="date" value={fromDate} aria-invalid={invalidDates} aria-describedby={invalidDates ? "review-date-error" : undefined} onChange={(e) => { setFromDate(e.target.value); setDate(""); }} /></label>
+                  <label>结束日期<input type="date" value={toDate} aria-invalid={invalidDates} aria-describedby={invalidDates ? "review-date-error" : undefined} onChange={(e) => { setToDate(e.target.value); setDate(""); }} /></label>
+                </div>
+                <div className={styles.filterMeta}>
+                  {state.entries.length > 0 && <div className={styles.kindSwitch} role="group" aria-label="记录类型筛选">
+                    {(Object.keys(kindLabels) as (keyof typeof kindLabels)[]).map((key) => (
+                      <button key={key} type="button" aria-pressed={kind === key} onClick={() => { setKind(key); setVisibleCount(20); }}>
+                        {kindLabels[key]} <span>{kindCounts[key]}</span>
+                      </button>
+                    ))}
+                  </div>}
+                  <label><input type="checkbox" checked={dueOnly} onChange={(e) => setDueOnly(e.target.checked)} /> 只看待复核</label>
+                  <button disabled={!hasFilters} onClick={resetFilters}>重置筛选</button>
+                </div>
               </div>
-              <div className={styles.filterMeta}>
-                {state.entries.length > 0 && <div className={styles.kindSwitch} role="group" aria-label="记录类型筛选">
-                  {(Object.keys(kindLabels) as (keyof typeof kindLabels)[]).map((key) => (
-                    <button key={key} type="button" aria-pressed={kind === key} onClick={() => { setKind(key); setVisibleCount(20); }}>
-                      {kindLabels[key]} <span>{kindCounts[key]}</span>
-                    </button>
-                  ))}
-                </div>}
-                <label><input type="checkbox" checked={dueOnly} onChange={(e) => setDueOnly(e.target.checked)} /> 只看待复核</label>
-                <button disabled={!hasFilters} onClick={resetFilters}>重置筛选</button>
-              </div>
-              {hasStockCodes && <p className={styles.scope}>操作后涨跌 = 最新价相对操作时价格的变化，按原币种、未复权价格比较，不含分红、费用，也不代表账户盈亏。拆股或除权可能影响可比性。</p>}
+              {hasStockCodes && <details className={styles.guide}>
+                <summary>操作后涨跌与交易盈亏的区别</summary>
+                <p>操作后涨跌按标的原币种、未复权价格比较最新价和操作价。它不含分红或费用，拆股和除权会影响可比性。</p>
+                <p>已实现净盈亏取自手填的成交和费用。草稿及未平仓交易暂不计入。</p>
+              </details>}
               {quotesError && <p className={styles.error} role="status">{quotesError}</p>}
               {invalidDates ? <p id="review-date-error" role="alert" className={styles.error}>结束日期不能早于开始日期。请调整日期范围，或在日历中选择一天。</p>
                 : !filtered.length ? <div className={styles.empty}>
                   <h3>{state.entries.length ? "没有符合条件的复盘" : "从第一篇复盘开始"}</h3>
-                  <p>{state.entries.length ? "调整筛选条件，或选择另一个日期。" : "写下一句话保存为观察草稿，也可以从一笔实际成交开始。"}</p>
+                  <p>{state.entries.length ? "调整筛选条件，或选择另一个日期。" : "记下一条观察，或补录一笔成交。"}</p>
                   {state.entries.length ? <button className={styles.primary} onClick={resetFilters}>查看全部复盘</button>
                     : <button disabled={blocked || saving} className={styles.primary} onClick={() => openEntry()}>记录一次交易或观察</button>}
                 </div> : <div className={styles.recordList}>{visibleEntries.map((item) => {
@@ -610,7 +631,9 @@ export default function ReviewWorkspace() {
                   </div>}
                   <p className={styles.quoteTime}>{item.quoteTime && <span>观察报价 · {item.quoteTime}</span>}{quote ? `${quote.stale ? "上次行情" : "行情时点"} · ${quote.updatedAt || "数据源未提供"}${!comparable ? " · 行情时点不足以验证操作后变化，暂不计算涨跌" : ""}` : item.code ? quotesLoading ? "正在获取最新行情…" : "暂无可用行情，可稍后刷新" : "填写标的与操作时价格后可跟踪涨跌"}</p>
                   {item.thesis && item.thesis !== item.title && <details className={styles.thesis}><summary>{item.kind === "observation" ? "观察依据" : "决策依据"}</summary><p>{item.thesis}</p></details>}
-                  {item.lesson && <p className={styles.lesson}>{item.lesson}</p>}
+                  {item.lesson && (item.lesson.length > 120 || item.lesson.includes("\n")
+                    ? <details className={styles.thesis}><summary>核心经验</summary><p>{item.lesson}</p></details>
+                    : <p className={styles.lesson}>{item.lesson}</p>)}
                   {item.nextAction && <p className={styles.next}><span>下一步</span>{item.nextAction}</p>}
                   <ReviewFollowUp entry={item} today={currentDate} disabled={saving || blocked}
                     onSubmit={async (action, result, nextDate) => {
@@ -633,7 +656,7 @@ export default function ReviewWorkspace() {
       </WorkspacePanel>
       <WorkspacePanel id="review" view="strategies" active={view}><StrategyLibrary strategies={state.strategies} rules={state.rules} entries={state.entries} onSave={persistStrategy} disabled={!ready || blocked || saving} onOpenEntry={openEntry} /></WorkspacePanel>
       <WorkspacePanel id="review" view="rules" active={view}>
-        <div className={styles.sectionHeading}><div><h2>把经验变成可执行的规则</h2><p>写清适用条件、具体动作和失效条件。在复盘中逐条检查，积累样本后再调整。</p></div><button disabled={!ready || blocked || saving} className={styles.primary} onClick={() => { if (rule && !window.confirm("放弃当前规则编辑并新建？")) return; setRule(createTradingRule()); setBaseRule(""); setRuleErrors([]); setReturnToEntry(false); }}>＋ 新建规则</button></div>
+        <div className={styles.sectionHeading}><h2>交易规则</h2><button disabled={!ready || blocked || saving} className={styles.primary} onClick={() => { if (rule && !window.confirm("放弃当前规则编辑并新建？")) return; setRule(createTradingRule()); setBaseRule(""); setRuleErrors([]); setReturnToEntry(false); }}>＋ 新建规则</button></div>
 
         {!state.rules.length && !rule && <div className={styles.empty}><h3>还没有交易规则</h3><p>点击「新建规则」，或在复盘结论中点击「提炼交易规则」保留来源记录。</p></div>}
         {view === "rules" && state.rules.length > 0 && <div className={styles.ruleFilters}>
@@ -652,11 +675,11 @@ export default function ReviewWorkspace() {
         })}</div>
       </WorkspacePanel>
       <WorkspacePanel id="review" view="insights" active={view}>
-        <div className={styles.sectionHeading}><div><h2>复盘洞察</h2><p>统计全部已保存复盘。净盈亏按币种分列，仅计入已完成且费用明确的完整平仓交易。</p></div></div>
+        <div className={styles.sectionHeading}><div><h2>复盘洞察</h2><p>按原币统计所有已完成复盘中费用明确的完整平仓交易。</p></div></div>
         <div className={styles.rulesGrid}>{view === "insights" && (["CN", "US"] as const).map((market) =>
           <MarketSamples key={market} market={market} entries={state.entries} onShow={showSample} onEdit={openEntry} />)}</div>
         <div className={styles.rulesGrid}><PatternList title="反复出现的执行偏差" entries={state.entries} field="mistakes" onSelect={(tag) => showPattern("mistakes", tag)} /><PatternList title="我的策略与观察标签" entries={state.entries} field="tags" onSelect={(tag) => showPattern("tags", tag)} /></div>
-        <section className={styles.tip}><h3>下一次复盘，验证一个具体改变</h3><p>选择出现频率最高的偏差，写下一条“如果……那么……”的规则。下一笔操作时检查它，复盘时记录是否遵守及原因。执行率只衡量纪律，不预测收益。</p><button onClick={() => setView("rules")}>查看我的交易规则 →</button></section>
+        <div className={styles.insightLink}><span>规则执行率只衡量执行情况，不能预测收益。</span><button onClick={() => setView("rules")}>查看我的交易规则 →</button></div>
       </WorkspacePanel>
       <ReviewDialog open={Boolean(rule)} title={baseRule ? "编辑交易规则" : "新建交易规则"} onClose={closeRule} busy={saving}>
         {rule && <AccountConflicts />}
@@ -664,12 +687,12 @@ export default function ReviewWorkspace() {
           {error && <p ref={saveError} className={styles.error} role="alert">{error}</p>}
           {ruleErrors.length > 0 && <ul className={styles.error} role="alert">{ruleErrors.map((text) => <li key={text}>{text}</li>)}</ul>}
           <fieldset className={styles.formGrid} disabled={saving}>
-            <label className={styles.wide}>规则名称<input required maxLength={120} value={rule.title} onChange={(e) => setRule({ ...rule, title: e.target.value })} placeholder="例如：没有明确失效条件，不开仓" /></label>
+            <label className={styles.wide}><span>规则名称 <small>必填</small></span><input required maxLength={120} value={rule.title} onChange={(e) => setRule({ ...rule, title: e.target.value })} placeholder="例如，等待回踩确认" /></label>
             <label>规则类别<select value={rule.category} onChange={(e) => setRule({ ...rule, category: e.target.value as TradingRule["category"] })}>{Object.entries(categoryLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
             <label>使用状态<select value={rule.status} onChange={(e) => setRule({ ...rule, status: e.target.value as TradingRule["status"] })}>{Object.entries(ruleStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-            <label>适用 / 触发条件<textarea required maxLength={4000} value={rule.condition} onChange={(e) => setRule({ ...rule, condition: e.target.value })} placeholder="什么情形下需要执行这条规则？" /></label>
-            <label>具体执行动作<textarea required maxLength={4000} value={rule.action} onChange={(e) => setRule({ ...rule, action: e.target.value })} placeholder="做什么、何时做、如何判断已完成？" /></label>
-            <label className={styles.wide}>例外 / 失效条件<textarea required maxLength={4000} value={rule.invalidation} onChange={(e) => setRule({ ...rule, invalidation: e.target.value })} placeholder="何时不适用？什么证据出现时要重新评估？" /></label>
+            <label><span>适用 / 触发条件 <small>必填</small></span><textarea required maxLength={4000} value={rule.condition} onChange={(e) => setRule({ ...rule, condition: e.target.value })} placeholder="什么情况下执行？" /></label>
+            <label><span>具体执行动作 <small>必填</small></span><textarea required maxLength={4000} value={rule.action} onChange={(e) => setRule({ ...rule, action: e.target.value })} placeholder="何时做什么？" /></label>
+            <label className={styles.wide}><span>例外 / 失效条件 <small>必填</small></span><textarea required maxLength={4000} value={rule.invalidation} onChange={(e) => setRule({ ...rule, invalidation: e.target.value })} placeholder="什么情况下停止或重新评估？" /></label>
           </fieldset><div className={styles.actions}><button type="submit" disabled={saving} className={styles.primary}>{saving ? "保存中…" : "保存规则"}</button><button type="button" disabled={saving} onClick={closeRule}>取消</button></div>
         </form>}
       </ReviewDialog>
@@ -690,7 +713,10 @@ export default function ReviewWorkspace() {
             onSave={persistEntry} onCancel={closeEntry} onDeriveRule={deriveRule} errors={entryErrors} />
         </div>}
       </ReviewDialog>
-      <footer className={styles.footer}>复盘、编辑草稿与交易规则自动同步到账户数据库。请确认顶部同步状态后离开；导入时保留当前账户冲突版本。<br />行情来自平台现有数据源，可能存在延迟。复盘用于检验个人决策过程。</footer>
+      <footer className={styles.footer}>
+        <span>离开前请确认顶部保存状态。行情可能延迟。</span>
+        <details className={styles.guide}><summary>同步与备份说明</summary><p>复盘、草稿、规则与策略同步到当前账户。备份包含本页已载入的全部记录、规则和策略，不含独立编辑草稿。导入遇到冲突时保留账户版本。</p></details>
+      </footer>
     </main>
   </div>;
 }
@@ -737,5 +763,5 @@ function PatternList({ title, entries, field, onSelect }: { title: string; entri
   const counts = new Map<string, number>();
   entries.forEach((entry) => [...new Set(entry[field])].forEach((tag) => counts.set(tag, (counts.get(tag) ?? 0) + 1)));
   const rows = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 8);
-  return <section className={styles.ruleCard}><h3>{title}</h3>{rows.length ? <div className={styles.patterns}>{rows.map(([tag, count]) => <button key={tag} onClick={() => onSelect(tag)}><span>{tag}</span><span>{count} 篇 ↗</span><i style={{ width: `${count / rows[0][1] * 100}%` }} /></button>)}</div> : <p className={styles.scope}>在复盘中添加标签后，这里会展示出现频率。点击可回看原始记录。</p>}</section>;
+  return <section className={styles.ruleCard}><h3>{title}</h3>{rows.length ? <div className={styles.patterns}>{rows.map(([tag, count]) => <button key={tag} onClick={() => onSelect(tag)}><span>{tag}</span><span>{count} 篇 ↗</span><i style={{ width: `${count / rows[0][1] * 100}%` }} /></button>)}</div> : <p className={styles.scope}>{field === "mistakes" ? "尚未记录失误标签" : "尚未记录复盘标签"}</p>}</section>;
 }

@@ -29,7 +29,8 @@ export default function HoldingDailyLevels({ levels, market, turnover, history, 
     <div className={styles.heading}>
       <strong>关键位与量能</strong>
       <span>{session ? `${session.date} · ${levels.levelBasis}` : "交易日历数据不足"}</span>
-      {levels.priceIssue ? <span>{levels.priceIssue}</span> : null}
+      {levels.priceIssue && <b>{levels.priceIssue}</b>}
+      {afterClose && !closed && daily.state === "pending" && <b>日 K 未定稿或未通过独立核验</b>}
     </div>
     <dl className={styles.levels}>
       {entries.map(({ label, level, closeLabel }) => <div key={label} className={styles.level}>
@@ -54,11 +55,14 @@ export default function HoldingDailyLevels({ levels, market, turnover, history, 
           {volume.ratio != null ? <strong>{formatNumber(volume.ratio, 2)} 倍</strong> : null}
           <span>{volume.state === "met" ? "量能达到规则" : volume.state === "below" ? "量能不足"
             : volume.state === "no-rule" ? "仅展示倍数" : "量能待核实"} · 样本 {volume.sampleCount}/20</span>
-          <small>{session?.date} · 全天成交股数 ÷ 前 20 个交易日平均成交股数 · {volume.reason}</small>
+          {volume.reason && <small>{volume.reason}</small>}
+          <details>
+            <summary>成交量比口径</summary>
+            <small>{session?.date} 全天成交股数 ÷ 前 20 个交易日平均成交股数</small>
+          </details>
         </dd>
       </div> : null}
     </dl>
     {history?.observedAt ? <small>{history.source} · 采集 {history.observedAt} {zone}{daily.state === "failed" ? " · 拉取失败，保留历史" : retained ? " · 沿用已取得历史" : ""}</small> : null}
-    {afterClose && !closed && daily.state === "pending" ? <small>日 K 未定稿或未通过独立核验</small> : null}
   </section>;
 }

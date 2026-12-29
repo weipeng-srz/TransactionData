@@ -32,14 +32,14 @@ export default function ResearchPoolView({ entries, averageRisk, sector, dateLab
   const scored = entries.filter(item => Number.isFinite(latest?.get(item.symbol)?.score)).length;
   const snapshot = previous ? "旧快照" : "本批";
   return <section className={styles.researchPoolCard} id="research-pool" tabIndex={-1} aria-labelledby="research-pool-title">
-    <header><div><span>RESEARCH POOL</span><h2 id="research-pool-title">研究观察池</h2></div><strong>{entries.length}</strong></header>
+    <header><h2 id="research-pool-title">研究观察池</h2><strong>{entries.length}</strong></header>
     {entries.length ? <>
       <dl>
         <div><dt>{snapshot}有评分</dt><dd>{scored} / {entries.length} 只</dd></div>
         <div><dt>入池平均风险</dt><dd>{Number.isFinite(averageRisk) && entries.every(item => Number.isFinite(item.risk)) ? averageRisk : "—"}</dd></div>
         <div><dt>集中方向</dt><dd>{sector}</dd></div>
       </dl>
-      <p className={styles.poolRetention}>线索保留 30 天，续期从当天起重算。分数变化按入池时的机会分计算。{entries.some(isBeijingListing) ? "北交所仅支持观察记录和已有评分详情，暂不支持转复盘和个股分析。" : "缺少评分时可直接进入个股研究。"}</p>
+      <p className={styles.poolRetention}>线索保留 30 天，续期从当天起重算。分数变化以入池机会分为准。{entries.some(isBeijingListing) && "北交所仅支持观察记录和已有评分详情。"}</p>
     </> : null}
     <div className={styles.researchPoolList}>
       {entries.map((item) => {
@@ -61,19 +61,22 @@ export default function ResearchPoolView({ entries, averageRisk, sector, dateLab
             : <Link className={styles.poolIdentity} href={`/?stock=${encodeURIComponent(routeKey)}`} onClick={(event) => {
               if (onOpen(item)) event.preventDefault();
             }}>{title}</Link>}
-          <p>假设 · {item.hypothesis || "未填写"}<br />失效 · {item.invalidation || "未填写"}</p>
+          <dl className={styles.observationNotes}>
+            <div><dt>假设</dt><dd>{item.hypothesis || "未填写"}</dd></div>
+            <div><dt>失效</dt><dd>{item.invalidation || "未填写"}</dd></div>
+            {item.outcome && <div><dt>回看</dt><dd>{item.outcome}</dd></div>}
+          </dl>
           <small>复核 {item.reviewDate || "未安排"} · {dateLabel(new Date(expires).toISOString())} 到期</small>
-          {item.outcome ? <p>回看 · {item.outcome}</p> : null}
           {onEdit ? <div>
             <button type="button" onClick={() => onEdit(item)}>编辑记录</button>
             {!researchOnly && <Link href={`/review?compose=1&from=pool&stock=${encodeURIComponent(routeKey)}&name=${encodeURIComponent(item.name)}`}>转复盘</Link>}
             <button type="button" onClick={() => onRenew?.(item)}>续期 30 天</button>
-            <button type="button" onClick={() => onRemove?.(item)}>移出</button>
+            <button className={styles.destructive} type="button" onClick={() => onRemove?.(item)}>移出</button>
           </div> : null}
         </article>;
       })}
       {!entries.length ? <div className={styles.emptyPool}>
-        <p>当前市场还没有观察记录。可以从候选卡片或机会详情加入，保留 30 天，不影响持仓和自选。</p>
+        <div><strong>当前市场还没有观察记录</strong><p>从候选卡片或机会详情加入，保留 30 天，不影响持仓和自选。</p></div>
         {onDiscover ? <button type="button" onClick={onDiscover}>查看候选</button> : null}
       </div> : null}
     </div>

@@ -19,8 +19,12 @@ async function shared<T extends string | RealtimeSnapshot>(market: StockMarket, 
   signal.throwIfAborted();
   const current = snapshots.get(key);
   const at = typeof value === "string" ? now : Date.parse(value.fetchedAt);
-  if (at >= now - ttl && at <= Date.now() && (!current || at > current.at)
-    && (typeof value === "string" ? value.length < 200_000 : value.price > 0 && value.minuteStatus !== "error")) {
+  // A retry must be able to observe a recovered US quote source even when
+  // some minutes accompanied a daily fallback or an unstamped price.
+  const cacheable = typeof value === "string" ? value.length < 200_000
+    : value.price > 0 && value.minuteStatus !== "error"
+      && (!value.quoteKind || (value.quoteKind === "delayed" && value.date && value.time));
+  if (cacheable && at >= now - ttl && at <= Date.now() && (!current || at > current.at)) {
     snapshots.delete(key);
     snapshots.set(key, { at, phase, value });
     if (snapshots.size > 128) snapshots.delete(snapshots.keys().next().value!);

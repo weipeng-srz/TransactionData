@@ -15,16 +15,19 @@ export default function StrategyEvidenceView({ items, onMethod, formatReturn, re
 }) {
   return <section className={styles.evidenceSection} aria-labelledby="evidence-title">
     <header>
-      <div><span>ROLLING SIGNAL EVIDENCE</span><h2 id="evidence-title" tabIndex={-1}>策略历史表现</h2></div>
-      <p>事件次数并非独立证券数 · 同一证券可重复触发，窗口可重叠</p>
+      <h2 id="evidence-title" tabIndex={-1}>策略历史表现</h2>
+      <p>按触发次数统计 · 同一证券可重复计入</p>
     </header>
     {source && <p className={styles.evidenceSummary} role="status"><strong>{historical ? "历史证据快照" : "本批证据"}</strong> · {source}</p>}
-    {historical && <p className={styles.evidenceSummary}>仅回看该快照中的候选，不能用于判断当前行情或最新排名。</p>}
-    {items.length > 0 && <p className={styles.evidenceSummary}>仅回看入围证券，历史当日股票池未验证。以下统计未扣佣金与滑点。</p>}
+    {historical && <p className={styles.evidenceSummary}>仅供回看，不能用于判断当前行情或最新排名。</p>}
+    {items.length > 0 && <p className={styles.evidenceSummary}>仅回看入围证券 · 历史当日股票池未验证 · 未扣佣金与滑点</p>}
     <details className={styles.evidenceSummary}>
       <summary>查看{market === "CN" ? " A 股" : "美股"}策略与样本方法</summary>
-      <p>{market === "CN" ? "A 股覆盖趋势突破、放量上涨。" : "美股涨幅榜样本覆盖 Momentum、突破新高、Gap Up、放量上涨与强势股。"}
-        每只入围证券至少需要触发日前 20 根和触发日后 3 根日 K。以触发日收盘价为基准，计算次日和第 3 日收盘变化，以及随后 3 日最大有利和不利变化。单次涨跌按 ±50% 截断，重复触发按多次事件计。</p>
+      <ul>
+        <li>{market === "CN" ? "A 股覆盖趋势突破、放量上涨。" : "美股涨幅榜样本覆盖 Momentum、突破新高、Gap Up、放量上涨与强势股。"}</li>
+        <li>触发日前至少 20 根日 K，触发日后至少 3 根日 K。重复触发按多次事件计，窗口可重叠。</li>
+        <li>以触发日收盘价为基准，比较次日和第 3 日收盘及随后 3 日最大有利、不利变化。单次涨跌按 ±50% 截断。</li>
+      </ul>
     </details>
     <div className={styles.evidenceGrid}>
       {items.map((item) => <article key={item.strategy}>

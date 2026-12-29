@@ -234,14 +234,14 @@ export default function GlobalMarketsPage() {
           </div>
         </header>
         <WorkspaceTabs id="global" label="全球市场视图" tabs={globalTabs} value={globalView} onChange={setGlobalView} />
-        {error ? <div className="global-error" role="status"><strong>{hasMarketData ? "本次刷新未成功" : "暂时无法获取行情"}</strong><span>{error}。{hasMarketData ? "已保留上一份有效行情，" : ""}页面将在下一个刷新周期自动重试，也可点击“刷新行情”。</span></div> : null}
-        {historyIssues.length > 0 && <div className="global-error" role="status"><strong>历史数据提示</strong><span>{historyIssues.join("。")}</span></div>}
+        {error ? <div className="global-error" role="status"><strong>{hasMarketData ? "刷新失败，已保留上次行情" : "暂时无法获取行情"}</strong><span>{error} · 稍后自动重试</span></div> : null}
+        {historyIssues.length > 0 && <div className="global-error" role="status"><strong>历史数据提示</strong><ul>{historyIssues.map(issue => <li key={issue}>{issue}</li>)}</ul></div>}
 
         <WorkspacePanel id="global" view="overview" active={globalView}>
           <MarketOverview loading={loading} hasMarketData={hasMarketData} open={openMarketMoves} snapshot={snapshot}
             pendingCalendars={[...statuses.values()].filter((status) => status === "日历待核验").length}
             venues={venues} rankedMoves={rankedMoves} missingMoves={missingMoves} staleMoves={staleMoves}
-            retained={Boolean(error && hasMarketData)} shanghaiQuote={shanghaiQuote} usFearGauge={usFearGauge} />
+            retained={Boolean(error && hasMarketData)} shanghaiQuote={shanghaiQuote} shanghaiHistory={shanghaiHistory} usFearGauge={usFearGauge} />
         </WorkspacePanel>
 
         <WorkspacePanel id="global" view="regions" active={globalView}>
@@ -301,6 +301,17 @@ function MarketPeriods({ label, total, range, onChange }: {
   </div>;
 }
 
+function ChartGuide({ id, count }: { id: string; count: number }) {
+  return <div className="global-chart-guide" id={id}>
+    <span>日 K · {count} 个交易日</span>
+    <details>
+      <summary>图表操作与快捷键</summary>
+      <p>拖动平移 · Ctrl / ⌘ + 滚轮缩放 · 悬停或轻触查看单日 · 双击复位</p>
+      <p>← → 平移 · Enter 查看单日 · + / − 缩放 · 0 复位 · Esc 收起详情</p>
+    </details>
+  </div>;
+}
+
 function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: GlobalIndexQuote; candles: ShanghaiIndexCandle[]; feedState: FeedState; onRetry: () => void }) {
   const [range, setRange] = useState<KlineRange>(() => rangeForLatest(candles.length, 60));
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
@@ -355,9 +366,9 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
   return (
     <section id="shanghai-index" className="global-shanghai-panel" aria-label="上证指数日K与沪深两市成交额" tabIndex={-1}>
       <header className="global-shanghai-header">
-        <div><p>SHANGHAI COMPOSITE · 000001</p><h2>上证指数日 K 与沪深两市成交额</h2><small>上证指数价格 · 沪深两市成交额 · 单位亿元</small></div>
+        <div><h2>上证指数日 K 与沪深两市成交额</h2><small>000001 · 沪深成交额仅合并共同交易日 · 单位亿元</small></div>
         <div className="global-shanghai-latest">
-          <span>最近收盘</span><strong>{latest ? formatPrice(latest.close) : "—"}</strong>
+          <span>最近收盘 {latest?.date}</span><strong>{latest ? formatPrice(latest.close) : "—"}</strong>
           <em className={tone(analysis?.priceChangePct)}>{analysis ? signedPercent(analysis.priceChangePct) : "—"}</em>
         </div>
         <div className="global-kline-actions">
@@ -366,10 +377,6 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
         </div>
       </header>
 
-      <p className={styles.note}>
-        {shanghaiHistorySource(latest)}。快照 {quote ? formatPrice(quote.price) : "—"} · {shanghaiSource(quote)}。<br />
-        不同来源或采样时点可能存在差异，统一保留两位小数。沪深成交额只合并共同交易日。
-      </p>
       <div className="global-shanghai-analysis" aria-label="上证指数量价分析">
         <article>
           <span>最新量能</span>
@@ -393,11 +400,15 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
         </article>
       </div>
 
-      {analysis ? <p className="global-shanghai-insight"><strong>{analysis.headline}</strong><span>{analysis.detail} 单日量价关系只反映交易活跃度与价格方向，不单独构成趋势确认。</span></p> : null}
+      <details className={styles.note}>
+        <summary>现货 {quote ? formatPrice(quote.price) : "—"} · {shanghaiSource(quote)} · 查看日 K 来源与量价解读</summary>
+        <p>{shanghaiHistorySource(latest)}。来源或采样时点不同可能产生价差，展示时统一保留两位小数。</p>
+        {analysis && <p>{analysis.detail} 单日量价关系仅反映交易活跃度与价格方向，不能单独确认趋势。</p>}
+      </details>
 
       {visible.length ? (
         <>
-          <div className="global-chart-guide" id="shanghai-chart-guide"><span>日 K · {visible.length} 个交易日</span><p>拖动平移 · Ctrl / ⌘ + 滚轮缩放 · 悬停或轻触查看单日 · 双击复位</p><small>键盘：← → 平移，Enter 查看单日，+ / − 缩放，0 复位，Esc 收起详情</small></div>
+          <ChartGuide id="shanghai-chart-guide" count={visible.length} />
           <div
             className={`global-shanghai-chart-stage ${isDragging ? "is-dragging" : ""}`}
             ref={bindKlineWheelGuard}
@@ -756,7 +767,7 @@ function FearKlineChart({ candles, feedState, onRetry }: { candles: FearGaugeCan
       </header>
       {visible.length ? (
         <>
-          <div className="global-chart-guide" id="vix-chart-guide"><span>日 K · {visible.length} 个交易日</span><p>拖动平移 · Ctrl / ⌘ + 滚轮缩放 · 悬停或轻触查看单日</p><small>键盘：← → 平移，Enter 查看单日，+ / − 缩放，0 复位，Esc 收起详情</small></div>
+          <ChartGuide id="vix-chart-guide" count={visible.length} />
           <div
             className={`global-fear-chart-stage ${isDragging ? "is-dragging" : ""}`}
             ref={bindKlineWheelGuard}

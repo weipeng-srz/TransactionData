@@ -121,7 +121,9 @@ test("the trailing detail button opens the same security from both list views", 
   }
 });
 
-test("a usable quote with failed daily history exposes a scoped retry and marks provisional earnings", () => {
+test("a usable quote with failed daily history exposes a scoped retry and marks provisional earnings", t => {
+  // Before the US open, minutes are not yet due and there is nothing to retry.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(quote.date + "T20:10:00Z") });
   const rowQuote = { ...quote, realtimeFetch: "ready", dailyFetch: "error", dailyError: "HTTP 502",
     profitPending: "日 K 拉取失败", minuteFetch: { status: "error" } };
   const calls = [];

@@ -62,19 +62,29 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
     ? <small className={styles.fieldError} role="alert" id="auth-error">{error.message}</small> : null;
 
   return <main className={styles.authPage}>
-    <header className={styles.authHeader}><Link className={styles.brand} href="/"><span className={styles.brandMark} aria-hidden="true" /><span>TrendSight<small>市场研究工作台</small></span></Link><Link className={styles.backLink} href="/">继续查询股票 <span aria-hidden="true">↗</span></Link></header>
+    <header className={styles.authHeader}>
+      <Link className={styles.brand} href="/"><span className={styles.brandMark} aria-hidden="true" /><span>TrendSight<small>市场研究工作台</small></span></Link>
+      <Link className={styles.backLink} href="/">继续查询股票 <span aria-hidden="true">↗</span></Link>
+    </header>
     <div className={styles.authLayout}>
       <div className={styles.introduction}>
-        <span className={styles.eyebrow}>你的个人研究空间</span>
-        <p>跟踪自选和持仓，<br />回看每次交易。</p>
-        <div className={styles.featureList}>
-          <div><span aria-hidden="true">01</span><div><strong>自选与持仓</strong><p>集中查看关注的股票，按市场核对持仓和收益。</p></div></div>
-          <div><span aria-hidden="true">02</span><div><strong>选股与全球市场</strong><p>按条件筛选股票，对照全球指数的表现。</p></div></div>
-          <div><span aria-hidden="true">03</span><div><strong>交易复盘</strong><p>记录交易理由与执行结果，换设备也能继续编辑。</p></div></div>
-        </div>
+        <p>跟踪自选与持仓，<br /><strong>回看每次交易。</strong></p>
+        <ul className={styles.featureList}>
+          <li>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="14" rx="3" /><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 12q9 4 18 0M12 12v4" /></svg>
+            <span>按市场核对 A 股和美股收益</span>
+          </li>
+          <li>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><ellipse cx="12" cy="12" rx="4" ry="9" /><path d="M3 12h18" /></svg>
+            <span>按条件选股，对照全球指数</span>
+          </li>
+          <li>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="3" width="15" height="18" rx="2" /><path d="M3 8h4m-4 8h4M10 9h6m-6 5h4" /></svg>
+            <span>跨设备同步自选、持仓与复盘记录</span>
+          </li>
+        </ul>
       </div>
       <section className={styles.formCard} aria-labelledby="auth-title">
-        <span className={styles.eyebrow}>{isRegister ? "注册" : "欢迎回来"}</span>
         <h1 id="auth-title">{isRegister ? "创建你的账号" : "登录 TrendSight"}</h1>
         <p className={styles.formIntro}>{isRegister ? "注册并登录" : "登录"}后继续<strong>{authDestination(next)}</strong></p>
         <form onSubmit={submit} className={styles.form} aria-busy={busy} onChange={(event) => {
@@ -88,7 +98,7 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
               aria-invalid={error?.field === "displayName"} aria-describedby={error?.field === "displayName" ? "auth-error" : undefined} />
             {feedback("displayName")}
           </div>}
-          <label className={styles.field}>邮箱<input type="email" name="email" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="name@example.com" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} disabled={busy} /></label>
+          <label className={styles.field}>登录邮箱<input type="email" name="email" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="name@example.com" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} disabled={busy} /></label>
           <div className={styles.field}>
             <label htmlFor="auth-password">密码</label>
             <div className={styles.passwordInput}>

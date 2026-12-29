@@ -116,7 +116,13 @@ export default function RoundScan({ first, current, page, mainOnly, closed, onRe
     {!balanced && <span role="alert">本轮证券数量无法对账，已停止补评，请刷新。</span>}
     <div className={styles.roundStatus}>
       <div>
-        <strong>{us ? `涨幅榜去重 ${current.diagnostics.scannedCount} · 门槛排除 ${current.diagnostics.scannedCount - total} · 有效证券 ${total} · ` : mainOnly ? "本轮收到的沪深主板去重有效报价 · " : "去重有效报价 · "}已评分 {scored}/{total} · 待评 {pending.length} · 失败 {retries.length} · 样本或口径不足 {skipped}</strong>
+        <div className={styles.roundCounts}>
+          <span>{us ? `涨幅榜去重 ${current.diagnostics.scannedCount} · 门槛排除 ${current.diagnostics.scannedCount - total} · 有效证券 ${total}` : mainOnly ? "沪深主板去重有效报价" : "去重有效报价"}</span>
+          <span> · 已评分 <strong>{scored}/{total}</strong></span>
+          <span> · 待评 <strong>{pending.length}</strong></span>
+          <span> · 失败 <strong data-warning={retries.length > 0}>{retries.length}</strong></span>
+          <span> · 样本或口径不足 <strong>{skipped}</strong></span>
+        </div>
         <div className={styles.roundCoverage}>
           <progress max={total || 1} value={scored} aria-label="实际评分覆盖" />
           <span>覆盖 {balanced && total ? (scored / total * 100).toFixed(1) + "%" : "待核验"} · {estimate}
@@ -136,10 +142,18 @@ export default function RoundScan({ first, current, page, mainOnly, closed, onRe
       </div>}
     </div>
     {current !== first && current.diagnostics.incomplete && <span>数据不完整 · {current.diagnostics.warnings.slice(0, 3).join(" · ")}</span>}
-    <small>{round.snapshotKind === "post-close" ? "固定盘后快照（不代表个股收盘已定稿）" : round.snapshotKind === "versioned" ? "盘中报价版本" : "报价版本"} · {us ? "美东" : "北京"}时间 {clock(round.startedAt)} · 已取得 {round.completedPages}/{round.totalPages} 页 · 已完成补评 {page} 批。按本轮已评分样本统一排名。
-      {us ? "报价页齐全后自动补评扩展门槛内的证券，可暂停。" : "主板模式在报价页齐全后自动连续评分，可暂停。"}
-      {!closed && <>{round.volatile ? "断点仅临时缓存，服务切换后可能需要刷新。" : "已提交批次可在服务端继续，后续批次需保持页面打开。"}{round.snapshotKind === "post-close" || current.diagnostics.resumedFrom ? "仅供回看，" : `报价有效至 ${clock(round.freshUntil ?? round.expiresAt)}，`}本轮评分截止 {clock(round.expiresAt)}，剩余 {Math.max(0, Math.ceil((Date.parse(round.expiresAt) - now) / 1000))} 秒。</>}
-      {round.completedPages < round.totalPages && "补缺页将开启新的排名。"}</small>
+    <details className={styles.roundMethod}>
+      <summary>
+        <span>{round.snapshotKind === "post-close" ? "固定盘后快照 · 个股定稿另核" : round.snapshotKind === "versioned" ? "盘中报价版本" : "报价版本"} · {us ? "美东" : "北京"}时间 {clock(round.startedAt)}</span>
+        {!closed && <span>{round.snapshotKind === "post-close" || current.diagnostics.resumedFrom ? "仅供回看" : `报价有效至 ${clock(round.freshUntil ?? round.expiresAt)}`} · 评分截止 {clock(round.expiresAt)}</span>}
+        <span>已补评 {page} 批 · 补评说明</span>
+      </summary>
+      <ul>
+        <li>已取得 {round.completedPages}/{round.totalPages} 页，按本轮已评分样本统一排名。{round.completedPages < round.totalPages && "补缺页将开启新的排名。"}</li>
+        <li>{us ? "报价页齐全后自动补评扩展门槛内的证券，可暂停。" : "主板模式在报价页齐全后自动连续评分，可暂停。"}</li>
+        {!closed && <li>{round.volatile ? "断点仅临时缓存，服务切换后可能需要刷新。" : "已提交批次可在服务端继续，后续批次需保持页面打开。"}剩余 {Math.max(0, Math.ceil((Date.parse(round.expiresAt) - now) / 1000))} 秒。</li>}
+      </ul>
+    </details>
     {failure && <span role="alert">{failure} · 已保留完成批次</span>}
   </div>;
 }

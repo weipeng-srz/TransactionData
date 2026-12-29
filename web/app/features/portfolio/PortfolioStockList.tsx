@@ -179,7 +179,7 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
           </details> : null}
         </div>
       </>}
-      <div className={styles.rowActions}>
+      <div className={styles.rowActions} role="group" aria-label={`${stock.name} ${stock.code} 操作`}>
         <button type="button" onClick={onEdit} aria-label={`编辑 ${stock.name} 的持仓`} title="编辑持仓"><EditIcon /></button>
         {onRemove ? <button type="button" onClick={onRemove} aria-label={`移除 ${stock.name}`} title="移除自选"><TrashIcon /></button> : null}
         <button type="button" className={styles.openStock} onClick={onOpen} aria-label={`查看 ${stock.name} 的个股详情`} title="查看个股详情">

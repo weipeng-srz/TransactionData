@@ -48,11 +48,17 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
   return <section className={styles.panel} aria-label="持仓导入预览" onKeyDown={(event) => {
     if (!busy && event.key === "Escape") onCancel();
   }}>
-    <h3 tabIndex={-1} ref={title}>持仓导入预览</h3>
-    <p className={preview.source}>{filename} · 有效 {csv.stocks.length} 只 · 账户版本 {revision} · 持仓 {plan.before} → {plan.after} 只</p>
-    <p>文件对比 · 新增 {plan.rows.filter(row => row.difference === "新增").length} · 更新 {plan.rows.filter(row => row.difference === "更新").length}
-      {" · "}一致 {matching} · 仅账户持有 {plan.absent.length}</p>
-    <p>请逐条勾选要新增或更新的持仓。未勾选的差异不写入，文件缺少的持仓默认保留。确认前，盈亏和风险仍按账户记录估算。</p>
+    <header className={preview.heading}>
+      <h3 tabIndex={-1} ref={title}>持仓导入预览</h3>
+      <span>{filename} · 有效 {csv.stocks.length} 只 · 账户版本 {revision}</span>
+    </header>
+    <dl className={preview.differences} aria-label="文件对比">
+      <div><dt>新增</dt><dd>{plan.rows.filter(row => row.difference === "新增").length}</dd></div>
+      <div><dt>更新</dt><dd>{plan.rows.filter(row => row.difference === "更新").length}</dd></div>
+      <div><dt>一致</dt><dd>{matching}</dd></div>
+      <div><dt>仅账户持有</dt><dd>{plan.absent.length}</dd></div>
+    </dl>
+    <p>逐条勾选要新增或更新的记录。默认保留文件缺少的持仓，确认前仍按账户记录估算盈亏和风险。</p>
     <table className={preview.coverage}>
       <caption>按当前选择预估 · 逐只核对证券、名称、股数和成本</caption>
       <thead><tr><th>市场</th><th>账户</th><th>文件有效</th><th>预计持仓</th><th>预计与文件一致</th></tr></thead>
@@ -61,10 +67,11 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
         <td>{row.before}</td><td>{row.file}</td><td>{row.after}</td><td>{row.file ? `${row.matched}/${row.file}` : "—"}</td>
       </tr>)}</tbody>
     </table>
-    <div role="status" className={preview.summary}>
+    <div role="status" className={preview.summary} data-warning={stale || !coverage.complete}>
       <strong>{stale ? "预览已过期" : coverage.complete ? "预计与 CSV 完全一致" : "尚未完整覆盖 CSV"}</strong>
-      <p>拟新增 {plan.additions} · 更新 {overwrites.length} · 清仓 {plan.closed.length} · 未匹配 {coverage.unmatched.length}
-        {" · "}额外保留 {coverage.retained.length} · 错误 {plan.rejected.length}</p>
+      <b>持仓 {plan.before} → {plan.after} 只</b>
+      <span>拟新增 {plan.additions} · 更新 {overwrites.length} · 清仓 {plan.closed.length}</span>
+      <span>未匹配 {coverage.unmatched.length} · 额外保留 {coverage.retained.length} · 错误 {plan.rejected.length}</span>
     </div>
     {!stale && (coverage.unmatched.length > 0 || coverage.retained.length > 0) && <details className={preview.source}>
       <summary>查看预计导入后仍有差异的证券</summary>

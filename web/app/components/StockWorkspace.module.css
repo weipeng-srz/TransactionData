@@ -20,7 +20,9 @@
 .extended > div { display: flex; align-items: baseline; gap: 8px; color: var(--apple-accent); font-size: 13px; }
 .extended strong { font-size: 21px; font-weight: 650; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; }
-.actions > button { min-height: 36px; padding: 0 12px; border: 1px solid var(--apple-border); border-radius: 6px; background: var(--apple-surface); color: var(--apple-text); font: inherit; font-size: 12px; cursor: pointer; }
+.actions > button { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 38px; padding: 0 12px; border: 1px solid var(--apple-border); border-radius: 6px; background: var(--apple-surface); color: var(--apple-text); font: inherit; font-size: 12px; cursor: pointer; }
+.heading .actions > button:first-child { background: var(--action-fill); color: white; border-color: transparent; font-weight: 600; }
+.heading .actions > button:first-child:enabled:hover { background: var(--action-hover); }
 .actions > button:disabled { opacity: .55; cursor: wait; }
 .quoteStats {
   display: flex;
@@ -44,14 +46,34 @@
 .dayRange strong { color: var(--apple-text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .dayRange i { position: relative; flex: 1; height: 4px; border-radius: 4px; background: var(--apple-border-strong); }
 .dayRange b { position: absolute; top: 50%; width: 10px; height: 10px; border-radius: 50%; background: var(--apple-accent); transform: translate(-50%, -50%); box-shadow: 0 0 0 2px var(--apple-page); }
-.sourceSummary > span { display: inline-block; margin-inline-start: 12px; padding-inline-start: 12px; border-inline-start: 1px solid var(--apple-border-strong); }
+.connection { margin: 6px 0 12px; font-variant-numeric: tabular-nums; }
+.sources > summary.sourceSummary { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; min-height: 36px; padding: 4px 0; }
+.sourceSummary::-webkit-details-marker { display: none; }
+.sourceSummary::before { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.sources[open] .sourceSummary::before { transform: rotate(45deg); }
+.sourceSummary b { font-weight: 600; color: var(--apple-text); }
+.sourceSummary > span { display: inline-flex; align-items: center; font-weight: 450; gap: 5px; }
+.sourceSummary > span[data-phase]::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.sourceSummary > span[data-phase="success"]::before { background: var(--apple-fall); }
+.sourceSummary > span:is([data-phase="cached"], [data-phase="error"]) { color: var(--apple-warning); font-weight: 600; }
+.sourceSummary > span[data-phase="loading"] { color: var(--apple-accent); }
+.retry { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding: 8px 12px; border-radius: 9px; background: color-mix(in srgb, var(--apple-warning) 9%, var(--apple-surface)); }
+.retry span { flex: 1 1 200px; overflow-wrap: anywhere; font-size: 13px; line-height: 1.5; }
+.retry > button:global(.retry-button) { min-height: 36px; border: none; background: var(--action-fill); color: white; border-radius: 8px; font-size: 13px; }
 .sources > .sourceSummary { overflow-wrap: anywhere; line-height: 1.6; font-size: 13px; }
 .sources > .sourceSummary:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 2px; border-radius: 4px; }
 .metadata { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--apple-secondary); font-size: 11px; }
 .sources { margin-bottom: 12px; }
 .sources > summary, .chartSettings > summary, .technicalDetails > summary { width: fit-content; padding: 10px 0; color: var(--apple-secondary); font-size: 13px; font-weight: 600; cursor: pointer; }
 .sources :global(.query-strip) { margin-top: 4px; }
-.overviewSummary { display: flex; flex-wrap: wrap; gap: 14px 30px; margin-bottom: 16px; padding: 12px 0; border-bottom: 1px solid var(--apple-border); }
+.overviewSummary { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 28px; margin-bottom: 14px; }
+.overviewSummary progress { appearance: none; height: 6px; width: 82px; align-self: center; border: 0; border-radius: 6px; overflow: hidden; background: var(--apple-fill); }
+.overviewSummary progress::-webkit-progress-bar { background: var(--apple-fill); }
+.overviewSummary progress::-webkit-progress-value { background: var(--apple-accent); }
+.overviewSummary progress::-moz-progress-bar { background: var(--apple-accent); }
+.workspace :global(.news-card) > details { margin-inline: clamp(12px, 1.5vw, 20px); }
+.overviewSummary strong { font-size: 15px; font-variant-numeric: tabular-nums; }
+.overviewSummary small { font-size: 12px; }
 .overviewSummary > div { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; font-size: 13px; }
 .overviewSummary span, .overviewSummary small { color: var(--apple-secondary); }
 .market { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
@@ -190,7 +212,8 @@
 .models > :is(:global(.next-day-card), :global(.backtest-card), :global(.advanced-research-panel)) { min-width: 0; grid-area: auto; margin-top: 0; }
 .newsSummary { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; font-size: 12px; }
 .newsSources { margin-top: 10px; font-size: 12px; color: var(--apple-secondary); }
-.newsSources summary { width: fit-content; cursor: pointer; color: var(--apple-accent); }
+.newsSources summary { width: fit-content; cursor: pointer; color: var(--apple-accent); padding-block: 5px; font-size: 13px; }
+.newsSources p { margin: 6px 0; font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; }
 .newsSources ol { display: grid; gap: 10px; padding: 0 0 0 14px; border-left: 2px solid var(--apple-border); }
 .newsSources li { display: grid; gap: 3px; line-height: 1.5; overflow-wrap: anywhere; }
 .newsSources a { color: var(--apple-text); text-underline-offset: 3px; }
@@ -225,7 +248,7 @@
   .content > :global(.study-note) { margin-block: 6px; padding: 7px 12px; border-radius: 8px; }
   .content > :global(.study-note[role="alert"]) { border-inline-start: 3px solid var(--apple-warning); }
   .content > :global(details.study-note) > summary { margin: 0; }
-  .sources { margin-bottom: 4px; }
+  .sources { margin-bottom: 0; }
   .sources > summary { padding-block: 8px; line-height: 1.5; }
   .sources > summary:hover, .chartSettings > summary:hover, .technicalDetails > summary:hover { color: var(--apple-accent); }
   .overviewSummary { padding-top: 0; }
@@ -234,7 +257,7 @@
   .chartSettings > div > :global(.indicator-toggles) { flex: 0 0 auto; max-width: 100%; flex-wrap: wrap; }
 }
 @media (min-width: 1120px) {
-  .quoteStats > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; padding: 10px 12px; }
+  .quoteStats > div { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; padding: 12px 14px; }
   .quoteStats dd { margin: 0; font-size: 15px; }
   .quoteStats dt { font-size: 13px; }
   .content .positionNavigation { padding: 0; font-size: 13px; }
@@ -256,8 +279,8 @@
   .contextRow:has(.positionNavigation) .breadcrumb span { display: none; }
   .contextRow .positionNavigation { padding: 0; font-size: 12px; gap: 6px; }
   .contextRow .positionNavigation button { padding-inline: 9px; min-height: 44px; font-size: 13px; }
-  .sourceSummary > span { margin-inline: 0 8px; padding: 0; border: none; }
-  .sourceSummary > span:first-child { margin-inline-start: 8px; }
+  .sources > summary.sourceSummary { gap: 3px 10px; min-height: 44px; }
+  .retry > button:global(.retry-button) { min-height: 44px; }
   .sources > .sourceSummary { padding-block: 6px; font-size: 12px; }
   .market :global(.study-toolbar .study-presets) { width: 100%; margin: 6px 0; }
   .market :global(.study-toolbar .study-presets) button { min-height: 42px; }

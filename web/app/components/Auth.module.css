@@ -1,31 +1,29 @@
 .authPage, .accountPage, .sessionScreen { color: var(--apple-text); font-family: var(--sans); }
 .authPage { min-height: 100svh; padding: 28px max(24px, calc((100vw - 1280px) / 2)); display: flex; flex-direction: column; background: radial-gradient(ellipse at 14% 34%, color-mix(in srgb, var(--apple-accent) 6%, transparent), transparent 50%), var(--apple-page); }
 .authHeader { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 20px; }
-.brand { display: inline-flex; align-items: center; gap: 12px; color: inherit; text-decoration: none; font-size: 18px; font-weight: 700; letter-spacing: -.04em; }
+.brand { display: inline-flex; align-items: center; gap: 12px; min-height: 44px; color: inherit; text-decoration: none; font-size: 18px; font-weight: 700; letter-spacing: -.04em; }
 .brand small { display: block; margin-top: 3px; color: var(--apple-secondary); font-size: 10px; font-weight: 500; letter-spacing: .07em; }
 .brandMark { display: block; width: 42px; height: 42px; flex: 0 0 auto; border: 1px solid var(--apple-border); border-radius: 12px; background: #fff url('/trendsight-icon-512.png') center / cover; }
 :global(html[data-appearance="dark"]) .brandMark { background-image: url('/trendsight-icon-dark-512.png'); background-color: #0b0b0c; }
-.backLink { display: inline-flex; min-height: 44px; align-items: center; gap: 12px; color: var(--apple-secondary); text-decoration: none; font-size: 13px; }
-.backLink:hover { color: var(--apple-accent); }
+.backLink { display: inline-flex; min-height: 44px; align-items: center; gap: 8px; padding: 0 13px; border-radius: 10px; color: var(--apple-secondary); text-decoration: none; font-size: 13px; }
+.backLink:hover { background: var(--apple-fill); color: var(--apple-accent); }
 .authLayout { flex: 1; width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) minmax(360px, 430px); gap: clamp(40px, 8vw, 120px); align-items: center; padding: 60px 0; }
-.introduction { padding-bottom: 22px; }
-.eyebrow { display: block; color: var(--apple-accent); font-size: 11px; line-height: 1.5; font-weight: 650; letter-spacing: .1em; }
-.introduction > p { margin: 20px 0 23px; font-size: clamp(36px, 4vw, 56px); font-weight: 650; line-height: 1.2; letter-spacing: -.065em; }
-.featureList { display: grid; gap: 26px; margin-top: 45px; }
-.featureList > div { display: flex; align-items: flex-start; gap: 16px; }
-.featureList > div > span { display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--apple-border-strong); border-radius: 10px; font: 500 10px var(--mono); color: var(--apple-secondary); }
-.featureList strong { display: block; font-size: 13px; line-height: 1.5; font-weight: 600; }
-.featureList p { margin: 5px 0 0; color: var(--apple-secondary); font-size: 12px; line-height: 1.6; }
+.introduction > p { margin: 0; font-size: clamp(34px, 3.6vw, 52px); font-weight: 650; line-height: 1.25; letter-spacing: -.04em; }
+.introduction > p strong { font-weight: inherit; color: var(--apple-accent); }
+.featureList { display: grid; gap: 15px; margin: 34px 0 0; padding: 0; list-style: none; }
+.featureList li { display: flex; align-items: center; gap: 12px; font-size: 15px; line-height: 1.6; }
+.featureList svg, .accountNav svg { flex-shrink: 0; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.featureList svg { width: 36px; height: 36px; padding: 8px; border-radius: 10px; background: color-mix(in srgb, var(--apple-accent) 8%, var(--apple-surface)); color: var(--apple-accent); }
 .formCard { padding: 36px; border: 1px solid var(--apple-border); border-radius: 24px; background: var(--apple-surface); box-shadow: var(--apple-shadow-card); }
 .formCard h1 { margin: 12px 0 9px; font-size: 27px; line-height: 1.3; letter-spacing: -.04em; font-weight: 650; }
 .formIntro strong { margin-inline-start: .3em; font-weight: 600; color: var(--apple-text); }
 .formIntro { margin: 0 0 28px; color: var(--apple-secondary); font-size: 13px; line-height: 1.6; }
 .form { display: grid; gap: 20px; }
 .field { display: flex; flex-direction: column; gap: 9px; min-width: 0; color: var(--apple-text); font-size: 12px; font-weight: 600; }
-.field input, .field textarea { width: 100%; min-width: 0; min-height: 46px; margin: 0; padding: 12px 13px; border: 1px solid var(--apple-border-strong); border-radius: 9px; color: var(--apple-text); background: var(--apple-surface); font: 400 14px/1.5 var(--sans); transition: border-color 160ms, box-shadow 160ms; }
-.field textarea { resize: vertical; min-height: 110px; }
+.field input, .field textarea { width: 100%; min-width: 0; min-height: 46px; margin: 0; padding: 11px 13px; border: 1px solid var(--apple-border-strong); border-radius: 10px; color: var(--apple-text); background: var(--apple-surface-soft); font: 400 14px/1.5 var(--sans); transition: border-color 160ms, box-shadow 160ms; }
+.field textarea { resize: vertical; min-height: 76px; }
 .field input::placeholder, .field textarea::placeholder { color: var(--apple-secondary); font-size: 12px; }
-.field input:focus, .field textarea:focus { outline: 0; border-color: var(--apple-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--apple-accent) 12%, transparent); }
+.field input:focus, .field textarea:focus { outline: 0; background: var(--apple-surface); border-color: var(--apple-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--apple-accent) 12%, transparent); }
 .field input[aria-invalid="true"] { border-color: var(--apple-rise); box-shadow: 0 0 0 3px color-mix(in srgb, var(--apple-rise) 12%, transparent); }
 .field input:disabled, .field textarea:disabled { opacity: .6; }
 .field small, .helper { color: var(--apple-secondary); font-size: 11px; line-height: 1.65; font-weight: 400; }
@@ -37,14 +35,15 @@
 .passwordInput { position: relative; }
 .passwordInput input { padding-right: 60px; }
 .passwordInput button { position: absolute; right: 4px; top: 4px; bottom: 4px; min-width: 48px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--apple-secondary); font-size: 11px; cursor: pointer; }
-.passwordInput button:hover { background: var(--apple-fill); }
+.passwordInput button:hover, .passwordInput button[aria-pressed="true"] { color: var(--apple-accent); background: var(--apple-fill); }
 .primaryButton, .secondaryButton { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 12px 20px; border: 1px solid transparent; border-radius: 10px; font: 600 13px/1.4 var(--sans); text-decoration: none; cursor: pointer; transition: background 150ms, opacity 150ms; }
 .primaryButton { color: #fff; background: var(--apple-accent); }
 .primaryButton:hover:enabled { background: var(--apple-accent-hover); }
 :global(html[data-appearance="dark"]) .primaryButton { color: var(--apple-page); }
 .secondaryButton { color: var(--apple-text); border-color: var(--apple-border-strong); background: var(--apple-surface); }
 .secondaryButton:hover:enabled { background: var(--apple-fill); }
-.primaryButton:disabled, .secondaryButton:disabled { opacity: .45; cursor: default; }
+.primaryButton:disabled, .secondaryButton:disabled { opacity: .65; cursor: not-allowed; }
+.form[aria-busy="true"] button[type="submit"] { cursor: progress; }
 .primaryButton:focus-visible, .secondaryButton:focus-visible, .backLink:focus-visible, .brand:focus-visible, .switchMode a:focus-visible, .passwordInput button:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 4px; }
 .error, .success { margin: 0; padding: 11px 13px; border-radius: 9px; font-size: 12px; line-height: 1.65; font-weight: 400; overflow-wrap: anywhere; }
 .error { background: color-mix(in srgb, var(--apple-rise) 8%, transparent); }
@@ -67,21 +66,22 @@
 .pageTitle p { margin: 0; color: var(--apple-secondary); font-size: 13px; line-height: 1.7; }
 .accountLayout { display: grid; grid-template-columns: 280px minmax(0, 1fr); align-items: start; gap: 26px; }
 .profileSummary { position: sticky; top: 100px; padding: 29px 24px 24px; border: 1px solid var(--apple-border); border-radius: 20px; background: var(--apple-surface); }
-.avatar { display: grid; place-items: center; width: 64px; height: 64px; margin: 0 0 22px; border-radius: 21px; background: color-mix(in srgb, var(--apple-accent) 9%, var(--apple-surface)); color: var(--apple-accent); font-size: 26px; font-weight: 550; }
-.profileSummary h2 { margin: 0 0 6px; font-size: 21px; font-weight: 650; line-height: 1.4; overflow-wrap: anywhere; }
+.profileIdentity { display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 12px; align-items: center; }
+.avatar { display: grid; place-items: center; width: 46px; height: 46px; border-radius: 14px; background: color-mix(in srgb, var(--apple-accent) 9%, var(--apple-surface)); color: var(--apple-accent); font-size: 21px; font-weight: 600; }
+.profileSummary h2 { margin: 0 0 2px; font-size: 18px; font-weight: 650; line-height: 1.4; overflow-wrap: anywhere; }
 .summaryEmail { margin: 0; color: var(--apple-secondary); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
 .accountDetails { display: grid; gap: 18px; margin: 26px 0 22px; padding: 24px 0; border-top: 1px solid var(--apple-border); border-bottom: 1px solid var(--apple-border); }
 .accountDetails > div { display: grid; gap: 7px; }
 .accountDetails span { color: var(--apple-secondary); font-size: 11px; }
 .accountDetails strong { font-size: 12px; font-weight: 500; }
 .accountNav { display: grid; gap: 2px; }
-.accountNav a { display: flex; justify-content: space-between; align-items: center; padding: 10px; border-radius: 8px; color: var(--apple-text); font-size: 14px; text-decoration: none; }
-.accountNav a::after { content: "↓"; color: var(--apple-secondary); }
+.accountNav a { display: flex; align-items: center; gap: 10px; padding: 10px; min-height: 42px; border-radius: 9px; color: var(--apple-text); font-size: 14px; text-decoration: none; }
+.accountNav svg { opacity: .8; }
 .accountNav a[data-issue="true"] { color: color-mix(in srgb, var(--apple-rise) 65%, var(--apple-text)); font-weight: 650; }
-.accountLayout:has(#profile-heading:target) a[href="#profile-heading"],
-.accountLayout:has(#data-heading:target) a[href="#data-heading"],
-.accountLayout:has(#password-heading:target) a[href="#password-heading"],
-.accountLayout:has(#sign-out-heading:target) a[href="#sign-out-heading"],
+.accountLayout:has(:global(#profile-heading):target) a[href="#profile-heading"],
+.accountLayout:has(:global(#data-heading):target) a[href="#data-heading"],
+.accountLayout:has(:global(#password-heading):target) a[href="#password-heading"],
+.accountLayout:has(:global(#sign-out-heading):target) a[href="#sign-out-heading"],
 .accountNav a:hover, .accountNav a:focus-visible { color: var(--apple-accent); background: var(--apple-fill); }
 .accountCard:has(h2:target) { border-color: var(--apple-accent); }
 .accountForms { display: grid; gap: 22px; min-width: 0; }
@@ -90,20 +90,18 @@
 .cardHeading h2, .signOutCard h2 { margin: 0 0 7px; font-size: 17px; line-height: 1.4; font-weight: 650; letter-spacing: -.025em; }
 .cardHeading p, .signOutCard p { margin: 0; color: var(--apple-secondary); font-size: 12px; line-height: 1.8; }
 .fieldTitle { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.fieldTitle > span { color: var(--apple-tertiary); font-size: 10px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.fieldTitle > span { color: var(--apple-secondary); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .fieldRow { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .formActions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: flex-end; padding-top: 3px; }
 .unsaved { margin-right: auto; color: var(--apple-secondary); font-size: 12px; }
 .signOutCard { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
-.signOutCard > button { flex-shrink: 0; }
+.signOutCard > button { flex-shrink: 0; color: color-mix(in srgb, var(--apple-rise) 80%, var(--apple-text)); border-color: color-mix(in srgb, var(--apple-rise) 40%, transparent); }
+.signOutCard > button:hover:enabled { background: color-mix(in srgb, var(--apple-rise) 9%, transparent); }
 .signOutCard .error { margin-top: 14px; color: var(--apple-rise); }
 @media (min-width: 821px) {
   .authPage { padding: clamp(14px, 2.2vh, 28px) max(36px, calc((100vw - 1120px) / 2)); }
   .authLayout { padding-block: clamp(16px, 3vh, 48px); gap: clamp(32px, 6vw, 96px); }
-  .introduction > p { font-size: clamp(34px, 3.6vw, 52px); letter-spacing: -.04em; }
-  .featureList { gap: 22px; margin-top: 32px; }
-  .featureList strong { font-size: 15px; }
-  .featureList p, .field, .field input::placeholder, .field textarea::placeholder, .switchMode { font-size: 13px; }
+  .field, .field input::placeholder, .field textarea::placeholder, .switchMode { font-size: 13px; }
   .field small, .helper, .passwordInput button { font-size: 12px; }
   .formCard { padding: 28px 32px; }
   .formCard h1 { margin-block: 6px; }
@@ -115,7 +113,6 @@
   .pageTitle { margin-bottom: 18px; }
   .pageTitle h1 { font-size: 27px; }
   .profileSummary { top: calc(var(--desktop-banner-offset) + 8px); padding: 22px; max-height: calc(100dvh - var(--desktop-banner-offset) - 24px); overflow-y: auto; }
-  .avatar { width: 52px; height: 52px; border-radius: 15px; margin-bottom: 14px; }
   .accountDetails { margin: 16px 0 10px; padding-block: 14px; gap: 14px; }
   .accountDetails > div { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
   .accountDetails span { font-size: 12px; }
@@ -126,6 +123,7 @@
   .accountCard { padding: 24px; }
   .fieldRow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .profileFields { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  .passwordFields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (min-width: 821px) and (max-height: 820px) {
   .authLayout { padding-block: 14px; }
@@ -138,14 +136,22 @@
 @media (max-width: 900px) {
   .authLayout { gap: 35px; grid-template-columns: minmax(0, 1fr) minmax(320px, 380px); }
   .formCard { padding: 28px; }
-  .introduction > p { font-size: 37px; }
+  .featureList li { font-size: 13px; }
   .accountLayout { grid-template-columns: 230px minmax(0, 1fr); gap: 20px; }
   .accountCard { padding: 24px; }
   .fieldRow { grid-template-columns: 1fr; }
 }
+@media (min-width: 701px) and (max-width: 820px) {
+  .authPage { padding-block: 12px; }
+  .authLayout { padding-block: 16px; }
+  .formCard { padding: 20px 24px; }
+  .formCard h1 { margin-top: 0; }
+  .formIntro { margin-bottom: 14px; }
+  .formCard .form { gap: 12px; }
+}
 @media (max-width: 700px) {
   .authPage { padding: 12px 16px; }
-  .authHeader .backLink { font-size: 11px; gap: 7px; }
+  .authHeader .backLink { font-size: 12px; gap: 6px; padding-inline: 2px; }
   .brand { font-size: 16px; gap: 9px; }
   .brandMark { width: 36px; height: 36px; border-radius: 10px; }
   .authLayout { display: block; max-width: 440px; margin: 0 auto; padding: 20px 0; }
@@ -161,9 +167,7 @@
   .pageTitle .backLink { font-size: 11px; }
   .accountLayout { grid-template-columns: minmax(0, 1fr); }
   .profileSummary { position: static; padding: 16px; }
-  .avatar { float: left; width: 46px; height: 46px; margin: 0 15px 14px 0; border-radius: 15px; font-size: 22px; }
-  .profileSummary h2 { padding-top: 3px; font-size: 18px; }
-  .accountDetails { clear: both; grid-template-columns: 1fr 1fr; padding: 12px 0; margin: 14px 0 12px; }
+  .accountDetails { grid-template-columns: 1fr 1fr; padding: 12px 0; margin: 14px 0 12px; }
   .accountCard { padding: 20px 16px; }
   .signOutCard { align-items: stretch; flex-direction: column; gap: 18px; }
   .syncNotice { flex-wrap: wrap; justify-content: flex-end; gap: 8px; bottom: 12px; padding: 12px; }
@@ -174,7 +178,8 @@
 
 /* Mobile review M47-M50: reliable password, account and recovery actions. */
 @media (max-width: 820px) {
-  .accountNav a { padding: 6px 8px; min-height: 44px; background: var(--apple-fill); font-size: 12px; }
+  :global(body):has(.authPage) { padding-bottom: env(safe-area-inset-bottom); }
+  .accountNav a { padding: 6px 8px; min-height: 44px; gap: 6px; background: var(--apple-fill); font-size: 12px; }
   .profileSummary { position: static; }
   .introduction > p { font-size: 30px; }
   .accountCard h2 { scroll-margin-top: calc(var(--mobile-banner-offset) + 32px); }
@@ -191,15 +196,26 @@
   .syncNotice > span { flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; }
   .syncNotice button { min-width: 44px; min-height: 44px; }
 }
+@media (max-width: 380px) {
+  .accountCard { padding-inline: 12px; }
+  .profileFields input[type="email"] { padding-inline: 7px; letter-spacing: -.02em; }
+}
 
 .syncNotice:has(.conflict) { max-height: 70dvh; overflow: auto; flex-wrap: wrap; max-width: min(780px, calc(100% - 32px)); }
 .syncTools, .conflict { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-block: 10px; font-size: 12px; line-height: 1.8; min-width: 0; overflow-wrap: anywhere; }
-.syncTools { justify-content: space-between; padding-top: 0; font-variant-numeric: tabular-nums; }
+.syncTools { justify-content: space-between; padding-top: 0; color: var(--apple-secondary); font-variant-numeric: tabular-nums; }
 .syncTools strong, .syncTitle strong { font-size: 13px; color: var(--apple-text); }
 .syncList { margin: 0; padding: 0; list-style: none; }
 .syncRow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--apple-border); color: var(--apple-secondary); font-size: 12px; line-height: 1.75; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .syncRow:last-child { padding-bottom: 0; }
-.syncTitle { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 10px; }
+.syncTitle { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+.syncTitle span { border-radius: 6px; padding: 1px 6px; font-size: 11px; background: var(--apple-fill); }
+.syncTitle span[data-state="已确认"] { color: color-mix(in srgb, var(--apple-fall) 76%, var(--apple-text)); background: color-mix(in srgb, var(--apple-fall) 9%, transparent); }
+.syncTitle span[data-state="保存中"] { color: var(--apple-accent); background: color-mix(in srgb, var(--apple-accent) 8%, transparent); }
+.syncTitle span.errorText { background: color-mix(in srgb, var(--apple-rise) 9%, transparent); }
+.syncMore { border-top: 1px solid var(--apple-border); margin-top: 10px; }
+.syncMore summary { padding-block: 12px; min-height: 44px; color: var(--apple-accent); line-height: 20px; font-size: 13px; font-weight: 550; cursor: pointer; }
+.syncMore summary:hover { text-decoration: underline; text-underline-offset: 3px; }
 .syncRow button { padding-inline: 12px; min-width: 68px; }
 .syncNotice button:focus-visible, .accountNav a:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 2px; }
 @media (max-width: 500px) {

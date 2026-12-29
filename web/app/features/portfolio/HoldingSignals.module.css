@@ -73,7 +73,11 @@
   gap: .5rem;
   align-items: start;
 }
-.evidence > small { display: block; color: var(--portfolio-secondary); }
+.evidence { min-width: 0; }
+.evidence > small { display: block; color: var(--portfolio-secondary); line-height: 1.6; }
+.eventTimes { margin: 8px 0; display: grid; gap: 8px 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); border-radius: 10px; padding: 10px 12px; background: var(--portfolio-muted-surface); }
+.eventTimes dt { font-size: 12px; color: var(--portfolio-secondary); }
+.eventTimes dd { margin: 3px 0 0; font-size: 13px; font-weight: 600; }
 .repeated { margin: .5rem 0 0; font-size: .875rem; }
 .repeated > summary { cursor: pointer; color: var(--portfolio-secondary); }
 .repeated .timelineEntry { padding-block: .4rem; }

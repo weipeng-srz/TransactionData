@@ -34,6 +34,7 @@ pnpm test
 | 搜索误选、切页后迟到跳转 | `node --experimental-strip-types --test tests/{mobile-banner-behavior,stock-lookup-route,workspace-navigation,stock-page-lifecycle}.test.mjs` |
 | A 股串股、错误复权、成交分页丢失 | `node --experimental-strip-types --test tests/{cn-provider-integrity,market-csv-integrity,remote-market,daily-trades-fetch}.test.mjs` |
 | 美股证券身份、量额单位、拆股与时段 | `node --experimental-strip-types --test tests/{us-provider-integrity,us-stocks,us-minute-market,corporate-actions}.test.mjs` |
+| 两市上游超时、日线与分钟异常、分支重试 | `node --experimental-strip-types --test tests/{market-upstream-resilience,realtime-resilience,stock-page-lifecycle}.test.mjs` |
 | 请求超时、旧缓存覆盖、分钟倒退 | `node --experimental-strip-types --test tests/{network-integrity,cached-daily-history,request-deadline,realtime-feed,portfolio-realtime-poller}.test.mjs` |
 | 收盘价冲突、跨日误用、日 K 定稿 | `node --experimental-strip-types --test tests/{close-evidence-integrity,close-continuity,daily-close-review,us-close-evidence}.test.mjs` |
 | 分时、盘口和图表取价不一致 | `node --experimental-strip-types --test tests/{stock-chart-evidence,realtime-chart-presentation,level-one-flow,kline-interactions}.test.mjs` |
@@ -54,6 +55,8 @@ pnpm test
 
 | 改动 | 相关测试 | 核对要点 |
 | --- | --- | --- |
+| 两市行情主备与归档 | [market-upstream-resilience](../../web/tests/market-upstream-resilience.test.mjs) | 模拟沪深可选字段卡住、两路分钟超时、美股报价转备用源、日线乱序多处异常及归档读取超时。检查必要分支、原采集时间、主源恢复和迟到读取不发起写入 |
+| 共享快照与分钟隔离 | [realtime-resilience](../../web/tests/realtime-resilience.test.mjs) | 两市核对错误分钟字段、带偏移量的采集时刻、跨日和恢复。沪深累计量额未变仍保留缺口，美股双源只供查看。损坏分钟带错误的未来时间不能阻止下次刷新。用超过 256 只的模拟池验证活动订阅保留、防倒退和有界淘汰 |
 | A 股行情 / CSV / 交易时段 | `market-parser`、`remote-market`、`realtime-market`、`realtime-daily-candle`、`cn-trading-session`、`closed-market-day` | 触及路由加 `api-route-contracts`；真实行情与合成日 K 口径分开检查 |
 | 证券查找 / 美股 | `stock-lookup-route`、`us-stocks`、`us-stock-news`、`api-route-contracts` | CN / US 键隔离、空数据与上游失败 |
 | 新闻 / 财务 / 成交下载 | `news-parser`、`financials`、`financial-analysis`、`daily-trades`、`daily-trades-fetch`、`api-route-contracts` | 按实际改动选取；检查 CSV 下载字段与错误响应 |
@@ -156,6 +159,7 @@ node --experimental-strip-types --test tests/desktop-workspace.test.mjs tests/si
 | 登录、注册与 `/account` | 从 A 股模型、美股复盘进入登录并切换注册，输入不一致的密码。登录后定位四个分区，修改邮箱再撤销 | 校验定位到错误字段，登录返回原证券及主页签。撤销恢复账户资料并清空验证密码，退出链接只定位 |
 | 账户同步 | 两窗口修改同一项，另模拟服务器已写入但 PUT 回执丢失。分别打开版本对照、导出本机修改、备份已确认数据 | 409 保留手工编辑，其他键仍可保存。丢回执重试沿用原值和请求 ID，版本只递增一次。已确认备份保留删除版本，排除待写值 |
 | 个股刷新 | 先成功加载，再对同一证券的行情、新闻分别模拟断网、HTTP 502、超时和恢复。请求未返回时换股 | 仅预算内的网络异常可以回退到有效只读缓存，保留原时间。单路失败不清空其他成功区域，旧证券响应不改写新页面 |
+| 两市个股重试 | 分别打开 A 股和美股，令财务请求单独失败。检查「重试失败项」和页头刷新的请求列表，区分自动轮询 | 前者只重发失败分支，保留行情和新闻的原时点与筛选。后者重新加载全部适用分支并刷新报价，已有报价请求时不重复发起 |
 | 个股行情与分时 | 普通链接、分享链接各打开一次。缩放 K 线，键盘及触控查看明细。保持报价有效，依次返回正常、重复分钟和恢复后的序列 | 价格对比跟随可见区间，区分报价与采集时刻、成交额估算与实值。异常分钟只沿用同日合格曲线和原时点，期间暂停分钟判断。美股日 K 备用价不冒充常规报价 |
 | 量能与披露 | 在沪深个股分时展开榜单、导出成交明细，在持仓信号展开公告。与本地 Worker 的 `/api/holding-turnover`、`/api/stock-disclosures`、`/api/holding-announcements` 响应对照 | 缺同刻成交额、空榜单、请求失败和公告不完整分别提示。下载前后比对来源、截止、粒度与笔数 |
 | 财务与新闻 | 切换季度、年报和占比，展开明细趋势并导出 CSV。同业查询未返回时更换代码。新闻分别返回表头、错误证券和 502 | 报告期、披露日、估值日分列。表格、趋势和所见 CSV 单位一致，原始 CSV 不随显示模式变化。迟到同业不串股，新闻空结果与获取失败可区分 |

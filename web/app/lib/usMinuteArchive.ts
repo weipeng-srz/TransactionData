@@ -3,6 +3,7 @@ import type { USMinuteResult } from "./usMinuteMarket.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import { nextUSClose, usableUSMinute, usMinuteOffset, usMinuteSources } from "./usMinuteSession.ts";
 import { usMinuteGaps } from "./minuteQuality.ts";
+import { createRequestDeadline } from "./requestDeadline.ts";
 
 // A provider response can serve many quote polls on the same Worker. A cached
 // response is not a new capture and must not renew the archive timestamp.
@@ -35,7 +36,23 @@ export function supplementArchived(current: USMinuteResult, saved: USMinuteResul
   };
 }
 
-export async function archiveUSMinutes(db: D1Database, quote: RealtimeSnapshot, incoming?: USMinuteResult) {
+// Archiving adds display evidence only. Never hold a valid provider response
+// hostage to D1, or start a new write after a timed-out read returns.
+export async function tryArchiveUSMinutes(open: () => Promise<D1Database>, quote: RealtimeSnapshot,
+  incoming: USMinuteResult | undefined, signal: AbortSignal) {
+  const deadline = createRequestDeadline(signal, 1200);
+  try {
+    return await deadline.run(async () => archiveUSMinutes(await open(), quote, incoming, deadline.signal));
+  } catch {
+    signal.throwIfAborted();
+    return incoming;
+  } finally {
+    deadline.dispose();
+  }
+}
+
+export async function archiveUSMinutes(db: D1Database, quote: RealtimeSnapshot, incoming?: USMinuteResult, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const { code, date } = quote;
   if (incoming?.code && incoming.code !== code) return;
   const close = nextUSClose(date);
@@ -51,6 +68,7 @@ export async function archiveUSMinutes(db: D1Database, quote: RealtimeSnapshot, 
   if (gaps.length) {
     const rows = await db.prepare("SELECT payload FROM market_minute_sessions WHERE stock_key = ? AND trade_date = ? AND captured_at <= ? ORDER BY captured_at DESC")
       .bind(key, date, current.fetchedAt).all<{ payload: string }>();
+    signal?.throwIfAborted();
     for (const row of rows.results ?? []) {
       const saved = JSON.parse(row.payload) as USMinuteResult;
       if (!saved.code || saved.code === code) result = supplementArchived(result, saved);

@@ -47,7 +47,19 @@ export default function StockWorkspaceHeader({ name, code, market, status, quote
         <span>日内位置 <strong>{position.toFixed(1)}%</strong></span>
         <div aria-hidden="true"><span>低</span><i><b style={{ left: position + "%" }} /></i><span>高</span></div>
       </div>}
-      <div className={styles.actions}><button type="button" onClick={onRefresh} disabled={busy}>{busy ? "更新中" : "刷新"}</button><button type="button" data-study-share onClick={onShare}>分享研究</button><ViewModeSwitch value={viewMode} onChange={onViewModeChange} /></div>
+      <div className={styles.actions}>
+        <button type="button" onClick={onRefresh} disabled={busy} aria-busy={busy}>
+          <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" fill="none" aria-hidden="true">
+            <path d="M20 10a8.25 8.25 0 1 0-.7 6M20 4v6h-6" />
+          </svg>{busy ? "更新中" : "刷新"}
+        </button>
+        <button type="button" data-study-share onClick={onShare}>
+          <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" fill="none" aria-hidden="true">
+            <path d="M12 15V3m-5 5 5-5 5 5M6 11H4v10h16V11h-2" />
+          </svg>分享研究
+        </button>
+        <ViewModeSwitch value={viewMode} onChange={onViewModeChange} />
+      </div>
     </div>
     <dl className={styles.quoteStats} aria-label="个股日内行情摘要">{stats.map((item) => (
       <div key={item.label}>

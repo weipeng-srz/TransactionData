@@ -79,31 +79,30 @@ export default function BeginnerGuideCard({
   return (
     <section className={styles.card} aria-labelledby="beginner-guide-title">
       <header className={styles.header}>
-        <div><p>BEGINNER CHECKLIST</p><h2 id="beginner-guide-title">今天先看三件事</h2></div>
-        <span>观察模式 · 不连接交易账户</span>
+        <h2 id="beginner-guide-title">今天先看三件事</h2>
+        <div className={styles.profile} role="group" aria-label="风险承受能力" aria-describedby="profile-order">
+          <span>阅读偏好</span>
+          <button type="button" aria-pressed={riskProfile === "conservative"} onClick={() => updateRiskProfile("conservative")}>保守</button>
+          <button type="button" aria-pressed={riskProfile === "balanced"} onClick={() => updateRiskProfile("balanced")}>稳健</button>
+          <button type="button" aria-pressed={riskProfile === "growth"} onClick={() => updateRiskProfile("growth")}>进取</button>
+        </div>
       </header>
 
       <div className={styles.grid}>
         {ordered.map((topic, index) => <article key={topic.label} className={styles.item}>
-          <span>0{index + 1} · {topic.label}</span>
+          <span><b>{index + 1}</b>{topic.label}</span>
           <strong>{topic.value}</strong>
           <p>{topic.detail}</p>
         </article>)}
       </div>
-      <div className={styles.item}>
-          <strong>阅读偏好仅影响排序，不改变评分或预测</strong>
-          <div className={styles.profile} role="group" aria-label="风险承受能力">
-            <button type="button" aria-pressed={riskProfile === "conservative"} onClick={() => updateRiskProfile("conservative")}>保守</button>
-            <button type="button" aria-pressed={riskProfile === "balanced"} onClick={() => updateRiskProfile("balanced")}>稳健</button>
-            <button type="button" aria-pressed={riskProfile === "growth"} onClick={() => updateRiskProfile("growth")}>进取</button>
-          </div>
-          <p>{profileHint}</p>
-      </div>
-
-      <p className={styles.guardrail}><strong>{stockName || "当前股票"}</strong> 的评分和概率只用于整理证据。下一步应核对原始公告、新闻上下文、数据时间与自己能承受的损失，而不是直接据此买卖。</p>
-
+      <footer className={styles.foot}>
+        <span id="profile-order">阅读偏好只调整顺序，不影响评分和预测。</span>
+        <span>观察模式 · 不连接交易账户</span>
+      </footer>
       <details className={styles.glossary}>
-        <summary>第一次看专业指标？展开术语说明</summary>
+        <summary>阅读提示与指标含义</summary>
+        <p>{profileHint}</p>
+        <p>{stockName || "当前股票"} 的评分和概率仅供研究。请核对原始公告、新闻上下文与数据时点。</p>
         <dl>
           <dt>B / S</dt><dd>历史规则生成的买入/卖出观察信号，不是交易指令。</dd>
           <dt>VWAP</dt><dd>成交量加权平均价，用于观察当日平均成交成本附近的位置。</dd>

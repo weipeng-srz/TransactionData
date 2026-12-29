@@ -1,10 +1,20 @@
+.heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; }
+.heading h3 { margin: 0; scroll-margin-top: calc(var(--desktop-banner-offset, 88px) + 72px); }
+.heading span { font-size: 13px; color: var(--portfolio-secondary); }
+.differences { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
+.differences div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; border-radius: 8px; padding: 10px 12px; background: var(--portfolio-muted-surface); }
+.differences dt { color: var(--portfolio-secondary); font-size: 13px; }
+.differences dd { margin: 0; font-size: 18px; font-weight: 650; }
 .source { overflow-wrap: anywhere; }
 .source summary { cursor: pointer; font-size: .875rem; margin-bottom: .6rem; }
 .coverage { width: 100%; border-collapse: collapse; font-size: .875rem; font-variant-numeric: tabular-nums; }
 .coverage caption { text-align: start; color: var(--portfolio-secondary); padding-bottom: .35rem; }
 .coverage :is(th, td) { padding: .35rem; border-bottom: 1px solid var(--portfolio-border); text-align: end; }
 .coverage th:first-child { text-align: start; }
-.summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 .75rem; margin-top: .65rem; }
+.summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 20px; margin-block: 12px; font-size: 14px; }
+.summary[data-warning="true"] strong { color: var(--portfolio-amber); }
+.summary span { color: var(--portfolio-secondary); }
+.confirm { border-radius: 10px; padding: 10px 12px; background: color-mix(in srgb, var(--portfolio-amber) 9%, transparent); font-size: 14px; line-height: 1.6; }
 .confirm span { display: block; overflow-wrap: anywhere; }
 .filter {
   display: flex;
@@ -40,6 +50,9 @@
   border-color: #0066cf;
 }
 @media (max-width: 820px) {
+  .heading h3 { scroll-margin-top: calc(var(--mobile-banner-offset, 124px) + 72px); }
+  .differences { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .differences div { padding: 8px; justify-content: space-between; }
   .row label, .filter label { min-height: 44px; }
   .row span { flex-basis: 100%; text-align: start; padding-inline-start: 25px; }
   .coverage { font-size: .8125rem; }

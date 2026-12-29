@@ -194,12 +194,17 @@ export default function PortfolioWorkbenchSummary({
     <section className={styles.summary} aria-labelledby="workbench-summary-title">
       <header className={styles.header}>
         <div>
-          <p>WATCHLIST BRIEFING</p>
           <h2 id="workbench-summary-title">组合研究复核</h2>
           <span>自选与持仓合计跟踪 {digest.quoteCoverage.tracked} 只证券</span>
         </div>
         <div className={styles.asOf}>
-          <span>行情可用 {digest.quoteCoverage.ready + digest.quoteCoverage.partial}/{digest.quoteCoverage.tracked || 0}{digest.quoteCoverage.partial ? ` · ${digest.quoteCoverage.partial} 只部分可用` : ""}{digest.quoteCoverage.loading ? ` · ${digest.quoteCoverage.loading} 只加载中` : ""}{digest.quoteCoverage.failed ? ` · ${digest.quoteCoverage.failed} 只失败` : ""}{digest.quoteCoverage.lagging ? ` · ${digest.quoteCoverage.lagging} 只落后同市场` : ""}</span>
+          <div className={styles.statusItems}>
+            <strong>行情可用 {digest.quoteCoverage.ready + digest.quoteCoverage.partial}/{digest.quoteCoverage.tracked || 0}</strong>
+            {digest.quoteCoverage.partial > 0 && <span>部分可用 {digest.quoteCoverage.partial} 只</span>}
+            {digest.quoteCoverage.loading > 0 && <span>加载中 {digest.quoteCoverage.loading} 只</span>}
+            {digest.quoteCoverage.failed > 0 && <span className={styles.issue}>失败 {digest.quoteCoverage.failed} 只</span>}
+            {digest.quoteCoverage.lagging > 0 && <span className={styles.issue}>落后同市场 {digest.quoteCoverage.lagging} 只</span>}
+          </div>
           <small>逐只报价时点见自选与持仓列表</small>
         </div>
       </header>
@@ -227,7 +232,9 @@ export default function PortfolioWorkbenchSummary({
           {digest.conflicts.length ? (
             <div className={styles.conflictBanner} role="status">
               <strong>{digest.signalConflictCount} 项模型分歧</strong>
-              <span id={`${workbenchId}-conflicts`}>{visibleConflicts.map((item) => `${item.stockName}：${item.summary}`).join("；")}</span>
+              <ul id={`${workbenchId}-conflicts`}>{visibleConflicts.map((item) =>
+                <li key={item.key}><b>{item.stockName}</b> {item.summary}</li>
+              )}</ul>
               {digest.conflicts.length > 3 ? <button type="button" aria-expanded={showAllConflicts} aria-controls={`${workbenchId}-conflicts`} onClick={() => setShowAllConflicts((value) => !value)}>{showAllConflicts ? "收起分歧" : `查看全部 ${digest.conflicts.length} 项`}</button> : null}
             </div>
           ) : null}
@@ -235,7 +242,9 @@ export default function PortfolioWorkbenchSummary({
             {visibleActions.length ? visibleActions.map((item) => (
               <button key={item.key} className={styles.actionRow} type="button" onClick={() => onOpenStock(stockRouteKey({ code: item.code, market: item.market }))}>
                 <ActionBadge action={item.action} />
-                <span><b>{item.stockName}</b><small>{item.reason}{item.secondaryReasons.length ? ` 另需关注：${item.secondaryReasons.join("；")}` : ""}</small></span>
+                <span><b>{item.stockName}</b><small>{item.reason}</small>
+                  {item.secondaryReasons.map(reason => <small key={reason}>· {reason}</small>)}
+                </span>
                 <span className={styles.actionMeta}><b>{item.referencePrice == null ? item.source : formatUnitPrice(item.referencePrice, item.currency)}</b><small>{item.referenceLabel}{item.source !== "明日模型" || item.confidence == null ? "" : ` · 模型置信分 ${item.confidence}/100`}{item.quoteDate ? ` · 行情 ${item.quoteDate.slice(5)}` : ""}</small></span>
               </button>
             )) : <EmptyCopy>{digest.observeCount ? `${digest.observeCount} 只持仓暂归为继续观察；没有需要优先复核的操作候选。` : "尚未形成持仓复核队列；先记录持仓并等待行情完成。"}</EmptyCopy>}
@@ -265,7 +274,7 @@ export default function PortfolioWorkbenchSummary({
               </div>
             </div>
           ) : null}
-          <p className={styles.modelNotice}>“止损/止盈/加减仓”均为模型复核候选；执行前必须核对个人交易计划、持有周期、目标仓位和风险预算。</p>
+          <p className={styles.modelNotice}>止损、止盈和加减仓仅为模型候选。请先核对交易计划、持有周期、仓位与风险预算。</p>
         </article>
 
         <article className={styles.panel} id={`${workbenchId}-panel-positions`} tabIndex={-1} aria-label="持仓分析">
@@ -384,10 +393,13 @@ export default function PortfolioWorkbenchSummary({
       </div>
 
       <article className={`${styles.panel} ${styles.discoveryPanel} platform-mobile-visibility`} data-active={mobileChapter === "discovery"}>
-        <PanelHeader eyebrow="DISCOVERY" title="新票研究候选" meta="排除自选、ST、封板和停牌股。A 股预筛前三另核报价和分时，快照有效期 5 分钟。" />
+        <PanelHeader eyebrow="DISCOVERY" title="新票研究候选" meta="快照有效期 5 分钟" />
         <div className={styles.discoveryStatus} role="status">
           <div>
-            <span>A 股 · {cnIssue || marketLoadText(discovery.markets.CN)}　美股 · {usIssue || marketLoadText(discovery.markets.US)}</span>
+            <div className={styles.statusItems}>
+              <span>A 股 · {cnIssue || marketLoadText(discovery.markets.CN)}</span>
+              <span>美股 · {usIssue || marketLoadText(discovery.markets.US)}</span>
+            </div>
             {CN && <small>本批剔除封板股 {CN.opportunities.filter(stock => stock.limitStatus?.state === "sealed").length} 只
               {cnTargets && !cnIssue && ` · 核验分时 ${cnTargets.opportunities.length} 只 · 通过 ${ideas.filter(idea => idea.market === "CN").length} 只`}
             </small>}
@@ -413,7 +425,11 @@ export default function PortfolioWorkbenchSummary({
           : discoveryHasError || cnIssue || usIssue ? <EmptyCopy>候选扫描不完整，请重试或刷新后再核对。</EmptyCopy>
           : <EmptyCopy>本批暂无通过报价、交易状态和模型门槛的候选。可在智能选股中查看未核验样本。</EmptyCopy>}
         <div className={styles.discoveryFooter}>
-          <span>候选不结合你的现金、行业暴露和个人风险预算，因此不提供“建议仓位”。</span>
+          <details>
+            <summary>候选范围与使用限制</summary>
+            <p>排除自选、ST、封板和停牌股。A 股预筛前三另核报价和分时。</p>
+            <p>候选未考虑个人现金、行业敞口和风险预算，不提供建议仓位。</p>
+          </details>
           <Link href="/screener">打开智能选股 <b aria-hidden="true">→</b></Link>
         </div>
       </article>

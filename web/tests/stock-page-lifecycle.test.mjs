@@ -272,6 +272,12 @@ test("failed stock refresh retains portfolio quote for display only, then retrie
   assert.equal(intervals.has(3000), true);
 });
 
+function failedSourceRetry(tree) {
+  const elements = node => Array.isArray(node) ? node.flatMap(elements) : node?.props
+    ? [node, ...elements(node.props.children)] : [];
+  return elements(tree).find(node => node.type === "button" && node.props.children === "重试失败项");
+}
+
 test("an open US chart rechecks its pre-close day feed on early close without resetting news or requiring a click", async (context) => {
   context.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-24T17:59:55Z") });
   const timers = new Map();
@@ -295,7 +301,7 @@ test("an open US chart rechecks its pre-close day feed on early close without re
     },
     fetchImpl(endpoint, options) {
       if (endpoint.includes("lookup")) return jsonResponse({ code: "AAPL", name: "Apple", market: "US" });
-      if (endpoint.includes("news")) return textResponse("code,title,publishedAt\nAAPL,News,2026-12-24");
+      if (endpoint.includes("news")) return textResponse(articlesFor("AAPL").replaceAll("2026-10-20", "2026-12-24"));
       if (endpoint.includes("financials")) return textResponse("{}");
       if (JSON.parse(options.body).code !== "AAPL") return textResponse(csv);
       dailyReads++;
@@ -310,7 +316,9 @@ test("an open US chart rechecks its pre-close day feed on early close without re
     await Promise.all([...timers.keys()].map((callback) => callback()));
     await page.settle();
   };
-  assert.equal(dailyReads, 1);
+  failedSourceRetry(await page.settle()).props.onClick();
+  await page.settle();
+  assert.equal(dailyReads, 1, "a financial retry must leave the pre-close history and its poller alone");
   assert.match(page.text(), /日 K 未定稿/);
   await tick(15_000);
   assert.equal(dailyReads, 2);
@@ -606,4 +614,49 @@ test("cache recovery marks each source, preserves its own timestamp, and clears 
   await page.settle();
   assert.doesNotMatch(page.text(), /只读缓存/);
   assert.deepEqual(cached.map(row => row[0]).sort(), ["/api/us-stock-data", "/api/us-stock-news"]);
+});
+
+test("retrying failed sources keeps successful CN/US history, news and the resolved identity in place", async context => {
+  for (const code of ["600519", "AAPL"]) {
+    const us = code === "AAPL";
+    let recovered = false;
+    const quotes = [];
+    const page = harness({
+      query: "?stock=" + (us ? "US:" : "") + code,
+      realtimeFeed: {
+        subscribe: () => () => {}, read: () => undefined,
+        request: async stock => { quotes.push(stock); },
+      },
+      fetchImpl(endpoint) {
+        if (endpoint.includes("lookup")) return jsonResponse({ code, name: "Apple", market: "US" });
+        if (endpoint.includes("financials")) return jsonResponse(recovered ? {
+          ...libraries["./lib/financials"].emptyFinancialDataset(), code, name: "Test",
+          reports: [{ reportDate: "2026-06-30" }],
+        } : { code: "OTHER" });
+        if (endpoint.includes("news")) return textResponse(articlesFor(code));
+        return textResponse(csv.replaceAll("AAPL", code));
+      },
+    });
+    context.after(page.unmount);
+    const tree = await page.settle();
+    const retry = failedSourceRetry(tree);
+    assert.ok(retry);
+    assert.match(page.text(), /基本面证券与请求不匹配/);
+    assert.match(page.text(), /2\/3 项数据已就绪/);
+    const before = page.requests.length;
+    recovered = true;
+    retry.props.onClick();
+    await page.settle();
+    assert.deepEqual(page.requests.slice(before).map(item => item.endpoint), [us ? "/api/us-stock-financials" : "/api/local-stock-financials"]);
+    assert.match(page.text(), /3\/3 项数据已就绪/);
+    assert.doesNotMatch(page.text(), /基本面证券与请求不匹配/);
+    const full = page.requests.length;
+    page.find("./components/StockWorkspaceHeader").props.onRefresh();
+    await page.settle();
+    assert.equal(quotes.at(-1).code, code);
+    assert.equal(quotes.at(-1).market, us ? "US" : "CN");
+    for (const suffix of ["stock-data", "stock-news", "stock-financials"]) {
+      assert.ok(page.requests.slice(full).some(item => item.endpoint.endsWith(suffix)));
+    }
+  }
 });

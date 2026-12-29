@@ -569,7 +569,34 @@
 .cardActions button:last-child:hover { background: var(--apple-accent-hover); }
 
 .stockPool { overflow: hidden; }
-.poolHeader { min-height: 78px; padding: 18px 20px 13px; }
+.poolHeader { justify-content: flex-start; flex-wrap: wrap; gap: 8px 16px; }
+.poolHeader > strong { color: var(--apple-secondary); font-size: 13px; font-weight: 540; }
+.boardScope { display: flex; gap: 2px; padding: 3px; margin-inline-start: auto; background: var(--apple-fill); border-radius: 10px; }
+.boardScope button {
+  padding: 0 12px;
+  min-height: 34px;
+  border: 0;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--apple-secondary);
+  background: transparent;
+  cursor: pointer;
+}
+.boardScope button:hover, .page .boardScope button[aria-pressed="true"] { color: var(--apple-accent); }
+.page .boardScope button[aria-pressed="true"] { opacity: 1; background: var(--apple-surface); box-shadow: 0 1px 4px #0001; }
+.scopeNote { margin: 0 14px 6px; font-size: 13px; color: var(--apple-secondary); line-height: 1.5; }
+.executionFilters .resultDepthControl {
+  min-height: 36px;
+  margin-inline-start: auto;
+  padding: 0 12px;
+  border: 1px solid var(--apple-border);
+  border-radius: 8px;
+  color: var(--apple-accent);
+  background: var(--apple-surface);
+  font-size: 13px;
+  cursor: pointer;
+}
 .researchScoreBoard { margin: 0 14px 14px; padding: 14px; border: 1px solid color-mix(in srgb, var(--apple-rise) 18%, var(--apple-border)); border-radius: 15px; background: linear-gradient(145deg, color-mix(in srgb, var(--apple-rise) 4%, var(--apple-surface)), var(--apple-surface)); }
 .researchScoreBoard > header { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
 .researchScoreBoard > header span { color: var(--apple-rise); font-size: 12px; font-weight: 720; letter-spacing: .12em; }
@@ -642,45 +669,39 @@
 .strategyTabs .activeTab { color: var(--apple-text); background: var(--apple-surface); box-shadow: 0 1px 4px rgba(0, 0, 0, .075); }
 .strategyTabs small { margin-left: 6px; padding: 2px 5px; border-radius: 999px; color: var(--apple-accent); background: color-mix(in srgb, var(--apple-accent) 9%, transparent); font-size: 12px; }
 
-.filters { min-height: 62px; padding: 10px 14px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid var(--apple-border); background: color-mix(in srgb, var(--apple-surface-soft) 56%, transparent); }
-.filters label {
-  min-width: 0;
-  min-height: 40px;
-  padding: 0 8px 0 11px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  border: 1px solid var(--apple-border);
-  border-radius: 10px;
-  background: var(--apple-surface);
-  transition: border-color 150ms ease, box-shadow 150ms ease;
-}
-
-.filters label:focus-within { border-color: color-mix(in srgb, var(--apple-accent) 42%, var(--apple-border)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--apple-accent) 8%, transparent); }
-.filters label > span { color: var(--apple-tertiary); font-size: 12px; white-space: nowrap; }
-.filters select { max-width: 135px; min-height: 38px; padding: 0 20px 0 0; border: 0; outline: 0; color: var(--apple-text); background: transparent; font-size: 12px; font-weight: 620; cursor: pointer; }
-.resultCount { min-height: 30px; margin-left: auto; padding: 0 10px; display: inline-flex; align-items: center; border-radius: 999px; color: var(--apple-secondary); background: var(--apple-fill); font-size: 12px; white-space: nowrap; }
-
 .advancedFilterBody { padding: 12px 14px 14px; display: grid; gap: 10px; }
 .advancedFilterGrid { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.advancedFilterGrid label {
+.advancedFilterGrid label,
+.presetManager label {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+  color: var(--apple-secondary);
+  font-size: 13px;
+}
+.advancedFilterGrid label { flex: 1 1 140px; }
+.advancedFilterGrid .capRange { flex-basis: 230px; }
+.advancedFilterGrid .qualityToggle { align-self: end; }
+.advancedFilterGrid select,
+.presetManager select,
+.presetManager input {
+  width: 100%;
   min-width: 0;
   min-height: 40px;
-  padding: 0 8px 0 11px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  padding-inline: 9px;
   border: 1px solid var(--apple-border);
-  border-radius: 10px;
+  border-radius: 8px;
   background: var(--apple-surface);
+  color: var(--apple-text);
+  font-size: 13px;
 }
-.advancedFilterGrid label:focus-within { border-color: color-mix(in srgb, var(--apple-accent) 42%, var(--apple-border)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--apple-accent) 8%, transparent); }
-.advancedFilterGrid label > span { color: var(--apple-tertiary); font-size: 12px; white-space: nowrap; }
-.advancedFilterGrid select { max-width: 140px; min-height: 38px; padding: 0 20px 0 0; border: 0; outline: 0; color: var(--apple-text); background: transparent; font-size: 12px; font-weight: 620; cursor: pointer; }
+.advancedFilterGrid select, .presetManager select { cursor: pointer; }
+.advancedFilters > summary > span { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+.advancedFilters > summary strong { color: var(--apple-accent); font-size: 13px; }
+.advancedFilters > summary small { color: var(--apple-secondary); }
+.advancedFilters > summary { min-height: 44px; padding-block: 6px; }
 .advancedFilterBody .presetManager { padding-top: 10px; border-top: 1px solid var(--apple-divider); }
 
-.resultDepthControl { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--apple-border); color: var(--apple-secondary); font-size: 12px; }
-.resultDepthControl button { min-height: 44px; padding: 0 12px; border: 1px solid var(--apple-border); border-radius: 8px; color: var(--apple-accent); background: var(--apple-surface); font: inherit; cursor: pointer; }
 .tableWrap { width: 100%; overflow-x: auto; }
 .tableWrap table { width: 100%; min-width: 1080px; border-collapse: separate; border-spacing: 0; }
 .compactResults table { min-width: 760px; }
@@ -913,10 +934,15 @@
 .filterStateBar .resetFilters { flex: none; border: 0; padding-inline: 6px; min-height: 32px; color: var(--apple-accent); background: none; font-size: 13px; cursor: pointer; }
 .activeFilters button { max-width: 100%; overflow-wrap: anywhere; }
 .resetFilters:hover { text-decoration: underline; }
-.presetManager { display: flex; align-items: center; gap: 5px; }
-.presetManager select,
-.presetManager input { width: 126px; min-height: 34px; padding: 0 9px; border: 1px solid var(--apple-border); border-radius: 8px; color: var(--apple-text); background: var(--apple-surface); font-size: 12px; }
-.presetManager button { min-height: 34px; padding: 0 9px; border: 1px solid var(--apple-border); border-radius: 8px; color: var(--apple-accent); background: var(--apple-surface); font-size: 12px; font-weight: 650; cursor: pointer; }
+.presetManager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+.presetManager label { flex: 1 1 180px; max-width: 270px; }
+.presetManager .filterActions { margin-inline-start: auto; }
+.presetManager button { min-height: 40px; padding: 0 9px; border: 1px solid var(--apple-border); border-radius: 8px; color: var(--apple-accent); background: var(--apple-surface); font-size: 12px; font-weight: 650; cursor: pointer; }
 .presetManager button:disabled { opacity: .4; cursor: not-allowed; }
 .expandedPoolWarning { margin: 10px 14px; padding: 10px 12px; display: flex; align-items: center; gap: 9px; border: 1px solid color-mix(in srgb, var(--screener-risk-high) 35%, var(--apple-border)); border-radius: 10px; color: var(--apple-secondary); background: color-mix(in srgb, var(--screener-risk-high) 7%, var(--apple-surface)); font-size: 12px; line-height: 1.45; }
 .expandedPoolWarning strong { flex: 0 0 auto; color: var(--screener-risk-high); }
@@ -1159,24 +1185,22 @@
   .marketStrip strong { font-size: 20px; }
   .featuredGrid { grid-template-columns: 1fr; }
   .featuredCard:last-child { display: block; }
-  .sectionHeader,
-  .poolHeader { align-items: flex-start; flex-direction: column; gap: 7px; }
+  .sectionHeader { align-items: flex-start; flex-direction: column; gap: 7px; }
+  .boardScope { width: 100%; }
+  .boardScope button { flex: 1; padding-inline: 2px; font-size: 12px; }
+  .executionFilters .resultDepthControl { min-height: 44px; }
   .researchScoreGrid,
   .phaseScannerGrid { grid-template-columns: 1fr; }
   .phaseAssessmentGrid { grid-template-columns: 1fr; }
   .strategyBrief { padding: 14px; grid-template-columns: auto 1fr; }
   .strategyBrief > p { grid-column: 1 / -1; }
   .strategyTabs button { min-height: 44px; }
-  .filters { align-items: stretch; flex-wrap: wrap; }
-  .filters label { min-height: 44px; flex: 1; }
-  .filters select { min-height: 42px; }
   .advancedFilterGrid label { min-height: 44px; flex: 1 1 180px; }
   .advancedFilterGrid select { min-height: 42px; }
   .informationDisclosure > summary,
   .poolDisclosure > summary,
   .advancedFilters > summary { min-height: 64px; }
   .poolInsightStack { padding: 10px; }
-  .resultCount { width: 100%; margin: 3px 0 0; justify-content: flex-end; background: transparent; }
   .rowAction { width: 44px; height: 44px; }
   .cardActions button { min-height: 44px; }
   .featuredHeaderActions { width: 100%; justify-content: space-between; }
@@ -1268,7 +1292,6 @@
   .phaseScanner > header { align-items: flex-start; flex-direction: column; gap: 4px; }
   .phaseScannerGrid { grid-template-columns: 1fr; }
   .phaseAssessmentGrid { grid-template-columns: 1fr; }
-  .filters label { flex-basis: calc(50% - 4px); }
   .filterActions { width: 100%; }
   .filterActions button { flex: 1; }
   .coverageFunnel { display: flex; }
@@ -1705,8 +1728,10 @@
 .scanRatio progress::-webkit-progress-bar, .roundCoverage progress::-webkit-progress-bar { background: var(--apple-fill-strong); }
 .scanRatio progress::-webkit-progress-value, .roundCoverage progress::-webkit-progress-value { background: var(--apple-accent); }
 .scanRatio progress::-moz-progress-bar, .roundCoverage progress::-moz-progress-bar { background: var(--apple-accent); }
-.scanCounts { display: flex; gap: 6px 18px; flex-wrap: wrap; }
-.scanCounts b { margin-inline-start: 4px; color: var(--apple-text); font-size: 16px; }
+.scanCounts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px clamp(10px, 1.65vw, 28px); }
+.scanCounts > span { display: grid; font-size: 12px; font-weight: 500; }
+.scanCounts b { color: var(--apple-text); font-size: 19px; font-weight: 660; line-height: 1.35; }
+.scanCounts > span:last-child b { color: var(--apple-accent); }
 .coverageSummary .scanMore { margin-inline-start: auto; color: var(--apple-accent); }
 .scanMore::after { content: " ▾"; }
 .coverageSummary[open] .scanMore::after { content: " ▴"; }
@@ -1750,7 +1775,6 @@
 .drawerSection p,
 .reasonList,
 .riskList { font-size: 13px; line-height: 1.65; }
-.filters select,
 .advancedFilterGrid select,
 .presetManager input,
 .presetManager select,
@@ -1759,7 +1783,6 @@
 .compactCandidateActions button,
 .mobileOpportunityCard > footer button,
 .rowTools button { font-size: 13px; }
-.filters label { min-width: 0; }
 .strategyTabs { scroll-padding-inline: 14px; }
 .strategyTabs button { flex-shrink: 0; min-height: 40px; }
 .strategyTabs button[aria-pressed="true"] { color: var(--apple-accent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--apple-accent) 28%, transparent); }
@@ -1812,8 +1835,6 @@
   .tradeDate { grid-column: 1 / -1; }
   .researchShortcut { grid-column: 1 / -1; min-height: 44px; }
   .page :is(select, input) { font-size: 16px; }
-  .filters label { display: grid; grid-template-columns: 1fr; align-content: center; padding: 7px 10px 2px; gap: 0; }
-  .filters select { width: 100%; max-width: none; }
   .informationDisclosure > summary small,
   .poolDisclosure > summary small,
   .advancedFilters > summary small { white-space: normal; line-height: 1.5; }
@@ -1833,12 +1854,18 @@
   .strategyTabs::-webkit-scrollbar { display: block; height: 3px; }
   .strategyTabs::-webkit-scrollbar-thumb { border-radius: 4px; background: var(--apple-border-strong); }
   .strategyTabs button { scroll-snap-align: start; }
-  .filters, .advancedFilterGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .filters label, .advancedFilterGrid label { min-width: 0; width: 100%; }
-  .advancedFilterGrid label { display: grid; gap: 4px; padding: 8px 10px; }
+  .advancedFilterGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .advancedFilterGrid label { min-width: 0; width: 100%; }
+  .advancedFilterGrid label { gap: 4px; }
   .advancedFilterGrid select { min-width: 0; width: 100%; max-width: none; }
   .filterActions { grid-column: 1 / -1; }
-  .presetManager { flex-wrap: wrap; gap: 8px; }
+  .advancedFilterGrid .capRange { grid-column: 1 / -1; }
+  .advancedFilterGrid .qualityToggle { justify-content: center; min-height: 44px; white-space: normal; }
+  .advancedFilters > summary { grid-template-columns: minmax(0, 1fr) 28px; gap: 4px 8px; }
+  .advancedFilters > summary em { grid-area: 2 / 1 / 3 / -1; white-space: normal; }
+  .advancedFilters > summary::after { grid-area: 1 / 2; }
+  .presetManager label { flex-basis: 100%; max-width: none; }
+  .presetManager .filterActions { flex-basis: 100%; }
   .presetManager input { flex: 1 1 100%; width: 100%; min-width: 0; min-height: 44px; }
   .presetManager select { min-width: 0; flex: 1 1 100%; width: 100%; }
   .presetManager button { flex: 1; min-height: 44px; }
@@ -1849,7 +1876,7 @@
   .drawerActions { bottom: 0; padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
 }
 @media (max-width: 360px) {
-  .filters, .advancedFilterGrid { grid-template-columns: minmax(0, 1fr); }
+  .advancedFilterGrid { grid-template-columns: minmax(0, 1fr); }
 }
 
 .selectionScope { font-size: .875rem; margin-block: .7rem; color: var(--apple-secondary); }
@@ -1868,16 +1895,14 @@
 .page .commandContext h1 { margin: 0; }
 .page .coverageSummary { display: block; margin: 0 0 8px; }
 .coverageSummary > :is(strong, span) { display: block; }
-.coverageSummary > summary, .filterDisclosure > summary {
+.coverageSummary > summary {
   padding: 10px 12px;
   line-height: 1.5;
   font-size: 13px;
   color: var(--apple-secondary);
   cursor: pointer;
 }
-.filterDisclosure > summary { color: var(--apple-accent); font-weight: 620; }
 .page .poolHeader { min-height: 0; padding: 10px 14px 6px; }
-.page .poolHeader span { display: none; }
 .page .poolHeader h2 { margin: 0; }
 .page .strategyTabs { margin-block: 4px; padding-block: 4px; }
 .gate { display: block; margin-block: 5px; color: var(--apple-text); font-size: 13px; line-height: 1.5; }
@@ -1903,7 +1928,7 @@
 .riskScenario > div, .poolForm { display: grid; gap: 10px; margin-block: 12px; }
 .riskScenario > div { grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); }
 .riskScenario label, .poolForm label { display: grid; gap: 5px; min-width: 0; font-size: 13px; }
-.riskScenario input, .poolForm input {
+.riskScenario input, .poolForm input, .poolForm textarea {
   width: 100%; min-width: 0; min-height: 44px; padding: 8px; border: 1px solid var(--apple-border);
   border-radius: 9px; background: var(--apple-surface); color: var(--apple-text);
 }
@@ -1992,7 +2017,40 @@
 .executionFilters label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
 .executionFilters input { width: 15px; height: 15px; margin: 0; accent-color: var(--apple-accent); }
 .executionFilters small, .batchScan small { flex-basis: 100%; font-size: 12px; }
-.scanDetails p { margin: 0 0 6px; }
+.scanDetails { margin-top: 8px; overflow-wrap: anywhere; }
+.scanDetails output { display: inline-block; font-weight: 600; color: var(--apple-text); }
+.scanDetails p { margin: 6px 0 0; }
+.scanDetails input { min-height: 38px; }
+:is(.roundMethod, .scanDetails, .evidenceSummary, .quoteDetails, .scoreEvidence, .riskScenario) summary {
+  color: var(--apple-accent);
+  font-size: 13px;
+  font-weight: 560;
+  cursor: pointer;
+  line-height: 1.65;
+}
+:is(.roundMethod, .scanDetails, .evidenceSummary) ul { margin: 6px 0; padding-inline-start: 20px; line-height: 1.7; }
+.quoteDetails { margin-block: 12px; }
+.quoteDetails summary { padding-block: 4px; }
+.scoreEvidence dl, .observationNotes { margin: 10px 0; display: grid; gap: 6px; }
+.scoreEvidence dl > div, .observationNotes > div { display: grid; grid-template-columns: 6em minmax(0, 1fr); gap: 8px; }
+.scoreEvidence dt { font-weight: 640; color: var(--apple-text); }
+.scoreEvidence dd, .observationNotes dd { margin: 0; font-size: 13px; font-weight: 450; }
+.observationNotes > div { grid-template-columns: 2.5em minmax(0, 1fr); line-height: 1.6; }
+.observationNotes dd { white-space: pre-wrap; }
+.riskScenario output { display: grid; grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); gap: 10px; }
+.riskScenario output strong { display: block; color: var(--apple-text); font-size: 16px; }
+.poolForm small { font-size: 13px; color: var(--apple-secondary); }
+.poolForm textarea { resize: vertical; font: inherit; line-height: 1.5; }
+.poolForm textarea:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 2px; }
+.poolForm > div { display: flex; justify-content: flex-end; gap: 8px; }
+.poolForm button[type="submit"], .presetManager > button:not(.destructive), .emptyPool button {
+  color: white;
+  background: var(--apple-accent);
+  border-color: transparent;
+}
+.page button.destructive { color: var(--apple-warning); }
+.page button.destructive:not(:disabled):hover { border-color: currentColor; }
+
 .scanDetails input, .executionFilters select, .batchScan button {
   background: var(--apple-fill);
   border: 1px solid var(--apple-separator);
@@ -2003,10 +2061,15 @@
 .scanDetails input { width: 140px; margin-right: 10px; }
 .batchScan button { cursor: pointer; color: var(--apple-accent); }
 .batchScan button:disabled { opacity: .55; cursor: wait; }
-.batchScan button[aria-pressed="true"] { color: white; background: var(--apple-accent); opacity: 1; cursor: default; }
 .batchScan [role="alert"] { color: var(--screener-risk-high); }
 .batchScan > span, .batchScan small { display: block; margin-top: 5px; }
 .batchScan > .roundStatus { width: 100%; justify-content: space-between; }
+.roundCounts { display: flex; flex-wrap: wrap; gap: 0 5px; }
+.roundCounts strong[data-warning="true"] { color: var(--apple-warning); }
+.roundMethod { width: 100%; border-top: 1px solid var(--apple-divider); }
+.roundMethod summary { padding-block: 5px 1px; }
+.roundMethod summary span { display: inline-block; margin-inline-end: 14px; color: var(--apple-secondary); }
+.roundMethod summary span:last-child { color: var(--apple-accent); }
 .roundStatus > div:first-child { min-width: 0; flex: 1 1 580px; }
 .roundCoverage, .roundControls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .roundCoverage progress { width: 120px; max-width: 100%; accent-color: var(--apple-accent); }
@@ -2020,12 +2083,11 @@
   .batchScan { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding-block: 8px; }
   .batchScan small { margin: 0; flex-basis: auto; }
   .batchScan [role="alert"], .batchScan > span { flex-basis: 100%; }
-  .strategyBar { display: flex; align-items: center; padding: 8px 12px 0; gap: 16px; }
-  .strategyBar .poolHeader { flex: none; padding: 0; }
+  .strategyBar { padding: 4px 12px 0; }
   .page .strategyTabs { flex-wrap: wrap; padding: 4px; margin: 0; border-radius: 14px; }
   .strategyTabs button { min-height: 34px; padding-inline: 10px; border-radius: 10px; }
   .executionFilters { padding-bottom: 0; gap: 6px 16px; }
-  .coverageSummary > summary, .filterDisclosure > summary { padding-block: 7px; }
+  .coverageSummary > summary { padding-block: 7px; }
   .evidenceGrid .methodButton { font-size: 13px; }
   .scaleCard { display: grid; grid-template-columns: repeat(3, 1fr); }
   .scaleCard > :is(span, h2, p) { grid-column: 1 / -1; }
@@ -2077,15 +2139,21 @@
   .page .refreshError { padding: 10px 14px; margin-bottom: 6px; }
   .page .commandBar { padding-block: 6px 10px; gap: 4px; }
   .coverageSummary > summary { gap: 6px 8px; padding: 10px; font-size: 12px; }
-  .scanCounts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; gap: 6px; }
+  .scanCounts { width: 100%; gap: 4px; }
   .scanRatio { min-width: 40%; flex: 1; }
   .scanCounts b { display: block; margin-inline-start: 0; font-size: 18px; }
-  .batchScan button, .filterDisclosure > summary, .executionFilters label { min-height: 44px; }
+  .batchScan button, .boardScope button, .executionFilters label { min-height: 44px; }
   .batchScan > div { gap: 6px; }
   .roundCoverage progress { width: 100%; }
   .roundControls { width: 100%; }
   .roundControls button { flex: 1 0 auto; }
-  .batchScan button[aria-pressed] { flex: 1; padding-inline: 4px; }
   .executionFilters { gap: 4px 12px; }
+  .executionFilters label:has(select) { display: grid; gap: 4px; min-width: 0; flex: 1 1 110px; }
+  .executionFilters select, .advancedFilterGrid select, .roundMethod summary, .scanDetails input { min-height: 44px; }
+  .executionFilters select { width: 100%; min-width: 0; }
+  .roundMethod { margin-top: 8px; }
+  .roundMethod summary span { display: block; margin: 0; }
+  .roundMethod summary span:first-child { display: inline; }
+  .poolForm textarea { font-size: 16px; }
   .executionFilters select { font-size: 16px; }
 }

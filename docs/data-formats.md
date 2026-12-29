@@ -54,7 +54,11 @@ Web 页面通过同域 API 获取数据。历史行情、成交下载和新闻�
 
 ### 美股日 K 和权益事件
 
-`POST /api/us-stock-data` 在兼容原始 `成交价格(元)` 列的同时提供 `原始成交价格(元)`、`前复权成交价格(元)`，币种以 `#META` 的 USD 为准。原始 OHLC 用于核对收盘，图表按日因子折算。旧版「新浪美股日K」两列相同的文件仍可读。新文件另有以下证据。
+`POST /api/us-stock-data` 在兼容原始 `成交价格(元)` 列的同时提供 `原始成交价格(元)`、`前复权成交价格(元)`，币种以 `#META` 的 USD 为准。原始 OHLC 用于核对收盘，图表按日因子折算。旧版「新浪美股日K」两列相同的文件仍可读。
+
+[日线读取](../web/app/lib/usStockMarket.ts)按美东采集时刻排除尚未开盘的当日及未来日期。若已取得 `days` 根有效日线，从窗口首日起核对已识别的价量异常。有效日线不足时核对全部已观测交易日。窗口内出现无效 OHLC、成交量或无法按指定精度表示的金额等异常时，接口返回 502，不跳过该日生成 CSV。有可用日线时错误中标出最近异常日。缺成交额仍适用下述估算规则。
+
+新文件另有以下证据。
 
 - `#META` 的 `复权源`、`价格口径` 分别说明数据来源和行情可比性。源未取得时不能推断期间没有权益事件。
 - `#META` 的 `采集时间` 为美东当地 `YYYY-MM-DD HH:mm:ss`，`数据截止` 为末根日 K 日期。随附官方或公开收盘记录时，另列同格式的 `收盘证据采集时间`。该时刻须介于日 K 采集与本机接收之间，旧文件缺此字段时按日 K 采集时间核对。附加证据不能将盘中取得的日 K 变为已定稿。见[收盘证据读取](../web/app/lib/holdingDailyLevels.ts)。
@@ -169,7 +173,7 @@ A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次�
 
 两市的 `date/time` 表示交易所当地报价时点，`fetchedAt` 和 `minuteFetchedAt` 分别为报价、分钟的 UTC ISO 采集时间。各自按响应完成时计时。价格与 `change` 为每股原币，`changePct` 为百分数，`volume` 按股，`amount` 按人民币元或美元。五档 `bids/asks` 按 `level` 标识原始档位，缺档不可按数组位置推断。美股无盘口时返回空数组。
 
-[美股常规盘](../web/app/lib/usStockRealtime.ts)延时报价带 `quoteKind: "delayed"`，来源时点无法核实时保留空日期和时间。缺失开高低的零占位不能用于 OHLC 核验。日 K 备用价带 `"daily-close"` 或 `"daily-bar"`，只提供交易日，昨收须来自紧邻的上一交易日。`amountEstimated: true` 标记按常规报价或日 K 原始收价乘股数估算的金额。`usExtended` 可携带最新一条扩展时段的 `date/time/session/price/volumeVerified`，不覆盖常规盘。`minuteCandles` 仅含同报价日的常规盘分钟，按美东分钟末标识。无分钟时返回空数组。
+[美股常规盘](../web/app/lib/usStockRealtime.ts)延时报价带 `quoteKind: "delayed"`，来源时点无法核实时保留空日期和时间。缺失开高低的零占位不能用于 OHLC 核验。日 K 备用价带 `"daily-close"` 或 `"daily-bar"`，只提供交易日，昨收须来自紧邻的上一交易日。从该前一交易日起，只要已观测的日线存在价量异常便拒绝备用价，不能用两个更早的交易日掩盖最新坏行。更早的价量异常不单独阻断这一对价格。`amountEstimated: true` 标记按常规报价或日 K 原始收价乘股数估算的金额。`usExtended` 可携带最新一条扩展时段的 `date/time/session/price/volumeVerified`，不覆盖常规盘。`minuteCandles` 仅含同报价日的常规盘分钟，按美东分钟末标识。无分钟时返回空数组。
 
 [沪深实时响应](../web/app/lib/realtimeMarket.ts)可带 `minuteStatus` 和 `minuteSource`。当报价可用时，`error` 表示分钟读取失败，`empty` 表示本次无对应报价日的分钟条目，`ready` 表示已取得条目。同次请求可独立换用另一来源的整段同日分钟。若请求指定 `includeMinuteFallback: true` 且只有当日分钟可用，响应带 `quoteUnavailable: true` 和 `X-TickLens-Source: realtime-minute-only`，`fetchedAt` 为分钟采集时间，不含报价或盘口。
 
@@ -181,9 +185,13 @@ A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次�
 
 美股双源曲线在 `minuteSource` 注明仅供查看。`minuteSupplement` 列出主源采集时间 `primaryFetchedAt`、备用源名称 `source` 和采集时间 `fetchedAt`，以及实际补入的有量分钟 `traded` 和零成交分钟 `noTrade`，两个数组均使用美东分钟末 `HH:mm`。`minuteFetchedAt` 取补缺完成时的备用源采集时间。主源仍有缺口且未能补入时，`minuteBackupNote` 可说明上游未取得、异价、无同刻成交等原因。详见[分钟来源和限制](data-sources.md#美股价格权益与时段)。
 
-[分钟检查](../web/app/lib/minuteQuality.ts)区分 `error`、`empty`、`gap`、`no-trade`、`regressed`、`delayed`。有量 K 之间仅有明确零成交时段时标记 `no-trade`，另有缺行则标记 `gap`。两者均暂停分钟判断。后两种时效异常分别指末根或采集时刻倒退，以及比同次报价落后超过两个交易分钟或收盘报价已到仍缺尾根。沿用曲线时保留原 `minuteFetchedAt`，报价和分钟共同可见的 `observedAt` 取两者采集时间的较晚值。
+[分钟检查](../web/app/lib/minuteQuality.ts)区分 `error`、`empty`、`gap`、`no-trade`、`supplemented`、`regressed`、`delayed`。双源或[归档补缺](../web/app/lib/usMinuteArchive.ts)即使覆盖完整也仅供查看，标记 `supplemented`。有量 K 之间仅有明确零成交时段时标记 `no-trade`，另有缺行则标记 `gap`。两者均暂停分钟判断。`regressed` 指末根或采集时刻倒退，`delayed` 指比同次报价落后超过两个交易分钟或收盘报价已到仍缺尾根。沿用曲线时保留原 `minuteFetchedAt`，报价和分钟共同可见的 `observedAt` 取两者采集时间的较晚值。
 
-[共享行情](../web/app/lib/realtimeFeed.ts)先核对证券、声明的市场、报价日与采集时钟。分钟按自身采集时刻排除未来行。量价异常、分钟重复或倒序时，该批分钟按失败处理，独立有效报价仍可更新，沿用的同日曲线仅供查看。仅有分钟且校验失败时整次读取失败。见[网络与缓存回归](../web/tests/network-integrity.test.mjs)。
+[共享行情](../web/app/lib/realtimeFeed.ts)先核对证券、声明的市场、报价日与采集时钟。采集时刻须为带 `Z` 或 `±HH:mm` 的 ISO 日期时间字符串，精确到秒，可带小数秒。缺省 `minuteFetchedAt` 时兼容使用 `fetchedAt` 过滤分钟，显式空串、空值或数组一律视为损坏。
+
+- `minuteCandles` 须为数组。按分钟采集时刻排除未来行，价量异常、重复或倒序会使该批分钟失效。两市可带 `noTradeMinutes`，元素为交易所当地已结束的分钟末 `HH:mm`，不得重复或超前。沪深仅接受上午 09:31–11:30 和下午 13:01–15:00。腾讯累计量额未变可解释缺口，保留 `minuteBackupNote` 和实际 K 线，分钟判断仍为 `gap`。
+- 美股双源补缺限常规盘。主源采集时刻不得晚于备用源，后者须与本次分钟采集时间一致。`traded` 和 `noTrade` 分别只能包含本轮已有的有量分钟和零成交分钟。
+- 分钟字段损坏时，共享行情将本轮分钟标记为 `error`，保留独立有效的报价。以报价 `fetchedAt` 记录失败，丢弃本轮不可信的 `minuteFetchedAt`，避免阻断后续恢复。沿用的同日曲线只供查看，跨日清除。仅有分钟且校验失败时整次读取失败。见[网络与缓存回归](../web/tests/network-integrity.test.mjs)和[异常恢复回归](../web/tests/realtime-resilience.test.mjs)。
 
 ### 全球指数与历史数据
 

@@ -24,14 +24,25 @@ export default function PositionMonitor({ sync, stocks, watchlist, quotes, evide
     return <button type="button" key={key} onClick={() => open(key)}>{stock.name} · {key}</button>;
   });
   return <section className={styles.audit} aria-label="账户稽核与持仓监控" data-warning={sync.pending || sync.invalidBook}>
-    <strong>账户稽核 · {sync.invalidBook && "可读取"}持仓 {stocks.length}（A 股 {cn} / 美股 {stocks.length - cn}） · 自选 {watchlist.length} · 已清仓 {sync.invalidBook ? "待核对" : sync.closed.length}</strong>
-    <span>服务器 v{sync.revision} {sync.pending ? " · 本地变更待确认" : ""} · {sync.invalidBook ? "记录不完整，已阻止覆盖" : "券商余额请用「导入持仓」比对"}</span>
+    <details className={styles.inventory}>
+      <summary>账户核对 <span>{sync.invalidBook && "可读取"}持仓 {stocks.length} · 自选 {watchlist.length}</span></summary>
+      <div className={styles.breakdown}>
+        <span>A 股持仓 <b>{cn}</b></span>
+        <span>美股持仓 <b>{stocks.length - cn}</b></span>
+        <span>已清仓 <b>{sync.invalidBook ? "待核对" : sync.closed.length}</b></span>
+        <span>服务器 v{sync.revision}</span>
+        {!sync.invalidBook && <span>在持仓页导入 CSV 可比对券商余额。</span>}
+      </div>
+    </details>
+    {(sync.invalidBook || sync.pending) && <span role="status">
+      {sync.invalidBook ? "记录不完整，已阻止覆盖" : "本地变更待确认"} · 服务器 v{sync.revision}
+    </span>}
     {missing.length > 0 && <details>
       <summary>持仓未加自选 {missing.length} 只</summary>
       <div>{links(missing)}</div>
     </details>}
     {(watchOnly.length > 0 || sync.invalidBook || sync.closed.length > 0) && <details>
-      <summary>{sync.invalidBook ? "未匹配持仓的自选" : "仅自选"} {watchOnly.length} 只 · {sync.invalidBook ? "清仓记录待核对" : "查看清仓记录"}</summary>
+      <summary>{sync.invalidBook ? "未匹配持仓的自选" : "仅自选"} {watchOnly.length} 只 · {sync.invalidBook ? "清仓记录待核对" : `已清仓 ${sync.closed.length} 只`}</summary>
       <div>{links(watchOnly)}</div>
       <p>清仓记录从启用归档后开始，重新建仓后移出。清仓不代表已录入卖出成交。</p>
       {sync.closed.map(({ position, closedAt }) => <div key={stockStorageKey(position)}>
@@ -57,14 +68,14 @@ function MonitorTable({ sync, stocks, quotes, evidence, open }: Omit<MonitorProp
   return <details className={styles.monitor}>
     <summary>持仓批量监控 · {sync.invalidBook ? "可读取" : "全部"} {stocks.length} 只</summary>
     <div className={styles.filters} role="group" aria-label="批量监控筛选">
-      <select aria-label="监控市场" value={market} onChange={event => setMarket(event.target.value)}>
+      <label>市场<select aria-label="监控市场" value={market} onChange={event => setMarket(event.target.value)}>
         <option value="">全部市场</option><option value="CN">A 股</option><option value="US">美股</option>
-      </select>
-      <select aria-label="监控状态" value={filter} onChange={event => setFilter(event.target.value)}>
+      </select></label>
+      <label>状态<select aria-label="监控状态" value={filter} onChange={event => setFilter(event.target.value)}>
         <option value="">全部状态 · {rows.length}</option>
         <option value="signal">有效分钟 B/S · {active.length}</option>
         <option value="data">数据异常 · {issues.length}</option>
-      </select>
+      </select></label>
       <span role="status">显示 {visible.length} / {stocks.length} 只持仓</span>
       {(market || filter) && <button type="button" onClick={() => { setFilter(""); setMarket(""); }}>清除监控筛选</button>}
     </div>

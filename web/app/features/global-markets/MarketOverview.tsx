@@ -1,4 +1,4 @@
-import type { FearGaugeQuote, GlobalIndexQuote, IndexBreadth } from "../../lib/globalIndexes";
+import type { FearGaugeCandle, FearGaugeQuote, GlobalIndexQuote, IndexBreadth, ShanghaiIndexCandle } from "../../lib/globalIndexes";
 import { fearTone, formatPrice, shanghaiSource, signedPercent, tone } from "./format";
 import styles from "./GlobalWorkspace.module.css";
 
@@ -14,6 +14,7 @@ type Props = {
   missingMoves: { id: string; name: string }[];
   staleMoves: { id: string; name: string }[];
   shanghaiQuote?: GlobalIndexQuote;
+  shanghaiHistory?: ShanghaiIndexCandle[];
   usFearGauge?: FearGaugeQuote;
 };
 
@@ -51,7 +52,30 @@ function Movers({ rankedMoves }: Pick<Props, "rankedMoves">) {
   </section>;
 }
 
-export default function MarketOverview({ loading, hasMarketData, open, snapshot, venues, pendingCalendars = 0, retained, rankedMoves = [], missingMoves = [], staleMoves = [], shanghaiQuote, usFearGauge }: Props) {
+// Each mark represents one received daily bar. Keep snapshot prices separate.
+function DailyPreview({ candles = [] }: { candles?: FearGaugeCandle[] }) {
+  const bars = candles.slice(-20);
+  const last = bars.at(-1);
+  if (!last || bars.length < 2 || bars.some((bar, index) => index > 0 && bar.date <= bars[index - 1].date)) return null;
+  const high = Math.max(...bars.map(bar => bar.high));
+  const low = Math.min(...bars.map(bar => bar.low));
+  const y = (price: number) => high === low ? 27 : 2 + 50 * ((high - price) / (high - low));
+  return <div className={styles.dailyPreview}>
+    <svg viewBox="0 0 160 54" aria-hidden="true">
+      {bars.map((bar, index) => {
+        const x = 156 - 8 * (bars.length - 1 - index);
+        const top = y(Math.max(bar.open, bar.close));
+        return <g key={bar.date} className={tone(bar.close - bar.open)}>
+          <line x1={x} x2={x} y1={y(bar.high)} y2={y(bar.low)} stroke="currentColor" />
+          <rect x={x - 2.5} y={top} width={5} height={Math.max(1, y(Math.min(bar.open, bar.close)) - top)} fill="currentColor" />
+        </g>;
+      })}
+    </svg>
+    <span>日 K {bars.length} 根 · {bars[0].date} 至 {last.date}</span>
+  </div>;
+}
+
+export default function MarketOverview({ loading, hasMarketData, open, snapshot, venues, pendingCalendars = 0, retained, rankedMoves = [], missingMoves = [], staleMoves = [], shanghaiQuote, shanghaiHistory, usFearGauge }: Props) {
   const leader = rankedMoves[0];
   const unavailable = loading && !hasMarketData ? "正在获取行情" : "暂无报价";
   const empty = hasMarketData ? undefined : unavailable;
@@ -77,21 +101,31 @@ export default function MarketOverview({ loading, hasMarketData, open, snapshot,
         </nav>
       </div>)}
     </details>}
-    <Movers rankedMoves={rankedMoves} />
     <div className={styles.highlights} aria-label="市场重点指标">
       <a href="#shanghai-index">
         <span>上证指数</span>
         <strong>{shanghaiQuote ? formatPrice(shanghaiQuote.price) : "—"}<em className={tone(shanghaiQuote?.changePct)}>{shanghaiQuote ? signedPercent(shanghaiQuote.changePct) : unavailable}</em></strong>
-        <span>{shanghaiSource(shanghaiQuote)}</span>
+        <span>{staleMoves.some(move => move.id === "shanghai") && "报价待核验 · "}{shanghaiSource(shanghaiQuote)}</span>
         <small>查看日 K 与沪深两市成交额 →</small>
+        <DailyPreview candles={shanghaiHistory} />
       </a>
       <a href="#us-volatility">
         <span>美股波动 · VIX</span>
         <strong>{usFearGauge ? formatPrice(usFearGauge.value) : "—"}<em className={usFearGauge ? fearTone(usFearGauge.value) : "is-flat"}>{usFearGauge?.level ?? unavailable}</em></strong>
         <span>{usFearGauge ? `${usFearGauge.source} · ${usFearGauge.updatedAt}` : "暂无快照"}</span>
         <small>查看 VIX 日 K 与计算口径 →</small>
+        <DailyPreview candles={usFearGauge?.history} />
       </a>
     </div>
-    <p className={styles.note}>{pendingCalendars > 0 && `${pendingCalendars} 个指数的日历待核验，已排除在开市统计外。`}开市广度按当地日历和常规时段计算，计入平盘，排除休市、缺失及待核验的报价。快照与涨跌榜保留最近现货，时间沿用行情源标注。沪深跨市指数覆盖上海与深圳，美股覆盖纽交所与纳斯达克。临时停市和特殊时段以交易所公告为准。</p>
+    <Movers rankedMoves={rankedMoves} />
+    {pendingCalendars > 0 && <p className={styles.calendarWarning}>{pendingCalendars} 个指数的日历待核验，已排除在开市统计外。</p>}
+    <details className={styles.scope}>
+      <summary>广度、快照与场所口径</summary>
+      <dl>
+        <div><dt>开市广度</dt><dd>按当地日历和常规时段统计，计入平盘，排除休市、缺失和待核验报价。</dd></div>
+        <div><dt>快照与榜单</dt><dd>各指数按最近现货比较，沿用行情源时刻。日 K 小图仅展示已取得的历史数据。</dd></div>
+        <div><dt>交易所</dt><dd>沪深跨市指数覆盖上海与深圳，美股覆盖纽交所与纳斯达克。临时停市与特殊时段以交易所公告为准。</dd></div>
+      </dl>
+    </details>
   </section>;
 }

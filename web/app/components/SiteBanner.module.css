@@ -430,23 +430,10 @@
   .banner *::after { transition-duration: .01ms !important; }
 }
 
-/* Apple Design craft pass: one floating, predictable route and search control. */
 .banner {
-  border-color: color-mix(in srgb, var(--apple-text) 12%, transparent);
-  background:
-    linear-gradient(135deg, color-mix(in srgb, #fff 32%, transparent), transparent 34%),
-    var(--apple-glass-strong);
-  box-shadow:
-    0 1px 2px rgba(16, 24, 40, .025),
-    0 16px 44px rgba(16, 24, 40, .075);
-}
-
-:global(html[data-appearance="dark"]) .banner {
-  border-color: color-mix(in srgb, var(--apple-text) 15%, transparent);
-  background:
-    linear-gradient(135deg, color-mix(in srgb, #fff 8%, transparent), transparent 32%),
-    var(--apple-glass-strong);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .2), 0 18px 48px rgba(0, 0, 0, .28);
+  border-color: var(--apple-border);
+  background: color-mix(in srgb, var(--apple-surface) 94%, transparent);
+  box-shadow: 0 3px 12px rgb(17 39 74 / 5%);
 }
 
 .brand strong {
@@ -459,26 +446,13 @@
   box-shadow: 0 8px 20px color-mix(in srgb, var(--apple-accent) 16%, transparent);
 }
 
-.navigation {
-  border: 1px solid color-mix(in srgb, var(--apple-text) 8%, transparent);
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--apple-text) 5%, transparent);
-}
-
-.navigation a {
-  border-radius: 999px;
-  letter-spacing: -.01em;
-  transition:
-    color var(--apple-motion-fast) var(--apple-motion-curve),
-    background-color var(--apple-motion-fast) var(--apple-motion-curve),
-    box-shadow var(--apple-motion-fast) var(--apple-motion-curve),
-    transform var(--apple-motion-fast) var(--apple-motion-curve);
-}
-
+.navigation { background: transparent; padding: 0; gap: 3px; }
+.navigation a { min-height: 38px; border-radius: 9px; }
+.navigation a:hover { color: var(--apple-text); background: var(--apple-fill); box-shadow: none; }
 .navigation .activeNav {
-  color: var(--apple-text);
-  background: var(--apple-surface);
-  box-shadow: 0 1px 3px rgba(16, 24, 40, .08), 0 4px 12px rgba(16, 24, 40, .055);
+  color: var(--apple-accent);
+  background: color-mix(in srgb, var(--apple-accent) 10%, transparent);
+  box-shadow: none;
 }
 
 .searchField {
@@ -793,7 +767,13 @@
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
   }
-  .banner .navigation a { font-size: 13px; }
+  .banner .navigation a { font-size: 14px; }
+  .banner .brand strong { font-size: 16px; }
+  .banner .searchField:not(:focus-within) { background: var(--apple-surface-soft); box-shadow: none; }
+  .banner .searchField .marketChoice { border-right: 1px solid var(--apple-border); border-radius: 0; width: 62px; padding-inline-end: 4px; }
+  .banner .iconButton { border-radius: 10px; }
+  .banner .accountLink, .banner .registerLink { font-size: 13px; padding: 0 10px; min-height: 36px; }
+  .banner .registerLink { border-radius: 9px; }
   .banner .search input { font-size: 14px; }
   .banner .marketChoice { font-size: 13px; cursor: pointer; }
   .banner .searchField > button, .banner .suggestionActions button {

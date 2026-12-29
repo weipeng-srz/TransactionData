@@ -124,8 +124,10 @@ export default function AccountProfile() {
       <div className={styles.pageTitle}><h1>个人中心</h1><Link className={styles.backLink} href="/">返回工作台 <span aria-hidden="true">↗</span></Link></div>
       <div className={styles.accountLayout}>
         <aside className={styles.profileSummary} aria-label="账号概览">
-          <span className={styles.avatar} aria-hidden="true">{Array.from(user.displayName || user.email)[0]?.toUpperCase()}</span>
-          <h2>{user.displayName}</h2><p className={styles.summaryEmail}>{user.email}</p>
+          <div className={styles.profileIdentity}>
+            <span className={styles.avatar} aria-hidden="true">{Array.from(user.displayName || user.email)[0]?.toUpperCase()}</span>
+            <div><h2>{user.displayName}</h2><p className={styles.summaryEmail}>{user.email}</p></div>
+          </div>
           <div className={styles.accountDetails}>
             <div><span>加入时间</span><strong>{registeredDate}</strong></div>
             <div><span>工作台同步</span><strong data-sync={syncStatus} className={syncStatus === "error" ? styles.errorText : ""}>
@@ -133,15 +135,24 @@ export default function AccountProfile() {
             </strong></div>
           </div>
           <nav className={styles.accountNav} aria-label="个人中心分区">
-            <a href="#profile-heading">个人信息</a>
-            <a href="#data-heading" data-issue={syncStatus === "error"}>{syncStatus === "error" ? "查看同步问题" : "数据同步与备份"}</a>
-            <a href="#password-heading">登录安全</a>
-            <a href="#sign-out-heading">退出登录</a>
+            <a href="#profile-heading">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4" /><path d="M4 21a8 7 0 0 1 16 0" /></svg>个人信息
+            </a>
+            <a href="#data-heading" data-issue={syncStatus === "error"}>
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10a8 8 0 0 1 14-3l2 3m0-5v5h-5m5 4a8 8 0 0 1-14 3l-2-3m0 5v-5h5" /></svg>
+              {syncStatus === "error" ? "查看同步问题" : "数据同步与备份"}
+            </a>
+            <a href="#password-heading">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2" /><path d="M7 10V8a5 5 0 0 1 10 0v2m-5 4v3" /></svg>登录安全
+            </a>
+            <a href="#sign-out-heading">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M11 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h6m-1-8h11m-5-5 5 5-5 5" /></svg>退出登录
+            </a>
           </nav>
         </aside>
         <div className={styles.accountForms}>
           <section className={styles.accountCard} aria-labelledby="profile-heading">
-            <div className={styles.cardHeading}><h2 id="profile-heading">个人信息</h2><p>你的昵称、登录邮箱与个人简介。</p></div>
+            <div className={styles.cardHeading}><h2 id="profile-heading">个人信息</h2></div>
             <form className={styles.form} onSubmit={saveProfile} aria-busy={savingProfile} onChange={() => { setProfileMessage(""); setProfileError(""); }}>
               <div className={`${styles.fieldRow} ${styles.profileFields}`}>
                 <label className={styles.field}>昵称<input name="displayName" autoComplete="nickname" required maxLength={40} value={displayName} onChange={(event) => setDisplayName(event.target.value)} disabled={busy}
@@ -153,7 +164,7 @@ export default function AccountProfile() {
                 </label>
               </div>
               {emailChanged && <label className={styles.field}>当前密码<input type="password" name="emailCurrentPassword" autoComplete="current-password" required maxLength={128} value={emailPassword} onChange={(event) => setEmailPassword(event.target.value)} disabled={busy} /><small>修改登录邮箱前，请输入当前密码确认身份。</small></label>}
-              <label className={styles.field}><span className={styles.fieldTitle}>个人简介 <span>{bio.length}/500</span></span><textarea name="bio" rows={4} maxLength={500} placeholder="记录你的研究方向或投资习惯…" value={bio} onChange={(event) => setBio(event.target.value)} disabled={busy} /></label>
+              <label className={styles.field}><span className={styles.fieldTitle}>个人简介 <span>{bio.length}/500</span></span><textarea name="bio" rows={2} maxLength={500} placeholder="选填，记录你的研究方向或投资习惯" value={bio} onChange={(event) => setBio(event.target.value)} disabled={busy} /></label>
               {profileError && <p id="profile-error" className={styles.error} role="alert">{profileError}</p>}
               {profileMessage && <p className={styles.success} role="status">{profileMessage}</p>}
               <div className={styles.formActions}>
@@ -170,10 +181,13 @@ export default function AccountProfile() {
           </section>
           <AccountSyncHistory />
           <section className={styles.accountCard} aria-labelledby="password-heading">
-            <div className={styles.cardHeading}><h2 id="password-heading">登录安全</h2><p>更新密码后，本次登录保持有效。其他登录会话将自动退出，请先保存其他设备上的编辑。</p></div>
+            <div className={styles.cardHeading}>
+              <h2 id="password-heading">登录安全</h2>
+              <p>改密后仅保留本次登录，请先保存其他设备上的编辑。</p>
+            </div>
             <form className={styles.form} onSubmit={changePassword} aria-busy={savingPassword} onChange={() => { setPasswordMessage(""); setPasswordError(null); }}>
-              <label className={styles.field}>当前密码<input type="password" name="currentPassword" autoComplete="current-password" required maxLength={128} value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} disabled={busy} /></label>
-              <div className={styles.fieldRow}>
+              <div className={`${styles.fieldRow} ${styles.passwordFields}`}>
+                <label className={styles.field}>当前密码<input type="password" name="currentPassword" autoComplete="current-password" required maxLength={128} value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} disabled={busy} /></label>
                 <label className={styles.field}>新密码<input type="password" name="newPassword" autoComplete="new-password" required minLength={8} maxLength={128}
                   value={newPassword} onChange={(event) => setNewPassword(event.target.value)} disabled={busy}
                   aria-invalid={passwordError?.field === "newPassword"} aria-describedby={passwordError?.field === "newPassword" ? "new-password-error" : "new-password-help"} /></label>
@@ -186,10 +200,17 @@ export default function AccountProfile() {
               </p>
               {passwordError && <p id="new-password-error" className={styles.error} role="alert">{passwordError.message}</p>}
               {passwordMessage && <p className={styles.success} role="status">{passwordMessage}</p>}
-              <div className={styles.formActions}><button className={styles.secondaryButton} type="submit" disabled={busy}>{savingPassword ? "正在更新…" : "更新密码"}</button></div>
+              <div className={styles.formActions}><button className={styles.primaryButton} type="submit" disabled={busy}>{savingPassword ? "正在更新…" : "更新密码"}</button></div>
             </form>
           </section>
-          <section className={`${styles.accountCard} ${styles.signOutCard}`} aria-labelledby="sign-out-heading"><div><h2 id="sign-out-heading">退出登录</h2><p>退出前会保存待同步的数据，之后仍可查询股票。</p>{logoutError && <p className={styles.error} role="alert">{logoutError}</p>}</div><button className={styles.secondaryButton} type="button" onClick={() => void signOut()} disabled={busy}>{loggingOut ? "正在保存并退出…" : "退出登录"}</button></section>
+          <section className={`${styles.accountCard} ${styles.signOutCard}`} aria-labelledby="sign-out-heading">
+            <div>
+              <h2 id="sign-out-heading">退出登录</h2>
+              <p>退出前会保存待同步的数据，之后仍可查询股票。</p>
+              {logoutError && <p className={styles.error} role="alert">{logoutError}</p>}
+            </div>
+            <button className={styles.secondaryButton} type="button" onClick={() => void signOut()} disabled={busy}>{loggingOut ? "正在保存并退出…" : "退出登录"}</button>
+          </section>
         </div>
       </div>
     </main>

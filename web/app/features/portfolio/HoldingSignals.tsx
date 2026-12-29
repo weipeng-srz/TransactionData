@@ -180,14 +180,16 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
       </button>
       <div className={styles.evidence}>
         <small>触发 K 线 {record.date} {record.time} {marketOf(stock) === "US" ? "美东时间" : "北京时间"} · 首次观测 {firstSeen ? marketTime(marketOf(stock), firstSeen) : "未知"}</small>
-        {record.period === "1m" && record.firstConfirmedAt ? <small>
-          首次确认快照 {marketTime(marketOf(stock), record.firstConfirmedAt)}{record.confirmationSource === "derived" && "（推算）"}
-          {" · "}引擎计算完成 {delivery.evaluatedAt ? marketTime(marketOf(stock), delivery.evaluatedAt) : "未知"}
-          {" · "}首次确认后本机可用 {delivery.availableAt ? marketTime(marketOf(stock), delivery.availableAt) : "未知"}
-          {" · "}账户接收 {delivery.receivedAt ? marketTime(marketOf(stock), delivery.receivedAt) : "未知"}
-          {" · "}{delivery.deliveryStatus} · 最近复核 {record.lastReviewedAt ? marketTime(marketOf(stock), record.lastReviewedAt) : "未知"}
-          {" · "}距触发 {delayText(delivery.arrivalMs)}{delivery.retried ? " · 同步重传" : ""}
-        </small> : null}
+        {record.period === "1m" && record.firstConfirmedAt ? <>
+          <dl className={styles.eventTimes}>
+            <div><dt>首次确认快照{record.confirmationSource === "derived" && "（推算）"}</dt><dd>{marketTime(marketOf(stock), record.firstConfirmedAt)}</dd></div>
+            <div><dt>首次确认后本机可用</dt><dd>{delivery.availableAt ? marketTime(marketOf(stock), delivery.availableAt) : "未知"}</dd></div>
+            <div><dt>账户接收</dt><dd>{delivery.receivedAt ? marketTime(marketOf(stock), delivery.receivedAt) : "未知"}</dd></div>
+            <div><dt>最近复核</dt><dd>{record.lastReviewedAt ? marketTime(marketOf(stock), record.lastReviewedAt) : "未知"}</dd></div>
+          </dl>
+          <small>{delivery.deliveryStatus} · 距触发 {delayText(delivery.arrivalMs)}{delivery.retried ? " · 同步重传" : ""}
+            {" · "}引擎计算完成 {delivery.evaluatedAt ? marketTime(marketOf(stock), delivery.evaluatedAt) : "未知"}</small>
+        </> : null}
         {record.period === "1m" && record.firstConfirmedAt && <TimelineVisibility key={entry.timelineKey + record.firstConfirmedAt}
           id={entry.timelineKey + "|" + record.firstConfirmedAt} market={marketOf(stock)} visible={visible} notifiedAt={entry.notifiedAt} />}
         <SignalInspection signal={record} currency={currencyOf(stock)} source={source} annotation={annotation}
@@ -273,8 +275,8 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
           }} disabled={!page}>{timelineCategories[key]} {page ? counts[key] : "—"}</button>)}
         <button type="button" onClick={() => { setFilters(defaultFilters); setCategory(""); setShowHistorical(false); }}>清空筛选</button>
       </div>
-      {page && <p>已加载记录中，{category ? timelineCategories[category] : "全部分类"}共 {selected.length} 条，补录或晚到 {historical.length} 条
-        （已读 {historical.length - historicalUnread}，未读 {historicalUnread}）。分类可重叠，例如补录的信号也可能已失效。导出包含全部匹配页。</p>}
+      {page && <p>已加载 · {category ? timelineCategories[category] : "全部分类"} {selected.length} 条 · 补录或晚到 {historical.length} 条
+        （已读 {historical.length - historicalUnread}，未读 {historicalUnread}）。分类可重叠，导出包含全部匹配页。</p>}
       <details className={styles.coverage}>
         <summary>哪些记录属于补录或晚到？</summary>
         <p>包括初始化补录、缺口补采及首次确认到达晚于触发 K 线超过 2 分钟的记录。未确认看首次到达，旧数据缺接收时间时按观测估算，时间未知不计新增。</p>

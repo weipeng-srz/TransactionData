@@ -448,7 +448,9 @@ async function fetchText(endpoint: string | URL, encoding: "utf-8" | "gbk", sign
 }
 
 async function fetchProviderText(endpoint: string | URL, encoding: "utf-8" | "gbk", referer: string, signal?: AbortSignal, label = "备用实时行情"): Promise<string> {
-  const deadline = createRequestDeadline(signal, 10_000);
+  // Up to three sequential legs (primary, fallback, minute-only recovery)
+  // plus the 1.8s gap check must fit the monitor's 18s quote deadline.
+  const deadline = createRequestDeadline(signal, 5_000);
   try {
     return await deadline.run(async () => {
       const response = await fetch(endpoint, {

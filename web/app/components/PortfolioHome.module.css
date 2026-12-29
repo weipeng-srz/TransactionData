@@ -231,12 +231,15 @@
 .workspaceHeading {
   margin-bottom: 20px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
 }
 .workspaceHeading button { min-height: 44px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--portfolio-border); background: var(--portfolio-surface); color: var(--portfolio-blue); cursor: pointer; font-size: 14px; font-weight: 600; }
 .workspaceHeading button:hover { border-color: currentColor; }
+.workspaceHeading .addStock { background: #0066cf; color: white; border-color: transparent; }
+.workspaceHeading .addStock:hover { background: #005ab6; }
 .workspaceHeading h1 { margin: 0; color: var(--portfolio-text); font-size: clamp(21px, 2.2vw, 28px); font-weight: 680; letter-spacing: -.035em; line-height: 1.3; }
 
 .sectionShortcuts {
@@ -270,22 +273,6 @@
 .sectionShortcuts a span { min-width: 22px; padding: 2px 6px; border-radius: 6px; color: var(--portfolio-blue); background: color-mix(in srgb, var(--portfolio-blue) 9%, transparent); text-align: center; font-size: 11px; }
 .chapterAnchor { scroll-margin-top: 160px; }
 
-.getStarted {
-  margin-bottom: 20px;
-  padding: 24px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  border: 1px solid color-mix(in srgb, var(--portfolio-blue) 24%, var(--portfolio-border));
-  border-radius: 20px;
-  background: color-mix(in srgb, var(--portfolio-blue) 5%, var(--portfolio-surface-solid));
-}
-.getStarted h2 { margin: 0 0 8px; font-size: 19px; font-weight: 650; letter-spacing: -.025em; }
-.getStarted p { margin: 0; color: var(--portfolio-secondary); font-size: 13px; line-height: 1.65; }
-.getStarted button { min-height: 44px; padding: 0 18px; flex-shrink: 0; border: 0; border-radius: 12px; color: #fff; background: var(--portfolio-blue); cursor: pointer; font-size: 13px; font-weight: 600; }
-.getStarted button span { margin-left: 10px; }
-
 @media (min-width: 821px) {
   .page .chapterAnchor { display: block; }
 }
@@ -297,8 +284,6 @@
   .workspaceHeading { margin: 4px 3px 12px; }
   .sectionShortcuts { display: none; }
   .workspaceHeading h1 { font-size: 21px; }
-  .getStarted { margin-bottom: 0; padding: 20px; align-items: stretch; flex-direction: column; gap: 16px; }
-  .getStarted h2 { font-size: 18px; }
 }
 
 .listHeader p {
@@ -440,13 +425,12 @@
   min-height: 104px;
   padding: 18px 22px;
   display: grid;
-  grid-template-columns: minmax(260px, 1fr) auto minmax(210px, auto);
+  grid-template-columns: minmax(175px, auto) minmax(0, 1fr) minmax(210px, 330px);
   align-items: center;
   gap: 18px 28px;
   border-bottom: 1px solid var(--portfolio-border);
 }
 
-.returnsHeader > div:first-child p { margin: 0; color: var(--portfolio-blue); font-size: 11px; font-weight: 720; letter-spacing: .12em; }
 .returnsHeader h2 { margin: 5px 0 0; font-size: 20px; font-weight: 680; letter-spacing: -.035em; }
 .returnsHeader > div:first-child > small { margin-top: 5px; display: block; color: var(--portfolio-tertiary); font-size: 11px; line-height: 1.5; }
 
@@ -526,11 +510,10 @@
 .totalReturnCard { background: linear-gradient(145deg, color-mix(in srgb, var(--portfolio-blue) 11%, var(--portfolio-surface-solid)), color-mix(in srgb, var(--portfolio-blue) 4%, var(--portfolio-surface-solid))); }
 .totalReturnCard .returnPrimary > strong { color: var(--portfolio-blue); }
 
-.returnsFormula { min-height: 50px; padding: 10px 21px; display: flex; align-items: center; justify-content: space-between; gap: 16px; border-top: 1px solid var(--portfolio-border); background: color-mix(in srgb, var(--portfolio-muted-surface) 70%, transparent); }
-.returnsFormula > div { min-width: 0; display: flex; align-items: center; gap: 8px; }
-.returnsFormula b { padding: 4px 7px; border-radius: 7px; background: color-mix(in srgb, var(--portfolio-blue) 11%, transparent); color: var(--portfolio-blue); font-size: 11px; }
-.returnsFormula span { color: var(--portfolio-secondary); font: 620 11px var(--mono); }
-.returnsFormula > small { color: var(--portfolio-tertiary); font-size: 11px; line-height: 1.45; text-align: right; }
+.returnsFormula { padding: 4px 20px; border-top: 1px solid var(--portfolio-border); font-size: 13px; line-height: 1.6; color: var(--portfolio-secondary); }
+.returnsFormula p { margin: 0 0 8px; }
+.returnsFormula summary, .performanceNote summary { cursor: pointer; color: var(--portfolio-blue); padding-block: 6px; }
+.returnsFormula summary:hover, .performanceNote summary:hover { text-decoration: underline; }
 
 .decisionBrief {
   margin-top: 18px;
@@ -550,7 +533,6 @@
   gap: 20px;
 }
 
-.decisionBrief > header p { margin: 0; color: var(--portfolio-blue); font-size: 11px; font-weight: 720; letter-spacing: .11em; }
 .decisionBrief > header h2 { margin: 5px 0 0; font-size: 17px; font-weight: 660; letter-spacing: -.03em; }
 .decisionBrief > header > span { color: var(--portfolio-tertiary); font-size: 11px; }
 
@@ -596,7 +578,7 @@
 }
 
 .performanceMetrics small { font-size: 11px; line-height: 1.35; }
-.performanceMetrics b { min-width: 0; overflow: hidden; font: 650 11px/1.4 var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.performanceMetrics b { min-width: 0; font: 650 13px/1.4 var(--mono); overflow-wrap: anywhere; }
 
 .verificationLine {
   margin: 0;
@@ -608,7 +590,7 @@
 .verificationLine > span { color: var(--portfolio-tertiary); font-size: 11px; font-weight: 520; line-height: 1.45; letter-spacing: 0; overflow-wrap: anywhere; }
 .verified { background: color-mix(in srgb, var(--portfolio-green) 12%, transparent); color: var(--portfolio-green); }
 .needsReview { background: color-mix(in srgb, var(--portfolio-red) 10%, transparent); color: var(--portfolio-red); }
-.performanceNote { font-size: 11px !important; line-height: 1.45 !important; }
+.performanceNote { font-size: 13px; line-height: 1.55; }
 
 .exposureStrip {
   margin-top: 9px;
@@ -903,6 +885,8 @@
 }
 
 .listActions > button:hover:not(:disabled) { color: var(--portfolio-blue); background: var(--portfolio-muted-surface); }
+.listActions > .refreshQuotes:not(:disabled) { color: var(--portfolio-blue); border-color: color-mix(in srgb, currentColor 25%, transparent); background: color-mix(in srgb, currentColor 6%, transparent); }
+.listActions > .refreshQuotes:hover:not(:disabled) { border-color: currentColor; }
 .listActions > button:disabled { opacity: 0.52; cursor: default; }
 .listActions svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 
@@ -1011,7 +995,7 @@
 }
 
 .positionModal {
-  width: min(100%, 480px);
+  width: min(100%, 540px);
   max-height: min(720px, calc(100dvh - 48px));
   overflow-x: hidden;
   overflow-y: auto;
@@ -1034,6 +1018,16 @@
 }
 
 .modalIdentity { display: flex; align-items: center; gap: 13px; min-width: 0; overflow-wrap: anywhere; }
+.stockAvatar {
+  flex: 0 0 42px;
+  display: grid;
+  place-items: center;
+  height: 42px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--portfolio-blue) 10%, var(--portfolio-surface-solid));
+  color: var(--portfolio-blue);
+  font-weight: 650;
+}
 .modalIdentity > div { min-width: 0; display: grid; gap: 3px; }
 .modalIdentity p { margin: 0; color: var(--portfolio-blue); font-size: 11px; font-weight: 700; letter-spacing: .08em; }
 .modalIdentity h2 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -.03em; }
@@ -1059,23 +1053,44 @@
 
 .modalClose:hover { color: var(--portfolio-text); background: color-mix(in srgb, var(--portfolio-blue) 9%, var(--portfolio-muted-surface)); }
 
-.positionFields {
-  padding: 20px 22px;
+.positionModal :global(.trade-fields) {
+  margin: 0;
+  padding: 16px 22px 0;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 188px), 1fr));
+  gap: 5px 13px;
+  border: 0;
+  background: transparent;
+  color: var(--portfolio-secondary);
+}
+.positionModal :global(.trade-fields) label {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  margin: 0 0 4px;
+  justify-content: stretch;
+  font-weight: 580;
+}
+.positionModal :global(.trade-fields) :is(input, select) { width: 100%; min-width: 0; min-height: 44px; padding-inline: 10px; border-radius: 10px; color: var(--portfolio-text); }
+.positionModal :global(.trade-fields) :is(details, small) { grid-column: 1 / -1; font-size: 12px; line-height: 1.6; }
+.positionModal :global(.trade-fields) summary { cursor: pointer; color: var(--portfolio-blue); }
+.positionFields {
+  padding: 14px 22px 18px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 13px;
 }
 
-.positionFields label { display: grid; gap: 7px; }
+.positionFields label { display: grid; min-width: 0; gap: 7px; }
 .positionFields label > span { color: var(--portfolio-secondary); font-size: 11px; font-weight: 580; }
-.positionFields label > div { height: 48px; padding: 0 12px; display: flex; align-items: center; gap: 7px; border: 1px solid var(--portfolio-border-strong); border-radius: 12px; background: var(--portfolio-muted-surface); }
+.positionFields label > div { min-width: 0; height: 46px; padding: 0 12px; display: flex; align-items: center; gap: 7px; border: 1px solid var(--portfolio-border-strong); border-radius: 10px; background: var(--apple-control-fill); }
 .positionFields input { min-width: 0; flex: 1; border: 0; outline: 0; background: transparent; color: var(--portfolio-text); font-size: 14px; font-weight: 610; }
 .positionFields input::placeholder { color: var(--portfolio-tertiary); font-weight: 450; }
 .positionFields em,
 .positionFields b { color: var(--portfolio-tertiary); font-size: 11px; font-style: normal; font-weight: 560; }
 
 .positionPreview {
-  margin: 0 22px;
+  margin: 0 22px 16px;
   padding: 16px;
   display: grid;
   grid-template-columns: 1fr auto;
@@ -1098,7 +1113,9 @@
 }
 .positionPreview button:disabled { opacity: .65; cursor: default; }
 
-.modalError { margin: 13px 22px 0; color: var(--portfolio-red); font-size: 11px; }
+.positionPreview[role="alert"] { margin-top: 18px; background: color-mix(in srgb, var(--portfolio-red) 7%, var(--portfolio-surface-solid)); }
+.positionPreview[role="alert"] > span { color: var(--portfolio-red); font-weight: 650; }
+.modalError { margin: 12px 22px; color: var(--portfolio-red); font-size: 14px; line-height: 1.55; }
 
 .positionModal > footer {
   min-height: 74px;
@@ -1111,11 +1128,11 @@
 }
 
 .positionModal > footer > div { display: flex; gap: 8px; }
-.positionModal > footer button { min-height: 42px; padding: 0 16px; border-radius: 10px; font-size: 11px; font-weight: 620; cursor: pointer; transition: filter 150ms ease, background 150ms ease, color 150ms ease, transform 150ms ease; }
+.positionModal > footer button { min-height: 44px; padding: 0 16px; border-radius: 10px; font-size: 14px; font-weight: 620; cursor: pointer; transition: filter 150ms ease, background 150ms ease, color 150ms ease, transform 150ms ease; }
 .positionModal > footer button:hover { filter: brightness(1.04); }
 .clearButton { padding-left: 0 !important; border: 0; background: transparent; color: var(--portfolio-red); }
 .cancelButton { border: 1px solid var(--portfolio-border); background: var(--portfolio-surface-solid); color: var(--portfolio-secondary); }
-.saveButton { border: 0; background: var(--portfolio-blue); color: white; }
+.saveButton { border: 0; background: #0066cf; color: white; }
 
 .toast {
   width: max-content;
@@ -1220,8 +1237,9 @@
     scroll-snap-align: start;
   }
   .totalReturnCard { grid-column: auto; }
-  .returnsFormula { padding: 11px 16px; align-items: flex-start; flex-direction: column; gap: 6px; }
-  .returnsFormula > small { text-align: left; }
+  .returnsFormula { padding: 0 16px; }
+  .returnsFormula summary, .performanceNote summary { min-height: 44px; align-content: center; }
+  .positionModal :global(.trade-fields) :is(input, select) { font-size: 16px; }
   .decisionBrief { margin-top: 12px; padding: 16px 12px 13px; border-radius: var(--platform-panel-radius); }
   .decisionBrief > header { padding: 0 3px 13px; align-items: center; }
   .decisionBrief > header > span { display: none; }
@@ -1279,6 +1297,8 @@
   .listActions > button { width: 100%; padding: 0; justify-content: center; font-size: 0; }
   .listActions svg { width: 16px; height: 16px; }
   .positionFields { grid-template-columns: 1fr; }
+  .positionPreview { grid-template-columns: minmax(0, 1fr); }
+  .positionPreview strong { grid-row: auto; grid-column: 1; text-align: left; max-width: 100%; }
   .positionModal > footer { align-items: stretch; flex-direction: column-reverse; }
   .positionModal > footer > div { display: grid; grid-template-columns: 1fr 1fr; }
   .clearButton { width: 100%; }
@@ -1353,7 +1373,6 @@
 .decisionGrid small,
 .globalMetric footer small,
 .listHeader p,
-.decisionBrief > header p,
 .globalMarketHeader p {
   line-height: 1.5;
 }
@@ -1426,6 +1445,7 @@
 .page :is(input, select):focus {
   border-color: color-mix(in srgb, var(--portfolio-blue) 64%, var(--apple-control-stroke));
 }
+.page :is(.positionFields, .fxRateField) input:not(:disabled) { background: transparent; outline: none; box-shadow: none; }
 
 .searchField:focus-within,
 .fxRateField:focus-within,
@@ -1572,8 +1592,6 @@
   line-height: 1.6;
 }
 
-.returnsFormula,
-.returnsFormula > small,
 .marketReturnCard > header small,
 .returnPrimary > small,
 .fxRateField > small,
@@ -1589,7 +1607,6 @@
 
 @media (max-width: 820px) {
   .returnsHeader { gap: 12px; grid-template-columns: minmax(0, 1fr); }
-  .returnsHeader > div:first-child p { display: none; }
   .returnsHeader h2 { font-size: 20px; margin: 0; }
   .returnsHeaderMeta { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); align-items: end; gap: 4px 12px; }
   .returnsHeaderMeta > span { font-size: 12px; }
@@ -1710,7 +1727,8 @@
 .coverageCounts b[data-partial="true"] { color: var(--portfolio-amber); }
 .coverageAction { margin-inline-start: 12px; color: var(--portfolio-blue); font-weight: 550; white-space: nowrap; }
 .quoteCoverage p { margin: .35rem 0 0; }
-.feedFailure { color: var(--portfolio-red); }
+.feedFailure, .coverageOld { display: inline-block; margin-inline-start: 12px; color: var(--portfolio-red); }
+.coverageOld { color: var(--portfolio-amber); }
 .feedIssue { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding-block: 9px; border-bottom: 1px solid var(--portfolio-border); }
 .feedIssue strong { color: var(--portfolio-text); overflow-wrap: anywhere; }
 .feedIssue span { flex: 1 1 360px; overflow-wrap: anywhere; }
@@ -1785,13 +1803,12 @@
   .chapterAnchor, .holdingsOverview { scroll-margin-top: calc(var(--desktop-banner-offset, 88px) + 64px); }
   .workspaceHeading { margin-bottom: 10px; }
   .content > [role="tabpanel"] { padding-top: 8px; }
-  .getStarted { margin: 16px 0 0; }
   .watchlistCard { margin-top: 12px; }
   .holdingsOverview[hidden] + .watchlistCard { margin-top: 0; }
   .listHeader { min-height: 0; padding: 12px 20px; align-items: center; gap: 14px; }
   .listHeader > div:first-child { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; }
   .listHeader h2 { margin: 0; font-size: 19px; }
-  .listHeader p, .returnsHeader > div:first-child p { display: none; }
+  .listHeader p { display: none; }
   .listHeader > div:first-child > span { margin-top: 0; font-size: 12px; }
   .signalJump { margin: 0; font-size: 13px; }
   .signalJump:hover { text-decoration: underline; }
@@ -1832,17 +1849,12 @@
   .returnMarketSwitch button:hover { color: var(--portfolio-blue); }
   .returnsFormula {
     grid-area: 2 / 2;
-    justify-content: flex-end;
-    flex-wrap: wrap;
-    gap: 2px 14px;
-    padding: 6px 20px;
+    align-content: center;
+    text-align: right;
     border-top: 0;
     border-bottom: 1px solid var(--portfolio-border);
-    background: transparent;
   }
-  .returnsFormula span { font-size: 12px; }
   .marketReturnCard { min-height: 0; align-content: start; padding: 12px 18px; gap: 8px 14px; }
-  .holdingsOverview[data-empty="false"] .fxRateField:not(.fxRateInvalid) > small { display: none; }
   .returnDetails { align-content: start; gap: 12px; }
   .returnDetails > div { align-content: start; }
   .returnDetails dt { font-size: 13px; }
@@ -1866,7 +1878,7 @@
   .returnDetails dd small { display: block; margin: 4px 0 0; }
   .returnDetails > div { gap: 3px; }
   .returnsMarkets .marketReturnCard > header { min-height: 30px; }
-  .fxRateField { grid-template-columns: auto minmax(135px, 160px); align-items: center; gap: 3px 8px; }
+  .fxRateField { grid-template-columns: auto minmax(135px, 160px); justify-content: end; align-items: center; gap: 3px 8px; }
   .fxRateField small { grid-column: 1 / -1; text-align: right; }
 }
 @media (min-width: 821px) and (max-width: 1100px) {

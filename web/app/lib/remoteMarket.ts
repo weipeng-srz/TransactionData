@@ -58,14 +58,18 @@ export async function fetchRemoteMarketCsv(request: RemoteMarketRequest, signal?
   const symbol = toSinaSymbol(request.code, request.kind);
   signal?.throwIfAborted();
   const batch = createRequestDeadline(signal, 14_000);
+  // Lookup and float are optional. Give them a shorter shared budget so a
+  // stalled response cannot exhaust the deadline for prices and factors.
+  const details = createRequestDeadline(batch.signal, 2_500);
   const [{ rows, fetchedAt }, name, factors, marketProfile] = await batch.run(() => Promise.all([
     fetchKlines(symbol, request.days, batch.signal),
-    resolveName(request.code, request.kind, batch.signal),
+    resolveName(request.code, request.kind, details.signal),
     request.kind === "stock" ? fetchFactors(symbol, batch.signal) : Promise.resolve([] as FactorEvent[]),
-    request.kind === "stock" ? fetchMarketProfile(symbol, request.code, batch.signal).catch(() => null) : Promise.resolve(null),
+    request.kind === "stock" ? fetchMarketProfile(symbol, request.code, details.signal).catch(() => null) : Promise.resolve(null),
   ])).finally(() => {
     // When a required source fails, stop the remaining optional lookups too.
     batch.cancel();
+    details.dispose();
     batch.dispose();
   });
   if (!rows.length) throw new Error("行情服务没有返回可用的历史数据");

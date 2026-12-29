@@ -12,7 +12,7 @@ export default function HoldingTurnoverMetric({ code, market, date }: { code: st
   const profile = reading?.profile;
   const stale = error || value?.delayed || pending;
   return <div ref={node} className={styles.metric}>
-    <dt>同刻量能 · 当日累计 ÷ 前 20 个交易日同刻中位数</dt>
+    <dt>同刻量能</dt>
     <dd>
       {!covered ? <span>同刻量能未覆盖</span> : <>
         {pending && <span>{reading ? "更新中" : "同刻量能加载中"}</span>}
@@ -27,14 +27,15 @@ export default function HoldingTurnoverMetric({ code, market, date }: { code: st
             <strong>量比 {multiple(value.volumeRatio)}</strong><span>样本 {value.volumeSampleCount}/20</span>
             {value.reason && <small>成交额 · {value.reason}</small>}
             {value.volumeReason && <small>成交量 · {value.volumeReason}</small>}
-            <small>累计 {value.volume == null ? "股数缺失" : formatShares(value.volume)} · {money(value.amount)}
-              {" · "}VWAP {value.vwap == null ? "待核验" : `¥${formatNumber(value.vwap, 3)}`} · 截点换手率 {value.turnoverPct == null ? "待核验" : `${formatNumber(value.turnoverPct, 2)}%`}</small>
+            <small>VWAP {value.vwap == null ? "待核验" : `¥${formatNumber(value.vwap, 3)}`} · 截点换手率 {value.turnoverPct == null ? "待核验" : `${formatNumber(value.turnoverPct, 2)}%`}</small>
           </> : null}
           {profile ? <small>腾讯 {profile.date} {profile.time} 流通 A 股 {profile.listedAShares.toLocaleString("zh-CN")} 股
             {profile.quotedTurnoverPct != null ? ` · 报价换手率 ${formatNumber(profile.quotedTurnoverPct, 2)}%` : ""}</small>
             : value.time && <small>{reading.profileError || "缺少同日可核验流通 A 股本"}，无法计算换手率</small>}
           {value.time && <details>
-            <summary>计算口径及历史同期样本</summary>
+            <summary>累计量额、计算口径与同刻样本</summary>
+            <p>累计 {value.volume == null ? "股数缺失" : formatShares(value.volume)} · {money(value.amount)}</p>
+            <p>额比与量比分别用当日累计值除以前 20 个交易日的同刻中位数。</p>
             <p>VWAP 为累计成交额（元）÷ 累计股数。截点换手率为累计股数 ÷ 同日流通 A 股本。报价与五分钟线的来源、截止时间或统计范围可能不同。</p>
             <p>各交易日只累计到 {value.time}，缺根、重复或无成交不计入对应样本。未满 20 日不计算倍数。</p>
             <table aria-label="历史同刻成交量与成交额">

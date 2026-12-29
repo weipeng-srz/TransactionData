@@ -13,13 +13,12 @@ function StockScoreCard({ report, stockName }: { report: StockScoreReport; stock
     <section className={`stock-score-card is-${report.signal.tone}`} id="stock-score" aria-labelledby="stock-score-title">
       <header className="stock-score-header">
         <div>
-          <p className="eyebrow">EIGHT-DIMENSION RESEARCH SCORE</p>
           <h2 id="stock-score-title">八维研究评分</h2>
-          <span>基于行情、资金、财务、估值、舆情与风险证据；维度权重经 1000 股历史样本校准</span>
+          <span>{stockName || "当前股票"} · 缺失项按中性处理</span>
         </div>
         <div className="stock-score-meta">
           <span>评分证据覆盖 <strong>{report.coverage}%</strong></span>
-          <small>缺失项按中性处理 · 自动随 {stockName || "当前股票"} 数据更新</small>
+          <small>分数用于比较证据强弱，不预测收益</small>
         </div>
       </header>
 
@@ -38,7 +37,11 @@ function StockScoreCard({ report, stockName }: { report: StockScoreReport; stock
             <strong>{report.signal.headline}</strong>
             <p>{report.signal.description}</p>
           </div>
-          <p className="stock-score-disclaimer">评分用于比较证据强弱，不代表分数与收益线性成正比；低覆盖维度会向 50 分收缩，趋势与动量同时过热会触发扣分。交易前请核对数据时效、估值口径与自身风险承受能力。</p>
+          <details className="stock-score-disclaimer">
+            <summary>评分规则与限制</summary>
+            <p>维度权重经 1000 股历史样本校准。低覆盖维度向 50 分收缩，趋势与动量同时过热会扣分。</p>
+            <p>交易前请核对数据时效、估值口径与自身风险承受能力。</p>
+          </details>
           <dl className="stock-score-guardrails" aria-label="交易前检查">
             <div><dt>评分证据覆盖</dt><dd>{report.coverage}%</dd></div>
             <div><dt>主要短板</dt><dd>{weakestDimension?.label ?? "待识别"} {weakestDimension?.score ?? "—"}</dd></div>
@@ -67,14 +70,17 @@ function StockScoreCard({ report, stockName }: { report: StockScoreReport; stock
                 <div><span>{dimension.label}</span><small>{dimension.summary} · 覆盖 {dimension.coverage}%</small></div>
                 <strong>{dimension.score}</strong>
               </div>
-              <ul>
-                {dimension.reasons.map((reason, index) => (
-                  <li className={`is-${reason.tone}`} key={`${dimension.key}-${index}`}>
-                    <i aria-hidden="true">{reason.tone === "positive" ? "+" : reason.tone === "negative" ? "−" : "·"}</i>
-                    <span>{reason.text}</span>
-                  </li>
-                ))}
-              </ul>
+              <details className="dimension-reasons">
+                <summary>查看依据 · {dimension.reasons.length} 项</summary>
+                <ul>
+                  {dimension.reasons.map((reason, index) => (
+                    <li className={`is-${reason.tone}`} key={`${dimension.key}-${index}`}>
+                      <i aria-hidden="true">{reason.tone === "positive" ? "+" : reason.tone === "negative" ? "−" : "·"}</i>
+                      <span>{reason.text}</span>
+                    </li>
+                  ))}
+                </ul>
+              </details>
             </article>
           ))}
         </section>

@@ -71,7 +71,7 @@ export default function PriceMonitors({ stocks, holdings, quotes, positions, use
     <summary>{positions ? "持仓加减仓监控" : "自选首次建仓监控"} · {paused ? "暂停 · 持仓待核对" : `${tracked.length} 条`}
       <span role="status"> {states.filter(row => row.state.startsWith("达到")).map(row => row.stock.name + " " + row.state).join(" · ")}</span>
     </summary>
-    <p>页面运行时按最新盘中原价检查。报价、日 K 或分时未核验时暂停。条件只供观察，不自动交易。</p>
+    <p>仅在本页运行时核对盘中原价。报价、日 K 或分时未核验时暂停，不自动交易。</p>
     <form key={id} onSubmit={event => {
       event.preventDefault();
       if (locked) return;
@@ -82,11 +82,11 @@ export default function PriceMonitors({ stocks, holdings, quotes, positions, use
       if (!validRule(entry)) return setMessage("请填写有效价格，减仓价应低于加仓价");
       save({ ...monitors, [id]: { ...entry, history: rule?.history ?? [] } });
     }}>
-      <select aria-label="监控证券" value={key} disabled={paused} onChange={event => { setSelection(event.target.value); setMessage(""); }}>
+      <label>监控证券<select aria-label="监控证券" value={key} disabled={paused} onChange={event => { setSelection(event.target.value); setMessage(""); }}>
         {eligible.map(item => <option key={stockStorageKey(item)} value={stockStorageKey(item)}>{item.name} {stockStorageKey(item)}</option>)}
-      </select>
-      <label>{positions ? "加仓" : "首次建仓"} ≥ <input name="above" type="number" inputMode="decimal" step="any" min="0" disabled={paused} defaultValue={rule?.above} /> {currency}</label>
-      {positions && <label>减仓 ≤ <input name="below" type="number" inputMode="decimal" step="any" min="0" disabled={paused} defaultValue={rule?.below} /> {currency}</label>}
+      </select></label>
+      <label>{positions ? "加仓" : "首次建仓"} ≥（{currency}）<input name="above" type="number" inputMode="decimal" step="any" min="0" placeholder="触发价格" disabled={paused} defaultValue={rule?.above} /></label>
+      {positions && <label>减仓 ≤（{currency}）<input name="below" type="number" inputMode="decimal" step="any" min="0" placeholder="触发价格" disabled={paused} defaultValue={rule?.below} /></label>}
       <button type="submit" disabled={locked}>保存条件</button>
       {rule && <button type="button" disabled={locked} onClick={() => {
         if (!window.confirm("移除此监控及其变化记录？")) return;

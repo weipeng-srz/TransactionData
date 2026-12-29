@@ -18,6 +18,8 @@
 | 查 7 个页面、26 个应用 API、4 个本机服务路径 | [接口矩阵](../web/tests/api-endpoint-matrix.test.mjs)、[应用路由](../web/app/api)、[Worker](../web/worker/index.ts)、[监控接口](../web/app/lib/monitorService.ts) |
 | 请求限制、非 UTF-8 输入、重复参数、读取超时 | [requestBody.ts](../web/app/lib/requestBody.ts) → [boundedText.ts](../web/app/lib/boundedText.ts) 和 [requestDeadline.ts](../web/app/lib/requestDeadline.ts) → [输入回归](../web/tests/api-request-integrity.test.mjs) |
 | 上游来源、降级和复用 | [数据来源](data-sources.md)、[沪深适配器回归](../web/tests/cn-provider-integrity.test.mjs)、[美股适配器回归](../web/tests/us-provider-integrity.test.mjs)、[财报回归](../web/tests/financial-integrity.test.mjs) |
+| 两市行情异常与恢复 | [Worker 复用](../web/app/lib/marketSnapshotCache.ts)、[美股分钟归档](../web/app/lib/usMinuteArchive.ts) → [上游超时与恢复](../web/tests/market-upstream-resilience.test.mjs)。[共享行情](../web/app/lib/realtimeFeed.ts) → [分钟隔离和缓存淘汰](../web/tests/realtime-resilience.test.mjs)。[个股页](../web/app/page.tsx) → [分支重试与收盘复核](../web/tests/stock-page-lifecycle.test.mjs) |
+| 导航、按钮与表单 | [全站导航](../web/app/components/SiteBanner.tsx)、[工作区页签](../web/app/components/WorkspaceTabs.module.css)、[共享控件与交互状态](../web/app/apple-refinement.css)、[个股布局](../web/app/experience.css)、[个股页头](../web/app/components/StockWorkspaceHeader.tsx)、[概览](../web/app/components/BeginnerGuideCard.tsx)、[交易输入](../web/app/components/TradeFields.tsx)、[动效回归](../web/tests/hover-motion.test.mjs) |
 | 页面状态、恢复、请求延迟 | [2026-12-28 验收记录](review-2026-12-28.md)含分场景方法、实源异常、接口覆盖和验证边界 |
 
 ## 目录与职责
