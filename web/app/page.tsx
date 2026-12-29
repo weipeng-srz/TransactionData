@@ -52,6 +52,7 @@ import { useResearchPrint } from "./hooks/useResearchPrint";
 import { financialWorkspaceView } from "./lib/financialNavigation";
 import { capturePortfolioReturn, portfolioReturnTop, workspaceAnchor, workspaceNavigationEvent, type PortfolioReturn } from "./lib/workspaceNavigation";
 import workspaceStyles from "./components/StockWorkspace.module.css";
+import initialStyles from "./components/StockInitialLoading.module.css";
 import {
   aggregateCandles,
   analyzeKlineConclusion,
@@ -336,6 +337,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   const initialIdentity = parseStockRoute(initialStockCode) ?? { code: initialStockCode, market: "CN" as const, currency: "CNY" as const };
   const [initialRouteState, setInitialRouteState] = useState<"loading" | "ready" | "error">("loading");
   const [initialRouteError, setInitialRouteError] = useState("");
+  const [resolvedStock, setResolvedStock] = useState<StockIdentity | null>(null);
   const [dataset, setDataset] = useState<ParsedDataset & { dailyHistory?: HoldingDailyHistory }>(initialDataset);
   const [reviewFailed, setReviewFailed] = useState(false);
   const [benchmarkDataset, setBenchmarkDataset] = useState<BenchmarkDataset | null>(null);
@@ -345,10 +347,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   const [marketSourceLabel, setMarketSourceLabel] = useState("演示行情");
   const [newsSourceLabel, setNewsSourceLabel] = useState("等待查询");
   const [financialSourceLabel, setFinancialSourceLabel] = useState("等待查询");
-  const [marketLoad, setMarketLoad] = useState<LoadState>({
-    phase: "success",
-    detail: `${initialDataset.rows.length.toLocaleString("zh-CN")} 条演示分笔已就绪`,
-  });
+  const [marketLoad, setMarketLoad] = useState<LoadState>({ phase: "idle", detail: "等待证券识别" });
   const [newsLoad, setNewsLoad] = useState<LoadState>({
     phase: "idle",
     detail: "输入股票代码或名称后自动获取最新新闻",
@@ -763,7 +762,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     () => lastRow ? analyzeMarketIntent(analyticalDataset, selectedCode, lastRow.date) : null,
     [analyticalDataset, selectedCode, lastRow],
   );
-  const selectedName = dataset.stockNames[selectedCode] ?? "";
+  const selectedName = (dataset.dailyHistory || isDemo ? dataset.stockNames[selectedCode] : resolvedStock?.name) ?? "";
   const dailyStudy = useMemo<DailyStudy>(() => ({
     market: selectedMarket, code: selectedCode, name: selectedName, rule: bsVersion, fee: roundTripCostPct,
     daily: dailyCandles, benchmark: benchmarkCandles, benchmarkCode, benchmarkDataset, dataset,
@@ -946,15 +945,16 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     setFetchingStock(true);
     setError("");
     setPendingQuery(query);
-    // Only a loaded security can retry in place. A new route must resolve its own identity.
-    const inPlace = mode === "retry" && !isDemo && dataset.dailyHistory?.code === selectedCode
-      && query === stockRouteKey(selectedIdentity);
+    // Identity is established before any source returns, even when the first daily history fails.
+    const inPlace = mode === "retry" && !isDemo && resolvedStock
+      && query === stockRouteKey(resolvedStock) && query === stockRouteKey(selectedIdentity);
+    if (!inPlace) setResolvedStock(null);
     const needMarket = !inPlace || marketLoad.phase === "error";
     const needNews = !inPlace || newsLoad.phase === "error";
     const needFinancial = !inPlace || financialLoad.phase === "error";
     if (needMarket) {
       marketVersionRef.current += 1;
-      setMarketLoad({ phase: "loading", detail: `正在加载 ${query}，保留上次图表` });
+      setMarketLoad({ phase: "loading", detail: `正在加载 ${query}` });
     }
     if (needNews) {
       setNewsSourceLabel(`${query} · 新闻`);
@@ -1029,9 +1029,10 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     };
 
     try {
-      const resolved = inPlace ? { ...selectedIdentity, name: selectedName }
+      const resolved = inPlace ? resolvedStock
         : await deadline.run(() => resolveStockQuery(query, deadline.signal));
       if (requestVersion !== requestVersionRef.current) return;
+      setResolvedStock(resolved);
       const normalizedCode = resolved.code;
       const market = resolved.market;
       const endpoints = market === "US" ? {
@@ -1048,9 +1049,9 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
       setPendingQuery(resolvedLabel);
       if (needNews) setNewsSourceLabel(`${resolvedLabel} · 最新新闻`);
       const objective = market === "US" ? fundObjectives.get(normalizedCode) : undefined;
-      const isFund = market === "US" && (inPlace ? identifiedFundCode === normalizedCode || Boolean(objective) : isUSFund(normalizedCode, resolved.name));
+      const isFund = market === "US" && isUSFund(normalizedCode, resolved.name);
       if (needFinancial) setFinancialSourceLabel(`${resolvedLabel} · ${isFund ? "基金资料" : "基本面"}`);
-      if (needMarket) setMarketLoad({ phase: "loading", detail: `正在获取 ${resolvedLabel} 最多约 5 年的${market === "US" ? "美股" : "前复权"}日 K，保留上次图表` });
+      if (needMarket) setMarketLoad({ phase: "loading", detail: `正在获取 ${resolvedLabel} 最多约 5 年的${market === "US" ? "美股" : "前复权"}日 K` });
       if (needFinancial) setFinancialLoad(isFund ? { phase: "idle", detail: objective
         ? `${objective.underlying} · ${fundTarget(objective)} · 公司财报不适用` : "ETF 资料待核验 · 公司财报不适用" }
         : { phase: "loading", detail: market === "US" ? "正在从 SEC 获取 Company Facts…" : "正在获取估值、分红与三张财务报表…" });
@@ -1099,7 +1100,8 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
         .catch((reason) => {
           if (requestController.signal.aborted || requestVersion !== requestVersionRef.current) throw reason;
           const message = deadline.signal.aborted ? "请求超时（15 秒），请重试" : reason instanceof Error ? reason.message : "获取失败";
-          setMarketLoad({ phase: "error", detail: `${message}；仍显示 ${selectedName || selectedCode} 的上一份成功行情` });
+          setMarketLoad({ phase: "error", detail: dataset.dailyHistory
+            ? `${message}；仍显示 ${selectedName || selectedCode} 的上一份成功行情` : message });
           setInitialRouteState((current) => current === "loading" ? "error" : current);
           setInitialRouteError(message);
           reportTelemetry("market_error", performance.now() - sourceStartedAt);
@@ -1140,7 +1142,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
           if (requestVersion !== requestVersionRef.current) return;
           if (parsed?.code !== normalizedCode) throw new Error("基本面证券与请求不匹配");
           if (!Array.isArray(parsed.reports) || !parsed.reports.length || !parsed.reports.every(report => report?.reportDate)
-              || !parsed.snapshot || !parsed.holderStructure || !Array.isArray(parsed.analysis?.periods)
+              || typeof parsed.snapshot?.latestDividendDate !== "string" || !parsed.holderStructure || !Array.isArray(parsed.analysis?.periods)
               || !parsed.analysis.periods.every(period => period?.reportDate)) {
             throw new Error("基本面服务未返回可用数据");
           }
@@ -1188,7 +1190,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
         setPendingQuery("");
       }
     }
-  }, [applyDataset, applyNewsDataset, dataset.dailyHistory, financialLoad.phase, identifiedFundCode, isDemo,
+  }, [applyDataset, applyNewsDataset, dataset.dailyHistory, financialLoad.phase, resolvedStock, isDemo,
     marketLoad.phase, newsLoad.phase, queryText, rememberRecentStock, selectedCode, selectedIdentity, selectedName]);
 
   const resetDemo = () => {
@@ -1460,19 +1462,29 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   const returnToMinutes = stockView === "market" && typeof window !== "undefined" && window.location.hash === "#realtime-trading";
   const authReturnPath = `/?${returnParams}${returnToMinutes ? "#realtime-trading" : ""}`;
   if (initialRouteState !== "ready") {
+    const resolved = resolvedStock && stockRouteKey(resolvedStock) === stockRouteKey(selectedIdentity);
     return (
       <div className="research-page">
-        <SiteBanner activePage="stock" currentStockCode={initialStockCode} authReturnPath={authReturnPath} appearance={appearance} onToggleAppearance={toggleAppearance} onOpenStock={onOpenStock} onOpenPortfolio={onBackHome} statusText={initialRouteState === "loading" ? `正在加载 ${initialStockCode}` : "数据连接待重试"} />
+        <SiteBanner activePage="stock" currentStockCode={selectedCode} currentStockMarket={selectedMarket} authReturnPath={authReturnPath} appearance={appearance} onToggleAppearance={toggleAppearance} onOpenStock={onOpenStock} onOpenPortfolio={onBackHome} statusText={initialRouteState === "loading" ? `正在加载 ${initialStockCode}` : resolved ? "日 K 待重试" : "证券识别待重试"} />
         <StockInitialLoading
           code={initialStockCode}
           backLabel={user ? "返回工作台" : "返回股票查询"}
           phase={initialRouteState}
           error={initialRouteError}
+          resolved={Boolean(resolved)}
+          busy={fetchingStock}
+          market={selectedMarket}
+          loads={{ market: marketLoad, financial: financialLoad, news: newsLoad }}
+          financial={resolved && financialLoad.phase === "success" && financialDataset.code === selectedCode
+            ? { reports: financialDataset.reports, source: financialDataset.source } : undefined}
+          news={resolved && newsLoad.phase === "success" ? visibleNews : undefined}
+          freshness={freshness}
           onBackHome={onBackHome}
           onRetry={() => {
+            if (fetchingStock) return;
             setInitialRouteState("loading");
             setInitialRouteError("");
-            void fetchStockData(initialStockCode);
+            void fetchStockData(stockRouteKey(selectedIdentity), resolved ? "retry" : "initial");
           }}
         />
       </div>
@@ -2162,6 +2174,13 @@ function StockInitialLoading({
   backLabel,
   phase,
   error,
+  resolved,
+  busy,
+  market,
+  loads,
+  financial,
+  news,
+  freshness,
   onBackHome,
   onRetry,
 }: {
@@ -2169,11 +2188,31 @@ function StockInitialLoading({
   backLabel: string;
   phase: "loading" | "error";
   error: string;
+  resolved: boolean;
+  busy: boolean;
+  market: StockMarket;
+  loads: Record<"market" | "financial" | "news", LoadState>;
+  financial?: Pick<FinancialDataset, "reports" | "source">;
+  news?: NewsEvent[];
+  freshness: { financial: string; news: string };
   onBackHome: () => void;
   onRetry: () => void;
 }) {
+  const zone = market === "US" ? "美东" : "北京";
+  const timestamp = (at: string) => {
+    if (!at || !Number.isFinite(Date.parse(at))) return "采集时间待核验";
+    const clock = exchangeClock(market, new Date(at));
+    return `${clock.date} ${clock.time} ${zone}时间`;
+  };
+  const sources = [
+    { name: "行情与 K 线", load: loads.market, detail: "日 K、成交量、技术指标" },
+    { name: "基本面", load: loads.financial, detail: financial
+      ? `${financial.reports.length} 期财报 · ${timestamp(freshness.financial)}` : "财务报表与分红" },
+    { name: "舆情资讯", load: loads.news, detail: news
+      ? `${news.length} 个事件 · ${timestamp(freshness.news)}` : "新闻、事件与情绪" },
+  ];
   return (
-    <main className="stock-initial-shell">
+    <main className={`stock-initial-shell ${initialStyles.shell}`}>
       <header className="stock-initial-header">
         <button type="button" onClick={onBackHome}><span aria-hidden="true">‹</span> {backLabel}</button>
         <div className="stock-initial-brand"><i aria-hidden="true" /><span><strong>TrendSight</strong><small>市场研究工作台</small></span></div>
@@ -2182,26 +2221,50 @@ function StockInitialLoading({
       <section className={`stock-initial-card ${phase === "error" ? "is-error" : ""}`} aria-live="polite">
         <div className="stock-initial-orbit" aria-hidden="true"><i /><i /><span>{phase === "loading" ? "···" : "!"}</span></div>
         <p>STOCK RESEARCH</p>
-        <h1>{phase === "loading" ? `正在加载 ${code}` : `${code} 暂时加载失败`}</h1>
-        <h2>{phase === "loading" ? "个股研究数据加载中" : error || "数据服务暂时不可用"}</h2>
+        <h1>{phase === "loading" ? `正在加载 ${code}` : resolved ? `${code} 日 K 加载失败` : `${code} 证券识别失败`}</h1>
+        <h2>{phase === "error" ? error || "数据服务暂时不可用" : resolved ? "正在获取日 K" : "正在识别证券"}</h2>
         <div className="stock-initial-sources">
-          {[
-            ["行情与 K 线", "价格、成交量、技术指标"],
-            ["基本面", "估值、分红、财务报表"],
-            ["舆情资讯", "新闻、事件与情绪"],
-          ].map(([name, detail], index) => (
-            <div key={name}>
-              <i className={phase === "loading" ? `delay-${index}` : "is-stopped"} aria-hidden="true" />
-              <span><strong>{name}</strong><small>{detail}</small></span>
-              <em>{phase === "loading" ? "加载中" : "未完成"}</em>
-            </div>
-          ))}
+          {sources.map(({ name, load, detail }, index) => {
+            const status = resolved ? load.phase : "idle";
+            const label = !resolved ? (phase === "error" ? "未启动" : "等待识别")
+              : { idle: "不适用", loading: "加载中", error: "失败", success: load.cachedAt ? "只读缓存" : "已就绪" }[status];
+            return (
+              <div key={name} className={initialStyles.source} data-status={status}>
+                <i className={status === "error" ? "is-stopped" : `delay-${index}`} aria-hidden="true" />
+                <span><strong>{name}</strong><small>{resolved && index > 0 && (status === "error" || status === "idle") ? load.detail : detail}</small></span>
+                <em>{label}</em>
+              </div>
+            );
+          })}
         </div>
+        {resolved && <small className="stock-initial-note">日 K 就绪前暂停行情图表、估值、B/S 信号和模型。{(financial || news) && "已就绪的数据可在下方查看。"}</small>}
         {phase === "error" ? <div className="stock-initial-actions">
-          <button className="stock-initial-retry" type="button" onClick={onRetry}>重新加载</button>
+          <button className="stock-initial-retry" type="button" onClick={onRetry} disabled={busy}>
+            {busy ? "等待其他请求完成" : resolved ? "重试失败项" : "重新识别证券"}
+          </button>
           <button className="stock-initial-retry stock-initial-back" type="button" onClick={onBackHome}>{backLabel}</button>
-        </div> : <small className="stock-initial-note">数据就绪后将自动进入分析页面</small>}
+        </div> : null}
       </section>
+      {financial && <section className={`financial-card ${initialStyles.preview}`} aria-label="已加载的财务报表">
+        <h2>{code} · 财务报表</h2>
+        <p className="study-note">{financial.source} · {market === "US" ? "单季度 · USD" : "报告期累计 · CNY"} · {timestamp(freshness.financial)}</p>
+        <div className="table-wrap"><table><thead><tr>
+          <th>报告期</th><th>披露日</th><th>营业收入</th><th>同比</th><th>归母净利润</th><th>同比</th>
+        </tr></thead><tbody>
+          {financial.reports.map(report => <tr key={report.reportDate}>
+            <th scope="row">{report.periodLabel || report.reportDate}</th><td>{report.noticeDate || "—"}</td>
+            <td>{report.revenue == null ? "—" : formatNumber(report.revenue)}</td><td>{formatFinancialPercent(report.revenueYoY)}</td>
+            <td>{report.netProfit == null ? "—" : formatNumber(report.netProfit)}</td><td>{formatFinancialPercent(report.netProfitYoY)}</td>
+          </tr>)}
+        </tbody></table></div>
+      </section>}
+      {news && <section className={`news-card ${initialStyles.preview}`} aria-label="已加载的舆情资讯">
+        <h2>{code} · 舆情资讯</h2>
+        <p className="study-note">{loads.news.cachedAt ? "只读缓存" : "新闻采集"} · {timestamp(freshness.news)}</p>
+        <div className="news-feed">{news.length
+          ? news.map(event => <NewsArticle key={event.key} event={event} market={market} />)
+          : <p>当前数据源没有提供相关报道。</p>}</div>
+      </section>}
     </main>
   );
 }

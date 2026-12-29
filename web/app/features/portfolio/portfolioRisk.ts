@@ -7,6 +7,9 @@ import { disputedUSClose } from "../../lib/usCloseEvidence.ts";
 import type { PortfolioQuote } from "./types.ts";
 
 type RiskWindow = 60 | 120;
+export type RiskQuote = Pick<PortfolioQuote, "code" | "date" | "time" | "previousClose" | "source" | "price" |
+  "fetchedAt" | "crossCheck" | "quoteKind" | "priceReview" | "profitPending" | "realtimeFetch" |
+  "quoteRefreshFailed" | "verifiedCloseDate" | "retainedClose" | "dailyFetch" | "dailyHistory" | "dailyHistoryRetained">;
 type Session = ReturnType<typeof dailyReviewSession>;
 type Position = { code: string; name: string; key: string };
 type RiskInput = Position & { value: number; deviations: number[]; retained: boolean };
@@ -22,7 +25,7 @@ function sampleDates(session: Session, market: StockMarket, days: RiskWindow) {
 
 // Use the reviewed mark for capital weights. A price can be suitable for
 // valuation while history or the basis for calculating returns is unresolved.
-function markIssue(quote: PortfolioQuote | undefined, code: string, market: StockMarket, session: Session, now: Date) {
+function markIssue(quote: RiskQuote | undefined, code: string, market: StockMarket, session: Session, now: Date) {
   if (!session) return "交易日历待核验";
   if (quote?.crossCheck?.status === "conflict") return "多源行情冲突";
   if (quote?.priceReview?.valuationBlocked) return quote.priceReview.issue || "持仓估值待核验";
@@ -34,7 +37,7 @@ function markIssue(quote: PortfolioQuote | undefined, code: string, market: Stoc
 }
 
 function riskSeries(
-  quote: PortfolioQuote, market: StockMarket, session: NonNullable<Session>, dates: string[], latest: PortfolioQuote["dailyHistory"],
+  quote: RiskQuote, market: StockMarket, session: NonNullable<Session>, dates: string[], latest: RiskQuote["dailyHistory"],
 ) {
   if (!dates.length) return "交易日历覆盖不足";
   const issue = quote.priceReview?.issue || provisionalProfitReason(quote);
@@ -111,7 +114,7 @@ export function riskCorrelation(left: number[], right: number[]): number | null 
 
 /** Use the full reviewPortfolioPrices view for weights, raw feeds only to check for new contradictions. */
 export function buildPortfolioRisk(
-  holdings: StockHoldings, quotes: Record<string, PortfolioQuote>, feedQuotes: Record<string, PortfolioQuote>,
+  holdings: StockHoldings, quotes: Record<string, RiskQuote>, feedQuotes: Record<string, RiskQuote>,
   days: RiskWindow, now = new Date(),
 ) {
   return (["CN", "US"] as const).flatMap(market => {

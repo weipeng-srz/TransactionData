@@ -14,7 +14,13 @@ const origin = "http://127.0.0.1:" + port;
 const flags = process.argv.slice(2);
 const archive = flags.includes("--archive");
 const history = flags.includes("--history") || archive;
-const reader = history || flags.includes("--brief");
+const research = flags.includes("--research");
+const reader = research || history || flags.includes("--brief");
+// A misspelled read command must never drop into the long-running writer.
+if (!reader && flags.some(flag => !["--init", "--install", "--notify", "--once"].includes(flag))
+  || reader && flags.some(flag => ["--init", "--install", "--notify", "--once"].includes(flag))) {
+  throw new Error("盯盘参数无效，读取与采集请分别运行");
+}
 
 function init() {
   const user = process.env.MONITOR_ACCOUNT;
@@ -49,7 +55,7 @@ function install() {
 
 async function call(params, delivered) {
   const token = readFileSync(join(directory, reader ? "reader" : "writer"), "utf8").trim();
-  const url = new URL(history ? "/api/ai/history" : reader ? "/api/ai/brief" : "/api/monitor/tick", origin);
+  const url = new URL(research ? "/api/ai/research" : history ? "/api/ai/history" : reader ? "/api/ai/brief" : "/api/monitor/tick", origin);
   url.search = new URLSearchParams(params).toString();
   const response = await fetch(url, {
     method: reader ? "GET" : "POST", redirect: "error", signal: AbortSignal.timeout(35_000),
@@ -114,8 +120,23 @@ function start(key, work) {
   running.set(key, task);
 }
 
+// Independent of the six quote slots. An individual failure must not prevent
+// the rest of the portfolio from attempting the same five-minute cutoff.
+async function warmTurnovers(turnovers) {
+  let cursor = 0;
+  let failed = false;
+  async function run() {
+    while (cursor < turnovers.length) {
+      try { await call({ turnover: turnovers[cursor++] }); }
+      catch { failed = true; }
+    }
+  }
+  await Promise.all([run(), run()]);
+  if (failed) throw new Error("部分同刻量能未更新");
+}
+
 async function cycle() {
-  const { due, scans, notices } = await call({});
+  const { due, scans, notices, turnovers = [] } = await call({});
   const queue = due.filter(key => !running.has("stock/" + key))
     .sort((a, b) => (attempted.get(a) ?? 0) - (attempted.get(b) ?? 0));
   // Only schedule the available slots. A hanging provider cannot hold up
@@ -127,12 +148,58 @@ async function cycle() {
     if (flags.includes("--once") && running.size >= 6) await Promise.race(running.values());
   }
   for (const scan of scans) start("scan/" + scan, () => call({ scan }));
+  if (turnovers.length) start("turnover/batch", () => warmTurnovers(turnovers));
   if (flags.includes("--notify") && process.platform === "darwin") {
     for (const notice of notices) start("notice/" + notice.id, () => notify(notice));
   }
 }
 
-if (flags.includes("--init")) init();
+async function researchReport() {
+  const seen = new Set();
+  const params = {};
+  let version;
+  for (const flag of flags) {
+    const [key] = flag.split("=");
+    if (seen.has(key)) throw new Error("研究参数重复");
+    seen.add(key);
+    if (flag === "--research" || flag === "--holdings") continue;
+    const value = flag.slice(key.length + 1);
+    if (!value || !["--stock", "--date", "--section", "--version"].includes(key)) throw new Error("研究参数无效");
+    if (key === "--version") version = value;
+    else params[key.slice(2)] = value;
+  }
+  const holdings = seen.has("--holdings");
+  if (holdings && (params.stock || params.date || (params.section && params.section !== "l1"))
+    || version && params.section && params.section !== "versions") throw new Error("研究参数组合无效");
+  const result = await call(params);
+  if (version) {
+    const { readLocalResearchVersion } = await import("./monitor-version.mjs");
+    result.versions.local = await readLocalResearchVersion(version);
+  }
+  if (holdings && result.l1?.status === "directory") {
+    const entries = result.l1.holdings;
+    let cursor = 0;
+    async function collect() {
+      while (cursor < entries.length) {
+        const index = cursor++;
+        const { code } = entries[index];
+        try { entries[index] = (await call({ section: "l1", stock: code })).l1; }
+        catch { entries[index] = { code, status: "unavailable", reason: "单股请求失败" }; }
+      }
+    }
+    await Promise.all([collect(), collect()]);
+    result.l1.status = "batch";
+    result.l1.note = "分证券读取，各自以 asOf 和 lastTime 为准。";
+    for (const status of ["observed", "paused", "unavailable"]) {
+      result.l1[status] = entries.filter(row => row.status === status).length;
+    }
+    if (result.l1.unavailable) result.unavailable.push("l1");
+  }
+  console.log(JSON.stringify(result));
+}
+
+if (research) await researchReport();
+else if (flags.includes("--init")) init();
 else if (flags.includes("--install")) {
   await call({});
   install();

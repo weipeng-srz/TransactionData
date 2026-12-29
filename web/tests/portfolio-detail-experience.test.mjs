@@ -21,7 +21,7 @@ const imports = { security, portfolioEarnings: earnings, holdings, holdingTrades
   formatting, holdingRowEvidence: evidence, quoteEvidence, holdingSignalCsv: signalCsv };
 
 // Run the actual components with local state only, without opening an account or polling upstream.
-function fixture(path, members = "", overrides = {}) {
+function fixture(path, members = "", overrides = {}, environment = {}) {
   const source = readFileSync(new URL(`../app/${path}.tsx`, import.meta.url), "utf8");
   const compiled = ts.transpileModule(source + members, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
@@ -38,7 +38,7 @@ function fixture(path, members = "", overrides = {}) {
     useSyncExternalStore: (_, snapshot) => snapshot(),
   };
   const exports = {};
-  vm.runInNewContext(compiled, { exports, require(name) {
+  vm.runInNewContext(compiled, { ...environment, exports, require(name) {
     if (name === "react") return hooks;
     if (name === "react/jsx-runtime") return require(name);
     if (name.endsWith(".css")) return { default: new Proxy({}, { get: (_, key) => key }) };
@@ -199,6 +199,44 @@ test("month buttons cross year boundaries, compare one currency and reset a stal
   nodes(render()).find(node => node.props.children === "美股 · USD").props.onClick();
   assert.match(html(render()), /2026-01-06 · \+\$12\.00/);
   assert.doesNotMatch(html(render()), /¥/);
+});
+
+test("the calendar links to a delayed conflict and downloads the page history without calling a server", async () => {
+  const downloads = [];
+  let file;
+  let revoked;
+  const calendar = fixture("components/PortfolioEarnings", "", {}, {
+    Blob, document: { createElement: () => ({ click() { downloads.push([this.download, this.href]); } }) },
+    URL: { createObjectURL(blob) { file = blob; return "blob:local"; }, revokeObjectURL(url) { revoked = url; } },
+    window: { setTimeout: fn => fn() },
+  });
+  const issue = {
+    currency: "USD", date: "2025-12-31", priceIssue: true, priceIssueReason: "ABC 价格与原始日 K 冲突",
+    positions: 1, priced: 0, signature: "US:ABC", status: "incomplete_quotes", profit: null,
+    openingValue: null, quoteTime: "", observedAt: "2026-01-06T01:00:00Z",
+  };
+  const history = { version: 1, days: [issue, { ...issue, currency: "CNY", signature: "000001",
+    date: "2026-01-05", observedAt: "2026-01-05T07:30:00Z", priceIssueReason: "早先的冲突" }] };
+  const render = (options = {}) => calendar.render({
+    holdings: { "000001": cn }, recorder: { current: {}, history, now: new Date("2026-01-06T03:00:00Z"), ...options },
+  });
+  const button = (node, name) => nodes(node).find(element => element.props.children === name)?.props;
+  assert.match(html(render()), /2025-12-31 USD 收益已失效/);
+  assert.match(html(render()), /ABC 价格与原始日 K 冲突/);
+  button(render(), "查看冲突日快照").onClick();
+  assert.equal(control(render(), "收益日历月份").value, "2025-12");
+  assert.match(html(render()), /核验原因 · ABC 价格与原始日 K 冲突/);
+  assert.ok(!button(render(), "导出页面收益快照"));
+  assert.ok(button(render({ capacityWarning: "已用 80%" }), "导出页面收益快照"));
+  const blocked = render({ storageError: true, storageWarning: "收益历史格式异常" });
+  assert.match(html(blocked), /账户已确认的原始记录请在账户页另行备份/);
+  assert.deepEqual(downloads, []);
+  button(blocked, "导出页面收益快照").onClick();
+  assert.match(downloads[0][0], /页面收益快照.*\.json$/);
+  assert.equal(downloads[0][1], "blob:local");
+  assert.equal(revoked, "blob:local");
+  assert.deepEqual(JSON.parse(await file.text()), history);
+  assert.ok(!button(render({ storageError: true, history: { version: 1, days: [] } }), "导出页面收益快照"));
 });
 
 test("timeline exports keep exchange dates separate and an absent US series has unknown coverage", () => {

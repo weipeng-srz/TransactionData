@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createRequestDeadline } from "../../lib/requestDeadline.ts";
-import { createSignalOutbox } from "../../lib/signalOutbox.ts";
+import { createSignalOutbox, type SignalDeliveryStatus } from "../../lib/signalOutbox.ts";
 import type {
   MinuteReplayPage, SignalObservation, SignalTimelineFilters, SignalTimelineOverview, SignalTimelinePage,
 } from "../../lib/holdingSignalTimeline";
@@ -31,6 +31,9 @@ async function signalRequest<T>(userId: string, signal: AbortSignal, query = "",
       deadline.signal.throwIfAborted();
       if (!response.ok) {
         void response.body?.cancel().catch(() => {});
+        if (payload && ("observations" in payload || "transportKey" in payload)) {
+          throw Object.assign(new Error("信号批次未送达"), { status: response.status });
+        }
         if (response.status === 409) throw new TimelineChanged();
         throw new Error("持仓信号同步失败");
       }
@@ -43,8 +46,10 @@ async function signalRequest<T>(userId: string, signal: AbortSignal, query = "",
 
 export function useHoldingSignalTimeline(userId: string | undefined, observations: SignalObservation[]) {
   const [snapshot, setSnapshot] = useState<{ userId: string; data: SignalTimelineOverview } | null>(null);
-  const [syncError, setSyncError] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [syncState, setSyncState] = useState<{
+    userId: string; failed: boolean; overviewFailed: boolean; delivery?: SignalDeliveryStatus;
+  } | null>(null);
+  const [busyUser, setBusyUser] = useState<{ userId: string } | null>(null);
   const syncRef = useRef<TimelineSync | null>(null);
 
   useEffect(() => {
@@ -52,19 +57,18 @@ export function useHoldingSignalTimeline(userId: string | undefined, observation
     const abort = new AbortController();
     const request = <T,>(query = "", payload?: object) =>
       signalRequest<T>(userId, abort.signal, query, payload);
-    const pending: SignalObservation[] = [];
-    const outbox = typeof indexedDB !== "undefined" && globalThis.crypto?.subtle
-      ? createSignalOutbox(userId, payload => request("", payload), abort.signal) : null;
-    let dirty = !!outbox;
+    const outbox = createSignalOutbox(userId, payload => request("", payload), abort.signal);
+    let dirty = false;
+    let delivery: SignalDeliveryStatus | undefined;
+    let overviewFailed = false;
     const enqueued = new Map<string, { observedAt: string; signature: string }>();
     let present = new Set<string>();
-    const encoder = new TextEncoder();
     let running: Promise<void> | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let failures = 0;
 
     function reportError(failed: boolean) {
-      if (!abort.signal.aborted) setSyncError(failed);
+      if (!abort.signal.aborted) setSyncState({ userId: userId!, failed, overviewFailed, delivery });
     }
 
     async function refresh() {
@@ -72,54 +76,35 @@ export function useHoldingSignalTimeline(userId: string | undefined, observation
       if (!abort.signal.aborted) setSnapshot({ userId: userId!, data });
     }
 
-    function flush() {
-      if (running) return running;
+    function flush(retryRejected = false): Promise<void> {
+      if (running) return retryRejected ? running.then(() => flush(true)) : running;
+      dirty = false;
       running = (async () => {
         try {
-          if (outbox) {
-            dirty = false;
-            try { await outbox.drain(); } catch (error) { dirty = true; throw error; }
-          }
-          while (pending.length && !abort.signal.aborted) {
-            // Keep each series in observation order and bound the request size.
-            const keys = new Set<string>();
-            const batch: SignalObservation[] = [];
-            let bytes = 0;
-            for (const entry of pending.slice(0, 12)) {
-              const key = `${entry.stockKey}:${entry.period}`;
-              const size = encoder.encode(JSON.stringify(entry)).byteLength;
-              if (keys.has(key) || (batch.length && bytes + size > 400 * 1024)) break;
-              keys.add(key);
-              batch.push(entry);
-              bytes += size;
+          delivery = await outbox.drain(retryRejected);
+          // A rejected or unacknowledged packet must not prevent the user
+          // seeing the account's independently confirmed records.
+          try { await refresh(); overviewFailed = false; }
+          catch { overviewFailed = true; }
+          reportError(overviewFailed || delivery.temporary || delivery.sessionChanged
+            || !!delivery.pending || !!delivery.unreadable);
+          if (delivery.temporary || overviewFailed) {
+            if (!abort.signal.aborted && !timer && failures < 3) {
+              timer = setTimeout(() => { timer = undefined; void flush(); }, 1000 * 2 ** failures++);
             }
-            try {
-              await request("", { observations: batch });
-            } catch (error) {
-              // Preserve the original observation and local availability, even after reconnect.
-              for (const entry of batch) entry.retried = true;
-              throw error;
-            }
-            pending.splice(0, batch.length);
-          }
-          await refresh();
-          failures = 0;
-          reportError(false);
-          scheduleFlush();
+          } else failures = 0;
         } catch {
           reportError(true);
-          if (!abort.signal.aborted && (dirty || pending.length) && !timer && failures < 3) {
-            timer = setTimeout(() => { timer = undefined; void flush(); }, 1000 * 2 ** failures++);
-          }
         } finally {
           running = null;
+          scheduleFlush();
         }
       })();
       return running;
     }
 
     function scheduleFlush() {
-      if (!abort.signal.aborted && (dirty || pending.length) && !timer) {
+      if (!abort.signal.aborted && dirty && !timer) {
         timer = setTimeout(() => { timer = undefined; void flush(); }, 100);
       }
     }
@@ -144,13 +129,13 @@ export function useHoldingSignalTimeline(userId: string | undefined, observation
           enqueued.set(key, { observedAt: entry.observedAt, signature });
           additions.push({ ...entry, availableAt, ...(recovered ? { recovered } : {}) });
         }
-        if (outbox && additions.length) {
+        if (additions.length) {
           dirty = true;
           void outbox.enqueue(additions).catch(() => reportError(true));
-        } else pending.push(...additions);
+        }
         scheduleFlush();
       },
-      retry: flush,
+      retry: () => flush(true),
       async mark(through) {
         try {
           if (running) await running;
@@ -178,18 +163,21 @@ export function useHoldingSignalTimeline(userId: string | undefined, observation
   useEffect(() => { syncRef.current?.enqueue(observations); }, [observations, userId]);
 
   const overview = snapshot?.userId === userId ? snapshot?.data ?? null : null;
+  const state = syncState?.userId === userId ? syncState : null;
+  const busy = !!busyUser && busyUser.userId === userId;
   async function act(operation: "retry" | "mark") {
     const sync = syncRef.current;
-    if (!sync || busy) return;
-    setBusy(true);
+    if (!sync || !userId || busy) return;
+    const token = { userId };
+    setBusyUser(token);
     try {
       if (operation === "retry") await sync.retry();
       if (operation === "mark" && overview) await sync.mark(overview.revision);
     } finally {
-      setBusy(false);
+      setBusyUser(current => current === token ? null : current);
     }
   }
-  return { overview, syncError, busy, act };
+  return { overview, syncError: !!state?.failed, overviewFailed: !!state?.overviewFailed, delivery: state?.delivery, busy, act };
 }
 
 type TimelineWindow = { page: SignalTimelinePage; depth: number };

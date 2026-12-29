@@ -82,7 +82,7 @@ flowchart LR
 
 ### API 请求与上游读取
 
-1. Worker 先识别本机服务路径。应用路由按访问策略和身份检查放行，业务写入独立校验用户、版本和请求来源。[入口矩阵](../web/tests/api-endpoint-matrix.test.mjs)枚举 8 个页面与 26 个应用路由，并调用构建产物验证访客权限及 4 个本机服务入口。
+1. Worker 先识别本机服务路径。应用路由按访问策略和身份检查放行，业务写入独立校验用户、版本和请求来源。[入口矩阵](../web/tests/api-endpoint-matrix.test.mjs)枚举 8 个页面与 27 个应用路由，并调用构建产物验证访客权限及 5 个本机服务入口。
 2. [requestBody.ts](../web/app/lib/requestBody.ts) 负责输入流限制、股票参数类型和重复查询参数检测。[boundedText.ts](../web/app/lib/boundedText.ts) 负责受限的流式读取。请求或上游超时、取消、超限时停止读流，非成功上游响应主动释放正文。价格、交易所、日历、公告主体等校验仍在对应适配器中。各类限额见[请求契约](data-formats.md#请求正文与参数)。
 3. 若 HTTP/1.1 请求已声明超限且不超过 1 MiB，最多用 100 毫秒丢弃正文，避免本地 Worker 在响应后重置复用连接。丢弃期间不解码、不写库。更大或未知长度的超限流直接取消，客户端可能需要重连。
 4. 查询作用域统一覆盖连接及正文。沪深日 K 取消会传到备用数据源，行业镜像成功后停止其他读取。选股进度流经 [screenerScan.ts](../web/app/lib/screenerScan.ts) 和 [scanRecovery.ts](../web/app/features/screener/scanRecovery.ts) 校验后才替换页面结果。全球市场先验证整份快照，刷新失败保留上一份可用快照并显示错误。
@@ -143,7 +143,9 @@ flowchart LR
 
 - [PortfolioHome.tsx](../web/app/components/PortfolioHome.tsx) 的 `loadQuote` 并行加载日 K、共享行情、新闻和市场基准。新闻和基准各限 15 秒，基准按市场复用 5 分钟。仅页面接受的日 K 可更新公共缓存。日期倒退或沿用历史记录时，拒绝以本次响应发布评分或预测。
 - 组合报价由 [quoteSnapshot.ts](../web/app/features/portfolio/quoteSnapshot.ts) 合并，[行情覆盖](../web/app/features/portfolio/portfolioFeedStatus.ts)基于原始快照计算，[估值和收益](../web/app/features/portfolio/reviewPrices.ts)另行核验股数、价格、权益及日 K。[quoteEvidence.ts](../web/app/lib/quoteEvidence.ts) 提供逐只状态与分市场日收益口径。持仓账本无法完整解析时暂停自动录制收益。
-- 可选[本机调度](local-monitor.md)通过本地 Worker 读取同一份账户持仓，每只证券独立采集。Worker 对简报、原始信号、候选证据和任务调度四个专用路径按角色和固定账户鉴权。普通账户接口保留会话及同源校验。简报一次 D1 批读。原始快照分表分页读取并校验版本，[候选](../web/app/lib/monitorScan.ts)从不可变压缩批次重建。后台仅在内存中保留合并排名和来源批次映射，图表、研究维度及阶段明细按页回读原始批次。旧版分页使用原排名和当版策略证据。读端不触发上游 I/O。调度和普通页面共用信号解析、状态变更及覆盖核验。
+- 可选[本机调度](local-monitor.md)通过本地 Worker 读取同一份账户持仓，每只证券独立采集。Worker 对简报、原始信号、候选证据、[研究摘要](monitor-research.md)和任务调度五个专用路径按角色和固定账户鉴权。普通账户接口保留会话及同源校验。简报一次 D1 批读。原始快照分表分页读取并校验版本，[候选](../web/app/lib/monitorScan.ts)从不可变压缩批次重建。后台仅在内存中保留合并排名和来源批次映射，图表、研究维度及阶段明细按页回读原始批次。旧版分页使用原排名和当版策略证据。简报、归档、榜单和默认研究摘要只读已有记录。显式指定沪深证券的 L1 研究查询只读取公开源，不写 D1。调度和普通页面共用信号解析、状态变更及覆盖核验。
+
+- [网页榜单](monitor-rankings.md)和[同刻预热](monitor-turnover.md)走现有登录会话，独立于本机 reader。[复盘联查](trade-intel.md)只读取部署方预先绑定的私网日志页，不转发用户 Cookie，确认前仅在浏览器内存预览。
 - [迁移 0008](../web/drizzle/0008_monitor.sql)新增 `monitor_snapshots`（心跳、行情、候选及待投递批次）、`signal_receipts`（账户和批次唯一）、`signal_transport_keys`（每账户浏览器传输密钥）和 `signal_notices`（每事件首次系统回执）。批次回执和信号入库同事务。通知只改变分页版本，回放仍按原始修订读取。浏览器 IndexedDB 仅存临时密文，个人状态仍由账户库提供。
 - 持仓工作区提交实际评估过的分钟 K 和日 K 至[持仓信号接口](../web/app/api/holding-signals/route.ts)，由 D1 保存采集覆盖、时间线和已读进度。[时间线钩子](../web/app/features/portfolio/useHoldingSignalTimeline.ts)的单次请求含正文限 15 秒。页面用账户密钥加密暂存待投递批次，联网、重新挂载、聚焦或定时重试。有匹配回执后删除。没有采集过的过程不能恢复。见[同步回归](../web/tests/holding-signal-reliability.test.mjs)。
 - [同刻量能](../web/app/lib/holdingTurnoverSource.ts)按需取数，单个上游限 6 秒。行业目录和量价数据分别复用 6 小时、1 分钟。行业指数镜像优先采用能计算同刻涨跌的响应，缺流通股本或量能延迟时不缓存本次报告。

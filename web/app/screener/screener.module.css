@@ -2157,3 +2157,15 @@
   .poolForm textarea { font-size: 16px; }
   .executionFilters select { font-size: 16px; }
 }
+
+.desktopRankingPager {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  font-size: 13px;
+  color: var(--apple-secondary);
+}
+.desktopRankingPager button { min-height: 32px; color: var(--apple-accent); cursor: pointer; }
+@media (max-width: 820px) { .desktopRankingPager { display: none; } }

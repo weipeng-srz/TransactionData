@@ -67,6 +67,52 @@ function fixture(t) {
   return { db, sql };
 }
 
+test("a same-side rescore preserves the notification window, latest label and single acknowledgement", async t => {
+  const { db, sql } = fixture(t);
+  async function observe(signal, stamp) {
+    const observedAt = time(stamp);
+    const input = { ...sample, observedAt, availableAt: observedAt, bars: [bar("09:31", null), bar("09:32", signal)] };
+    assert.ok(await deliverSignals(db, "alice", crypto.randomUUID(), [input], observedAt));
+    return (await planMonitor(db, "alice", new Date(observedAt))).notices;
+  }
+  const [first] = await observe(buy, "01:32:12");
+  assert.equal(first.label, "B4 已确认");
+  const second = await observe({ ...buy, score: 5 }, "01:32:14");
+  assert.deepEqual(second.map(row => [row.id, row.label]), [[first.id, "B5 已确认"]]);
+  assert.equal(sql.prepare("SELECT first_confirmed_at FROM holding_signal_records").get().first_confirmed_at, time("01:32:12"));
+  assert.equal((await planMonitor(db, "alice", new Date(time("01:34:01")))).notices.length, 0, "bar expired");
+  const token = "a".repeat(64);
+  const env = { DB: db, MONITOR_ACCOUNT: "alice", MONITOR_WRITER_SHA256: createHash("sha256").update(token).digest("hex") };
+  for (const stamp of ["01:32:15", "01:32:16"]) {
+    const request = new Request("http://127.0.0.1/api/monitor/tick?notified=" + encodeURIComponent(first.id), {
+      method: "POST", headers: { Authorization: "Bearer " + token, "X-Notice-Time": time(stamp) },
+    });
+    assert.equal((await monitorService(request, env)).status, 200);
+  }
+  assert.deepEqual(sql.prepare("SELECT notified_at FROM signal_notices").all().map(row => row.notified_at), [time("01:32:15")]);
+  assert.deepEqual(await observe({ ...buy, score: 6 }, "01:32:17"), []);
+});
+
+test("notifications exclude backfill, invalidation, reversal and a withdrawn event that later returns", async t => {
+  for (const changed of [null, { ...buy, side: "S" }]) {
+    const { db, sql } = fixture(t);
+    async function observe(signal, stamp) {
+      const observedAt = time(stamp);
+      const input = { ...sample, observedAt, availableAt: observedAt, bars: [bar("09:31", null), bar("09:32", signal)] };
+      assert.ok(await deliverSignals(db, "alice", crypto.randomUUID(), [input], observedAt));
+      return (await planMonitor(db, "alice", new Date(observedAt))).notices.length;
+    }
+    assert.equal(await observe(buy, "01:32:12"), 1);
+    sql.exec("UPDATE holding_signal_records SET changes=json_set(changes,'$[0].backfill','gap')");
+    assert.equal((await planMonitor(db, "alice", new Date(time("01:32:13")))).notices.length, 0);
+    sql.exec("UPDATE holding_signal_records SET changes=json_remove(changes,'$[0].backfill'), payload=json_set(payload,'$.invalidatedTime','09:35')");
+    assert.equal((await planMonitor(db, "alice", new Date(time("01:32:13")))).notices.length, 0);
+    sql.exec("UPDATE holding_signal_records SET payload=json_remove(payload,'$.invalidatedTime')");
+    assert.equal(await observe(changed, "01:32:14"), 0);
+    assert.equal(await observe(buy, "01:32:15"), 0);
+  }
+});
+
 test("account-bound key and receipt, duplicate retry and payload substitution", async t => {
   const { db, sql } = fixture(t);
   let user = "alice";
@@ -566,4 +612,224 @@ test("a newer check of the same CN close may move the display clock back to 15:0
   assert.equal(old.watermark.crossCheck.status, "conflict");
   assert.equal((await capture("15:31:02", time("07:34:00"), "unavailable")).price, null);
   assert.equal((await capture("15:00:00", time("07:35:00"), "matched")).price, 11);
+});
+
+test("turnover planner preheats only open Shanghai/Shenzhen equities and the page reuses the same cutoff", async t => {
+  const { captureTurnover, readMonitorTurnovers } = await import("../app/lib/monitorTurnover.ts");
+  const { readHoldingTurnover } = await import("../app/api/holding-turnover/route.ts");
+  const { previousEquitySessions } = await import("../app/lib/equitySessions.ts");
+  const { db, sql } = fixture(t);
+  const stamp = new Date(time("01:35:12"));
+  const stocks = [position, { ...position, code: "000001" }, { ...position, code: "510300" },
+    { ...position, market: "US", code: "AAPL" }];
+  sql.prepare("UPDATE account_data SET value=? WHERE user_key='alice'").run(JSON.stringify(stocks));
+  const plan = async at => (await planMonitor(db, "alice", new Date(at))).turnovers;
+  assert.deepEqual(await plan(now), []);
+  assert.deepEqual(await plan(stamp), [key, "000001"]);
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    requests.push(url.hostname);
+    if (url.hostname === "qt.gtimg.cn") {
+      const fields = Array(77).fill("");
+      fields[2] = key;
+      fields[30] = "20261221093505";
+      fields[38] = "2";
+      fields[76] = "10000";
+      return new Response(`v_sh${key}="${fields.join("~")}";`);
+    }
+    if (url.hostname === "quotes.sina.cn") return Response.json([date, ...previousEquitySessions("CN", date, 20)]
+      .map(day => ({ symbol: "sh" + key, day: day + " 09:35:00", close: "10", amount: day === date ? 2000 : 1000,
+        volume: day === date ? 200 : 100 })));
+    return new Response(null, { status: 503 });
+  });
+  const signal = new AbortController().signal;
+  for (const code of ["AAPL", "399001", "510300", "600001", key, key]) {
+    await captureTurnover(db, "alice", code, signal, undefined, stamp);
+  }
+  assert.equal(requests.length, 2);
+  assert.deepEqual(await plan(stamp), ["000001"]);
+  const snapshot = await readMonitorTurnovers(db, "alice", stamp);
+  assert.equal(snapshot.eligible, 2);
+  assert.equal(snapshot.covered, 1);
+  const { turnover } = snapshot.holdings[0].reading;
+  assert.deepEqual([turnover.ratio, turnover.volumeRatio, turnover.vwap, turnover.turnoverPct], [2, 2, 10, 2]);
+  assert.equal((await readMonitorTurnovers(db, "bob", stamp)).covered, 0);
+  const page = async (user, scope = "&scope=amount") => {
+    const request = new Request("http://localhost/api/holding-turnover?code=" + key + scope);
+    const response = await readHoldingTurnover(request, async () => user, async () => db, new Date(time("01:37:00")));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Vary"), "Cookie");
+    return response.json();
+  };
+  assert.deepEqual((await page("alice")).freshness, {
+    origin: "monitor", status: "ready", expectedTime: "09:35", validUntil: time("01:40:00"),
+  });
+  assert.equal(requests.length, 2, "a page two minutes later does not query providers for an already captured cutoff");
+  assert.equal((await page("alice", "")).freshness.origin, "monitor");
+  assert.deepEqual(requests.slice(2), ["datacenter-web.eastmoney.com"], "peer reports reuse the prepared stock bars");
+  assert.equal((await page("bob")).freshness.origin, "provider");
+  assert.deepEqual(await plan(time("01:40:00")), [key, "000001"]);
+  const failed = async () => { throw new Error("offline"); };
+  await captureTurnover(db, "alice", key, signal, failed, new Date(time("01:40:01")));
+  assert.deepEqual(await plan(time("01:40:59")), ["000001"]);
+  assert.deepEqual(await plan(time("01:41:01")), [key, "000001"]);
+  const old = await readMonitorTurnovers(db, "alice", new Date(time("01:41:10")));
+  assert.equal(old.covered, 0);
+  assert.equal(old.holdings[0].status, "delayed");
+  assert.equal(old.holdings[0].reading.turnover.time, "09:35");
+  assert.equal(old.holdings[0].reading.turnover.delayed, true);
+  assert.equal(old.holdings[0].reading.updatedAt, stamp.toISOString());
+  assert.match(old.holdings[0].error, /失败/);
+  assert.equal((await readMonitorTurnovers(db, "alice", new Date("2026-12-22T01:35:00Z"))).holdings[0].reading, undefined);
+});
+
+test("turnover updates reject an in-flight position revision change and keep incomplete ratios out of coverage", async t => {
+  const { captureTurnover, readMonitorTurnovers } = await import("../app/lib/monitorTurnover.ts");
+  const { compareHoldingTurnover, turnoverClock } = await import("../app/lib/holdingTurnover.ts");
+  const { db, sql } = fixture(t);
+  const stamp = new Date(time("01:35:02"));
+  const signal = new AbortController().signal;
+  const sample = { turnover: compareHoldingTurnover([{ date, time: "09:35", amount: 2000, volume: 200, close: 10 }], date, "09:35"),
+    turnoverFailed: false, updatedAt: stamp.toISOString(), source: "fixture" };
+  await captureTurnover(db, "alice", key, signal, async () => {
+    sql.exec("UPDATE account_data SET revision=revision+1 WHERE user_key='alice'");
+    return sample;
+  }, stamp);
+  assert.equal((await readMonitorTurnovers(db, "alice", stamp)).holdings[0].reading, undefined);
+  await captureTurnover(db, "alice", key, signal, async () => sample, stamp);
+  const partial = await readMonitorTurnovers(db, "alice", stamp);
+  assert.equal(partial.covered, 0);
+  assert.equal(partial.holdings[0].status, "partial");
+  assert.equal(partial.holdings[0].reading.turnover.vwap, 10);
+  assert.equal(partial.holdings[0].reading.turnover.turnoverPct, null);
+  sql.exec("UPDATE account_data SET revision=revision+1 WHERE user_key='alice'");
+  assert.equal((await readMonitorTurnovers(db, "alice", stamp)).holdings[0].reading, undefined);
+  assert.deepEqual((await planMonitor(db, "alice", stamp)).turnovers, [key]);
+  for (const hour of ["03:30:05", "04:00:00", "05:04:59"]) {
+    const clock = turnoverClock(new Date(time(hour)));
+    assert.equal(clock.expectedTime, "11:30");
+    assert.equal(clock.validUntil, time("05:05:00"));
+  }
+  assert.equal(turnoverClock(new Date(time("07:30:00"))).expectedTime, "15:00");
+});
+
+test("research reader is scoped, does not mutate any table and rejects ambiguous or write credentials", async t => {
+  const { db, sql } = fixture(t);
+  sql.prepare("UPDATE account_data SET value=? WHERE user_key='bob'").run(JSON.stringify([{ ...position, code: "600519" }]));
+  sql.exec("PRAGMA query_only=ON");
+  const hash = value => createHash("sha256").update(value).digest("hex");
+  const reader = "1".repeat(64), writer = "2".repeat(64);
+  const env = { DB: db, MONITOR_ACCOUNT: "alice", MONITOR_READER_SHA256: hash(reader), MONITOR_WRITER_SHA256: hash(writer) };
+  const read = (query = "", token = reader, method = "GET", extra = {}) => monitorService(
+    new Request("http://127.0.0.1/api/ai/research" + query,
+      { method, headers: { Authorization: "Bearer " + token, ...extra } }), env);
+  const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected network"); });
+  assert.equal((await read("", writer)).status, 401);
+  assert.equal((await read("", reader, "POST")).status, 405);
+  assert.equal((await read("", reader, "GET", { Origin: "http://127.0.0.1" })).status, 401);
+  assert.equal((await read("", reader, "GET", { Cookie: "session=cookie" })).status, 401);
+  for (const params of ["user=bob", "section=risk&section=risk", "section=file", "date=2026-12-21",
+    "section=risk&stock=600000", "stock=600000&date=2026-12-20", "stock=US:AAPL", "stock=600000&stock=600001",
+    "stock=sh600000", "section=l1&version=/tmp/test", "stock=", "section="]) {
+    assert.equal((await read("?" + params)).status, 400, params);
+  }
+  const response = await read();
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  const result = await response.json();
+  assert.equal(result.schema, "trendsight.research.v1");
+  assert.deepEqual(result.unavailable, []);
+  assert.equal(result.risk.holdings, 1);
+  assert.equal(result.risk.windows[0].groups[0].included, 0);
+  assert.equal(result.replay.window.total, 0);
+  assert.equal(result.replay.coverage.current.completeOfEligible, null);
+  assert.equal(result.versions.coverage.ratio, null);
+  assert.equal(result.turnover.eligible, 1);
+  assert.deepEqual(result.l1.holdings.map(s => s.code), ["600000"]);
+  assert.doesNotMatch(JSON.stringify(result), /600519|example\.test|"cost":|"shares":100/);
+  const subset = await (await read("?section=versions")).json();
+  assert.deepEqual(Object.keys(subset).sort(), ["queriedAt", "schema", "unavailable", "versions"]);
+  assert.equal(fetch.mock.calls.length, 0);
+  const degraded = await (await read("?stock=600000&date=2026-12-21")).json();
+  assert.deepEqual(degraded.unavailable, ["l1"]);
+  assert.equal(degraded.l1.status, "unavailable");
+  assert.ok(degraded.risk && degraded.replay && degraded.versions && degraded.turnover);
+  assert.equal(sql.prepare("SELECT max(read_through) n FROM holding_signal_timelines").get().n, 0);
+});
+
+test("the turnover writer handles partial upstream evidence and the AI reader never triggers a refresh", async t => {
+  const { db, sql } = fixture(t);
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(time("01:45:15")) });
+  const reader = "b".repeat(64), writer = "a".repeat(64);
+  const digest = secret => createHash("sha256").update(secret).digest("hex");
+  const env = { DB: db, MONITOR_ACCOUNT: "alice", MONITOR_WRITER_SHA256: digest(writer), MONITOR_READER_SHA256: digest(reader) };
+  const call = (path, token) => monitorService(new Request("http://127.0.0.1/api/" + path, {
+    method: path.startsWith("ai/") ? "GET" : "POST", headers: { Authorization: "Bearer " + token },
+  }), env);
+  const tick = "monitor/tick?turnover=";
+  const research = "ai/research?section=turnover";
+  const upstream = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 503 }));
+  assert.equal((await call(tick + key, reader)).status, 401);
+  assert.equal((await call(research, writer)).status, 401);
+  for (const code of ["US:AAPL", "399001", key + "&turnover=" + key]) {
+    assert.equal((await call(tick + code, writer)).status, 400);
+  }
+  assert.equal(upstream.mock.callCount(), 0);
+  assert.equal((await call(tick + key, writer)).status, 200);
+  assert.equal(upstream.mock.callCount(), 2);
+  const before = sql.prepare("SELECT total_changes() AS n").get().n;
+  const output = (await (await call(research, reader)).json()).turnover;
+  assert.equal(output.eligible, 1);
+  assert.equal(output.covered, 0);
+  assert.equal(output.expectedTime, "09:45");
+  assert.equal(output.holdings[0].status, "unavailable");
+  assert.match(output.holdings[0].error, /失败/);
+  assert.equal(upstream.mock.callCount(), 2);
+  assert.equal(sql.prepare("SELECT total_changes() AS n").get().n, before);
+});
+
+test("forward replay freezes first evaluation and accepts subsequent monitor evidence independently of browser and signal health", async t => {
+  const { readMinuteReplayPage } = await import("../app/lib/holdingSignalStore.ts");
+  const { signalRules } = await import("../app/lib/signalEvidence.ts");
+  const { runVerifiedReplay } = await import("../app/lib/minuteConsistency.ts");
+  const { db, sql } = fixture(t);
+  const observedAt = time("01:33:10"), evaluatedAt = time("01:33:11"), availableAt = time("01:33:12");
+  const versioned = { ...sample, observedAt, evaluatedAt, availableAt, ruleVersion: signalRules["1m"] };
+  const load = (version = "") => readMinuteReplayPage(db, "alice", "", version);
+  await deliverSignals(db, "alice", crypto.randomUUID(), [versioned], time("01:33:13"));
+  const start = await load();
+  assert.equal(start.records[0].record.firstConfirmedAt, observedAt);
+  const at = Date.parse(time("01:33:20"));
+  const captured = { stockKey:key, date, time:"09:33:20", status:"trading", source:"fixture",
+    bid:10, ask:10.01, bidSize:400, askSize:500, receivedAt:at+1000, at,
+    upper:11, lower:9, limitSource:"腾讯", limitAt:at+2000,
+    split:1, cash:0, actionSource:"东方财富实施分配与新浪日K", actionAt:at+2500, knownAt:at+3000 };
+  const receipt = time("01:33:23");
+  // Untrusted browser fields cannot grant executable prices, even with all source labels.
+  await deliverSignals(db, "alice", crypto.randomUUID(), [{ ...versioned, observedAt:receipt,
+    availableAt:receipt, evaluatedAt:receipt, book:captured }], receipt);
+  const browser = await load();
+  assert.equal(browser.books[0].upper, undefined);
+  assert.equal(runVerifiedReplay(browser, []).quoteSource, "none");
+  const collect = async () => ({ observations: [], snapshot: { date, time:"09:33:20", fetchedAt:time("01:33:21"),
+    quality:{ minuteSignal:false, continuous:false, book:"observed" }, evidence:{ book:captured } } });
+  t.mock.timers.enable({ apis:["Date"], now: at+3200 });
+  await capturePosition(db, "alice", key, new AbortController().signal, collect);
+  const fresh = await load();
+  assert.equal(fresh.books.length, 2);
+  assert.deepEqual(await load(start.version), start);
+  assert.deepEqual(await load(browser.version), browser);
+  const result = runVerifiedReplay(fresh, []);
+  assert.equal(result.quoteSource, "account");
+  assert.equal(result.books.length, 1);
+  assert.equal(result.events[0].evaluatedAt, evaluatedAt);
+  assert.equal(result.events[0].ruleVersion, versioned.ruleVersion);
+  assert.equal(result.forward.current.evaluated, 1);
+  assert.equal(result.forward.current.complete, 1);
+  assert.equal(result.rows[0].fill.price, 10.01);
+  assert.equal(result.rows[0].fill.quote.receivedAt, at+3000);
+  t.mock.timers.tick(2000);
+  await capturePosition(db, "alice", key, new AbortController().signal, collect);
+  assert.deepEqual(await load(), fresh);
+  assert.equal(sql.prepare("SELECT COUNT(*) n FROM holding_signal_books WHERE user_key='bob'").get().n, 0);
+  assert.equal(sql.prepare("SELECT read_through FROM holding_signal_timelines WHERE user_key='alice'").get().read_through, 0);
 });

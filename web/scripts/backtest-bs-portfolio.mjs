@@ -6,11 +6,12 @@ import { pathToFileURL } from "node:url";
 
 import { calculateIndicators, LEGACY_SIGNAL_GUIDE_POLICY } from "../app/lib/market.ts";
 import { collectGuideSignals, estimateLiquidityRoundTripCostPct, isGuideEntryTradable, resolveGuideExit } from "../app/lib/research.ts";
-import { parseCNListResponse } from "../app/lib/screenerData.ts";
+import { marketNumber, matchesCnSeries, validMarketDay } from "../app/lib/cnMarketValidation.ts";
+import { parseCNDailyResponse, parseCNListResponse } from "../app/lib/screenerData.ts";
 import { openPortfolioVersion } from "./portfolio-backtest-version.mjs";
 
 const entrypoint = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-const flags = parseArgs(process.argv.slice(2));
+const flags = entrypoint ? parseArgs(process.argv.slice(2)) : {};
 const version = entrypoint ? await openPortfolioVersion(flags) : null;
 const args = version?.parameters ?? flags;
 const config = {
@@ -26,43 +27,47 @@ const config = {
   exitRule: String(args["exit-rule"] ?? "fixed"),
 };
 if (!["fixed", "sell-signal"].includes(config.exitRule)) throw new Error("--exit-rule 必须为 fixed 或 sell-signal");
+if (config.sampleSize > 6_000) throw new Error("--sample-size 超过股票池上限 6000");
+if (config.bars < 500) throw new Error("--bars 至少需要 500 根日 K");
+if (config.initialCapital <= 0) throw new Error("--capital 必须大于 0");
 
 const runAt = version?.runAt ?? new Date().toISOString();
 const closedBeforeDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" }).format(new Date(runAt));
 async function main() {
   if (!version?.offline) await mkdir(config.cacheDir, { recursive: true });
 
-  const universe = await fetchUniverse();
-  version?.checkInputs();
+  const { universe, coverage } = await fetchUniverse();
   const eligible = universe
     .filter((quote) => /^(?:sh|sz)/.test(quote.symbol) && quote.price > 0 && quote.volume > 0 && !/(?:\*?ST|退)/i.test(quote.name))
     .sort((left, right) => hashKey(left.code).localeCompare(hashKey(right.code)));
-  progress("universe", { received: universe.length, eligible: eligible.length });
+  progress("universe", { ...coverage, eligible: eligible.length });
 
   const benchmark = await loadSecurity({ code: "000300", symbol: "sh000300", name: "沪深300" });
+  const endDate = benchmark.candles.at(-1).date;
+  const startDate = oneYearBefore(endDate);
+  const tradingDates = benchmark.candles.map((candle) => candle.date).filter((date) => date >= startDate);
   const securities = [];
   const failures = [];
   let cursor = 0;
   while (securities.length < config.sampleSize && cursor < eligible.length) {
     const batch = eligible.slice(cursor, cursor + 120);
     cursor += batch.length;
-    const loaded = await mapLimit(batch, 6, loadSecurity);
+    const loaded = await mapLimit(batch, 6, quote => loadSecurity(quote, endDate));
     version?.checkInputs();
-    for (let index = 0; index < loaded.length && securities.length < config.sampleSize; index += 1) {
-      if (loaded[index].ok) securities.push(loaded[index].value);
-      else failures.push({ code: batch[index].code, error: loaded[index].error });
+    for (let index = 0; index < loaded.length; index += 1) {
+      if (!loaded[index].ok) failures.push({ code: batch[index].code, error: loaded[index].error });
+      else if (securities.length < config.sampleSize) securities.push(loaded[index].value);
     }
-    progress("history", { attempted: cursor, successes: securities.length, failures: failures.length });
+    progress("history", { attempted: cursor, successes: cursor - failures.length, selected: securities.length, failures: failures.length });
   }
-  if (securities.length < config.sampleSize) throw new Error(`只有 ${securities.length} 只股票满足历史数据要求`);
+  const failureExamples = failures.slice(0, 12);
+  if (securities.length < config.sampleSize) {
+    throw new Error(`只有 ${securities.length}/${config.sampleSize} 只股票满足历史数据要求，失败 ${failures.length} 只 ${JSON.stringify(failureExamples)}`);
+  }
 
-  const endDate = benchmark.candles.at(-1)?.date ?? "";
-  const startDate = oneYearBefore(endDate);
-  const tradingDates = benchmark.candles.map((candle) => candle.date).filter((date) => date >= startDate && date <= endDate);
   const legacyEvents = [];
   const optimizedEvents = [];
   for (const security of securities) {
-    security.candles = security.candles.filter((candle) => candle.date <= endDate);
     const legacyIndicators = calculateIndicators(security.candles, LEGACY_SIGNAL_GUIDE_POLICY);
     const optimizedIndicators = calculateIndicators(security.candles, { version: "stable" });
     legacyEvents.push(...buildEvents(security, legacyIndicators, "legacy"));
@@ -96,9 +101,18 @@ async function main() {
   const result = {
     runAt,
     period: { startDate, endDate, tradingDays: tradingDates.length },
+    universe: { ...coverage, eligible: eligible.length },
+    history: {
+      benchmark: benchmark.coverage,
+      selectedBars: sum(securities.map(s => s.candles.length)),
+      emptyFactorLists: securities.filter(s => s.coverage.factors === 0).length,
+      unitFallbackBars: sum(securities.map(s => s.coverage.unitFallbackBars)),
+      behindBenchmark: securities.filter(s => s.coverage.lastDate < endDate).length,
+    },
     sample: {
       size: securities.length,
       attempted: cursor,
+      validUnselected: cursor - failures.length - securities.length,
       failures: failures.length,
       boards: countBy(securities, (security) => boardName(security.quote.symbol)),
       medianBars: median(securities.map((security) => security.candles.length)),
@@ -131,7 +145,7 @@ async function main() {
     },
     rollingGateDays: countBy([...policyByDate.values()], (policy) => policy.status),
     rollingPreferredTierDays: countBy([...policyByDate.values()], (policy) => policy.preferredTier),
-    failureExamples: failures.slice(0, 12),
+    failureExamples,
   };
 
   if (version) {
@@ -358,7 +372,10 @@ function eventSummary(events) {
 
 async function fetchUniverse() {
   const countBody = await fetchCached("universe-count", "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeStockCount?node=hs_a", 32_768, 30 * 60_000);
-  const count = Math.min(6_000, Math.max(100, Math.floor(Number(countBody.replaceAll('"', "")))));
+  const value = countBody.trim().replace(/^"(\d+)"$/, "$1");
+  const count = /^[1-9]\d*$/.test(value) ? Number(value) : NaN;
+  // Never shrink a larger advertised universe to our request budget.
+  if (!Number.isSafeInteger(count) || count > 6_000) throw new Error("股票池总数无效或超过支持范围 1–6000，请核对源数据和分页上限");
   const pages = Array.from({ length: Math.ceil(count / 100) }, (_, index) => index + 1);
   const responses = await mapLimit(pages, 4, async (page) => {
     const url = new URL("https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData");
@@ -369,28 +386,62 @@ async function fetchUniverse() {
     url.searchParams.set("node", "hs_a");
     url.searchParams.set("symbol", "");
     url.searchParams.set("_s_r_a", "page");
-    return parseCNListResponse(await fetchCached(`universe-${page}`, url, 2 * 1024 * 1024, 30 * 60_000));
+    const body = await fetchCached(`universe-${page}`, url, 2 * 1024 * 1024, 30 * 60_000);
+    const quotes = parseCNListResponse(body);
+    if (!quotes.length) throw new Error("该页无有效报价");
+    return { quotes, rows: JSON.parse(body).length };
   });
-  return [...new Map(responses.flatMap((response) => response.ok ? response.value : []).map((quote) => [quote.code, quote])).values()];
+  version?.checkInputs();
+  const unique = new Map();
+  const pageFailures = [];
+  let invalidQuotes = 0;
+  for (const [index, response] of responses.entries()) {
+    const page = index + 1;
+    if (!response.ok) {
+      pageFailures.push({ page, error: response.error });
+      continue;
+    }
+    const { quotes, rows } = response.value;
+    invalidQuotes += rows - quotes.length;
+    const before = unique.size;
+    for (const quote of quotes) unique.set(quote.code, quote);
+    const expected = Math.min(100, count - index * 100);
+    if (rows !== expected) pageFailures.push({ page, error: `返回 ${rows}/${expected} 条` });
+    else if (unique.size - before !== quotes.length) pageFailures.push({ page, error: "证券重复，分页可能重叠" });
+  }
+  const coverage = {
+    expected: count, expectedPages: pages.length, successfulPages: pages.length - pageFailures.length,
+    missingPages: pageFailures.map(f => f.page), received: unique.size, invalidQuotes,
+  };
+  if (pageFailures.length) {
+    progress("universe", { ...coverage, pageFailures, selected: 0 });
+    throw new Error("股票池分页不完整，停止抽样 " + JSON.stringify(pageFailures));
+  }
+  return { universe: [...unique.values()], coverage };
 }
 
-async function loadSecurity(quote) {
+async function loadSecurity(quote, endDate) {
   const klineUrl = new URL("https://quotes.sina.cn/cn/api/jsonp_v2.php/trendsight=/CN_MarketDataService.getKLineData");
   klineUrl.searchParams.set("symbol", quote.symbol);
   klineUrl.searchParams.set("scale", "240");
   klineUrl.searchParams.set("ma", "no");
   klineUrl.searchParams.set("datalen", String(config.bars));
   const factorUrl = `https://finance.sina.com.cn/realstock/company/${quote.symbol}/qfq.js?d=${runAt.slice(0, 10)}`;
-  const inputs = [
-    fetchCached(`kline-${quote.symbol}-${config.bars}`, klineUrl, 5 * 1024 * 1024, 6 * 60 * 60_000),
-    fetchCached(`factor-${quote.symbol}-${runAt.slice(0, 10)}`, factorUrl, 256 * 1024, 6 * 60 * 60_000),
-  ];
-  // An archive must include both outcomes, even when one request fails first.
-  if (version) await Promise.allSettled(inputs);
-  const [klineBody, factorBody] = await Promise.all(inputs);
-  const rows = parseKlines(klineBody).filter((row) => row.date < closedBeforeDate);
-  if (rows.length < 500) throw new Error(`只有 ${rows.length} 根日K`);
-  const factors = parseFactors(factorBody);
+  // Keep both outcomes even if one request or parser fails first.
+  const [prices, adjustment] = await Promise.allSettled([
+    fetchCached(`kline-${quote.symbol}-${config.bars}`, klineUrl, 5 * 1024 * 1024, 6 * 60 * 60_000)
+      .then(body => parseKlines(body, quote.symbol, endDate)),
+    fetchCached(`factor-${quote.symbol}-${runAt.slice(0, 10)}`, factorUrl, 256 * 1024, 6 * 60 * 60_000)
+      .then(body => parseFactors(body, quote.symbol)),
+  ]);
+  if (prices.status === "rejected" || adjustment.status === "rejected") {
+    const reasons = [];
+    if (prices.status === "rejected") reasons.push("日 K " + prices.reason.message.replace(/^日 K /, ""));
+    if (adjustment.status === "rejected") reasons.push("复权因子 " + adjustment.reason.message);
+    throw new Error(quote.symbol + " " + reasons.join("，"));
+  }
+  const rows = prices.value;
+  const factors = adjustment.value;
   const candles = rows.map((row, index) => {
     const factor = factorForDate(factors, row.date);
     const open = row.open / factor;
@@ -398,6 +449,9 @@ async function loadSecurity(quote) {
     const low = row.low / factor;
     const close = row.close / factor;
     const previous = index ? rows[index - 1].close / factorForDate(factors, rows[index - 1].date) : open;
+    if (low <= 0 || ![open + high + low + close, close * row.volume, (close / previous - 1) * 100].every(Number.isFinite)) {
+      throw new Error(`${quote.symbol} ${row.date} 复权后价格或金额异常`);
+    }
     return {
       key: row.date,
       label: row.date.slice(5),
@@ -417,7 +471,12 @@ async function loadSecurity(quote) {
       changePct: previous > 0 ? (close / previous - 1) * 100 : 0,
     };
   });
-  return { quote, candles, candlesByDate: new Map(candles.map((candle) => [candle.date, candle])) };
+  const firstFactorDate = factors.at(-1)?.date;
+  const coverage = {
+    firstDate: rows[0].date, lastDate: rows.at(-1).date, bars: rows.length, factors: factors.length,
+    unitFallbackBars: firstFactorDate ? rows.filter(row => row.date < firstFactorDate).length : rows.length,
+  };
+  return { quote, candles, coverage, candlesByDate: new Map(candles.map((candle) => [candle.date, candle])) };
 }
 
 async function fetchCached(key, url, maxBytes, ttlMs) {
@@ -429,7 +488,11 @@ async function acquireInput(key, url, maxBytes, ttlMs) {
   const path = join(config.cacheDir, `${key.replace(/[^a-z0-9_.-]/gi, "_")}.txt`);
   try {
     const cached = JSON.parse(await readFile(`${path}.meta`, "utf8"));
-    if (Date.now() - cached.savedAt <= ttlMs) return { body: await readFile(path, "utf8"), savedAt: cached.savedAt, source: "cache" };
+    const age = Date.now() - cached.savedAt;
+    if (Number.isSafeInteger(cached.savedAt) && age >= 0 && age <= ttlMs) {
+      const body = await readFile(path, "utf8");
+      if (body.length <= maxBytes) return { body, savedAt: cached.savedAt, source: "cache" };
+    }
   } catch { /* cache miss */ }
   const body = await fetchText(url, maxBytes);
   const savedAt = Date.now();
@@ -460,32 +523,51 @@ async function fetchText(url, maxBytes) {
   throw lastError;
 }
 
-function parseKlines(body) {
-  const start = body.indexOf("[");
-  const end = body.lastIndexOf("]");
-  if (start < 0 || end <= start) throw new Error("日K响应无法解析");
-  const rows = JSON.parse(body.slice(start, end + 1));
-  return (Array.isArray(rows) ? rows : []).flatMap((row) => {
-    const date = String(row.day ?? "").slice(0, 10);
-    const open = Number(row.open);
-    const high = Number(row.high);
-    const low = Number(row.low);
-    const close = Number(row.close);
-    const volume = Number(row.volume);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || ![open, high, low, close, volume].every(Number.isFinite) || Math.min(open, high, low, close) <= 0) return [];
-    return [{ date, open, high, low, close, volume: Math.max(0, volume) }];
-  });
+// Sina may surround its JSON/JSONP assignments with a signature comment.
+// A JSON fragment inside an HTML error page is not a response.
+function feedParts(body, opening, closing) {
+  const start = body.indexOf(opening);
+  const end = body.lastIndexOf(closing);
+  if (start < 0 || end <= start || start > 4096 || body.length - end > 4096) throw new Error("响应无法解析");
+  const clean = text => text.replace(/\/\*[\s\S]*?\*\//g, "").trim();
+  return { prefix: clean(body.slice(0, start)), json: body.slice(start, end + 1), suffix: clean(body.slice(end + 1)) };
 }
 
-function parseFactors(body) {
-  const start = body.indexOf("{");
-  const end = body.lastIndexOf("}");
-  if (start < 0 || end <= start) return [];
-  const payload = JSON.parse(body.slice(start, end + 1));
-  return (Array.isArray(payload.data) ? payload.data : []).flatMap((item) => {
-    const date = String(item.d ?? "");
-    const factor = Number(item.f);
-    return /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(factor) && factor > 0 ? [{ date, factor }] : [];
+function parseKlines(body, symbol, endDate) {
+  const { prefix, json, suffix } = feedParts(body, "[", "]");
+  if ((prefix || suffix) && !(/^(?:var\s+)?trendsight\s*=\s*\($/.test(prefix) && /^\)\s*;?$/.test(suffix))) {
+    throw new Error("响应包装异常");
+  }
+  const rows = parseCNDailyResponse(json, symbol);
+  if (rows.length > config.bars) throw new Error("返回根数超过请求范围");
+  // The exchange calendar in parseCNDailyResponse covers only maintained years.
+  if (rows.some(row => row.date > closedBeforeDate || [0, 6].includes(new Date(row.date).getUTCDay()))) {
+    throw new Error("包含未来或周末日期");
+  }
+  const history = rows.filter(row => row.date < closedBeforeDate && (!endDate || row.date <= endDate));
+  if (history.length < 500) throw new Error(`截止日内只有 ${history.length} 根有效日 K`);
+  if (endDate && history.at(-1).date < oneYearBefore(endDate)) throw new Error("与基准的一年窗口无交集");
+  return history;
+}
+
+function parseFactors(body, symbol) {
+  const { prefix, json, suffix } = feedParts(body, "{", "}");
+  const assignment = prefix.match(/^(?:var\s+)?(factor|(?:sh|sz)\d{6}qfq)\s*=$/);
+  if ((prefix && !assignment) || !/^;?$/.test(suffix)) throw new Error("响应包装异常");
+  if (assignment && !["factor", symbol + "qfq"].includes(assignment[1])) throw new Error("证券代码不匹配");
+  let payload;
+  try { payload = JSON.parse(json); } catch { throw new Error("响应无法解析"); }
+  if (!Array.isArray(payload.data) || !matchesCnSeries(payload, symbol)) throw new Error("数据缺失或证券代码不匹配");
+  if (payload.total !== undefined && marketNumber(payload.total) !== payload.data.length) throw new Error("声明数量与明细不符");
+  const seen = new Set();
+  return payload.data.map((item) => {
+    const date = item?.d;
+    const factor = marketNumber(item?.f);
+    if (typeof date !== "string" || !validMarketDay(date) || seen.has(date) || !(factor > 0) || !matchesCnSeries(item, symbol)) {
+      throw new Error("日期重复、日期无效、因子非正或证券代码不匹配");
+    }
+    seen.add(date);
+    return { date, factor };
   }).sort((left, right) => right.date.localeCompare(left.date));
 }
 
@@ -494,9 +576,31 @@ function hashKey(code) { return createHash("sha256").update(`trendsight-bs-1000-
 function boardName(symbol) { const code = symbol.slice(2); return /^(?:688|689)/.test(code) ? "科创板" : /^(?:300|301)/.test(code) ? "创业板" : symbol.startsWith("sh") ? "沪市主板" : "深市主板"; }
 function benchmarkReturn(candles, startDate, endDate) { const start = candles.find((candle) => candle.date >= startDate); const end = [...candles].reverse().find((candle) => candle.date <= endDate); return { startDate: start?.date ?? "", endDate: end?.date ?? "", returnPct: start && end ? round((end.close / start.open - 1) * 100, 4) : null }; }
 function oneYearBefore(date) { const value = new Date(`${date}T00:00:00Z`); value.setUTCFullYear(value.getUTCFullYear() - 1); return value.toISOString().slice(0, 10); }
-function parseArgs(values) { const result = {}; for (let index = 0; index < values.length; index += 1) { const value = values[index]; if (!value.startsWith("--")) continue; const [key, inline] = value.slice(2).split("="); result[key] = inline ?? (values[index + 1] && !values[index + 1].startsWith("--") ? values[++index] : true); } return result; }
-function integerArg(values, key, fallback) { const value = Number(values[key] ?? fallback); if (!Number.isInteger(value) || value <= 0) throw new Error(`--${key} 必须是正整数`); return value; }
-function numberArg(values, key, fallback) { const value = Number(values[key] ?? fallback); if (!Number.isFinite(value) || value < 0) throw new Error(`--${key} 必须是非负数`); return value; }
+function parseArgs(values) {
+  const allowed = new Set(["sample-size", "bars", "capital", "holding-periods", "max-positions", "base-cost",
+    "minimum-daily-amount", "cache-dir", "output", "exit-rule", "save-version", "replay-version"]);
+  const result = {};
+  for (let index = 0; index < values.length; index += 1) {
+    const match = values[index].match(/^--([\w-]+)(?:=(.*))?$/);
+    if (!match || !allowed.has(match[1])) throw new Error("未知参数 " + values[index]);
+    const [, key, inline] = match;
+    if (Object.hasOwn(result, key)) throw new Error(`--${key} 重复指定`);
+    const value = inline ?? values[++index];
+    if (!value?.trim() || value.startsWith("--")) throw new Error(`--${key} 缺少参数值`);
+    result[key] = value;
+  }
+  return result;
+}
+function integerArg(values, key, fallback) {
+  const value = numberArg(values, key, fallback);
+  if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`--${key} 必须是正整数`);
+  return value;
+}
+function numberArg(values, key, fallback) {
+  const value = Object.hasOwn(values, key) ? marketNumber(values[key]) : fallback;
+  if (value == null || value < 0) throw new Error(`--${key} 必须是非负数`);
+  return value;
+}
 async function mapLimit(items, limit, worker) { const results = Array(items.length); let cursor = 0; async function run() { while (true) { const index = cursor++; if (index >= items.length) return; try { results[index] = { ok: true, value: await worker(items[index], index) }; } catch (error) { results[index] = { ok: false, error: error instanceof Error ? error.message : String(error) }; } } } await Promise.all(Array.from({ length: limit }, run)); return results; }
 function countBy(items, key) { const result = {}; for (const item of items) { const value = key(item); result[value] = (result[value] ?? 0) + 1; } return result; }
 function sum(values) { return values.reduce((total, value) => total + value, 0); }

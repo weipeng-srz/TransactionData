@@ -1,4 +1,7 @@
 import { minuteCoverage } from "./minuteCoverage.ts";
+import { parseCsvRecords } from "./csv.ts";
+import { monitorRiskEvidence } from "./monitorRisk.ts";
+import { captureMinuteBook, fetchDistributionDay, type DistributionDay } from "./minuteBookEvidence.ts";
 import { POST as cnRealtime } from "../api/realtime-market/route.ts";
 import { POST as usRealtime } from "../api/us-stock-realtime/route.ts";
 import { applyPortfolioSnapshot, currentMinuteSignals } from "../features/portfolio/quoteSnapshot.ts";
@@ -43,7 +46,9 @@ export function parseMonitorDaily(body: string, stock: StockHolding, now: Date) 
   const history = readHoldingDailyHistory(dataset, stock.code, market, source, now.toISOString(), body);
   if (!candles.length || history.priceBasis !== "不复权" || !history.observedAt || history.covered === false
     || candles.some(bar => !history.bars.has(bar.date))) throw new Error("原始日 K 待核验");
-  return { history, candles, guides: calculateIndicators(candles).guidePoints };
+  const factorStart = market === "CN" ? parseCsvRecords(body.split(/\r?\n/, 1)[0])[0]
+    ?.find(cell => cell.startsWith("复权因子起日="))?.split("=")[1] : undefined;
+  return { history: { ...history, factorStart }, candles, guides: calculateIndicators(candles).guidePoints };
 }
 
 type Daily = ReturnType<typeof parseMonitorDaily>;
@@ -72,7 +77,7 @@ async function loadDaily(stock: StockHolding, signal: AbortSignal) {
 }
 
 export function evaluateHolding(stock: StockHolding, snapshot: SharedRealtimeSnapshot | null, daily: Daily | null, now: Date,
-  watermark?: QuoteWatermark) {
+  watermark?: QuoteWatermark, distribution?: DistributionDay) {
   const key = stockStorageKey(stock), market = marketOf(stock);
   const clock = monitorCadence(market, now);
   // A scheduled capture starts a fresh feed. Carry forward a disputed print
@@ -93,6 +98,10 @@ export function evaluateHolding(stock: StockHolding, snapshot: SharedRealtimeSna
   const current = quote.date === clock.date && !!equitySessionClose(market, quote.date)
     && quote.realtimeFetch === "ready" && !staleTradingQuote(quote, market, now);
   const allowed = daily && current && !issues.length && !view.retainedClose && !view.quoteRefreshFailed;
+  // A missing minute bar pauses signals but does not erase an independent
+  // live quote. Only the server monitor can persist execution metadata.
+  const book = current && market === "CN" && snapshot && !("quoteUnavailable" in snapshot)
+    ? captureMinuteBook(view.book, snapshot, daily?.history, distribution, now) : undefined;
   const observations: SignalObservation[] = [];
   const minutes = currentMinuteSignals(view);
   const continuous = quote.minuteFetch?.status === "ready" && !!quote.minuteSignals?.count
@@ -102,7 +111,6 @@ export function evaluateHolding(stock: StockHolding, snapshot: SharedRealtimeSna
     const minute = buildSignalObservation(key, "1m", minutes);
     if (minute) {
       annotateMinuteObservation(minute, view, market);
-      if (view.book?.date === view.date) minute.book = view.book;
       observations.push(minute);
     }
   }
@@ -119,18 +127,19 @@ export function evaluateHolding(stock: StockHolding, snapshot: SharedRealtimeSna
   return {
     observations,
     snapshot: {
+      risk: monitorRiskEvidence(view),
       date: quote.date, time: quote.time, fetchedAt: quote.fetchedAt, price: view.price, rawPrice: quote.price, quoteKind: quote.quoteKind,
       previousClose: view.previousClose, changePct: view.changePct, volume: quote.volume, source: quote.source,
       profit: profitIssue ? null : profit, estimatedProfit: profitIssue ? profit : null, profitIssue,
       quality: {
         valuation: hasQuotePrice(view) ? "verified" : "unavailable",
         dayProfit: !hasQuotePrice(view) ? "unavailable" : profitIssue ? "provisional" : "verified",
-        minute: feeds.minute.state, continuous, book: view.book ? "observed" : "unavailable",
+        minute: feeds.minute.state, continuous, book: book ? "observed" : "unavailable",
         minuteSignal: observations.some(row => row.period === "1m"), dailySignal: observations.some(row => row.period === "1d"),
         issues,
       },
       evidence: {
-        feeds, book: view.book, crossCheck: quote.crossCheck, close: { verified: close.verified, conflict: close.conflict, reason: close.reason,
+        feeds, book, crossCheck: quote.crossCheck, close: { verified: close.verified, conflict: close.conflict, reason: close.reason,
           dailyPrice: daily?.history.bars.get(quote.date)?.close, minutePrice: last?.close },
         minuteCoverage: minuteCoverage(market, snapshot),
         minuteCount: quote.minuteSignals?.count ?? 0, firstMinute: quote.minuteSignals?.firstTime,
@@ -149,11 +158,12 @@ export async function collectHolding(stock: StockHolding, signal: AbortSignal, w
   }, 18_000);
   const deadline = createRequestDeadline(signal, 20_000);
   try {
-    const [snapshot, daily] = await Promise.all([
+    const [snapshot, daily, distribution] = await Promise.all([
       feed.request(stock, deadline.signal).catch(() => null),
       deadline.run(() => loadDaily(stock, deadline.signal)).catch(() => null),
+      marketOf(stock) === "CN" ? fetchDistributionDay(deadline.signal).catch(() => undefined) : undefined,
     ]);
     signal.throwIfAborted();
-    return evaluateHolding(stock, snapshot, daily, new Date(), watermark);
+    return evaluateHolding(stock, snapshot, daily, new Date(), watermark, distribution);
   } finally { deadline.dispose(); }
 }

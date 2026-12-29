@@ -16,14 +16,14 @@ const auth = { me: "GET", profile: "PATCH", login: "POST", logout: "POST", regis
 const personal = {
   "account-data": "GET PUT", "research-state": "GET PUT", "holding-signals": "GET POST",
   "holding-announcements": "GET", "holding-turnover": "GET", "stock-disclosures": "GET",
-  "global-indexes": "GET", screener: "GET",
+  "global-indexes": "GET", screener: "GET", "trade-intel": "GET",
 };
 const handlers = {
   ...Object.fromEntries(stocks.map(route => [route, "GET POST"])),
   ...Object.fromEntries(Object.entries(auth).map(([route, verb]) => ["auth/" + route, verb])),
   ...personal, telemetry: "POST",
 };
-const service = { "ai/brief": "GET", "ai/history": "GET", "ai/candidates": "GET", "monitor/tick": "POST" };
+const service = { "ai/brief": "GET", "ai/history": "GET", "ai/candidates": "GET", "ai/research": "GET", "monitor/tick": "POST" };
 
 function request(path, method = "GET", env = {}) {
   return worker.fetch(new Request("http://127.0.0.1/api/" + path, {
@@ -72,7 +72,7 @@ test("built Worker rejects invalid public input and all anonymous private verbs 
   assert.equal(network.mock.calls.length, 0);
 });
 
-test("all four loopback service routes stay disabled by default and require service credentials when enabled", async () => {
+test("all loopback service routes stay disabled by default and require service credentials when enabled", async () => {
   const env = { MONITOR_ACCOUNT: "fixture", MONITOR_READER_SHA256: "1".repeat(64), MONITOR_WRITER_SHA256: "2".repeat(64) };
   for (const [path, verb] of Object.entries(service)) {
     assert.equal((await request(path, verb)).status, 404, path);

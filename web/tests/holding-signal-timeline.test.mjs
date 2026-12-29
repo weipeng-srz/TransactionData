@@ -12,6 +12,7 @@ import { replayEvents } from "../app/lib/minuteReplay.ts";
 import { exportHoldingSignalCsv } from "../app/features/portfolio/holdingSignalCsv.ts";
 import { readSignalPages } from "../app/features/portfolio/useHoldingSignalTimeline.ts";
 import { createRequestDeadline } from "../app/lib/requestDeadline.ts";
+import { createSignalOutbox } from "../app/lib/signalOutbox.ts";
 import { usMinuteSources } from "../app/lib/usMinuteSession.ts";
 
 const date = "2026-12-07";
@@ -279,7 +280,7 @@ const audit = (key, bars, observedAt) => ({ ...snapshot(observedAt, bars.map(([t
   [time, event, provisional ?? false, caseDay]), "1m", key), audit: true });
 const todayFilters = { scope: "today", market: "CN", stockKey: "", side: "", state: "", period: "1m", view: "all" };
 
-test("online event retries the same local observation without resetting its availability", async (t) => {
+test("online event retries the same local observation without resetting its availability", { timeout: 10_000 }, async (t) => {
   const api = service(); t.after(() => api.sqlite.close());
   await api.write([]);
   const source = readFileSync(new URL("../app/features/portfolio/useHoldingSignalTimeline.ts", import.meta.url), "utf8");
@@ -292,18 +293,21 @@ test("online event retries the same local observation without resetting its avai
   let now = utc("06:26");
   let flush;
   let attempts = 0;
+  const retryResponse = Promise.withResolvers();
   const hooks = {
     useState: (value) => [value, () => {}], useRef: (current) => ({ current }),
     useEffect(effect) { const cleanup = effect(); if (cleanup) t.after(cleanup); },
   };
   vm.runInNewContext(code, {
-    exports, require: name => name === "react" ? hooks : { createRequestDeadline }, AbortController, TextEncoder, window, document,
+    exports, require: name => name === "react" ? hooks : { createRequestDeadline, createSignalOutbox }, AbortController, TextEncoder, window, document,
     Date: class extends Date { constructor() { super(now); } },
     setTimeout(fn) { flush = fn; return 1; }, clearTimeout() {},
     async fetch(url, options) {
       if (options.method !== "POST") return api.query({ overview: "1" });
       if (++attempts === 1) throw new Error("offline");
-      return api.post(JSON.parse(options.body));
+      const reply = await api.post(JSON.parse(options.body));
+      retryResponse.resolve(reply.status);
+      return reply;
     },
   });
   const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -315,7 +319,9 @@ test("online event retries the same local observation without resetting its avai
   now = utc("06:51");
   api.at(now);
   window.dispatchEvent(new Event("online"));
-  await settle();
+  // Web Crypto verifies the delivery digest asynchronously. A single event
+  // loop tick does not guarantee that the receipt transaction has committed.
+  assert.equal(await retryResponse.promise, 200);
   const { records } = await api.read(todayFilters);
   assert.equal(attempts, 2);
   const { availableAt, receivedAt, retried } = records[0].record.changes[0];

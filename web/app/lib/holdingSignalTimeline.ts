@@ -4,6 +4,8 @@ import type { StockMarket } from "./security.ts";
 import { signalRules, type SignalPeriod, type SignalRecord, type SignalSeries, type SignalState } from "./signalEvidence.ts";
 
 type SignalDelivery = {
+  /** Assigned by the store to newly captured minute changes only. */
+  captureVersion?: "forward-v1";
   evaluatedAt?: string | null;
   ruleVersion?: string;
   recovered?: boolean;

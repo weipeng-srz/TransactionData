@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildDailyTradesCsv } from "../app/lib/dailyTrades.ts";
 import { reviewTradeIntegrity } from "../app/lib/tradeIntegrity.ts";
-import { analyzeLevelOneCsv } from "../app/lib/levelOneFlow.ts";
+import { analyzeLevelOneCsv, staleLevelOneFile } from "../app/lib/levelOneFlow.ts";
+import { parseMarketCsv } from "../app/lib/market.ts";
 import { pivotSample } from "../app/features/trade-pivot/pivotSample.ts";
 import { markPivotStale, mergePivotFiles, parsePivotFile, pivotSelection, sumPivot } from "../app/lib/tradePivot.ts";
 
@@ -38,11 +39,91 @@ test("failed refresh suspends only that online symbol until a verified replaceme
   const other = parsePivotFile(fixture({ code: "600519" }), "在线获取");
   const failed = markPivotStale([live, other], live.code);
   assert.equal(failed[0].rows[0].核验状态, "过期快照");
+  assert.equal(failed[0].audit.mode, "暂停");
   assert.equal(failed[1], other);
   assert.equal(pivotSelection(failed, filters).net, null);
-  assert.equal(pivotSelection(mergePivotFiles(failed, [live]), filters).net, -5_000_000);
+  for (const same of [live, file(), parsePivotFile(fixture().replace(",采集时间=" + live.captured, ",采集时间=2026-12-22T07:33:00Z"), "本地文件")]) {
+    assert.equal(pivotSelection(mergePivotFiles(failed, [same]), filters).net, null);
+  }
+  const newer = parsePivotFile(fixture({ cap: "2026-12-22T07:33:00Z" }), "在线获取");
+  assert.equal(pivotSelection(mergePivotFiles(failed, [newer]), filters).net, -5_000_000);
   const local = file();
   assert.equal(markPivotStale([local], live.code)[0], local);
+});
+
+function estimatedCsv(price = 10) {
+  const req = { code: "000001", date: day, name: "合成", previousClose: 10 };
+  const cap = day + "T01:30:12.000Z";
+  const trades = [["09:30:00", "2", 10], ["09:30:03", "1", 20], ["09:30:06", "2", 5]]
+    .map(([time, sideCode, volumeLots]) => ({ time, sideCode, price, volumeLots, tradeCount: null, amount: null }));
+  const parsed = { ...req, trades, recordKind: "aggregate", granularity: "切片", source: "模拟上游",
+    tradeCountBasis: "未提供", amountBasis: "成交价×成交量估算" };
+  const ref = { date: day, time: "09:30:10", fetchedAt: cap, amount: 35000, shares: null, after: 0 };
+  return buildDailyTradesCsv(req, parsed, reviewTradeIntegrity(parsed, ref, ref))
+    .replace(/,采集时间=[^\r\n]+/, ",采集时间=" + cap);
+}
+
+function assertStopped(csv) {
+  const f = parsePivotFile(csv, "本地文件");
+  assert.equal(pivotSelection([f], filters).net, null);
+  const { flow } = analyzeLevelOneCsv(csv, f);
+  const groups = [flow.totals, ...flow.windows.flatMap(w => [w.latest, w.previous]), ...flow.trend.map(t => t.buckets)];
+  assert.ok(groups.flat().every(bucket => bucket.net === null));
+  assert.throws(() => parseMarketCsv(csv), /L1/);
+  return f;
+}
+
+test("a mismatched estimated sell stops all nets without rewriting the original amount or inferring aggregate turnover", () => {
+  const csv = estimatedCsv();
+  assert.equal(pivotSelection([parsePivotFile(csv, "本地文件")], filters).net, -5000);
+  assert.equal(pivotSelection([parsePivotFile(estimatedCsv(9.999), "本地文件")], filters).net, -4999.5);
+  const f = assertStopped(csv.replace(",20,2000,,20000.00,", ",2,200,,20000.00,"));
+  assert.equal(f.audit.issue.row, 2);
+  assert.match(f.audit.reason, /第 2 条卖盘.*量价/);
+  assert.equal(f.totals.coverage, 1);
+  assert.equal(f.rows[1].股数, 200);
+  assert.equal(f.rows[1]["成交额(元)"], 20000);
+  assert.equal(f.rows[1].核验状态, "量价冲突");
+  assertStopped(csv.replace("成交价×成交量估算", "上游成交额"));
+  const real = fixture().replace("500,50000,,500000.00", "499,49900,,500000.00");
+  assert.notEqual(real, fixture());
+  assert.equal(pivotSelection([parsePivotFile(real, "本地文件")], filters).net, -2_500_000);
+});
+
+test("UTC captures must follow the corresponding Beijing prints and snapshots, with no timestamp regressions", () => {
+  const csv = estimatedCsv();
+  for (const changed of [
+    csv.replace(/,采集时间=[^\r\n]+/, ",采集时间=2026-12-22T01:29:00.000Z"),
+    csv.replace(/,采集时间=[^\r\n]+/, ",采集时间=2026-12-22T09:30:12"),
+    csv.replace(/,采集时间=[^\r\n]+/, ",采集时间=2099-01-01T00:00:00Z"),
+    csv.replace(/,采集时间=[^\r\n]+/, ""),
+    csv.replace("取数前快照时间=2026-12-22 09:30:10", "取数前快照时间=2026-12-22 09:30:11"),
+    csv.replace("取数后快照时间=2026-12-22 09:30:10", "取数后快照时间=2026-12-22 09:30:13"),
+    csv.replace(/取数后采集时间=[^,]+/, "取数后采集时间=2026-12-22T01:30:11Z"),
+    csv.replace(/取数后采集时间=[^,]+/, "取数后采集时间=2026-12-22T01:30:13Z"),
+    csv.replaceAll("09:30:10", "09:30:03").replaceAll("01:30:12.000Z", "01:30:05Z")
+      .replace(",采集时间=2026-12-22T01:30:05Z", ",采集时间=2026-12-22T01:30:12Z"),
+  ]) assert.match(assertStopped(changed).audit.reason, /时间|时刻/);
+});
+
+test("stale downloads preserve body bytes and clocks, propagate the failure reason and cannot restore a verified total", () => {
+  const csv = fixture(), req = file(), reason = '读取失败, "稍后重试"';
+  const stale = staleLevelOneFile(csv, req, reason);
+  assert.equal(stale.csv.slice(stale.csv.indexOf("\n交易日期")), csv.slice(csv.indexOf("\n交易日期")));
+  assert.equal(stale.metadata.stale, true);
+  assert.equal(stale.metadata.captured, req.captured);
+  assert.ok(stale.metadata.audit.reason.includes(reason));
+  assert.equal(stale.metadata.flow.totals[0].net, null);
+  const expired = assertStopped(stale.csv);
+  assert.equal(expired.status, "过期快照");
+  assert.equal(mergePivotFiles([expired], [req])[0], expired);
+  assert.equal(mergePivotFiles([req], [expired])[0], expired);
+  const legacy = assertStopped(staleLevelOneFile(fixture({ audit: false }), req, reason).csv);
+  assert.equal(legacy.status, "过期快照");
+  assert.equal(legacy.audit, null);
+  const multiline = csv.replaceAll("测试,证券", "测试\n交易日期,成交时间,证券");
+  const reloaded = assertStopped(staleLevelOneFile(multiline, req, reason).csv);
+  assert.equal(reloaded.name, "测试\n交易日期,成交时间,证券");
 });
 
 test("an audited stock retains same-second slices, leading zeros and exchange-aligned right edges", () => {

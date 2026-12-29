@@ -89,3 +89,49 @@ test("the visible metric distinguishes quoted and cutoff turnover, exposes sampl
   }
   assert.doesNotMatch(html, /加载中/);
 });
+
+test("a visible holding automatically switches cutoffs and a delayed response cannot replace newer same-day evidence", async () => {
+  let result, cleanup, tick;
+  let now = Date.parse(date + "T01:36:00Z");
+  let calls = 0;
+  const refs = [{ current: {} }, { current: null }];
+  let index = 0;
+  const { useHoldingTurnover: runHook } = compile("useHoldingTurnover.ts", {
+    react: {
+      useRef: () => refs[index++],
+      useState: () => [result, next => { result = typeof next === "function" ? next(result) : next; }],
+      useEffect: (effect) => { if (!cleanup) cleanup = effect(); },
+    },
+    "../../lib/requestDeadline": { createRequestDeadline },
+  }, {
+    URLSearchParams, AbortController,
+    Date: class extends Date { static now() { return now; } },
+    fetch: async () => {
+      calls++;
+      const time = calls === 2 ? "09:40" : "09:35";
+      const validUntil = date + (calls === 1 ? "T01:40:00Z" : "T01:45:00Z");
+      return Response.json({ ...reading, turnover: { ...turnover, time },
+        freshness: { status: "ready", origin: "monitor", expectedTime: time, validUntil } });
+    },
+    window: { requestAnimationFrame: f => f(), cancelAnimationFrame() {}, setInterval(f) { tick = f; }, clearInterval() {} },
+    document: { hidden: false, addEventListener() {}, removeEventListener() {} },
+  });
+  const render = () => {
+    index = 0;
+    return runHook("600410", "CN", date);
+  };
+  render();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(render().freshness, /后台预热.*09:40 前有效/);
+  tick();
+  assert.equal(calls, 1);
+  now = Date.parse(date + "T01:40:02Z");
+  tick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 2);
+  assert.equal(render().reading.turnover.time, "09:40");
+  await render().retry();
+  assert.equal(render().reading.turnover.time, "09:40");
+  assert.match(render().error, /倒退/);
+  cleanup();
+});

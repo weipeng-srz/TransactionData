@@ -6,6 +6,7 @@ import {
   listAccountStorageKeys, subscribeAccountStorage, type AccountComparison,
 } from "../lib/accountStorage";
 import { accountCategory, compareAccountData, differingFields } from "../lib/accountComparison";
+import PositionRecovery from "./PositionRecovery";
 import styles from "./Auth.module.css";
 
 function time(value?: string) {
@@ -122,6 +123,7 @@ export function AccountSyncHistory() {
       <h2 id="data-heading">数据同步与备份</h2>
       {!!rows.length && <p>仅备份本窗口已确认的服务器版本。文件含个人数据，请妥善保管。</p>}
     </div>
+    {status.userId && <PositionRecovery key={status.userId} userId={status.userId} entries={entries} pending={status.pending > 0} />}
     {!rows.length ? <p className={styles.helper}>当前账号暂无已保存的数据。</p> : <>
       <div className={styles.syncTools}>
         <div role="status">

@@ -101,7 +101,19 @@
 .method { padding: 16px 26px; border-top: 1px solid var(--portfolio-border); color: var(--portfolio-secondary); font-size: 11px; line-height: 1.9; }
 .method summary { cursor: pointer; font-size: 12px; width: fit-content; }
 .method p { margin: 10px 0 0; }
-.warning { margin: 15px 26px 0; font-size: 12px; color: var(--portfolio-amber); line-height: 1.7; }
+.warning { margin: 15px 26px 0; font-size: 13px; color: var(--portfolio-amber); line-height: 1.7; }
+.warning, .snapshot { overflow-wrap: anywhere; }
+.warning p { margin: 3px 0; }
+.warning button {
+  margin-left: 10px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--portfolio-border-strong);
+  border-radius: 8px;
+  background: var(--portfolio-muted-surface);
+  color: var(--portfolio-blue);
+  cursor: pointer;
+}
 @media (min-width: 821px) {
   .card { margin-top: 0; }
   .header { padding: 16px 20px; }

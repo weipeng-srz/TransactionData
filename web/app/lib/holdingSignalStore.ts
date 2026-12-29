@@ -166,6 +166,7 @@ INSERT INTO holding_signal_records
 SELECT ?1, stock_key, period, trade_date, bar_time, timeline_key, payload,
   json_insert(coalesce(previous_changes, '[]'), '$[#]', json_object(
     'revision', (SELECT revision FROM holding_signal_timelines WHERE user_key = ?1),
+    'captureVersion', CASE WHEN period = '1m' THEN 'forward-v1' END,
     'at', observed_at, 'from', coalesce(previous_payload->>'label', ''), 'to', payload->>'label',
     'ruleVersion', rule_version, 'barEndAt', bar_end, 'recovered', json(CASE WHEN recovered THEN 'true' ELSE 'false' END),
     'invalidatedTime', payload->>'invalidatedTime',
@@ -332,9 +333,17 @@ export async function readMinuteReplayPage(
     if (stockKey.startsWith("US:") || !confirmation?.receivedAt || !confirmation.ruleVersion || record.changes[0].backfill) return [];
     return [{ key: stockKey, date: record.date, slot: Math.floor(Date.parse(confirmation.receivedAt) / 30_000) }];
   });
-  const books = windows.length ? ((await db.prepare(`SELECT DISTINCT b.payload FROM json_each(?2) w
-    JOIN holding_signal_books b ON b.user_key = ?1 AND b.stock_key = w.value->>'key' AND b.trade_date = w.value->>'date'
-      AND b.slot BETWEEN w.value->>'slot' AND (w.value->>'slot') + 34 AND b.revision <= ?3`)
+  // Each source keeps its original revision. Two signed index ranges avoid
+  // scanning every slot on the day and leave existing browser samples intact.
+  const books = windows.length ? ((await db.prepare(`WITH windows AS (
+    SELECT DISTINCT value->>'key' AS stock_key, value->>'date' AS trade_date, value->>'slot' AS slot FROM json_each(?2)
+  ), ranges AS (
+    SELECT stock_key,trade_date,slot AS lo,slot + 34 AS hi FROM windows
+    UNION ALL SELECT stock_key,trade_date,-slot - 34,-slot FROM windows
+  )
+  SELECT DISTINCT b.payload FROM ranges w JOIN holding_signal_books b
+    ON b.user_key = ?1 AND b.stock_key = w.stock_key AND b.trade_date = w.trade_date
+      AND b.slot BETWEEN w.lo AND w.hi AND b.revision <= ?3`)
     .bind(user, JSON.stringify(windows), revision).all<{ payload: string }>()).results ?? []).map(row => JSON.parse(row.payload) as ObservedBook) : [];
   return { ...(books.length ? { books } : {}), version: prefix + revision, total: (count.results[0] as { total: number }).total,
     records, next: rows.length > pageSize ? records.at(-1)!.timelineKey : null };

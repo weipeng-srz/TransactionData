@@ -3,6 +3,7 @@ import { actionReturn, exchangeCorrections, type CorporateAction } from "./corpo
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { previousEquitySessions } from "./equitySessions.ts";
 import type { USDailyRow } from "./usStockMarket.ts";
+import { confirmsUSGap, largeUSGap, type USAdjustmentEvidence } from "./usDailySupplement.ts";
 
 function actionValue(value: unknown) {
   if (typeof value === "number") return value;
@@ -26,6 +27,9 @@ export function parseUSActions(body: string, code: string): CorporateAction[] {
       || !Number.isFinite(cash)) throw new Error("复权记录无效");
     return { date, slope, cash };
   }) as { date: string; slope: number; cash: number }[];
+  // Sina also returns a single neutral 1900 anchor for a no-event file.
+  // It is never a valid substitute for a missing leg of an action series.
+  if (series.length === 1 && series[0].date === "1900-01-01" && series[0].slope === 1 && series[0].cash === 0) return [];
   if (series.at(-1)?.date !== "1970-01-01" || series[0].slope !== 1 || series[0].cash !== 0) throw new Error("复权基准缺失");
   return series.slice(0, -1).flatMap(({ date, slope, cash }, index) => {
     const older = series[index + 1];
@@ -56,9 +60,11 @@ export async function fetchUSActions(code: string, signal?: AbortSignal) {
 
 // Preserve raw OHLC. Rebase earlier bars proportionally so raw / factor is in
 // current units, including after reverse splits. Never apply a future event.
-export function adjustUSDailyRows(rows: USDailyRow[], code: string, actions: CorporateAction[] | null) {
+export function adjustUSDailyRows(
+  rows: USDailyRow[], code: string, actions: CorporateAction[] | null, evidence?: USAdjustmentEvidence,
+) {
   const byDate = new Map([...(actions ?? []), ...exchangeCorrections(code)].map(item => [item.date, item]));
-  const contexts = new Map<string, { factor: number; action?: CorporateAction; uncertain: boolean }>();
+  const contexts = new Map<string, { factor: number; action?: CorporateAction; uncertain: boolean; gapVerified?: boolean }>();
   let factor = 1;
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i];
@@ -70,8 +76,10 @@ export function adjustUSDailyRows(rows: USDailyRow[], code: string, actions: Cor
     const result = action && prior && (!expected || prior.date >= expected)
       && actionReturn(row.close, prior.close, action);
     const missingEventBar = prior && [...byDate.keys()].some(date => date > prior.date && date < row.date);
-    const uncertain = Boolean(prior && (missingEventBar || (action ? !result : Math.abs(row.open / prior.close - 1) >= 0.3)));
-    contexts.set(row.date, { factor, action, uncertain });
+    const largeGap = prior && !action && largeUSGap(prior, row);
+    const confirmed = largeGap && !missingEventBar && actions && evidence && confirmsUSGap(evidence, prior, row, factor);
+    const uncertain = Boolean(prior && (missingEventBar || (action ? !result : largeGap && !confirmed)));
+    contexts.set(row.date, { factor, action, uncertain, ...(confirmed ? { gapVerified: true } : {}) });
     if (result) factor *= prior.close / result.reference;
   }
   return contexts;

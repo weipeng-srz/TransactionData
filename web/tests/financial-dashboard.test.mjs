@@ -92,6 +92,42 @@ test("a missing annual report cannot be replaced with a quarterly report", () =>
   assert.ok(!nodes(view).some(element => element.type === ui.PeerComparisonPanel));
 });
 
+test("incomplete debt shows the known subtotal, keeps exports blank and never triggers expansion", () => {
+  const ui = harness();
+  const wrap = data => ({ result: { data } });
+  const dates = ["2024-03-31", "2025-03-31"];
+  const current = dataset("000001");
+  const render = () => text(ui.render(ui.default, { dataset: current, load: { phase: "success" } }));
+  const sample = (priorLong, currentRevenue = 100) => buildFinancialAnalysis({
+    income: wrap(dates.map((REPORT_DATE, i) => ({
+      REPORT_DATE, TOTAL_OPERATE_INCOME: i ? currentRevenue : 100, PARENT_NETPROFIT: 10,
+    }))),
+    balance: wrap(dates.map((REPORT_DATE, i) => ({
+      REPORT_DATE, SHORT_LOAN: 10, LONG_LOAN: i ? 80 : priorLong, MONETARYFUNDS: 50,
+      BOND_PAYABLE: 0, NONCURRENT_LIAB_1YEAR: 0, LEASE_LIAB: 0,
+    }))),
+  });
+  current.analysis = sample(null);
+  const incomplete = render();
+  assert.match(incomplete, /去年同期分项不全，债务同比留空/);
+  assert.match(incomplete, /已知小计 10 元/);
+  assert.match(incomplete, /长期借款 本期未列值/);
+  assert.doesNotMatch(incomplete, /债务扩张/);
+  const [latest, old] = current.analysis.periods;
+  for (const row of ui.tableRows.filter(item => ["interestBearingDebt", "netDebt"].includes(item.key))) {
+    assert.equal(ui.formatTableValue(row, latest, "single", "yoy", "CNY"), "—");
+    assert.equal(comparison.numericFinancialRows([old], "single", "CNY", [row])[1][1], "");
+  }
+  current.analysis = sample(0);
+  assert.match(render(), /债务扩张/);
+  for (const period of current.analysis.periods) delete period.debtCoverage;
+  const legacy = render();
+  assert.match(legacy, /旧数据缺少分项记录/);
+  assert.doesNotMatch(legacy, /债务扩张/);
+  current.analysis = sample(80, 40);
+  assert.doesNotMatch(render(), /债务扩张/);
+});
+
 test("changing a peer aborts the old request, hides stale results and rejects mismatched securities", async () => {
   const requests = [];
   const ui = harness({ fetch: (_, options) => new Promise(resolve => {

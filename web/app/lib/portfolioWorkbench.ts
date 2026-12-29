@@ -3,10 +3,11 @@ import type { NewsItem } from "./news.ts";
 import { groupNewsEvents } from "./newsEvents.ts";
 import type { NextDayPredictionReport } from "./nextDayPrediction.ts";
 import { buildPortfolioPredictionConclusion } from "./portfolioPrediction.ts";
+import { quoteRequestState, valuationPrice, type PortfolioPresentationQuote } from "./portfolioPresentation.ts";
 import { publicationTime } from "./predictionNews.ts";
 import { exchangeClock, provisionalProfitReason, type ProfitEvidence } from "./quoteEvidence.ts";
 import { currencyOf, marketOf, stockStorageKey, type StockCurrency, type StockMarket } from "./security.ts";
-import { candidateQuoteIssue, candidateSnapshotIssue, hasTradingBarrier, isBeijingListing, isSpecialTreatment } from "./screenerAssessment.ts";
+import { candidateStage, candidateSnapshotIssue, hasTradingBarrier, isBeijingListing, isSpecialTreatment } from "./screenerAssessment.ts";
 import type { ScreenerFeed, ScreenerOpportunity } from "./screenerTypes.ts";
 import type { StockScoreReport } from "./stockScore.ts";
 import { calculatePortfolioTotals, convertPortfolioTotalsToCny, type PortfolioTotals, type WatchlistStock } from "./watchlist.ts";
@@ -19,7 +20,7 @@ export type PortfolioTechnicalSignal = {
   reasons: string[];
 };
 
-export type PortfolioWorkbenchQuote = ProfitEvidence & {
+export type PortfolioWorkbenchQuote = ProfitEvidence & Pick<PortfolioPresentationQuote, "priceReview" | "realtimeFetch" | "quoteRefreshFailed"> & {
   status: "idle" | "loading" | "ready" | "error";
   partial?: boolean;
   price: number | null;
@@ -146,7 +147,7 @@ export type PortfolioWorkbenchDigest = {
   bsSignals: PortfolioBsSignal[];
   attentionNews: PortfolioAttentionNews[];
   conflicts: PortfolioSignalConflict[];
-  quoteCoverage: PortfolioCoverage;
+  quoteCoverage: PortfolioCoverage & { priced: number };
   newsCoverage: PortfolioNewsCoverage;
   actionableCount: number;
   observeCount: number;
@@ -193,10 +194,11 @@ export function buildPortfolioWorkbenchDigest(
   holdings: StockHoldings,
   quotes: Record<string, PortfolioWorkbenchQuote | undefined>,
   usdCny?: number,
+  rawQuotes = quotes,
 ): PortfolioWorkbenchDigest {
   const totalQuotes: Record<string, { price?: number | null; change?: number | null }> = {};
   Object.entries(quotes).forEach(([key, quote]) => {
-    if (quote) totalQuotes[key] = quote;
+    if (quote) totalQuotes[key] = { ...quote, price: valuationPrice(quote) };
   });
   const totals = calculatePortfolioTotals(watchlist, holdings, totalQuotes);
   const converted = usdCny && !totals.byCurrency.CNY.missing.length && !totals.byCurrency.USD.missing.length
@@ -207,7 +209,7 @@ export function buildPortfolioWorkbenchDigest(
     const holding = holdings[key];
     if (!holding) return [];
     const quote = quotes[key];
-    const metrics = calculateHoldingMetrics(holding.shares, holding.cost, quote?.price && quote.price > 0 ? quote.price : null);
+    const metrics = calculateHoldingMetrics(holding.shares, holding.cost, valuationPrice(quote));
     const currency = currencyOf(stock);
     const currencyMarketValue = totals.byCurrency[currency].marketValue;
     const weightPct = metrics && currencyMarketValue > 0 && !totals.byCurrency[currency].missing.length
@@ -228,7 +230,7 @@ export function buildPortfolioWorkbenchDigest(
     currency,
     shares: holding.shares,
     cost: holding.cost,
-    price: finiteOrNull(quote?.price),
+    price: valuationPrice(quote),
     marketValue: metrics?.marketValue ?? null,
     profit: metrics?.profit ?? null,
     profitPct: metrics?.profitPct ?? null,
@@ -240,7 +242,7 @@ export function buildPortfolioWorkbenchDigest(
   const bsSignals = buildBsSignals(watchlist, holdings, quotes);
   const { attentionNews, latestUpdate } = selectAttentionNews(watchlist, quotes, latestMarketDates);
   const conflicts = buildSignalConflicts(watchlist, holdings, quotes);
-  const quoteCoverage = buildQuoteCoverage(watchlist, quotes);
+  const quoteCoverage = buildQuoteCoverage(watchlist, quotes, rawQuotes);
   const newsCoverage = buildNewsCoverage(watchlist, quotes, latestUpdate);
 
   return {
@@ -282,16 +284,37 @@ export function selectPortfolioDiscoveryIdeas(
   limit = 6,
   now = new Date(),
 ): ScreenerOpportunity[] {
+  return reviewPortfolioDiscovery(feeds, watchlist, limit, now).ideas;
+}
+
+export function reviewPortfolioDiscovery(
+  feeds: Partial<Record<StockMarket, ScreenerFeed>>,
+  watchlist: WatchlistStock[],
+  limit: number,
+  now: Date,
+) {
   const selected: ScreenerOpportunity[] = [];
+  const invalid: ScreenerOpportunity[] = [];
+  const verified = { CN: 0, US: 0 };
   for (const market of ["CN", "US"] as StockMarket[]) {
     const feed = feeds[market];
     if (!feed || feed.market !== market || candidateSnapshotIssue(feed, now)) continue;
-    selected.push(...discoveryReviewPool(feed, watchlist)
-      .filter(idea => !candidateQuoteIssue(idea, now)
-        && (market === "CN" ? idea.check?.date : idea.quoteEvidence?.tradeDate) === feed.tradeDate)
-      .slice(0, Math.ceil(limit / 2)));
+    const qualified = discoveryReviewPool(feed, watchlist).filter(idea => {
+      if ((market === "CN" ? idea.check?.date : idea.quoteEvidence?.tradeDate) !== feed.tradeDate) return false;
+      const stage = candidateStage(idea, now);
+      if (stage === "待分时核验" || stage === "涨停不可追" || stage === "停牌或无成交") {
+        if (idea.check?.firstStop) invalid.push(idea);
+        return false;
+      }
+      verified[market]++;
+      if (stage !== "计划失效") return true;
+      invalid.push(idea);
+      return false;
+    });
+    selected.push(...qualified.slice(0, Math.ceil(limit / 2)));
   }
-  return selected.sort((left, right) => discoveryRank(right) - discoveryRank(left)).slice(0, limit);
+  const ideas = selected.sort((left, right) => discoveryRank(right) - discoveryRank(left)).slice(0, limit);
+  return { ideas, invalid, verified };
 }
 
 function actionFor(
@@ -484,15 +507,19 @@ function buildSignalConflicts(
   });
 }
 
-function buildQuoteCoverage(watchlist: WatchlistStock[], quotes: Record<string, PortfolioWorkbenchQuote | undefined>): PortfolioCoverage {
-  const states = watchlist.map((stock) => ({ stock, key: stockStorageKey(stock), quote: quotes[stockStorageKey(stock)] }));
+function buildQuoteCoverage(watchlist: WatchlistStock[], quotes: Record<string, PortfolioWorkbenchQuote | undefined>, rawQuotes: typeof quotes): PortfolioWorkbenchDigest["quoteCoverage"] {
+  const states = watchlist.map((stock) => {
+    const key = stockStorageKey(stock);
+    return { stock, key, quote: quotes[key], request: quoteRequestState(rawQuotes[key]) };
+  });
   const marketLatest = latestQuoteDatesByMarket(watchlist, quotes);
-  const failedStates = states.filter(({ quote }) => quote?.status === "error");
+  const failedStates = states.filter(({ request }) => request === "error");
   return {
     tracked: watchlist.length,
-    ready: states.filter(({ quote }) => quote?.status === "ready" && !quote.partial).length,
-    partial: states.filter(({ quote }) => quote?.status === "ready" && quote.partial).length,
-    loading: states.filter(({ quote }) => !quote || quote.status === "idle" || quote.status === "loading").length,
+    priced: states.filter(({ quote }) => valuationPrice(quote) != null).length,
+    ready: states.filter(({ quote, request }) => request === "ready" && !quote?.partial && valuationPrice(quote) != null).length,
+    partial: states.filter(({ quote, request }) => request === "ready" && (quote?.partial || valuationPrice(quote) == null)).length,
+    loading: states.filter(({ request }) => !request || request === "idle" || request === "loading").length,
     failed: failedStates.length,
     lagging: states.filter(({ stock, quote }) => quote?.status === "ready" && quote.date && quote.date < (marketLatest[marketOf(stock)] ?? quote.date)).length,
     latestUpdate: states.map(({ quote }) => quote?.date ? `${quote.date}${quote.time ? ` ${quote.time}` : ""}` : "").filter(Boolean).sort().at(-1) ?? "",

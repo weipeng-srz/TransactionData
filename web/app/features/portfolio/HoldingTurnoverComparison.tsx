@@ -11,18 +11,20 @@ export default function HoldingTurnoverComparison({ code, market, quoteDate }: {
   market: StockMarket;
   quoteDate: string;
 }) {
-  const { node, report, pending, covered, error, retry } = useHoldingTurnover<HTMLElement>(code, market, quoteDate, true);
+  const { node, report, pending, covered, error, retry, freshness } = useHoldingTurnover<HTMLElement>(code, market, quoteDate, true);
   const current = report?.turnover;
   return <section className={styles.panel} ref={node} aria-label="同刻量能与同行">
     <h4>同刻量能与同行</h4>
     {!covered ? <p>该市场的同刻量能与同行数据未覆盖</p>
       : <>
+        {!report && !pending && !error && <p>等待自动更新</p>}
         {pending && <p>正在更新同刻行情与同行</p>}
         {error && <p role="status">{error}</p>}
-        {!pending && (!report || error || current?.delayed || report.industryFailed)
-          && <button type="button" onClick={retry}>{report || error ? "重试量能与同行" : "获取量能与同行"}</button>}
+        {!pending && (error || current?.delayed || report?.industryFailed)
+          && <button type="button" onClick={retry}>重试量能与同行</button>}
         {current?.time ? <>
-            <p>{current.date} {current.time} 北京时间 · 最新完整 5 分钟 K 截点
+            <p>{current.date} {current.time} 北京时间 · 5 分钟 K 截点
+              {freshness && ` · 个股量能${freshness}`}
               {current.lunchBreak && " · 午休，沿用上午截点"}{current.delayed && " · 行情延迟"}
               {(pending || error || current.delayed) ? "（旧值）" : ""}</p>
             <div className={styles.comparisons}>

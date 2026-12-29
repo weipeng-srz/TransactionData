@@ -988,3 +988,58 @@ test("scan recovery reconciles displayed candidates with history failures and th
     assert.equal(scanRecovery.cachedScan(JSON.stringify(bad), "US", d.incomplete), null);
   }
 });
+
+test("monitor ranking renders once, board switches stay local, explicit new scan bypasses the account snapshot", async t => {
+  const baseline = await pagePayload(t, "US");
+  const point = { ...scanPoint(), token: "", startedAt: new Date(Date.now() - 310000).toISOString(),
+    freshUntil: new Date(Date.now() - 10000).toISOString(), completedPages: 56, totalPages: 56 };
+  const version = crypto.randomUUID();
+  const symbols = ["600000", "300001", "920000", "000001"];
+  const monitor = { version, latestVersion: crypto.randomUUID(), startedAt: point.startedAt, freshUntil: point.freshUntil,
+    expiresAt: point.expiresAt, completedPages: 56, totalPages: 56, batches: 2, finished: true };
+  const snapshot = {
+    ...baseline, market: "CN", themes: [], strategySamples: {}, strategyEvidence: [],
+    opportunities: symbols.map(symbol => ({ ...baseline.opportunities[0], symbol, market: "CN", currency: "CNY", score: 75 })),
+    diagnostics: { ...baseline.diagnostics, monitor, round: point, analyzedCount: 4, prefilterCount: 4,
+      scannedCount: 4, qualityCount: 4, expandedQualityCount: 4,
+      sampling: { cap: 36, groups: [], excluded: [], failedHistory: [], shortHistory: [], basisExcluded: [] } },
+  };
+  const writes = [], calls = [];
+  const page = pageHarness({ cache: { writeCachedText: async (...args) => writes.push(args) } });
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push({ url, headers: init.headers });
+    return Response.json(snapshot);
+  });
+  page.render();
+  const cleanup = page.startRequest();
+  await setImmediate();
+  assert.equal(calls[0].headers["X-TrendSight-Prefer"], "monitor");
+  assert.equal(page.get("feeds").CN.diagnostics.monitor.version, version);
+  const tree = page.render();
+  assert.match(elementText(tree), /后台榜单 · 本轮已结束.*已评分 4\/4.*报价有效至.*仅供回看/);
+  assert.equal(findElement(tree, node => node.type === "RoundScan"), null);
+  assert.equal(findElement(tree, node => node.type === "CandidateValidation" && node.props.feed).props.previous, true);
+  page.set("scope", "main");
+  page.set("strategy", "全部评分");
+  const main = page.render();
+  assert.match(elementText(main), /沪深主板已评分 2\/2/);
+  assert.equal(findElement(main, node => node.type === "RoundScan"), null);
+  assert.equal(findElement(main, node => node.type === "CandidateValidation" && node.props.feed).props.stocks.length, 2);
+  assert.equal(calls.length, 1);
+  findElement(main, node => node.type === "button" && elementText(node) === "查看后台新轮进度").props.onClick();
+  cleanup();
+  page.render();
+  const latest = page.startRequest();
+  await setImmediate();
+  assert.equal(calls[1].url, "/api/screener?market=CN&source=monitor&snapshot=latest");
+  assert.equal(calls[1].headers["X-TrendSight-Round"], undefined);
+  assert.equal(writes.length, 0);
+  findElement(page.render(), node => node.type === "button" && elementText(node) === "新扫描").props.onClick();
+  latest();
+  page.render();
+  const restart = page.startRequest();
+  await setImmediate();
+  assert.equal(calls[2].url, "/api/screener?market=CN&refresh=1");
+  assert.equal(calls[2].headers["X-TrendSight-Prefer"], undefined);
+  restart();
+});

@@ -102,3 +102,13 @@ test("today's float and factor do not advance a lagging daily close or leak into
   const end = new Date("2026-12-22T07:01:00Z");
   assert.equal(verifyHoldingDailyClose(history, { ...row, time: "15:00:00", fetchedAt: end.toISOString() }, "CN", end), false);
 });
+
+test("monitor distinguishes a provider's real factor history from an empty display fallback", async t => {
+  const { parseMonitorDaily } = await import("../app/lib/monitorMarket.ts");
+  let rows = [];
+  mockMarketSources(t, () => Response.json({ data: rows }));
+  const read = async () => parseMonitorDaily(await fetchRemoteMarketCsv(marketRequest), marketRequest, new Date()).history;
+  assert.equal((await read()).factorStart, undefined);
+  rows = [{ d: "2026-08-13", f: 1 }, { d: "2026-08-14", f: 1 }];
+  assert.equal((await read()).factorStart, "2026-08-13");
+});

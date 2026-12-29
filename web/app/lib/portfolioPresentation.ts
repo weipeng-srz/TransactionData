@@ -8,6 +8,8 @@ export type PortfolioSortKey = "custom" | "signal" | "capital" | "change" | "pro
 
 export type PortfolioPresentationQuote = {
   priceReview?: import("./corporateActions.ts").PriceReview;
+  realtimeFetch?: "loading" | "ready" | "error";
+  quoteRefreshFailed?: boolean;
   status: "idle" | "loading" | "ready" | "error";
   price: number | null;
   previousClose?: number | null;
@@ -73,6 +75,7 @@ export type PortfolioValidationSummary = {
 export type PortfolioInsightSummary = {
   tracked: number;
   ready: number;
+  priced: number;
   failed: number;
   completionPct: number;
   latestUpdate: string;
@@ -119,13 +122,29 @@ export function sortPortfolioWatchlist(
   });
 }
 
+type ReviewQuote = Pick<PortfolioPresentationQuote, "status" | "price" | "priceReview" | "realtimeFetch" | "quoteRefreshFailed">;
+
+// A failed refresh can retain a valid price. A successful response can be blocked by review.
+export function quoteRequestState(quote?: ReviewQuote) {
+  return quote?.realtimeFetch ?? (quote?.quoteRefreshFailed ? "error" : quote?.status);
+}
+
+export function valuationPrice(quote?: ReviewQuote) {
+  const price = finiteOrNull(quote?.price);
+  return quote?.status === "ready" && price != null && price > 0 && !quote.priceReview?.valuationBlocked ? price : null;
+}
+
 export function buildPortfolioInsights(
   watchlist: WatchlistStock[],
   holdings: StockHoldings,
   quotes: Record<string, PortfolioPresentationQuote | undefined>,
+  rawQuotes = quotes,
 ): PortfolioInsightSummary {
-  const ready = watchlist.filter((stock) => quotes[stockStorageKey(stock)]?.status === "ready").length;
-  const failed = watchlist.filter((stock) => quotes[stockStorageKey(stock)]?.status === "error").length;
+  const requests = watchlist.map((stock) => quoteRequestState(rawQuotes[stockStorageKey(stock)]));
+  const rows = watchlist.map((stock) => quotes[stockStorageKey(stock)]);
+  const ready = requests.filter((state) => state === "ready").length;
+  const failed = requests.filter((state) => state === "error").length;
+  const priced = rows.filter((quote) => valuationPrice(quote) != null).length;
   const latestUpdate = watchlist
     .map((stock) => quotes[stockStorageKey(stock)])
     .filter((quote): quote is PortfolioPresentationQuote => Boolean(quote?.date))
@@ -161,7 +180,7 @@ export function buildPortfolioInsights(
     const currency = currencyOf(stock);
     positionedByCurrency[currency] += 1;
     const quote = quotes[key];
-    const metrics = calculateHoldingMetrics(holding.shares, holding.cost, quote?.price && quote.price > 0 ? quote.price : null);
+    const metrics = calculateHoldingMetrics(holding.shares, holding.cost, valuationPrice(quote));
     if (!metrics) continue;
     currencyPositions[currency].push({
       stockName: stock.name,
@@ -200,7 +219,8 @@ export function buildPortfolioInsights(
     .filter((exposure): exposure is CurrencyExposure & { topWeightPct: number } => exposure.topWeightPct != null)
     .sort((left, right) => right.topWeightPct - left.topWeightPct)[0] ?? null;
   const movers = watchlist.flatMap((stock) => {
-    const changePct = quotes[stockStorageKey(stock)]?.changePct;
+    const quote = quotes[stockStorageKey(stock)];
+    const changePct = valuationPrice(quote) == null ? null : quote?.changePct;
     return changePct != null && Number.isFinite(changePct) ? [{ stockName: stock.name, valuePct: changePct }] : [];
   });
   const strongestMove = [...movers].sort((left, right) => Math.abs(right.valuePct) - Math.abs(left.valuePct))[0] ?? null;
@@ -213,6 +233,10 @@ export function buildPortfolioInsights(
   if (!watchlist.length) nextAction = "先添加关注股票，再核验行情来源与更新时间。";
   else if (failed) nextAction = `优先重试 ${failed} 只失败行情，避免在数据缺口下判断。`;
   else if (ready < watchlist.length) nextAction = `等待或刷新其余 ${watchlist.length - ready} 只行情，再比较信号。`;
+  else if (priced < watchlist.length) {
+    const blocked = rows.findIndex((quote) => valuationPrice(quote) == null);
+    nextAction = `${watchlist.length - priced} 只暂不可估值。先核对${watchlist[blocked].name}，${rows[blocked]?.priceReview?.issue || "有效报价待核验"}。`;
+  }
   else if (validation.warning || validation.partial) {
     const reviewNames = validation.reviewStocks.slice(0, 2).join("、");
     nextAction = `先复核 ${reviewNames} 的行情时点、来源与涨跌复算，再使用收益结论。`;
@@ -227,6 +251,7 @@ export function buildPortfolioInsights(
   return {
     tracked: watchlist.length,
     ready,
+    priced,
     failed,
     completionPct: watchlist.length ? Math.round((ready / watchlist.length) * 100) : 0,
     latestUpdate,
@@ -242,12 +267,12 @@ export function buildPortfolioInsights(
 }
 
 function verifyPortfolioQuote(quote: PortfolioPresentationQuote | undefined): PortfolioQuoteVerification {
-  if (!quote || quote.status !== "ready") {
+  if (!quote || quoteRequestState(quote) !== "ready" || valuationPrice(quote) == null) {
     return {
       status: "unavailable",
       passedChecks: 0,
       totalChecks: 3,
-      issues: [quote?.status === "error" ? "行情请求失败" : "行情尚未就绪"],
+      issues: [quote?.priceReview?.issue || (quoteRequestState(quote) === "error" ? "行情请求失败" : "有效价格尚未就绪")],
     };
   }
 

@@ -29,7 +29,7 @@ interface ExecutionContext {
 const worker = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname === "/api/ai/candidates" || url.pathname === "/api/ai/history" || url.pathname === "/api/ai/brief" || url.pathname === "/api/monitor/tick") {
+    if (["/api/ai/candidates", "/api/ai/history", "/api/ai/brief", "/api/ai/research", "/api/monitor/tick"].includes(url.pathname)) {
       return monitorService(request, env);
     }
 

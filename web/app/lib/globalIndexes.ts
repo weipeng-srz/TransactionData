@@ -186,7 +186,8 @@ export function summarizeIndexBreadth(quotes: GlobalIndexQuote[], usQuotes: USIn
     if (phase) statuses.set(definition.id, phase);
     record(definition.id, quote?.cashChangePct, phase === "盘中", ["纽交所", "纳斯达克"], hasCurrentUSCashQuote(quote, collected, now));
   }
-  return { venues: [...venues], open: countBreadth(open), snapshot: countBreadth(snapshot), statuses, staleOpenIds, nextCheckAt };
+  const pressure = collected ? aSharePressure(global, collected, statuses, staleOpenIds) : undefined;
+  return { venues: [...venues], open: countBreadth(open), snapshot: countBreadth(snapshot), statuses, staleOpenIds, nextCheckAt, pressure };
 }
 
 export async function fetchGlobalIndexFeed(now = new Date(), signal?: AbortSignal, { includeHistory = true }: { includeHistory?: boolean } = {}): Promise<GlobalIndexFeed> {
@@ -247,42 +248,65 @@ export function parseFearGaugeQuotes(body: string, quotes: GlobalIndexQuote[], n
     }
   }
 
-  const aShareQuotes = quotes.filter((quote) => {
-    if (quote.region !== "A股") return false;
-    if (quote.marketStatus !== "交易中" || quote.timestampKind !== "quote") return true;
-    const market = GLOBAL_INDEXES.find((item) => item.id === quote.id);
-    return market && inOpenSession(market, quote, now);
+  const gauge = summarizeIndexBreadth(quotes, [], now).pressure?.gauge;
+  if (gauge) gauges.unshift(gauge);
+  return gauges;
+}
+
+export type ASharePressure = {
+  status: string;
+  coverage: string;
+  stamp: string;
+  description: string;
+  gauge?: FearGaugeQuote;
+};
+
+// Use the same distinct cash rows, trading status and expiry decisions as
+// open breadth. The retained snapshot is evidence only, never a live score.
+function aSharePressure(quotes: Map<string, GlobalIndexQuote>, collected: Date, statuses: Map<string, string>, staleOpenIds: Set<string>): ASharePressure {
+  const definitions = GLOBAL_INDEXES.filter(({ region }) => region === "A股");
+  const snapshot = definitions.flatMap(({ id }) => {
+    const quote = quotes.get(id);
+    return quote && Number.isFinite(quote.changePct) ? [quote] : [];
   });
-  if (aShareQuotes.length) {
-    const decliningCount = aShareQuotes.filter((quote) => quote.changePct < 0).length;
-    const advancingCount = aShareQuotes.filter((quote) => quote.changePct > 0).length;
-    const decliningRatio = decliningCount / aShareQuotes.length;
-    const averageChangePct = aShareQuotes.reduce((sum, quote) => sum + quote.changePct, 0) / aShareQuotes.length;
-    const value = Math.round(clamp(15 + decliningRatio * 55 + Math.max(0, -averageChangePct) * 10, 0, 100) * 10) / 10;
-    gauges.unshift({
-      id: "a-share-fear",
-      market: "A股",
-      code: "CN-PRESSURE",
-      name: "A股市场压力温度",
-      value,
-      change: null,
-      changePct: null,
-      level: aShareFearLevel(value),
-      description: `综合 ${aShareQuotes.length} 个核心指数：上涨 ${advancingCount}、下跌 ${decliningCount}，平均涨跌 ${averageChangePct >= 0 ? "+" : ""}${averageChangePct.toFixed(2)}%。仅描述当前横截面压力，不与 VIX 比较。`,
-      updatedAt: `${zonedDate(now, "Asia/Shanghai")} ${zonedTime(now, "Asia/Shanghai")}`,
-      source: `TrendSight 市场压力代理模型 · ${aShareQuotes.some((quote) => quote.timestampKind !== "quote") ? "含源时间未知的最近快照 · " : ""}上海采集`,
-      official: false,
-      history: [],
-      formula: "15 + 核心指数下跌占比 × 55 + max(0, -核心指数平均涨跌幅%) × 10，结果截断至 0–100",
-      components: [
-        { label: "核心指数下跌占比", value: `${(decliningRatio * 100).toFixed(1)}%（${decliningCount}/${aShareQuotes.length}）` },
-        { label: "核心指数平均涨跌", value: `${averageChangePct >= 0 ? "+" : ""}${averageChangePct.toFixed(2)}%` },
-      ],
-      historyPercentile: null,
-    });
+  const phase = statuses.get("shanghai") ?? "日历待核验";
+  const current = snapshot.filter(({ id }) => statuses.get(id) === "交易中" && !staleOpenIds.has(id));
+  const open = phase === "交易中";
+  const coverage = open ? `当前有效 ${current.length}/${definitions.length}` : `最近快照 ${snapshot.length}/${definitions.length}`;
+  const rows = current.length ? current : snapshot;
+  const clocks = rows.flatMap(q => q.timestampKind === "quote" && sourceClock([q.date, q.time], 0)
+    ? [`${q.date} ${q.time}`] : []).sort();
+  const first = clocks[0], last = clocks.at(-1);
+  const range = first === last ? first : `${first} 至 ${last}`;
+  const sourceTime = clocks.length ? `源时间 ${range}${clocks.length < rows.length ? "（部分未知）" : ""}` : "源时间未知";
+  const updatedAt = `${zonedDate(collected, "Asia/Shanghai")} ${zonedTime(collected, "Asia/Shanghai")}`;
+  const stamp = `北京时间 · ${sourceTime} · 采集 ${updatedAt}`;
+  const rule = `仅计本时段源时间已核验且距今不足 ${openBreadthMaxAgeMs / 60_000} 分钟的现货。`;
+  if (!current.length) {
+    const status = open ? "无有效样本" : phase;
+    const description = `${coverage}，暂停当前压力评级。${open ? rule : ""}${snapshot.length ? "指数快照仅供回看。" : ""}`;
+    return { status, coverage, stamp, description };
   }
 
-  return gauges;
+  const { rising, falling } = countBreadth(current.map(q => q.changePct));
+  const decliningRatio = falling / current.length;
+  const average = current.reduce((sum, quote) => sum + quote.changePct, 0) / current.length;
+  const averageLabel = `${average >= 0 ? "+" : ""}${average.toFixed(2)}%`;
+  const value = Math.round(clamp(15 + decliningRatio * 55 + Math.max(0, -average) * 10, 0, 100) * 10) / 10;
+  const status = aShareFearLevel(value);
+  const description = `${coverage}。综合 ${current.length} 个核心指数，上涨 ${rising}、下跌 ${falling}，平均涨跌 ${averageLabel}。${rule}不与 VIX 比较。`;
+  const gauge: FearGaugeQuote = {
+    id: "a-share-fear", market: "A股", code: "CN-PRESSURE", name: "A股市场压力温度",
+    value, change: null, changePct: null, level: status, description, updatedAt,
+    source: `TrendSight 市场压力代理模型 · 北京时间 · ${sourceTime} · 采集`,
+    official: false, history: [], historyPercentile: null,
+    formula: "15 + 核心指数下跌占比 × 55 + max(0, -核心指数平均涨跌幅%) × 10，结果截断至 0–100",
+    components: [
+      { label: "核心指数下跌占比", value: `${(decliningRatio * 100).toFixed(1)}%（${falling}/${current.length}）` },
+      { label: "核心指数平均涨跌", value: averageLabel },
+    ],
+  };
+  return { status, coverage, stamp, description, gauge };
 }
 
 function historyPercentile(values: number[], current: number): number | null {

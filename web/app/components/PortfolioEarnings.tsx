@@ -18,6 +18,7 @@ export default function PortfolioEarnings({ holdings, recorder }: {
   const [selectedCurrency, setSelectedCurrency] = useState<StockCurrency | null>(null);
   const [selectedMonth, setSelectedMonth] = useState("");
   const [selectedDate, setSelectedDate] = useState("");
+  const [downloadFailed, setDownloadFailed] = useState(false);
 
   const availableCurrencies = (["CNY", "USD"] as StockCurrency[]).filter((currency) =>
     Object.values(holdings).some((holding) => currencyOf(holding) === currency)
@@ -38,6 +39,22 @@ export default function PortfolioEarnings({ holdings, recorder }: {
   const magnitude = Math.max(0, ...months.map(item => Math.abs(item.profit ?? 0)));
   const rows = new Map(summary.rows.map((row) => [row.date, row]));
   const selected = rows.get(selectedDate) ?? rows.get(today) ?? summary.rows.at(-1);
+  const latestIssue = observed.days.reduce<EarningsDay | undefined>((latest, row) =>
+    row.priceIssue && (!latest || Date.parse(row.observedAt) >= Date.parse(latest.observedAt)) ? row : latest, undefined);
+
+  function downloadSnapshot() {
+    if (!observed.days.length) return;
+    setDownloadFailed(false);
+    try {
+      const link = document.createElement("a");
+      const blob = new Blob([JSON.stringify(observed)], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      link.href = url;
+      link.download = `TrendSight-页面收益快照-${new Date().toISOString().slice(0, 10)}.json`;
+      try { link.click(); }
+      finally { window.setTimeout(() => URL.revokeObjectURL(url), 1000); }
+    } catch { setDownloadFailed(true); }
+  }
 
   function chooseMonth(next: string) {
     if (next && (!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(next) || next < "0001-01" || next > currentMonth)) return;
@@ -68,7 +85,23 @@ export default function PortfolioEarnings({ holdings, recorder }: {
         {retained && <span className={styles.caution}>本轮未复核完整快照，保留原金额及观察时间</span>}
         {current && current.status !== "estimated" && !retained && <span className={styles.caution}>{dayStatus(current)}，当日不计入合计</span>}
       </div>}
-      {storageError && <p className={styles.warning} role="status">收益历史暂未保存，请查看账户同步状态并重试。</p>}
+      {latestIssue && <div className={styles.warning} role="status">
+        <strong>最近待核验的记录 · {latestIssue.date} {latestIssue.currency} 收益已失效</strong>
+        <button type="button" onClick={() => {
+          setSelectedCurrency(latestIssue.currency);
+          setSelectedMonth(latestIssue.date.slice(0, 7));
+          setSelectedDate(latestIssue.date);
+        }}>查看冲突日快照</button>
+        <p>{latestIssue.priceIssueReason ?? "价格或权益口径未通过核验，该日暂不计入合计。"}</p>
+      </div>}
+      {(storageError || recorder.capacityWarning) && <div className={styles.warning} role="status">
+        <strong>{storageError ? recorder.storageWarning ?? "收益历史暂未保存，请查看账户同步状态并重试。" : recorder.capacityWarning}</strong>
+        {observed.days.length > 0 && <>
+          <button type="button" onClick={downloadSnapshot}>导出页面收益快照</button>
+          <p>仅下载本页已加载的两市场记录（共 {observed.days.length} 条），可能包含未保存估算及持仓信息。账户已确认的原始记录请在账户页另行备份。</p>
+        </>}
+        {downloadFailed && <p>下载失败，请检查浏览器下载权限后重试。</p>}
+      </div>}
       <div className={styles.content}>
         <div className={styles.calendarPanel}>
           <div className={styles.calendarHeader}>
@@ -101,6 +134,7 @@ export default function PortfolioEarnings({ holdings, recorder }: {
           {selected && <div className={styles.snapshot} aria-live="polite">
             <strong>{selected.date} · {money(selected.profit, currency)}{selected.date === today && retained && " · 沿用快照"}</strong>
             <span>{snapshotDetails(selected)}</span>
+            {selected.priceIssueReason && <span className={styles.caution}>核验原因 · {selected.priceIssueReason}</span>}
           </div>}
           <p className={styles.caption}>选择有记录的日期查看快照。✓ 表示快照当时全部持仓收盘核验通过，留表示本轮未复核、沿用上次完整金额。金额未扣税费。— 表示未记录。</p>
         </div>
@@ -121,7 +155,7 @@ export default function PortfolioEarnings({ holdings, recorder }: {
           <div className={styles.extremes}><span>所选月最佳日 <strong className={styles[tone(summary.best?.profit)]}>{money(summary.best?.profit ?? null, currency)}</strong><small>{summary.best?.date ?? "暂无记录"}</small></span><span>所选月最弱日 <strong className={styles[tone(summary.worst?.profit)]}>{money(summary.worst?.profit ?? null, currency)}</strong><small>{summary.worst?.date ?? "暂无记录"}</small></span></div>
         </div>
       </div>
-      <details className={styles.method}><summary>统计口径与记录范围</summary><p>日收益 = 隔夜股数 ×（最新价 + 每股派现 − 原始昨收价）+ 买入股数 × 最新价 − 买入额 + 卖出额 − 卖出股数 × 最新价。以昨收市值加当日买入额为基数，同日更新，历史日保留最后一次完整观察值，可能是盘中估算。月度与全部合计仅相加完整记录日。</p><p>日 K 缺失、延迟或收盘待核验时，持仓页的暂估金额不计入收益日历。刷新失败时保留上次完整观察及其报价时间。</p><p>拆合日、权益口径冲突或无流水的持仓变动不计入合计。含当日减仓影响，不重复加计相对成本的已实现盈亏，未扣手续费和税费，现金分配按除息日税前理论值估算，实际到账以券商为准。旧记录不追溯修订，缺少观察的日期不回填。按上海和纽约交易日期分账，不进行汇率换算。记录按账户保存，清仓后保留历史。</p></details>
+      <details className={styles.method}><summary>统计口径与记录范围</summary><p>日收益 = 隔夜股数 ×（最新价 + 每股派现 − 原始昨收价）+ 买入股数 × 最新价 − 买入额 + 卖出额 − 卖出股数 × 最新价。以昨收市值加当日买入额为基数，同日更新，历史日保留最后一次完整观察值，可能是盘中估算。月度与全部合计仅相加完整记录日。</p><p>日 K 缺失、延迟或收盘待核验时，持仓页的暂估金额不计入收益日历。刷新失败时保留上次完整观察及其报价时间。</p><p>拆合日、权益口径冲突或无流水的持仓变动不计入合计。含当日减仓影响，不重复加计相对成本的已实现盈亏，未扣手续费和税费，现金分配按除息日税前理论值估算，实际到账以券商为准。同一持仓的历史收盘若发现价格或权益冲突，会撤销当日金额并保留修订记录，重新核验通过后才能恢复。缺少观察的日期不回填。按上海和纽约交易日期分账，不进行汇率换算。记录按账户保存，清仓后保留历史。</p></details>
     </section>
   );
 }

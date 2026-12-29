@@ -4,12 +4,13 @@ import type { QuoteCrossCheck, QuoteObservation } from "./quoteCrossCheck.ts";
 import type { RealtimeSnapshot } from "./realtimeMarket.ts";
 
 type QuoteFields = Pick<RealtimeSnapshot, "code" | "date" | "time" | "fetchedAt" | "price" | "previousClose" |
-  "open" | "high" | "low" | "volume" | "amount" | "volumeStep" | "amountStep">;
+  "open" | "high" | "low" | "volume" | "amount" | "volumeStep" | "amountStep" | "limits">;
 
 /** Keep only the two quote observations, never duplicate minute series or the order book. */
 export function cnObservation(q: QuoteFields, provider: string): QuoteObservation {
   const { code, date, time, fetchedAt, price, previousClose, open, high, low, volume, amount } = q;
   return { provider, code, date, time, fetchedAt, price, previousClose, open, high, low, volume,
+    ...(provider === "腾讯" && q.limits ? { limits: q.limits } : {}),
     amount: amount > 0 ? amount : null, volumeStep: q.volumeStep ?? 1, amountStep: q.amountStep ?? 0.01 };
 }
 

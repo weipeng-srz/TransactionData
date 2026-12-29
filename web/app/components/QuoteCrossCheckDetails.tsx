@@ -8,9 +8,11 @@ export default function QuoteCrossCheckDetails({ check, market, stale }: {
 }) {
   const unit = market === "US" ? "美元" : "元";
   const fmt = (n: number | null) => n == null ? "—" : n.toLocaleString("zh-CN", { maximumFractionDigits: 6 });
+  const proof = market === "US" ? check.settlement : undefined;
+  const title = check.status === "matched" && proof?.ohlc === "rounding-candidate" ? "收盘价一致" : titles[check.status];
   return <details className={styles.proof} data-state={check.status}>
     <summary>
-      <strong>{stale && check.status !== "conflict" ? "上次核验 · " : ""}{titles[check.status]}</strong>
+      <strong>{stale && check.status !== "conflict" ? "上次核验 · " : ""}{title}</strong>
       <span>{check.detail}</span>
     </summary>
     <div className={styles.cards}>
@@ -22,6 +24,10 @@ export default function QuoteCrossCheckDetails({ check, market, stale }: {
         <p>采集于 {new Date(q.fetchedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })} 北京时间</p>
       </div>)}
     </div>
+    {proof && <p>腾讯 {proof.listing} 报价更新于 {proof.updatedAt} 美东时间，日 K 仅标交易日。</p>}
+    {proof?.rounding.map(({ field, regular, daily, quote }) => <p key={field}>
+      {{ open: "开盘价", high: "最高价", low: "最低价" }[field]}舍入候选 · 新浪 {regular} · 腾讯报价 {quote} · 腾讯日 K {daily} 美元
+    </p>)}
     <p>按来源时点比对原始行情。收盘定稿、当日盈亏和信号仍需各自核验。</p>
   </details>;
 }

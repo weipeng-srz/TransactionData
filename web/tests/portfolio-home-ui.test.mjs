@@ -9,6 +9,7 @@ import ts from "typescript";
 import * as formatting from "../app/features/portfolio/formatting.ts";
 import * as security from "../app/lib/security.ts";
 import * as workbench from "../app/lib/portfolioWorkbench.ts";
+import { parseFearGaugeQuotes, parseGlobalIndexResponse, summarizeIndexBreadth } from "../app/lib/globalIndexes.ts";
 import { parseNewsCsv } from "../app/lib/news.ts";
 import { buildSessionProfits } from "../app/lib/quoteEvidence.ts";
 import { createRequestDeadline } from "../app/lib/requestDeadline.ts";
@@ -171,7 +172,9 @@ test("an older or incomplete daily refresh cannot replace the accepted cache or 
 });
 
 test("the pulse keeps IXIC cash separate from a current proxy and suppresses stale or anomalous proxy values", () => {
-  const { GlobalMarketPulse } = homeScope(["GlobalMarketPulse", "formatClock", "formatMarketValue", "toneClass", "fearToneClass"], { Link: "a" });
+  const { GlobalMarketPulse } = homeScope(["GlobalMarketPulse", "formatClock", "formatMarketValue", "toneClass", "fearToneClass"], {
+    Link: "a", useMemo: React.useMemo, useEffect: React.useEffect, summarizeIndexBreadth,
+  });
   function pulse(fetchedAt, time, change) {
     const proxy = Object.assign(Array(25).fill(""), { 21: "401", 22: String(change), 24: time });
     const wire = 'var hq_str_gb_ixic="IXIC,12000,2,Dec 11 04:01PM EST";var hq_str_gb_oneq="' + proxy.join(",") + '";';
@@ -191,6 +194,31 @@ test("the pulse keeps IXIC cash separate from a current proxy and suppresses sta
     assert.doesNotMatch(invalid, /401\.00|9\.50%|-1\.25%/);
   }
   assert.match(pulse(when, "Dec 14 07:00AM EST", -1.25), /12,000\.00[\s\S]*ONEQ[\s\S]*401\.00[\s\S]*-1\.25%[\s\S]*非 IXIC 指数点位/);
+});
+
+test("the pulse rechecks the A-share pressure deadline without a fresh network response", () => {
+  const fetchedAt = "2026-12-29T03:00:00Z";
+  const wire = 'var hq_str_s_sh000001="上证指数,980,-20,-2,,,2026-12-29,10:40:01";';
+  const quotes = parseGlobalIndexResponse(wire, new Date(fetchedAt));
+  const fearGauges = parseFearGaugeQuotes(wire, quotes, new Date(fetchedAt));
+  const feed = { status: "ready", data: { fetchedAt, quotes, usQuotes: [], fearGauges } };
+  let clock = Date.parse(fetchedAt), checked, timer;
+  const { GlobalMarketPulse } = homeScope(["GlobalMarketPulse", "formatClock", "formatMarketValue", "toneClass", "fearToneClass"], {
+    Link: "a", useMemo: React.useMemo, summarizeIndexBreadth,
+    Date: class extends Date { static now() { return clock; } },
+    window: { setTimeout(callback, delay) { timer = { callback, delay }; } },
+    document: { hidden: false, addEventListener() {} },
+    useState: start => [checked ?? start(), at => { checked = at; }],
+    useEffect: effect => { effect(); },
+  });
+  const render = () => renderToStaticMarkup(React.createElement(GlobalMarketPulse, { feed }));
+  assert.match(render(), /90\.0.*压力极高.*当前有效 1\/9/);
+  assert.equal(timer.delay, 1000);
+  clock += timer.delay;
+  timer.callback();
+  const expired = render();
+  assert.match(expired, /无有效样本.*当前有效 0\/9.*源时间 2026-12-29 10:40:01.*采集 2026-12-29 11:00:00/);
+  assert.doesNotMatch(expired, /压力极高/);
 });
 
 test("the portfolio rejects news about a different security and retains its previous reports", async () => {

@@ -24,7 +24,8 @@ import { describeUSMinuteCoverage, minuteIssueText, realtimePollDelay, type Minu
 import { describeQuote, exchangeClock } from "../lib/quoteEvidence";
 import { usDataAge } from "../lib/usMinuteSession";
 import USSessionQuotes from "./USSessionQuotes";
-import { loadLevelOneFile, type LevelOneFile } from "../lib/levelOneFlow";
+import { loadLevelOneFile, staleLevelOneFile, type LevelOneFile } from "../lib/levelOneFlow";
+import { hasNewTradeEvidence } from "../lib/tradeIntegrity";
 import LevelOneFlow from "./LevelOneFlow";
 import QuoteCrossCheckDetails from "./QuoteCrossCheckDetails";
 import StockFlowEvidence from "./StockFlowEvidence";
@@ -85,7 +86,7 @@ export default function RealtimeTradingPanel({
   lastDailyDate?: string;
   onRefresh: () => void;
 }) {
-  const [download, setDownload] = useState<DownloadState & Partial<LevelOneFile> & { stale?: boolean }>({ phase: "idle", detail: "", requestKey: "" });
+  const [download, setDownload] = useState<DownloadState & Partial<LevelOneFile>>({ phase: "idle", detail: "", requestKey: "" });
   const [refreshId, setRefreshId] = useState(0);
   const reloadTrades = useCallback(() => setRefreshId((value) => value + 1), []);
   const series = useMemo(
@@ -138,13 +139,18 @@ export default function RealtimeTradingPanel({
   const sameExport = download.requestKey === snapshotKey;
   const exportLoading = sameExport && download.phase === "loading";
   const exportMetadata = sameExport ? download.metadata ?? null : null;
-  const exportStale = Boolean(exportMetadata && download.stale);
+  const exportStale = Boolean(exportMetadata?.stale);
 
   useEffect(() => {
     if (!snapshotKey || !code || !date) return;
     const request = { code, date, name: name || code, previousClose: previousClose ?? null };
     const controller = new AbortController();
     const { signal } = controller;
+    const failed = (current: typeof download, detail: string): typeof download => ({
+      ...current,
+      ...(current.csv && !current.metadata?.stale ? staleLevelOneFile(current.csv, request, detail) : {}),
+      phase: "error", detail,
+    });
     const refresh = async () => {
       setDownload((current) => ({
         ...(current.requestKey === snapshotKey ? current : {}),
@@ -156,14 +162,18 @@ export default function RealtimeTradingPanel({
         setDownload((current) => {
           if (current.requestKey !== snapshotKey) return current;
           if (current.metadata && current.metadata.flow.lastTime > file.metadata.flow.lastTime) {
-            return { ...current, stale: true, phase: "error", detail: "新明细截止时间倒退" };
+            return failed(current, "新明细截止时间倒退");
+          }
+          if (current.metadata && (Date.parse(file.metadata.captured) < Date.parse(current.metadata.captured)
+              || (current.metadata.stale && !hasNewTradeEvidence(current.metadata, file.metadata)))) {
+            return failed(current, "尚未取得更新的 L1 核验快照");
           }
           return { ...file, phase: "ready", detail: "", requestKey: snapshotKey };
         });
       } catch (reason) {
         if (signal.aborted) return;
         const detail = reason instanceof Error ? reason.message : "L1 加载失败";
-        setDownload((current) => current.requestKey === snapshotKey ? { ...current, stale: true, phase: "error", detail } : current);
+        setDownload((current) => current.requestKey === snapshotKey ? failed(current, detail) : current);
       }
       const now = exchangeClock("CN");
       if (now.date === date && (marketStatus === "交易中" || (now.time >= "15:00:00" && now.time <= "15:31:00"))) {

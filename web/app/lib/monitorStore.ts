@@ -4,11 +4,12 @@ import { collectHolding, monitorCadence } from "./monitorMarket.ts";
 import { parseSignalObservations } from "./holdingSignalStore.ts";
 import { deliverSignals } from "./signalDelivery.ts";
 import { validReceipt } from "./signalReceipt.ts";
-import { advanceScan } from "./monitorScan.ts";
+import { advanceScan, finishedRanking } from "./monitorScan.ts";
 import { sameUSScoreSession, usScoreEvidence } from "./screenerSession.ts";
 import type { ScreenerFeed } from "./screenerTypes.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { rechecksCnClose } from "./quoteEvidence.ts";
+import { planTurnovers } from "./monitorTurnover.ts";
 
 export type MonitorRow = { key: string; captured_at: string; revision: number; payload: string; delivery_id: string | null };
 export type PositionRow = { value: string | null; revision: number };
@@ -72,16 +73,36 @@ export async function capturePosition(db: D1Database, user: string, key: string,
     recovered: entry.period === "1m" && !!previous && !previous.quality.minuteSignal && previous.date === snapshot.date }));
   if (!parseSignalObservations(batch, now)) throw new Error("采集证据无效");
   const id = batch.length ? crypto.randomUUID() : undefined;
+  const book = !regressed && snapshot.evidence.book?.stockKey === key ? snapshot.evidence.book : undefined;
+  const captureId = book ? id ?? crypto.randomUUID() : undefined;
   // Compare both versions in the write itself. A late response cannot overwrite
   // a newer observation, a pending delivery or a changed position book.
-  await db.prepare(`INSERT INTO monitor_snapshots(user_key,key,revision,captured_at,payload,pending,delivery_id)
+  const write = db.prepare(`INSERT INTO monitor_snapshots(user_key,key,revision,captured_at,payload,pending,delivery_id)
     SELECT ?1,?2,?3,?4,?5,?6,?7 WHERE EXISTS
       (SELECT 1 FROM account_data WHERE user_key=?1 AND key=?8 AND revision=?3)
     ON CONFLICT(user_key,key) DO UPDATE SET revision=excluded.revision,captured_at=excluded.captured_at,
       payload=excluded.payload,pending=excluded.pending,delivery_id=excluded.delivery_id
     WHERE monitor_snapshots.pending IS NULL AND monitor_snapshots.captured_at=?9`)
-    .bind(user, key, revision, now, JSON.stringify({ ...snapshot, watermark: next }), id ? JSON.stringify(batch) : null, id ?? null,
-      holdingsStorageKey, prior?.captured_at ?? "").run();
+    .bind(user, key, revision, now, JSON.stringify({ ...snapshot, watermark: next, captureId }), id ? JSON.stringify(batch) : null, id ?? null,
+      holdingsStorageKey, prior?.captured_at ?? "");
+  if (!book || !captureId) await write.run();
+  else {
+    // Separate server and browser slots preserve both first observations.
+    // Guard on the winning snapshot, including when two polls end in the same ms.
+    const slot = -Math.floor(book.at / 30_000);
+    const accepted = `EXISTS (SELECT 1 FROM monitor_snapshots WHERE user_key=?1 AND key=?2 AND payload->>'captureId'=?3)`;
+    await db.batch([
+      write,
+      db.prepare(`INSERT INTO holding_signal_timelines(user_key,started_at,revision)
+        SELECT ?1,?6,1 WHERE ${accepted} AND NOT EXISTS (SELECT 1 FROM holding_signal_books
+          WHERE user_key=?1 AND stock_key=?2 AND trade_date=?4 AND slot=?5)
+        ON CONFLICT(user_key) DO UPDATE SET revision = revision + 1`)
+        .bind(user, key, captureId, book.date, slot, now),
+      db.prepare(`INSERT OR IGNORE INTO holding_signal_books(user_key,stock_key,trade_date,slot,revision,payload)
+        SELECT ?1,?2,?4,?5,revision,?6 FROM holding_signal_timelines WHERE user_key=?1 AND ${accepted}`)
+        .bind(user, key, captureId, book.date, slot, JSON.stringify(book)),
+    ]);
+  }
   if (id) await drainMonitor(db, user, key, id);
 }
 
@@ -130,7 +151,11 @@ export async function captureCandidates(db: D1Database, user: string, market: St
     // but retry a new sample instead of extending it with different-day rows.
     const lagging = dates?.scoreDateStatus === "lagging";
     const next = lagging ? undefined : scan.progress;
+    // Keep only the previous version pointer. The original batches already
+    // have a scoped /parts index, and this pointer must win the same CAS.
+    const lastFinished = finishedRanking(prior);
     result = { status: next ? "scoring" : lagging || scan.pending || batch.incomplete ? "partial" : "ready",
+      lastFinished,
       progress: next, parts: scan.parts, startedActive: monitorCadence(market, new Date(batch.fetchedAt)).active,
       batch: { ...batch, pending: scan.pending, version: scan.version, batches: scan.parts.length,
         incomplete: lagging || !!next || !!scan.pending || batch.incomplete,
@@ -151,6 +176,7 @@ export async function planMonitor(db: D1Database, user: string, now: Date) {
     CASE WHEN key LIKE 'scan-%' THEN json_object('continuing',json_type(payload,'$.progress')='object',
     'active',payload->>'startedActive','status',payload->>'status','stamp',payload->>'$.batch.fetchedAt','version',payload->>'$.batch.version',
     'startedAt',payload->>'$.batch.startedAt','tradeDate',payload->>'$.batch.tradeDate')
+    WHEN key LIKE 'turnover-%' THEN payload->>'schedule'
     ELSE json_type(payload,'$.quality.dayProfit') END AS payload FROM monitor_snapshots WHERE user_key=?`)
     .bind(user).all<MonitorRow>();
   const saved = new Map(current.results?.map(row => [row.key, row]));
@@ -188,15 +214,23 @@ export async function planMonitor(db: D1Database, user: string, now: Date) {
     return now.getTime() - Date.parse(state.stamp ?? row.captured_at) >= interval;
   });
   const since = new Date(now.getTime() - 120_000).toISOString();
+  // Scores may change between planning ticks. Keep the original confirmation
+  // window and direction, and never revive a withdrawn or reversed event.
   const notices = await db.prepare(`SELECT r.timeline_key AS id,r.stock_key AS stock,r.bar_time AS time,
     r.payload->>'label' AS label FROM holding_signal_records r
     LEFT JOIN signal_notices n ON n.user_key=r.user_key AND n.event_id=r.timeline_key
     WHERE r.user_key=?1 AND r.period='1m' AND r.first_confirmed_at >= ?2 AND r.first_confirmed_at <= ?3
       AND r.payload->>'state'='confirmed' AND r.payload->>'invalidatedTime' IS NULL AND n.event_id IS NULL
+      AND r.payload->>'side' IN ('B','S')
       AND EXISTS (SELECT 1 FROM json_each(r.changes) c WHERE c.value->>'at'=r.first_confirmed_at
         AND c.value->>'barEndAt' >= ?2 AND c.value->>'barEndAt' <= r.first_confirmed_at
-        AND c.value->>'backfill' IS NULL AND c.value->>'receivedAt' <= ?3 AND c.value->>'to'=r.payload->>'label')
+        AND c.value->>'backfill' IS NULL AND c.value->>'receivedAt' <= ?3
+        AND substr(c.value->>'to',1,1)=r.payload->>'side' AND c.value->>'to' GLOB '[BS][0-9]* 已确认'
+        AND NOT EXISTS (SELECT 1 FROM json_each(r.changes) later WHERE later.key>c.key
+          AND (substr(later.value->>'to',1,1) IS NOT r.payload->>'side'
+            OR later.value->>'to' NOT GLOB '[BS][0-9]* 已确认' OR later.value->>'invalidatedTime' IS NOT NULL)))
     ORDER BY r.first_confirmed_at LIMIT 50`).bind(user, since, now.toISOString()).all<{ id: string; stock: string }>();
   const active = new Set(stocks.map(stockStorageKey));
-  return { due: [...due], scans, notices: notices.results?.filter(item => active.has(item.stock)) ?? [] };
+  return { due: [...due], scans, turnovers: planTurnovers(stocks, revision, saved, now),
+    notices: notices.results?.filter(item => active.has(item.stock)) ?? [] };
 }

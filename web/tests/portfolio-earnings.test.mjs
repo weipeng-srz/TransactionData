@@ -231,3 +231,18 @@ test("a New York snapshot keeps its local date and an unexplained exit cannot ap
   assert.match(pending, /当日不计入合计/);
   assert.doesNotMatch(pending, /9 ✓|沿用今日完整快照/);
 });
+
+test("market dates keep New York summer and winter midnight independent of Shanghai", () => {
+  for (const [when, ny, shanghai] of [
+    ["2026-03-08T04:59:59Z", "2026-03-07", "2026-03-08"],
+    ["2026-03-09T04:00:00Z", "2026-03-09", "2026-03-09"],
+    ["2026-07-01T03:59:59Z", "2026-06-30", "2026-07-01"],
+    ["2026-07-01T16:00:00Z", "2026-07-01", "2026-07-02"],
+    ["2026-11-02T04:59:59Z", "2026-11-01", "2026-11-02"],
+    ["2026-11-02T05:00:00Z", "2026-11-02", "2026-11-02"],
+    ["2026-12-31T16:00:00Z", "2026-12-31", "2027-01-01"],
+  ]) {
+    assert.equal(earningsMarketDate("USD", new Date(when)), ny);
+    assert.equal(earningsMarketDate("CNY", new Date(when)), shanghai);
+  }
+});

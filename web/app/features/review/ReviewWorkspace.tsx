@@ -8,6 +8,7 @@ import { useAppearance } from "../../components/AppearanceProvider";
 import { WorkspacePanel, WorkspaceTabs } from "../../components/WorkspaceTabs";
 import { useWorkspaceView } from "../../hooks/useWorkspaceView";
 import { parseStockRoute } from "../../lib/security";
+import { appendTradeIntel } from "../../lib/tradeIntel";
 import {
   nextReviewDate, followUpReview, JOURNAL_STORAGE_KEY, createReviewEntry, createTradingRule, emptyJournal, journalStats,
   canCompareReviewQuote, mergeJournal, parseJournal, parseEditingReviewEntry, priceChange, readJournal, saveJournal, snapshotTradingRule, tradeGroup, tradeGroupLabels, tradeMetrics,
@@ -21,6 +22,7 @@ import ReviewEditor from "./ReviewEditor";
 import ReviewDialog from "./ReviewDialog";
 import { currentObservationQuote, useReviewQuotes } from "./useReviewQuotes";
 import StrategyLibrary from "./StrategyLibrary";
+import TradeIntelObservations from "./TradeIntelObservations";
 import styles from "./ReviewWorkspace.module.css";
 
 const views = ["journal", "strategies", "rules", "insights"] as const;
@@ -556,7 +558,23 @@ export default function ReviewWorkspace() {
       </section>}
       <WorkspacePanel id="review" view="journal" active={view}>
         {!readable ? <p className={styles.empty} role="status">{blocked ? "复盘记录暂不可用，请先备份原始数据并核对账户版本。" : "正在读取你的复盘记录…"}</p> : <>
-
+          {reviewOwner && <TradeIntelObservations key={reviewOwner} journal={state} userId={reviewOwner} saving={saving}
+            onRelated={item => {
+              resetFilters(); setStockFilter({ market: item.market, code: item.code }); revealJournal();
+            }}
+            onImport={async (preview, selected) => {
+              const saved = await commit(latest => {
+                const owner = getAccountStorageStatus().userId;
+                if (owner === preview.userId && JSON.stringify(latest) !== JSON.stringify(preview.base)) setState(latest);
+                return appendTradeIntel(preview, selected, latest, owner);
+              });
+              if (saved) {
+                const ids = new Set(preview.rows.filter(row => selected.has(row.index)).map(row => row.entry.id));
+                setNotice(`已新增 ${ids.size} 条 Trade Intel 观察草稿。未修改持仓和交易流水。`);
+                showSample({ label: "本次导入的观察草稿", matches: item => ids.has(item.id) });
+              }
+              return saved;
+            }} />}
           <div className={styles.journalGrid}>
             <aside className={styles.sidebar}>
               <button type="button" className={styles.calendarToggle} aria-expanded={calendarOpen}

@@ -24,6 +24,41 @@ function stamp(key: string, ms: number) {
   return `${date} ${time}.${String(ms % 1000).padStart(3, "0")}`;
 }
 
+function ForwardEvidence({ forward }: { forward: Result["forward"] }) {
+  const { current, legacy, backfilled, asOf, captureVersion } = forward;
+  const ratio = (count: number, total: number) => total ? `${count}/${total}（${(count * 100 / total).toFixed(1)}%）` : "—";
+  return <details className={styles.audit}>
+    <summary>账户新增样本 · {current.total} 条记录 · 证据不足 {ratio(current.unknown, current.total)} · 后续盘口证据齐全 {ratio(current.complete, current.eligible)}</summary>
+    <p>新增按首次写入的采集版本 {captureVersion} 区分。排除补录 {backfilled} 条，导入文件不计入采集覆盖率。
+      最近接收 {asOf ? asOf.replace("T", " ").replace("Z", " UTC") : "未知"}。</p>
+    <div className={styles.scroll} tabIndex={0} role="region" aria-label="账户分钟证据覆盖率">
+      <table>
+        <thead><tr><th>核对项目</th><th>新增</th><th>存量</th></tr></thead>
+        <tbody>
+          {([
+            ["回放核对证据不足", "unknown", "total"],
+            ["回放核对有差异", "different", "total"],
+            ["独立首确", "recorded", "confirmed"],
+            ["首确实际计算时间", "evaluated", "confirmed"],
+            ["首确规则版本一致", "versioned", "confirmed"],
+            ["首确投递时序完整", "delivered", "confirmed"],
+            ["首确送达超过 120 秒", "late", "confirmed"],
+            ["首确通过核验且及时", "eligible", "confirmed"],
+            ["后续双边一档", "book", "eligible"],
+            ["后续涨跌停价（仅 A 股）", "limits", "cnEligible"],
+            ["后续换股与派现", "actions", "eligible"],
+            ["同一盘口证据齐全", "complete", "eligible"],
+          ] as const).map(([label, count, total]) => <tr key={count}>
+            <td>{label}</td><td>{ratio(current[count], current[total])}</td><td>{ratio(legacy[count], legacy[total])}</td>
+          </tr>)}
+        </tbody>
+      </table>
+    </div>
+    <p>每根分钟 K 线计一次。回放核对以全部非补录记录为分母，首确以曾出现确认的记录为分母。后续覆盖只看首确通过核验且及时的记录，分母为零显示 —。</p>
+    <p>买卖两侧均观察最早可用后 120 秒内收到的同股同日连续交易盘口，延迟不超过 10 秒。证据齐全不代表能够成交。临近收盘或观察时间不足时，覆盖仍可能增加。</p>
+  </details>;
+}
+
 export default function MinuteReplay({ userId, sampleOnly }: { userId: string; sampleOnly?: false } | { sampleOnly: true; userId?: never }) {
   const [state, setState] = useState<ReplayState>(sampleOnly ? () => ({ phase: "ready", result: minuteReplayExample() }) : { phase: "idle" });
   const result = state.phase === "ready" ? state.result : undefined;
@@ -96,7 +131,7 @@ export default function MinuteReplay({ userId, sampleOnly }: { userId: string; s
   return <details className={styles.replay} data-sample={sampleOnly || undefined}>
     <summary>{sampleOnly ? "分钟信号回放示例" : "分钟 B/S 回放与样本验证"}</summary>
     {sampleOnly ? <p>使用独立合成样例和模拟盘口，不读取账户或上方成交数据。可修改股数、费用或滑点重跑，检查延迟、改分、同批反向和撤回。</p>
-      : <p>读取本账户全部分钟信号和撤回，独立于上方筛选。先检查实时记录与回放的差异。模拟成交从空仓开始，无历史盘口时不推算成交。文件仅在本页处理。</p>}
+      : <p>读取本账户全部分钟信号和撤回，独立于上方筛选。模拟成交从空仓开始。账户仅采集沪深一档盘口，限新增且核对相符的记录使用核验盘口模拟。选择 CSV 会改用文件盘口，文件仅在本页处理。</p>}
     <form onSubmit={run} onChange={() => setState({ phase: "idle" })}>
       <fieldset disabled={loading}>
         {!sampleOnly && <><label>历史盘口 CSV（可选）<input type="file" name="book" accept=".csv,text/csv" /></label>
@@ -135,26 +170,31 @@ export default function MinuteReplay({ userId, sampleOnly }: { userId: string; s
           <strong>回放完成</strong> · 读取 {result.recordCount} 条分钟记录 · 可回放事件 {result.rows.length} 条 · 模拟成交 {result.rows.filter((row) => row.fill).length} 笔
           {!result.recordCount ? <div>账户尚未留存分钟信号。日 K 记录不参与分钟回放。</div>
             : !result.rows.length ? <div>当前口径下没有可回放的事件，请核对首次确认与送达证据。</div>
-              : !result.quotes.length ? <div>{result.books.length ? "未载入外部盘口。" : "未载入盘口，仅核查时序。"}导入历史盘口 CSV 后可模拟成交与验证样本。</div> : null}
+              : !result.quotes.length ? <div>{result.books.length ? "账户暂缺可用于模拟成交的盘口。" : "未载入盘口，仅核查时序。"}可导入历史盘口 CSV 验证样本。</div> : null}
         </div>
         {!result.rows.some(row => row.fill?.profit != null) && <p role="status">没有证据完整的已平仓交易，不统计策略胜率或收益。</p>}
-        {!result.quotes.length && result.books.length > 0 && <p>账户采集到 {result.books.length} 条沪深双边盘口，仅用于后续价格路径。缺涨跌停价或权益证据，不模拟成交。</p>}
+        {!result.sample && <>
+          {result.quoteSource === "file" ? <p>本次模拟和价格路径使用导入的 CSV，账户采集覆盖率单独核算。</p>
+            : result.books.length > 0 && <p>账户双边盘口 {result.books.length} 条，其中 {result.quotes.length} 条可用于模拟成交。缺涨跌停价或权益证据的盘口仅用于后续价格路径。</p>}
+          <ForwardEvidence forward={result.forward} />
+        </>}
         <MinuteReplayCheck result={result} sample={result.sample} stamp={stamp} />
-        <MinuteReplayStats events={result.events} quotes={result.quotes.length ? result.quotes : result.books} />
+        <MinuteReplayStats events={result.events} quotes={result.quoteSource === "account" || !result.quotes.length ? result.books : result.quotes} />
       </>}
     </div>}
     {result ? <>
-      <p>{result.sample ? "样例版本" : "账户快照"} {result.version} · {result.quotes.length ? `${result.file} · ${result.quotes.length} 条盘口` : result.books.length ? `账户双边盘口 ${result.books.length} 条` : "未载入盘口"} · 排除补录 {result.backfilled} 条 · 证据不全 {result.unknown} 条 · 投递证据不足 {result.estimated} 次 · 仅供审计 {result.events.filter(event => event.kind === "confirm" && event.exclusion).length} 次确认</p>
+      <p>{result.sample ? "样例版本" : "账户快照"} {result.version} · {result.quotes.length ? `${result.file || "账户核验盘口"} · ${result.quotes.length} 条盘口` : result.books.length ? `账户双边盘口 ${result.books.length} 条` : "未载入盘口"} · 排除补录 {result.backfilled} 条 · 证据不全 {result.unknown} 条 · 投递证据不足 {result.estimated} 次 · 仅供审计 {result.events.filter(event => event.kind === "confirm" && event.exclusion).length} 次确认</p>
       {result.rows.length ? <>
         <p>未平仓 {result.positions.size} 只 · 撤回 {result.rows.filter(({ event }) => event.kind === "withdraw").length} 条。时间为当地时刻，净额为单次平仓扣费及派现后盈亏，A 股用人民币，美股用美元。</p>
         {Array.from(result.positions, ([key, position]) => <p key={key}>{key} · {position.incomplete ? "交易日或换股证据不完整，无法结算" : `未平 ${position.shares} 股 · 累计派现 ${position.cash.toFixed(2)}`}</p>)}
         <div className={styles.scroll}>
           <table>
-            <thead><tr><th>证券 · 原信号</th><th>策略版本与投递</th><th>确认后本机可用 / 账户接收 / 最早可用（回放）</th><th>触发价</th><th>接收盘口 · 模拟成交</th><th>费用 / 滑点 / 派现</th><th>平仓净额</th><th>处理记录</th></tr></thead>
+            <thead><tr><th>证券 · 原信号</th><th>策略版本与投递</th><th>确认计算 / 本机可用 / 账户接收 / 最早可用（回放）</th><th>触发价</th><th>接收盘口 · 模拟成交</th><th>费用 / 滑点 / 派现</th><th>平仓净额</th><th>处理记录</th></tr></thead>
             <tbody>{result.rows.slice(page * 50, page * 50 + 50).map(({ event, fill, notes }) => <tr key={event.transitionId}>
               <td>{event.stockKey} · {event.side}{event.score}{event.kind === "withdraw" ? " 撤回" : event.kind === "gap" ? " 证据中断" : ""}<br />{event.date} {event.time}</td>
               <td>{event.ruleVersion || "未知"}<br />{event.receivedAt ? "账户已接收" : "投递未知"} · 通知未知</td>
-              <td>{event.availableAt ? stamp(event.stockKey, Date.parse(event.availableAt)) : "未知"}<br />
+              <td>{event.kind !== "confirm" ? "—" : event.evaluatedAt ? stamp(event.stockKey, Date.parse(event.evaluatedAt)) : "未知"}<br />
+                {event.availableAt ? stamp(event.stockKey, Date.parse(event.availableAt)) : "未知"}<br />
                 {event.receivedAt ? stamp(event.stockKey, Date.parse(event.receivedAt)) : "未知"}<br />
                 {event.estimated ? "未知" : stamp(event.stockKey, event.at)}</td>
               <td>{event.trigger ?? "—"}</td>

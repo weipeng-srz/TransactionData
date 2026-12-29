@@ -257,7 +257,8 @@ export function studyMarkdown(version: ResearchVersion) {
     + prefix + data + "\n```\n\n</details>\n";
 }
 
-export async function readStudy(content: string, security: Identity): Promise<ResearchVersion> {
+// Only the local summary reader passes null. The page always binds imports to its active security.
+export async function readStudy(content: string, security: Identity | null): Promise<ResearchVersion> {
   requireValue(content.length <= researchFileLimit && new TextEncoder().encode(content).byteLength <= researchFileLimit,
     "文件超过 3 MiB，无法读取");
   const source = content.trim().replaceAll("\r\n", "\n");
@@ -270,7 +271,8 @@ export async function readStudy(content: string, security: Identity): Promise<Re
   requireValue(shape(archive, "format inputs result id savedAt sha256") && archive.format === format
     && stamp(archive.savedAt) && typeof archive.id === "string" && typeof archive.sha256 === "string", "版本格式或保存时间不受支持");
   const { inputs, result, id, savedAt, sha256 } = archive;
-  validateInputs(inputs, security, Date.parse(savedAt));
+  requireValue(inputs?.market === "CN" || inputs?.market === "US", "版本市场无效");
+  validateInputs(inputs, security === null ? inputs : security, Date.parse(savedAt));
   requireValue(id === await digest({ format, inputs }) && sha256 === await digest({ format, inputs, result, id, savedAt }),
     "版本摘要不匹配，文件可能被改动");
   const computed = replay(inputs);

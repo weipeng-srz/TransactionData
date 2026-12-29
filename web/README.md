@@ -2,6 +2,8 @@
 
 这里是应用根目录。产品概览与数据口径见 [仓库 README](../README.md)；AI 开始修改前读 [AGENTS.md](../AGENTS.md) 和 [上下文入口](../docs/ai/README.md)。查代码用 [代码地图](../docs/code-map.md)，理解运行链路用 [技术架构](../docs/architecture.md)。
 
+可选后台能力包括[关页盯盘](../docs/local-monitor.md)、[同版榜单](../docs/monitor-rankings.md)、[AI 研究读取](../docs/monitor-research.md)和[观察日志](../docs/trade-intel.md)。本机服务沿用迁移 0008。启用日志在线联查时，给本地 Worker 配置 `TRADE_INTEL_ACCOUNT` 与 `TRADE_INTEL_ORIGIN`，缺任一项默认关闭。不要在源码或客户端写入私网地址和账户标识。
+
 核对持仓、分时、盘口回放和选股请先读[操作与验收说明](../docs/market-workflows.md)。开发中可直接[按风险选择测试命令](../docs/ai/verification.md#按风险定向验证)或查看[浏览器验收步骤](../docs/ai/verification.md#浏览器准备)。
 
 ## 环境与首次启动

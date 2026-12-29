@@ -1,41 +1,59 @@
 import { pollMarket } from "../../lib/marketCadence";
 import { useEffect, useState } from "react";
-import { checkCandidate, type CandidateCheck } from "../../lib/candidateQuote";
+import { checkCandidate, recordCandidateCheck, type CandidateCheck } from "../../lib/candidateQuote";
 import { realtimeFeed } from "../../lib/realtimeFeed";
-import { isBeijingListing } from "../../lib/screenerAssessment";
+import { candidateSnapshotIssue, isBeijingListing } from "../../lib/screenerAssessment";
 import type { ScreenerFeed, ScreenerOpportunity } from "../../lib/screenerTypes";
 
 export function useCandidateQuotes(feed: ScreenerFeed | undefined, selected: ScreenerOpportunity | null, historical: boolean) {
   const [results, setResults] = useState<{ feed: ScreenerFeed; checks: Record<string, CandidateCheck> }>();
   useEffect(() => {
-    if (historical || feed?.market !== "CN") return;
+    if (historical || !feed) return;
     const controller = new AbortController();
-    const covered = feed.opportunities.filter(item => !isBeijingListing(item));
+    const covered = feed.opportunities.filter(item => item.market === feed.market && !isBeijingListing(item));
     const targets = new Set(covered.slice(0, 3));
     for (const stock of covered.filter(item => item.strategies.includes("建仓观察")).slice(0, 3)) targets.add(stock);
-    const opened = selected && covered.find(item => item.plan === selected.plan);
+    const opened = selected && selected.market === feed.market && covered.find(item => item.symbol === selected.symbol);
     if (opened) targets.add(opened);
     if (!targets.size) return;
     let busy = false;
     async function verify() {
       if (!feed) return;
-      if (document.hidden) { setResults(undefined); return; }
+      const issue = candidateSnapshotIssue(feed, new Date());
+      if (document.hidden || issue) {
+        setResults(current => {
+          if (current?.feed !== feed) return current;
+          const checks = Object.fromEntries(Object.entries(current.checks).map(([symbol, check]) => [
+            symbol, { ready: false, reason: issue || "页面恢复后重新核验", firstStop: check.firstStop },
+          ]));
+          return { feed, checks };
+        });
+        return;
+      }
       if (busy) return;
       busy = true;
-      const checks: Record<string, CandidateCheck> = {};
       await Promise.all([...targets].map(async stock => {
+        let check: CandidateCheck;
         try {
-          const snapshot = await realtimeFeed.request({ market: "CN", code: stock.symbol }, controller.signal);
-          checks[stock.symbol] = checkCandidate(stock, snapshot);
+          const snapshot = await realtimeFeed.request({ market: stock.market, code: stock.symbol }, controller.signal);
+          check = checkCandidate(stock, snapshot);
         } catch {
-          checks[stock.symbol] = { ready: false, reason: "核验请求失败，将重试" };
+          check = { ready: false, reason: "独立行情暂未取得" };
         }
-        if (!controller.signal.aborted && !document.hidden) setResults({ feed, checks: { ...checks } });
+        if (!controller.signal.aborted && !document.hidden && !candidateSnapshotIssue(feed, new Date())) {
+          setResults(current => {
+            const sameSnapshot = current && current.feed.market === feed.market && current.feed.tradeDate === feed.tradeDate
+              && current.feed.fetchedAt === feed.fetchedAt && current.feed.diagnostics.modelVersion === feed.diagnostics.modelVersion
+              && current.feed.diagnostics.monitor?.version === feed.diagnostics.monitor?.version;
+            const checks = sameSnapshot ? current.checks : {};
+            return { feed, checks: { ...checks, [stock.symbol]: recordCandidateCheck(stock, check, checks[stock.symbol]) } };
+          });
+        }
       }));
       busy = false;
     }
     void verify();
-    const stop = pollMarket(window, ["CN"], 15_000, verify);
+    const stop = pollMarket(window, [feed.market], 15_000, verify);
     document.addEventListener("visibilitychange", verify);
     return () => {
       controller.abort();

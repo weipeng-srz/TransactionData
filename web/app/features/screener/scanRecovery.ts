@@ -47,6 +47,15 @@ export function isValidScreenerFeed(value: unknown, market: ScreenerMarket): val
     || typeof feed.diagnostics?.incomplete !== "boolean" || !strings(feed.diagnostics.warnings)
   ) return false;
   const d = feed.diagnostics;
+  const monitor = d.monitor;
+  if (monitor && (!d.round || d.round.token !== "" || d.checkpoint || d.sampling?.requested || !d.sampling
+    || !/^[0-9a-f-]{36}$/.test(monitor.version) || !Number.isSafeInteger(monitor.batches) || monitor.batches < 1
+    || d.round.startedAt !== monitor.startedAt || d.round.expiresAt !== monitor.expiresAt
+    || d.round.freshUntil !== monitor.freshUntil || d.round.snapshotKind !== monitor.snapshotKind
+    || !(Date.parse(monitor.startedAt) < Date.parse(monitor.freshUntil))
+    || !(Date.parse(monitor.freshUntil) <= Date.parse(monitor.expiresAt))
+    || monitor.completedPages !== d.round.completedPages || monitor.totalPages !== d.round.totalPages
+    || typeof monitor.finished !== "boolean" || (monitor.finished && monitor.completedPages !== monitor.totalPages))) return false;
   if (![d.universeCount, d.scannedCount, d.analyzedCount, d.qualityCount, d.expandedQualityCount, d.prefilterCount,
     d.failedHistoryCount, d.requestedPageCount, d.failedPageCount].every(count)
     || d.analyzedCount !== feed.opportunities.length || d.analyzedCount + d.failedHistoryCount !== d.prefilterCount
@@ -89,7 +98,7 @@ export function isValidScreenerFeed(value: unknown, market: ScreenerMarket): val
 export function cachedScan(text: string, market: ScreenerMarket, partial: boolean): ScreenerFeed | null {
   try {
     const feed: unknown = JSON.parse(text);
-    if (!isValidScreenerFeed(feed, market) || feed.delivery === "fallback"
+    if (!isValidScreenerFeed(feed, market) || feed.delivery === "fallback" || feed.diagnostics.monitor
       || feed.diagnostics.incomplete !== partial || feed.diagnostics.sampling?.requested) return null;
     return publicSnapshot(feed);
   } catch { return null; }

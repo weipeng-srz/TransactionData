@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { readLocalResearchVersion } from "../scripts/monitor-version.mjs";
 import { equitySessionClose } from "../app/lib/equitySessions.ts";
 import { calculateIndicators } from "../app/lib/market.ts";
 import { backtestGuideSignals } from "../app/lib/research.ts";
@@ -51,6 +56,36 @@ function fixture(market = "CN", rule = "stable") {
   return calculate({ code, market, name: market === "CN" ? "样本证券" : "Sample", ready: true,
     benchmarkCode, benchmarkDataset, dataset, daily, benchmark, rule, fee: 0.25 });
 }
+
+test("local AI summary replays single-stock JSON and Markdown without sending private text, paths or candles", async t => {
+  const folder = mkdtempSync(join(tmpdir(), "trendsight-version-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const study = fixture("US", "v3");
+  const archive = await saveStudy(study, saved);
+  const file = join(folder, "AAPL version.json");
+  writeFileSync(file, JSON.stringify(archive));
+  const summary = await readLocalResearchVersion(file);
+  assert.equal(summary.id, archive.id);
+  assert.equal(summary.period.endDate, study.daily.at(-1).date);
+  assert.equal(summary.coverage.ratio, 1);
+  assert.equal(summary.coverage.factors, study.daily.length);
+  assert.equal(summary.buy.signalCount, study.result.buySignals);
+  assert.equal(summary.sell.tradable, false);
+  assert.equal(summary.buy.horizons[1].samples, study.result.directions.buy.horizons[1].samples);
+  assert.equal(summary.parameters.ruleVersion, "v3");
+  assert.doesNotMatch(JSON.stringify(summary), /AAPL version|private|adjustedAmount/);
+  writeFileSync(file, "private notes" + studyMarkdown(archive));
+  const wrapper = new URL("../scripts/monitor-version.mjs", import.meta.url);
+  const read = `import { readLocalResearchVersion } from "${wrapper}";
+    console.log(JSON.stringify(await readLocalResearchVersion(process.argv[1])))`;
+  const result = execFileSync(process.execPath, ["--input-type=module", "-e", read, file], { encoding: "utf8" });
+  assert.deepEqual(JSON.parse(result), summary);
+  archive.result.signals.pop();
+  writeFileSync(file, JSON.stringify(archive));
+  await assert.rejects(readLocalResearchVersion(file), /复算失败/);
+  writeFileSync(file, "x".repeat(researchFileLimit + 1));
+  await assert.rejects(readLocalResearchVersion(file), /复算失败/);
+});
 
 for (const [market, rule] of [["CN", "stable"], ["US", "v2"], ["US", "v3"]]) {
   test(`${market} ${rule} preserves finalized prices, timing, fees and both B/S results across JSON and Markdown`, async () => {

@@ -109,7 +109,7 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
   active: boolean;
   onOpen: (code: string, order: string[], minute: boolean) => void;
 }) {
-  const { overview, syncError, busy, act } = sync;
+  const { overview, syncError, overviewFailed, delivery, busy, act } = sync;
   const [filters, setFilters] = useState(defaultFilters);
   const [category, setCategory] = useState<TimelineCategory>("");
   const [visible] = useState(() => new Map<string, string>());
@@ -228,7 +228,25 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
         timeline.scrollIntoView({ block: "start" });
       }
     }}>
-      <summary>持仓信号时间线 · 含自选观察记录{status?.unreadByKind && ` · 全账户未读 ${status.unread} 条，实时新增 ${status.unreadByKind.fresh} 条`}</summary>
+      <summary>持仓信号时间线 · 含自选观察记录
+        {syncError && <strong role="status"> · 采集同步失败{delivery?.pending ? `，${delivery.pending} 批待确认` : ""}</strong>}
+        {delivery?.storageUnavailable && <strong> · 本地暂存不可用</strong>}
+        {failed && <strong> · 时间线读取失败</strong>}
+        {status?.unreadByKind && ` · 全账户未读 ${status.unread} 条，实时新增 ${status.unreadByKind.fresh} 条`}
+      </summary>
+      {(syncError || delivery?.storageUnavailable) && <p role="status">
+        {overviewFailed && "账户概览刷新失败，已显示的计数可能过期。"}
+        {delivery?.sessionChanged && "登录状态已变化，请重新登录原账户。"}
+        {delivery?.storageUnavailable && "浏览器无法可靠暂存，关闭本页可能丢失未送达的观察。"}
+        {delivery?.temporary && "部分观察暂未确认，会自动重试。"}
+        {!!delivery?.unconfirmed && `${delivery.unconfirmed} 批回执不匹配。`}
+        {!!delivery?.unreadable && `${delivery.unreadable} 批密文无法读取，已保留，请核对账户密钥。`}
+        {!!delivery?.rejected && `${delivery.rejected} 批被拒绝，已暂停自动重发。修正原因后请手动重试。`}
+        {!!delivery?.pending && <>待确认 {delivery.pending} 批
+          {delivery.oldest && `，最早入队 ${marketTime("CN", delivery.oldest)}`}，涉及 {delivery.stocks.join("、")}。
+        </>}
+        {syncError && <button type="button" className={styles.more} disabled={busy} onClick={() => void act("retry")}>重试同步</button>}
+      </p>}
       {status?.unreadByKind && <div className={styles.overview}>
         <div><strong>全账户 {status.accountTotal} 条</strong> · 未读 {status.unread} 条</div>
         <div><strong>当日 {status.todayTotal} 条</strong> · 未读 {status.todayUnread} 条</div>
@@ -284,7 +302,6 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
       {timelineOpen ? <TimelineLatency records={selected} historical={historical} /> : null}
       {page && filters.scope === "today" ? <TimelineCoverage page={page} keys={catalog} stocks={byKey} filters={filters} /> : null}
       {filters.scope === "all" ? <p>历史记录来自账号留存。早期时段缺少逐段采集证据时，覆盖未知。</p> : null}
-      {syncError ? <p role="status">采集同步失败。<button type="button" className={styles.more} disabled={busy} onClick={() => void act("retry")}>重试同步</button></p> : null}
       {failed ? <p role="status">时间线读取失败。<button type="button" className={styles.more} onClick={retry}>重试读取</button></p> : null}
       <div className={styles.controls}>
         <button type="button" aria-pressed={expandAll} onClick={() => { setExpandAll((open) => !open); setExpanded({}); }}>{expandAll ? "折叠同方向续发" : "展开全部"}</button>

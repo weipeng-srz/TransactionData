@@ -1,7 +1,7 @@
 import { providerOk, readProviderText } from "./boundedText.ts";
 import { matchesCnSeries, parseCnStockCode } from "./cnMarketValidation.ts";
 import { getHoldingDailySession } from "./equitySessions.ts";
-import { compareHoldingTurnover, parseTurnoverBar, sameClockReturn, type HoldingTurnoverReading, type HoldingTurnoverReport, type IndustryReturn, type TurnoverBar } from "./holdingTurnover.ts";
+import { compareHoldingTurnover, parseTurnoverBar, sameClockReturn, turnoverClock, type HoldingTurnoverReading, type HoldingTurnoverReport, type IndustryReturn, type TurnoverBar } from "./holdingTurnover.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { parseTencentMarketProfile } from "./remoteMarket.ts";
 
@@ -156,9 +156,7 @@ async function fetchIndustry(code: string, signal?: AbortSignal): Promise<Indust
 }
 
 export function fetchHoldingTurnover(code: string, now = new Date(), signal?: AbortSignal): Promise<HoldingTurnoverReading> {
-  const session = getHoldingDailySession("CN", now);
-  const date = session?.date ?? "";
-  const latest = session && session.date === session.localDate ? session.localTime.slice(0, 5) : "15:00";
+  const { session, tradeDate: date, latest } = turnoverClock(now);
   const key = `${code}:${date}:${Math.floor(now.valueOf() / historyTtl)}`;
   return cacheRequest<HoldingTurnoverReading>(stockTurnovers, key, historyTtl, async () => {
     const base = { turnover: compareHoldingTurnover([], date, latest), turnoverFailed: false, updatedAt: now.toISOString(), source: "新浪 5 分钟 K 量额" };
@@ -181,9 +179,9 @@ export function fetchHoldingTurnover(code: string, now = new Date(), signal?: Ab
   }, (reading) => !reading.turnoverFailed && !reading.turnover.delayed && !reading.profileError, signal);
 }
 
-async function gatherTurnoverReport(code: string, now: Date, signal?: AbortSignal): Promise<HoldingTurnoverReport> {
+async function gatherTurnoverReport(code: string, now: Date, signal?: AbortSignal, prepared?: HoldingTurnoverReading): Promise<HoldingTurnoverReport> {
   const [reading, directory] = await Promise.all([
-    fetchHoldingTurnover(code, now, signal),
+    prepared ?? fetchHoldingTurnover(code, now, signal),
     cacheRequest(industries, code, profileTtl, () => fetchIndustry(code, signal), Boolean, signal).then(
       (industry) => ({ industry, failed: false }),
       () => ({ industry: null, failed: true }),
@@ -215,7 +213,9 @@ async function gatherTurnoverReport(code: string, now: Date, signal?: AbortSigna
   return result;
 }
 
-export function fetchHoldingTurnoverReport(code: string, now = new Date(), signal?: AbortSignal): Promise<HoldingTurnoverReport> {
+export function fetchHoldingTurnoverReport(code: string, now = new Date(), signal?: AbortSignal, prepared?: HoldingTurnoverReading): Promise<HoldingTurnoverReport> {
+  // Never place a session-specific result in the public report cache.
+  if (prepared) return gatherTurnoverReport(code, now, signal, prepared);
   const session = getHoldingDailySession("CN", now);
   const timeBucket = Math.floor(now.valueOf() / historyTtl);
   return cacheRequest(histories, `${code}:${session?.date ?? ""}:${timeBucket}`, historyTtl, () => gatherTurnoverReport(code, now, signal),

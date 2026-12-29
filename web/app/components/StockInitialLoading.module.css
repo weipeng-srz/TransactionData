@@ -1,0 +1,38 @@
+.shell {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  align-items: start;
+  gap: 20px;
+}
+
+.shell .source small {
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.shell .source[data-status="idle"] > i,
+.shell .source[data-status="success"] > i {
+  animation: none;
+  box-shadow: none;
+}
+
+.shell .source[data-status="idle"] > i { background: var(--apple-tertiary); }
+.shell .source[data-status="success"] em { color: var(--apple-accent); }
+.shell .source[data-status="error"] em { color: var(--apple-rise); }
+.shell button:disabled { opacity: 0.6; cursor: wait; }
+
+.shell .preview {
+  width: min(100%, 1080px);
+  margin: 0 auto;
+  min-width: 0;
+}
+
+.preview h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.preview table {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}

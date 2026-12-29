@@ -7,11 +7,12 @@ import {
   type FinancialReport,
 } from "./financials.ts";
 import type {
+  DebtPart,
   FinancialAnalysisPeriod,
   FinancialBalanceMetrics,
   FinancialMetrics,
 } from "./financialAnalysis.ts";
-import { financialQualityFlags } from "./financialAnalysis.ts";
+import { financialQualityFlags, summarizeDebt } from "./financialAnalysis.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import { isUSStockSymbol, normalizeUSSymbol } from "./security.ts";
 import { lookupUSStock } from "./usStockLookup.ts";
@@ -223,7 +224,7 @@ export function buildUSFinancialPeriods(companyFacts: SecCompanyFacts): Financia
     }
     const single = deriveMetrics(singleRaw);
     const cumulative = deriveMetrics(cumulativeRaw);
-    const balance = buildBalance(companyFacts, seed, balances);
+    const { balance, debtCoverage } = buildBalance(companyFacts, seed, balances);
     const trailing = [prior, previousPeriod(2), previousPeriod(3)];
     const ttm = trailing.every(Boolean)
       ? sumMetrics([single, ...trailing.map((item) => item!.single)], seed.quarter === 4 ? cumulative : undefined)
@@ -248,6 +249,7 @@ export function buildUSFinancialPeriods(companyFacts: SecCompanyFacts): Financia
       ttmYoY: compareMetrics(ttm, yearAgo?.ttm),
       ttmQoQ: compareMetrics(ttm, prior?.ttm),
       balance,
+      debtCoverage,
       balanceYoY: compareBalance(balance, yearAgo?.balance),
       balanceQoQ: compareBalance(balance, prior?.balance),
       qualityFlags: financialQualityFlags({
@@ -327,19 +329,33 @@ function isFiscalSpan(item: SecUnit, quarters: number) {
   return Math.abs(durationDays(item) - 91 * quarters) <= 34;
 }
 
-function buildBalance(companyFacts: SecCompanyFacts, seed: PeriodSeed, balances: Map<string, SecUnit[]>): FinancialBalanceMetrics {
+function buildBalance(companyFacts: SecCompanyFacts, seed: PeriodSeed, balances: Map<string, SecUnit[]>) {
   const value = (concepts: readonly string[]) => instantValue(companyFacts, concepts, seed, balances);
   const cash = value(["CashAndCashEquivalentsAtCarryingValue", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"]);
-  const debtParts = [
-    value(["ShortTermBorrowings"]), value(["LongTermDebtCurrent"]), value(["LongTermDebtNoncurrent"]), value(["FinanceLeaseLiability"]),
-  ].filter((item): item is number => item != null);
-  const debt = debtParts.length ? debtParts.reduce((sum, item) => sum + item, 0) : null;
+  const debtPart = (concept: string, label: string): DebtPart => {
+    const amount = value([concept]);
+    if (amount != null && amount >= 0) return { label, value: amount, status: "reported" };
+    // Raw entries only explain missing coverage. Never use them to bypass
+    // factsFor's validation or fill a gap from a different filing.
+    const entries = companyFacts.facts?.["us-gaap"]?.[concept]?.units?.USD;
+    if (!Array.isArray(entries)) return { label, value: null, status: "unavailable" };
+    const rejected = entries.some(entry => entry && !entry.start && entry.end === seed.reportDate
+      && entry.accn === seed.accn && entry.val != null);
+    return { label, value: null, status: rejected ? "invalid" : "unreported" };
+  };
+  const debtCoverage = summarizeDebt([
+    debtPart("ShortTermBorrowings", "短期借款"),
+    debtPart("LongTermDebtCurrent", "长期债务流动部分"),
+    debtPart("LongTermDebtNoncurrent", "长期债务非流动部分"),
+    debtPart("FinanceLeaseLiability", "融资租赁负债"),
+  ]);
+  const debt = debtCoverage.total;
   const assets = value(["Assets"]);
   const liabilities = value(["Liabilities"]);
   const currentAssets = value(["AssetsCurrent"]);
   const currentLiabilities = value(["LiabilitiesCurrent"]);
   const inventory = value(["InventoryNet"]);
-  return {
+  const balance: FinancialBalanceMetrics = {
     accountsReceivable: value(["AccountsReceivableNetCurrent"]),
     inventory,
     contractLiabilities: value(["ContractWithCustomerLiabilityCurrent", "DeferredRevenueCurrent"]),
@@ -359,6 +375,7 @@ function buildBalance(companyFacts: SecCompanyFacts, seed: PeriodSeed, balances:
     inventoryDays: null,
     interestCoverage: null,
   };
+  return { balance, debtCoverage };
 }
 
 function instantValue(companyFacts: SecCompanyFacts, concepts: readonly string[], seed: PeriodSeed, balances: Map<string, SecUnit[]>): number | null {

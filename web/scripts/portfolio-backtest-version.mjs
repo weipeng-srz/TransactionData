@@ -9,8 +9,9 @@ const checksum = record => digest(JSON.stringify(record));
 // Fingerprint the implementation, including uncommitted changes, without copying code or local paths.
 async function engineHashes() {
   const files = [
-    "./backtest-bs-portfolio.mjs", "../app/lib/market.ts",
-    "../app/lib/research.ts", "../app/lib/screenerData.ts",
+    "./backtest-bs-portfolio.mjs", "./portfolio-backtest-version.mjs", "../app/lib/market.ts",
+    "../app/lib/research.ts", "../app/lib/screenerData.ts", "../app/lib/screenerAssessment.ts",
+    "../app/lib/cnMarketValidation.ts", "../app/lib/equitySessions.ts",
   ];
   return Object.fromEntries(await Promise.all(files.map(async file =>
     [file, digest(await readFile(new URL(file, import.meta.url)))])));
@@ -33,6 +34,8 @@ export async function openPortfolioVersion(flags) {
     const { id, ...record } = JSON.parse(await readFile(manifest, "utf8"));
     if (record.format !== format || id !== checksum(record)) throw new Error("版本清单格式或摘要不符");
     if (checksum(record.engine) !== checksum(engine)) throw new Error("计算代码已变化，请切换至归档对应的源码再复算");
+    if (!isTimestamp(record.runAt) || !Array.isArray(record.inputs) ||
+      new Set(record.inputs.map(row => row?.key)).size !== record.inputs.length) throw new Error("版本时点或输入清单异常");
     original = record;
   } else {
     await mkdir(dirname(dir), { recursive: true });
@@ -43,7 +46,7 @@ export async function openPortfolioVersion(flags) {
   const expected = new Map(original?.inputs.map(row => [row.key, row]));
   let fatal;
   function fail(message) {
-    // The parent loader tolerates failed symbols and pages. Archive errors must not be swallowed as data gaps.
+    // A missing archive file must not be treated as a bad individual stock.
     fatal ??= new Error(message);
     throw fatal;
   }
@@ -56,12 +59,20 @@ export async function openPortfolioVersion(flags) {
       const stored = expected.get(key);
       if (!stored || stored.url !== url) fail("缺少原请求或地址不符 " + key);
       inputs.set(key, stored);
-      if (stored.error) throw new Error(stored.error);
+      if (stored.error !== undefined) {
+        if (!isTimestamp(stored.failedAt) || !/^(?:HTTP \d{3}|上游输入未取得)$/.test(stored.error) || stored.sha256 !== undefined) {
+          fail("版本失败记录异常 " + key);
+        }
+        throw new Error(stored.error);
+      }
+      if (!isTimestamp(stored.savedAt) || !["cache", "fetch"].includes(stored.source)) fail("版本采集信息异常 " + key);
       const size = await stat(path).catch(() => null);
       if (!size?.isFile() || size.size !== stored.bytes || size.size > maxBytes * 4) fail("版本文件缺失或长度异常 " + key);
       const body = await readFile(path).catch(() => null);
       if (!body || digest(body) !== stored.sha256) fail("版本输入摘要不符 " + key);
-      return body.toString("utf8");
+      const text = body.toString("utf8");
+      if (text.length > maxBytes || digest(text) !== stored.sha256) fail("版本文本长度或编码异常 " + key);
+      return text;
     }
     let value;
     try {
@@ -85,7 +96,7 @@ export async function openPortfolioVersion(flags) {
     checkInputs();
     const record = {
       format, engine, ...details, benchmark: "sh000300",
-      adjustment: "新浪前复权，原始 OHLC 除以当日适用的 qfq 因子，找不到适用因子时按 1",
+      adjustment: "新浪前复权，原始 OHLC 除以当日适用的 qfq 因子，仅在有效明细为空或早于首个因子日期时按 1，响应损坏拒用",
       inputs: [...inputs.values()].sort((a, b) => a.key.localeCompare(b.key, "en")),
     };
     const id = checksum(record);
@@ -97,4 +108,8 @@ export async function openPortfolioVersion(flags) {
     return { id, format, inputs: record.inputs.length };
   }
   return { input, finish, checkInputs, offline, parameters: original?.parameters, runAt: original?.runAt };
+}
+
+function isTimestamp(value) {
+  return typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 }

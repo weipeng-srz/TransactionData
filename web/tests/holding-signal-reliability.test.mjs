@@ -8,6 +8,7 @@ import { auditSignalObservation, describeSignalCoverage } from "../app/lib/holdi
 import { parseSignalObservations } from "../app/lib/holdingSignalStore.ts";
 import { buildSignalObservation } from "../app/lib/holdingSignalTimeline.ts";
 import { createRequestDeadline } from "../app/lib/requestDeadline.ts";
+import { createSignalOutbox } from "../app/lib/signalOutbox.ts";
 import { inspectMinuteSignals } from "../app/lib/signalEvidence.ts";
 
 const date = "2026-12-24";
@@ -97,11 +98,14 @@ test("stalled overview and write bodies release the queue while preserving the o
   };
   const stalled = Promise.withResolvers();
   vm.runInNewContext(code, {
-    exports, require: name => name === "react" ? hooks : { createRequestDeadline },
+    exports, require: name => name === "react" ? hooks : { createRequestDeadline, createSignalOutbox },
     AbortController, TextEncoder, window, document, setTimeout, clearTimeout, Date,
     async fetch(url, options) {
       calls.push(options);
-      return { ok: true, status: 200, json: calls.length <= 2 ? () => stalled.promise : async () => ({ version: 8 }) };
+      const input = options.body && JSON.parse(options.body);
+      return { ok: true, status: 200, json: calls.length <= 2 ? () => stalled.promise : async () => input
+        ? { ok: true, userId: input.userId, deliveryId: input.deliveryId, receivedAt: new Date().toISOString() }
+        : { version: 8 } };
     },
   });
   const sync = exports.useHoldingSignalTimeline("alice", [{
@@ -112,21 +116,23 @@ test("stalled overview and write bodies release the queue while preserving the o
     t.mock.timers.tick(15_000);
     await settle();
     assert.equal(calls[index].signal.aborted, true);
-    assert.equal(states[1], true);
+    assert.equal(states[1].failed, true);
     if (!index) {
       window.dispatchEvent(new Event("online"));
       await settle();
     }
   }
   await sync.act("retry");
-  assert.deepEqual(calls.map(options => options.method || "GET"), ["GET", "POST", "POST", "GET"]);
-  const [initial, retry] = calls.slice(1, 3).map(options => JSON.parse(options.body).observations[0]);
+  assert.deepEqual(calls.map(options => options.method || "GET"), ["GET", "POST", "GET", "POST", "GET"]);
+  const writes = calls.filter(options => options.method === "POST").map(options => JSON.parse(options.body));
+  assert.equal(writes[0].deliveryId, writes[1].deliveryId);
+  const [initial, retry] = writes.map(input => input.observations[0]);
   assert.equal(initial.availableAt, observedAt);
   assert.deepEqual(retry, { ...initial, retried: true });
   stalled.resolve({ version: 1 });
   await settle();
   assert.equal(states[0].data.version, 8);
-  assert.equal(states[1], false);
+  assert.equal(states[1].failed, false);
 });
 
 test("page cancellation or an ignored fetch deadline settles without publishing a late response", async t => {

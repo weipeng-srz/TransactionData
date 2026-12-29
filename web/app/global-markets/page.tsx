@@ -7,7 +7,7 @@ import KlineViewportControls from "../components/KlineViewportControls";
 import SiteBanner from "../components/SiteBanner";
 import { plotIndexFromPointer } from "../lib/chartInteraction";
 import { previousEquitySessions } from "../lib/equitySessions";
-import { analyzeShanghaiIndexHistory, summarizeIndexBreadth, GLOBAL_INDEXES, type FearGaugeCandle, type FearGaugeQuote, type GlobalIndexFeed, type GlobalIndexQuote, type GlobalRegion, type ShanghaiIndexCandle } from "../lib/globalIndexes";
+import { analyzeShanghaiIndexHistory, summarizeIndexBreadth, GLOBAL_INDEXES, type ASharePressure, type FearGaugeCandle, type FearGaugeQuote, type GlobalIndexFeed, type GlobalIndexQuote, type GlobalRegion, type ShanghaiIndexCandle } from "../lib/globalIndexes";
 import {
   bindKlineWheelGuard,
   getKlineWheelIntent,
@@ -157,8 +157,7 @@ export default function GlobalMarketsPage() {
 
   const quoteById = useMemo(() => new Map(quotes.map((quote) => [quote.id, quote])), [quotes]);
   const usQuoteById = useMemo(() => new Map(usQuotes.map((quote) => [quote.id, quote])), [usQuotes]);
-  const fearGaugeByMarket = useMemo(() => new Map(fearGauges.map((quote) => [quote.market, quote])), [fearGauges]);
-  const { open: openMarketMoves, snapshot, venues, statuses, staleOpenIds, nextCheckAt } = useMemo(
+  const { open: openMarketMoves, snapshot, venues, statuses, staleOpenIds, nextCheckAt, pressure } = useMemo(
     () => summarizeIndexBreadth(quotes, usQuotes, fetchedAt ? new Date(fetchedAt) : null, new Date(checkedAt)),
     [quotes, usQuotes, fetchedAt, checkedAt],
   );
@@ -191,7 +190,7 @@ export default function GlobalMarketsPage() {
   const missingMoves = cashMoves.filter(({ changePct }) => !Number.isFinite(changePct));
   const staleMoves = cashMoves.filter(({ id }) => staleOpenIds.has(id));
   const shanghaiQuote = quoteById.get("shanghai");
-  const usFearGauge = fearGaugeByMarket.get("美股");
+  const usFearGauge = fearGauges.find((quote) => quote.id === "us-vix");
   const hasMarketData = quotes.length + usQuotes.length > 0;
   const loading = feedState === "loading" || feedState === "refreshing";
   const pendingStatus = loading ? "等待行情" : "暂无行情";
@@ -264,9 +263,9 @@ export default function GlobalMarketsPage() {
         <section id="global-regions" className={`global-region-board ${styles.regions}`} aria-label="全球指数行情列表" tabIndex={-1}>
           <nav className="global-region-jumps" aria-label="选择市场区域"><span>按区域查看</span><a href="#a-share-indexes">A 股</a><a href="#us-indexes">美股核心</a><a href="#americas-indexes">美洲</a><a href="#europe-indexes">欧洲</a><a href="#asia-indexes">亚太</a></nav>
           <section id="a-share-indexes" className="global-a-share-board" aria-label="A股核心指数行情" tabIndex={-1}>
-            <RegionPanel fetchedAt={fetchedAt} statuses={statuses} staleOpenIds={staleOpenIds} region="A股" definitions={GLOBAL_INDEXES.filter((item) => item.region === "A股")} quoteById={quoteById} fearGauge={fearGaugeByMarket.get("A股")} feedState={feedState} onRetry={() => void refresh()} />
+            <RegionPanel fetchedAt={fetchedAt} statuses={statuses} staleOpenIds={staleOpenIds} region="A股" definitions={GLOBAL_INDEXES.filter((item) => item.region === "A股")} quoteById={quoteById} pressure={pressure} feedState={feedState} onRetry={() => void refresh()} />
           </section>
-          <USMarketPanel fetchedAt={fetchedAt} currentPhase={statuses.get("dow")} quotes={usQuotes} staleOpenIds={staleOpenIds} fearGauge={fearGaugeByMarket.get("美股")} feedState={feedState} onRetry={() => void refresh()} />
+          <USMarketPanel fetchedAt={fetchedAt} currentPhase={statuses.get("dow")} quotes={usQuotes} staleOpenIds={staleOpenIds} fearGauge={usFearGauge} feedState={feedState} onRetry={() => void refresh()} />
           {(["美洲", "欧洲", "亚太"] as GlobalRegion[]).map((region) => (
             <RegionPanel fetchedAt={fetchedAt} statuses={statuses} staleOpenIds={staleOpenIds} key={region} region={region} definitions={GLOBAL_INDEXES.filter((item) => item.region === region)} quoteById={quoteById} feedState={feedState} onRetry={() => void refresh()} />
           ))}
@@ -671,7 +670,7 @@ function USMarketPanel({ quotes, staleOpenIds, fearGauge, feedState, onRetry, fe
   );
 }
 
-function RegionPanel({ region, definitions, statuses, staleOpenIds, quoteById, fearGauge, feedState, onRetry, fetchedAt }: { fetchedAt: string; region: GlobalRegion; definitions: typeof GLOBAL_INDEXES; statuses: Map<string, string>; staleOpenIds: Set<string>; quoteById: Map<string, GlobalIndexQuote>; fearGauge?: FearGaugeQuote; feedState: FeedState; onRetry: () => void }) {
+function RegionPanel({ region, definitions, statuses, staleOpenIds, quoteById, pressure, feedState, onRetry, fetchedAt }: { fetchedAt: string; region: GlobalRegion; definitions: typeof GLOBAL_INDEXES; statuses: Map<string, string>; staleOpenIds: Set<string>; quoteById: Map<string, GlobalIndexQuote>; pressure?: ASharePressure; feedState: FeedState; onRetry: () => void }) {
   const phases = definitions.map((definition) => statuses.get(definition.id));
   const open = phases.filter((phase) => phase === "交易中").length;
   const waiting = feedState === "loading" || feedState === "refreshing";
@@ -682,7 +681,7 @@ function RegionPanel({ region, definitions, statuses, staleOpenIds, quoteById, f
   return (
     <section id={anchorId} className={`global-region-card ${region === "A股" ? "is-a-share" : ""}`} tabIndex={-1}>
       <header><div><span>{regionCode(region)}</span><h3>{region === "A股" ? "A股核心指数" : `${region}市场`}</h3></div><small>{summary}</small></header>
-      {region === "A股" ? <FearGaugeCard gauge={fearGauge} market="A股" feedState={feedState} onRetry={onRetry} /> : null}
+      {region === "A股" ? <FearGaugeCard gauge={pressure?.gauge} pressure={pressure} market="A股" feedState={feedState} onRetry={onRetry} /> : null}
       <div className="global-index-list">
         {definitions.map((definition) => {
           const quote = quoteById.get(definition.id);
@@ -704,23 +703,23 @@ function RegionPanel({ region, definitions, statuses, staleOpenIds, quoteById, f
   );
 }
 
-function FearGaugeCard({ gauge, market, feedState, onRetry }: { gauge?: FearGaugeQuote; market: "A股" | "美股"; feedState: FeedState; onRetry: () => void }) {
+function FearGaugeCard({ gauge, pressure, market, feedState, onRetry }: { gauge?: FearGaugeQuote; pressure?: ASharePressure; market: "A股" | "美股"; feedState: FeedState; onRetry: () => void }) {
   const metricName = market === "A股" ? "市场压力温度" : "恐慌指标";
   const waiting = feedState === "loading" || feedState === "refreshing";
   return (
     <article id={market === "美股" ? "us-volatility" : undefined} tabIndex={market === "美股" ? -1 : undefined}
-      className={`global-fear-card ${market === "美股" ? "has-chart" : ""} ${fearTone(gauge?.value)}`} aria-label={`${market}${metricName}`}>
+      className={`global-fear-card ${market === "美股" ? "has-chart" : ""} ${gauge ? fearTone(gauge.value) : "is-flat"}`} aria-label={`${market}${metricName}`}>
       <div className="global-fear-heading">
         <span>{gauge?.code ?? (market === "美股" ? "VIX" : "CN-PRESSURE")}</span>
-        <div><strong>{gauge?.name ?? `${market}${metricName}`}</strong><small>{gauge ? gauge.official ? "官方指数 · 延时行情" : "市场压力代理 · 非交易所官方指数" : "等待指标来源与时点"}</small></div>
+        <div><strong>{gauge?.name ?? `${market}${metricName}`}</strong><small>{market === "A股" ? "市场压力代理 · 非交易所官方指数" : gauge ? "官方指数 · 延时行情" : "等待指标来源与时点"}</small></div>
       </div>
       <div className="global-fear-value">
         <strong>{gauge ? market === "美股" ? formatPrice(gauge.value) : gauge.value.toFixed(1) : "—"}</strong>
-        <span>{gauge?.level ?? (waiting ? "连接中" : "暂不可用")}</span>
+        <span>{gauge?.level ?? pressure?.status ?? (waiting ? "连接中" : "暂不可用")}</span>
         {gauge?.changePct == null ? null : <em className={tone(gauge.changePct)}>{signedPercent(gauge.changePct)}</em>}
       </div>
-      <p>{gauge?.description ?? (waiting ? "正在获取并计算最新市场压力数据。" : "本次未获取到可用压力指标，请稍后刷新行情。")}</p>
-      <small>{gauge ? `${gauge.source} · ${gauge.updatedAt}` : "行情时间 —"}</small>
+      <p>{gauge?.description ?? pressure?.description ?? (waiting ? "正在获取并计算最新市场压力数据。" : "本次未获取到可用压力指标，请稍后刷新行情。")}</p>
+      <small>{pressure?.stamp ?? (gauge ? `${gauge.source} · ${gauge.updatedAt}` : "行情时间 —")}</small>
       {market === "A股" && gauge ? (
         <div className="global-fear-scale" aria-label={`A股市场压力温度 ${gauge.value.toFixed(1)} 分，满分 100`}>
           <div><i style={{ width: `${Math.max(0, Math.min(100, gauge.value))}%` }} /></div>

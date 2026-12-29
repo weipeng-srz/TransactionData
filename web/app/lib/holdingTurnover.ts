@@ -1,5 +1,5 @@
 import { cnTradingMinuteOffset, clockMinuteOfDay } from "./cnTradingSession.ts";
-import { previousEquitySessions } from "./equitySessions.ts";
+import { getHoldingDailySession, previousEquitySessions } from "./equitySessions.ts";
 
 export type TurnoverBar = { date: string; time: string; close: number; amount: number | null; volume?: number | null };
 export type TurnoverSample = { date: string; amount: number | null; volume: number | null };
@@ -28,6 +28,13 @@ export type TurnoverComparison = {
 
 export type IndustryReturn = { code: string; name: string; changePct: number };
 
+export type TurnoverFreshness = {
+  origin: "monitor" | "provider";
+  expectedTime: string;
+  validUntil: string | null;
+  status: "ready" | "partial" | "delayed" | "waiting" | "unavailable";
+};
+
 export type HoldingTurnoverReading = {
   turnover: TurnoverComparison;
   turnoverFailed: boolean;
@@ -51,6 +58,22 @@ const barTimes = Array.from({ length: 48 }, (_, index) => {
   const minutes = index < 24 ? 9 * 60 + 35 + index * 5 : 13 * 60 + 5 + (index - 24) * 5;
   return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 });
+
+const completedCutoff = (latest: string) => barTimes.findLast(time => time <= latest) ?? "";
+
+// The scheduler, public feed and browser expiry must agree across lunch and
+// weekends. A final bar is rechecked on the next local date change.
+export function turnoverClock(now: Date) {
+  const session = getHoldingDailySession("CN", now);
+  const tradeDate = session?.date ?? "";
+  const latest = !session ? "" : tradeDate === session.localDate ? session.localTime.slice(0, 5) : "15:00";
+  const expectedTime = completedCutoff(latest);
+  const next = barTimes.find(time => time > latest);
+  const validUntil = !session ? null : next
+    ? new Date(`${tradeDate}T${next}:00+08:00`).toISOString()
+    : new Date(Date.parse(session.localDate + "T00:00:00+08:00") + 86_400_000).toISOString();
+  return { tradeDate, latest, expectedTime, validUntil, session };
+}
 
 function groupBars(bars: readonly TurnoverBar[]) {
   const days = new Map<string, Map<string, TurnoverBar | null>>();
@@ -92,7 +115,7 @@ function measure(samples: TurnoverSample[], field: "amount" | "volume", current:
 export function compareHoldingTurnover(bars: readonly TurnoverBar[], date: string, latestTime: string, profile?: TurnoverProfile | null): TurnoverComparison {
   const observations = groupBars(bars);
   const currentDay = observations.get(date);
-  const expected = barTimes.findLast((time) => time <= latestTime) ?? "";
+  const expected = completedCutoff(latestTime);
   const time = barTimes.findLast((time) => time <= expected && currentDay?.has(time)) ?? "";
   const samples = time ? previousEquitySessions("CN", date, sampleSize).map((day) => ({
     date: day,

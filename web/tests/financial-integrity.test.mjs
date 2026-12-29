@@ -72,6 +72,47 @@ test("SEC discards malformed observations before selecting a preferred concept, 
   assert.deepEqual(buildUSFinancialPeriods(facts([{ ...row, start: "2025-04-01" }])), []);
 });
 
+test("SEC requires every debt component from the same USD reporting date and filing", () => {
+  const rows = [fact(2024, 1, 100), fact(2025, 1, 100)];
+  const balances = (prior, current = prior) => usd(rows.map((row, i) => ({
+    ...row, start: undefined, val: i ? current : prior,
+  })));
+  const components = {
+    ShortTermBorrowings: balances(10),
+    LongTermDebtCurrent: balances(0),
+    LongTermDebtNoncurrent: balances(0, 80),
+    FinanceLeaseLiability: balances(0),
+    CashAndCashEquivalentsAtCarryingValue: balances(50),
+    Liabilities: balances(150), Assets: balances(300),
+  };
+  const analyze = overrides => buildUSFinancialPeriods(facts(rows, { ...components, ...overrides }));
+  const [current, prior] = analyze();
+  assert.equal(current.balance.netDebt, 40);
+  assert.equal(prior.balance.netDebt, -40);
+  assert.equal(current.balanceYoY.interestBearingDebt, 800);
+  const [first, last] = components.LongTermDebtNoncurrent.units.USD;
+  for (const [missing, status] of [
+    [{ ...first, accn: "different-filing" }, "unreported"],
+    [{ ...first, end: "2023-03-31" }, "unreported"],
+    [{ ...first, val: null }, "unreported"],
+    [{ ...first, val: "0" }, "invalid"],
+    [{ ...first, val: -1 }, "invalid"],
+  ]) {
+    const [latest, old] = analyze({ LongTermDebtNoncurrent: usd([missing, last]) });
+    assert.equal(old.debtCoverage.knownSubtotal, 10);
+    assert.equal(old.debtCoverage.parts.find(part => part.label === "长期债务非流动部分").status, status);
+    assert.equal(old.balance.interestBearingDebt, null);
+    assert.equal(old.balance.netDebt, null);
+    assert.equal(old.balance.debtAssetRatio, 50);
+    assert.equal(latest.balance.interestBearingDebt, 90);
+    assert.equal(latest.balanceYoY.interestBearingDebt, null);
+    assert.equal(latest.balanceYoY.netDebt, null);
+  }
+  const [incomplete] = analyze({ FinanceLeaseLiability: undefined });
+  assert.equal(incomplete.balance.interestBearingDebt, null);
+  assert.equal(incomplete.debtCoverage.parts.at(-1).status, "unavailable");
+});
+
 test("NAV labels from different products cannot satisfy the requested ticker", () => {
   const now = new Date("2026-12-24T18:05:00Z");
   for (const [code, text] of [

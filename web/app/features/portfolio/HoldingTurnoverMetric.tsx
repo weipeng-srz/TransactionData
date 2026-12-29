@@ -7,18 +7,20 @@ import { useHoldingTurnover } from "./useHoldingTurnover";
 import styles from "./HoldingTurnoverComparison.module.css";
 
 export default function HoldingTurnoverMetric({ code, market, date }: { code: string; market: StockMarket; date: string }) {
-  const { node, covered, reading, pending, error, retry } = useHoldingTurnover<HTMLDivElement>(code, market, date);
+  const { node, covered, reading, pending, error, retry, freshness } = useHoldingTurnover<HTMLDivElement>(code, market, date);
   const value = reading?.turnover;
   const profile = reading?.profile;
   const stale = error || value?.delayed || pending;
   return <div ref={node} className={styles.metric}>
     <dt>同刻量能</dt>
     <dd>
-      {!covered ? <span>同刻量能未覆盖</span> : <>
+      {!covered ? <span>{market === "US" ? "美股暂无同刻量能，当前仅支持沪深 A 股" : "同刻量能未覆盖"}</span> : <>
+        {!reading && !pending && !error && <span>等待自动更新</span>}
         {pending && <span>{reading ? "更新中" : "同刻量能加载中"}</span>}
         {error && <span role="status">{error}</span>}
         {value && <>
           {value.time && <small>{value.date} {value.time} 北京时间 · {reading.source}
+            {freshness && ` · ${freshness}`}
             {value.lunchBreak ? " · 午休，沿用上午截点" : ""}
             {value.delayed ? " · 延迟" : ""}{stale ? "（旧值）" : ""}</small>}
           {!value.time && !error ? <span>{value.reason}</span> : null}
@@ -47,8 +49,8 @@ export default function HoldingTurnoverMetric({ code, market, date }: { code: st
             </table>
           </details>}
         </>}
-        {!pending && (!reading || error || value?.delayed || reading.profileError)
-          && <button type="button" onClick={retry}>{error || reading ? "重试量能" : "获取同刻量能"}</button>}
+        {!pending && (error || value?.delayed || reading?.profileError || reading?.freshness?.status === "partial")
+          && <button type="button" onClick={retry}>重试量能</button>}
       </>}
     </dd>
   </div>;

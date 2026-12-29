@@ -556,6 +556,129 @@ const articlesFor = (code) => [
   code + ",Test,入口,财经,来源,2026-10-20 14:00:00,1,中性,0,,,产品公告,报道,https://example.test/news,2026-10-20",
 ].join("\n");
 
+function initialScreen(page) {
+  const shell = page.find("StockInitialLoading");
+  assert.ok(shell);
+  const tree = shell.type(shell.props);
+  const text = node => {
+    if (Array.isArray(node)) return node.map(text).join("");
+    if (typeof node?.type === "function") return text(node.type(node.props));
+    if (node?.props) return text(node.props.children);
+    return typeof node === "string" || typeof node === "number" ? String(node) : "";
+  };
+  return { ...shell.props, text: text(tree), retry: failedSourceRetry(tree) };
+}
+
+test("首开日 K 失败时保留同一证券的财报与新闻，重试日 K 不重拉已完成的分支", async context => {
+  for (const code of ["600519", "AAPL"]) {
+    const us = code === "AAPL";
+    let recovered = false;
+    const page = harness({
+      query: "?stock=" + (us ? "US:" : "") + code + "&tab=models",
+      fetchImpl(endpoint) {
+        if (endpoint.includes("lookup")) return jsonResponse({ code, name: "Apple", market: "US" });
+        if (endpoint.includes("news")) return textResponse(articlesFor(code));
+        if (endpoint.includes("financials")) return jsonResponse({
+          ...libraries["./lib/financials"].emptyFinancialDataset(), code,
+          fetchedAt: "2026-10-20T12:23:00Z", source: "公开报表",
+          snapshot: { ...libraries["./lib/financials"].emptyFundamentalSnapshot(), closePrice: 958.96 },
+          reports: [{ reportDate: "2026-06-30", revenue: 7654321, netProfit: 1234 }],
+        });
+        if (!recovered) return { ok: false, status: 500, text: async () => '{"error":"上游行情中断"}' };
+        return textResponse(csv.replaceAll("AAPL", code));
+      },
+    });
+    context.after(page.unmount);
+    await page.settle();
+    const first = initialScreen(page);
+    assert.match(first.text, /日 K 加载失败.*上游行情中断/);
+    assert.match(first.text, /基本面.*已就绪.*舆情资讯.*已就绪/);
+    assert.match(first.text, /暂停行情图表、估值、B\/S 信号和模型/);
+    assert.match(first.text, us ? /单季度 · USD/ : /报告期累计 · CNY/);
+    assert.match(first.text, /7,654,321\.00.*1,234\.00.*产品公告/);
+    assert.doesNotMatch(first.text, /958\.96|演示|上一份|未完成/);
+    assert.equal(page.find("./components/StockWorkspaceHeader"), undefined);
+    assert.equal(first.retry.props.disabled, false);
+    const before = page.requests.length;
+    recovered = true;
+    first.retry.props.onClick();
+    await page.settle();
+    assert.deepEqual(page.requests.slice(before).map(item => item.endpoint), [us ? "/api/us-stock-data" : "/api/local-stock-data"]);
+    assert.ok(page.find("./components/StockWorkspaceHeader"));
+    assert.match(page.text(), /3\/3 项数据已就绪/);
+    assert.match(page.text(), /产品公告/);
+    assert.doesNotMatch(page.text(), /上游行情中断/);
+  }
+});
+
+test("财务快照缺字段时不让图表事件计算中断首屏，成功的新闻仍可读", async context => {
+  const page = harness({ fetchImpl(endpoint) {
+    if (endpoint.includes("lookup")) return jsonResponse({ code: "AAPL", name: "Apple", market: "US" });
+    if (endpoint.includes("news")) return textResponse(articlesFor("AAPL"));
+    if (endpoint.includes("financials")) return jsonResponse({
+      ...libraries["./lib/financials"].emptyFinancialDataset(), code: "AAPL",
+      reports: [{ reportDate: "2026-06-30" }], snapshot: {},
+    });
+    return textResponse("unavailable");
+  } });
+  context.after(page.unmount);
+  await page.settle();
+  assert.match(initialScreen(page).text, /基本面服务未返回可用数据.*产品公告/);
+});
+
+test("首开日 K 失败不会中止仍在采集的新闻，也不会刷新缓存时间或展示其他股票的财务", async context => {
+  let finish;
+  const page = harness({
+    cacheRead: async () => ({ text: articlesFor("AAPL"), cachedAt: "2026-10-20T20:11:22.000Z" }),
+    fetchImpl(endpoint) {
+      if (endpoint.includes("lookup")) return jsonResponse({ code: "AAPL", name: "Apple", market: "US" });
+      if (endpoint.includes("news")) return new Promise((_, reject) => { finish = reject; });
+      if (endpoint.includes("financials")) return jsonResponse({ code: "MSFT", name: "Microsoft" });
+      return textResponse(csv.replaceAll("AAPL", "MSFT"));
+    },
+  });
+  context.after(page.unmount);
+  await page.settle();
+  const pending = initialScreen(page);
+  assert.match(pending.text, /日 K 证券与请求不匹配.*基本面证券与请求不匹配.*舆情资讯.*加载中/);
+  assert.equal(pending.busy, true);
+  assert.doesNotMatch(pending.text, /Microsoft|MSFT/);
+  const before = page.requests.length;
+  pending.onRetry();
+  await page.settle();
+  assert.equal(page.requests.length, before);
+  finish(new Error("offline"));
+  await page.settle();
+  const loaded = initialScreen(page);
+  assert.match(loaded.text, /只读缓存.*16:11:22.*产品公告/);
+  loaded.retry.props.onClick();
+  await page.settle();
+  assert.deepEqual(page.requests.slice(before).map(item => item.endpoint).sort(), ["/api/us-stock-data", "/api/us-stock-financials"]);
+  const retried = initialScreen(page);
+  assert.equal(retried.freshness.news, loaded.freshness.news);
+  assert.match(retried.text, /只读缓存.*16:11:22.*产品公告/);
+  assert.doesNotMatch(retried.text, /Microsoft|MSFT/);
+});
+
+test("首次按名称识别的 ETF 在日 K 重试后仍不请求公司财报", async context => {
+  let recovered = false;
+  const page = harness({ query: "?stock=US:ZZZZ", fetchImpl(endpoint) {
+    if (endpoint.includes("lookup")) return jsonResponse({ code: "ZZZZ", name: "Test ETF", market: "US" });
+    if (endpoint.includes("news")) return textResponse(articlesFor("ZZZZ"));
+    return textResponse(recovered ? csv.replaceAll("AAPL", "ZZZZ") : "unavailable");
+  } });
+  context.after(page.unmount);
+  await page.settle();
+  const shell = initialScreen(page);
+  assert.match(shell.text, /公司财报不适用/);
+  recovered = true;
+  shell.retry.props.onClick();
+  await page.settle();
+  assert.equal(page.requests.filter(row => row.endpoint.includes("lookup")).length, 1);
+  assert.equal(page.requests.some(row => row.endpoint.includes("financials")), false);
+  assert.equal(page.find("./components/USFundPanel").props.code, "ZZZZ");
+});
+
 test("a routed US ticker cannot be reassigned by search suggestions or a contradictory market", async context => {
   for (const lookup of [{ code: "MSFT", market: "US" }, { code: "AAPL", market: "CN" }, { code: "AAPL", currency: "CNY" }]) {
     const page = harness({ fetchImpl(endpoint) {

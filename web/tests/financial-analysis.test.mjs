@@ -51,6 +51,9 @@ const balance = payload(dates.map((date, index) => ({
   MONETARYFUNDS: [30, 34, 38, 42, 50][index],
   SHORT_LOAN: [20, 21, 22, 25, 30][index],
   LONG_LOAN: 10,
+  BOND_PAYABLE: 0,
+  NONCURRENT_LIAB_1YEAR: 0,
+  LEASE_LIAB: 0,
   TOTAL_ASSETS: [300, 320, 340, 370, 430][index],
   TOTAL_LIABILITIES: [100, 108, 116, 130, 150][index],
   TOTAL_PARENT_EQUITY: [200, 212, 224, 240, 300][index],
@@ -96,6 +99,48 @@ test("keeps balance-sheet metrics as period-end values and compares them year ov
   assert.equal(latest.balance.netDebt, -10);
   assert.equal(latest.balanceYoY.accountsReceivable, 80);
   assert.equal(latest.balanceYoY.debtAssetRatio, 0);
+});
+
+test("A-share debt compares complete balances only, retaining real zero and a separate partial subtotal", () => {
+  const sample = dates.map(REPORT_DATE => ({
+    REPORT_DATE, SHORT_LOAN: 10, LONG_LOAN: 80, BOND_PAYABLE: 0, NONCURRENT_LIAB_1YEAR: 0,
+    LEASE_LIAB: 0, MONETARYFUNDS: 50, TOTAL_LIABILITIES: 150, TOTAL_ASSETS: 300,
+  }));
+  const analyze = (prior, current = sample.at(-1)) => buildFinancialAnalysis({
+    income, balance: payload([prior, ...sample.slice(1, -1), current]),
+  }).periods;
+  for (const [value, status] of [[null, "unreported"], [" ", "unreported"], ["异常", "invalid"],
+    [false, "invalid"], [-1, "invalid"], [undefined, "unavailable"]]) {
+    const prior = { ...sample[0], LONG_LOAN: value };
+    if (value === undefined) delete prior.LONG_LOAN;
+    const periods = analyze(prior);
+    const oldest = periods.at(-1);
+    assert.equal(oldest.balance.interestBearingDebt, null);
+    assert.equal(oldest.balance.netDebt, null);
+    assert.equal(oldest.debtCoverage.knownSubtotal, 10);
+    assert.equal(oldest.debtCoverage.parts.find(part => part.label === "长期借款").status, status);
+    assert.equal(oldest.balance.totalLiabilities, 150);
+    assert.equal(oldest.balance.debtAssetRatio, 50);
+    assert.equal(periods[0].balance.interestBearingDebt, 90);
+    assert.equal(periods[0].balance.netDebt, 40);
+    assert.equal(periods[0].balanceYoY.interestBearingDebt, null);
+    assert.equal(periods[0].balanceYoY.netDebt, null);
+    assert.equal(periods.at(-2).balanceQoQ.interestBearingDebt, null);
+    assert.equal(periods[0].balanceQoQ.interestBearingDebt, 0);
+  }
+  for (const value of [0, "0", 80]) {
+    const latest = analyze({ ...sample[0], LONG_LOAN: value })[0];
+    assert.equal(latest.balanceYoY.interestBearingDebt, value === 80 ? 0 : 800);
+  }
+  const [missing] = analyze(sample[0], { ...sample.at(-1), LEASE_LIAB: null });
+  assert.equal(missing.balance.interestBearingDebt, null);
+  assert.equal(missing.balance.netDebt, null);
+  assert.equal(missing.balanceYoY.interestBearingDebt, null);
+  const [noCash] = analyze(sample[0], { ...sample.at(-1), MONETARYFUNDS: null });
+  assert.equal(noCash.balance.interestBearingDebt, 90);
+  assert.equal(noCash.balance.netDebt, null);
+  assert.equal(analyze({ ...sample[0], SHORT_LOAN: 0, LONG_LOAN: 0 })[0].balanceYoY.interestBearingDebt, null);
+  assert.equal(buildFinancialAnalysis({ income }).periods[0].debtCoverage.knownSubtotal, null);
 });
 
 test("does not present a positive cash-coverage multiple when net profit is negative", () => {

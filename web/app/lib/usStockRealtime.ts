@@ -60,6 +60,8 @@ export function parseUSQuoteResponse(body: string, code: string, now = new Date(
     amount: positiveNumber(fields[30]) || volume * price,
     amountEstimated: !positiveNumber(fields[30]),
     usExtended,
+    usRawPrices: [1, 5, 6, 7].every(i => /^\d{1,10}\.\d{4}$/.test(fields[i]))
+      ? { price: fields[1], open: fields[5], high: fields[6], low: fields[7] } : undefined,
     bids: [],
     asks: [],
     minuteCandles: [],

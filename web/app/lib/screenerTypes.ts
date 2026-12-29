@@ -238,6 +238,15 @@ export type ScreenerFeed = {
     quoteWarnings?: string[];
     checkpoint?: ScanCheckpoint;
     round?: ScanCheckpoint;
+    /** Read-only ranking. Its public version cannot resume a browser scan. */
+    monitor?: Omit<ScanCheckpoint, "token"> & {
+      version: string;
+      freshUntil: string;
+      batches: number;
+      finished: boolean;
+      latestVersion: string;
+      finishedVersion?: string;
+    };
     roundUnavailable?: boolean;
     resumedFrom?: string;
     sampling?: ScreenerSampling;

@@ -6,6 +6,7 @@ import { accountDataMaxBytes, isAccountDataKey, type AccountDataWrite } from "..
 import { isSameOriginRequest } from "../../lib/authServer.ts";
 import { resolveUserKey } from "../../lib/serverIdentity.ts";
 import { JOURNAL_STORAGE_KEY, parseJournal } from "../../lib/tradingJournal.ts";
+import { holdingsStorageKey, readPositionBook } from "../../lib/holdings.ts";
 
 const headers = { "Cache-Control": "private, no-store", Vary: "Cookie" };
 type Dependencies = { getDatabase: typeof getDb; identifyUser: typeof resolveUserKey; now: () => string };
@@ -56,6 +57,12 @@ export function createAccountDataHandlers(overrides: Partial<Dependencies> = {})
       // excess whitespace, other fields and noncanonical escapes use the envelope.
       const encodedValueBytes = input.value === null ? 0 : encoder.encode(JSON.stringify(input.value)).byteLength - 2;
       if (payload.bytes - encodedValueBytes > maxEnvelopeBytes) return error("账户数据超过保存上限", 413, "PAYLOAD_TOO_LARGE");
+      if (input.key === holdingsStorageKey && input.value !== null) {
+        try { readPositionBook(input.value); } catch {
+          // The monitor and the brief must be able to read every confirmed book.
+          return error("持仓有无效或重复记录，原账本未被修改", 400, "INVALID_ACCOUNT_DATA");
+        }
+      }
       if (input.key === JOURNAL_STORAGE_KEY && input.value !== null) {
         try { parseJournal(input.value); } catch {
           // Keep the existing journal intact and avoid echoing private journal text in errors.

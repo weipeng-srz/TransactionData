@@ -60,8 +60,10 @@ export type RealtimeSnapshot = {
   minuteSource?: string;
   minuteFetchedAt?: string;
   usExtended?: import("./usMinuteSession.ts").USExtendedQuote;
+  usRawPrices?: QuoteCrossCheck["primary"]["usRawPrices"];
   amountEstimated?: boolean;
   crossCheck?: QuoteCrossCheck;
+  limits?: QuoteCrossCheck["primary"]["limits"];
   volumeStep?: number;
   amountStep?: number;
   source: string;
@@ -379,7 +381,13 @@ export function parseTencentQuoteResponse(body: string, expectedSymbol?: string)
   const amount = nonNegativeNumber(amountParts[2]) || nonNegativeNumber(fields[37]) * 10_000;
   const volume = tencentQuoteVolumeShares(fields, amount, low, high);
   checkQuote(date, time, open, high, low, current, volume);
+  // Optional Tencent daily bounds. An absent or impossible pair is not a
+  // price conflict and must never be replaced by a percentage of yesterday.
+  const upper = marketNumber(fields[47]), lower = marketNumber(fields[48]);
+  const limits = upper && lower && lower > 0 && lower < upper && low >= lower && high <= upper
+    && previousClose > lower && previousClose < upper ? { upper, lower } : undefined;
   return {
+    ...(limits ? { limits } : {}),
     name: String(fields[1] ?? "").trim(),
     date, time,
     price: current,

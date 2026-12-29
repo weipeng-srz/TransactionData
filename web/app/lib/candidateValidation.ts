@@ -24,17 +24,22 @@ const sectorOf = (stock: ScreenerOpportunity) =>
   [stock.sector, ...stock.themes].find((name) => !placeholders.has(name));
 
 // Use the two matching daily bars, never the dateless change from the CN quote list.
-function samplePeers(stock: ScreenerOpportunity, feed: ScreenerFeed, previousDay: string | undefined) {
-  const name = sectorOf(stock);
-  if (!name || !previousDay) return [];
-  return feed.opportunities.flatMap((peer) => {
+function samplePeers(feed: ScreenerFeed, previousDay: string | undefined) {
+  const groups = new Map<string, { symbol: string; change: number }[]>();
+  if (!previousDay) return groups;
+  for (const peer of feed.opportunities) {
+    const name = sectorOf(peer);
     const { prices, dates, volumes } = peer.chart;
-    if (peer.symbol === stock.symbol || peer.market !== stock.market || sectorOf(peer) !== name
+    if (!name || peer.market !== feed.market
       || dates.at(-1) !== feed.tradeDate || dates.at(-2) !== previousDay
-      || !(volumes.at(-1)! > 0 && volumes.at(-2)! > 0)) return [];
+      || !(volumes.at(-1)! > 0 && volumes.at(-2)! > 0)) continue;
     const change = (prices.at(-1)! / prices.at(-2)! - 1) * 100;
-    return Number.isFinite(change) && prices.at(-1)! > 0 && prices.at(-2)! > 0 ? [change] : [];
-  });
+    if (!Number.isFinite(change) || !(prices.at(-1)! > 0 && prices.at(-2)! > 0)) continue;
+    const group = groups.get(name) ?? [];
+    group.push({ symbol: peer.symbol, change });
+    groups.set(name, group);
+  }
+  return groups;
 }
 
 // Publication date alone cannot establish intraday availability. Flatten grouped
@@ -70,6 +75,7 @@ export function rankCandidates(feed: ScreenerFeed, stocks: ScreenerOpportunity[]
   const [previousDay] = previousEquitySessions(feed.market, feed.tradeDate, 1);
   const cutoff = new Date(feed.fetchedAt);
   const clock = Number.isFinite(cutoff.valueOf()) ? exchangeClock(feed.market, cutoff) : null;
+  const groups = samplePeers(feed, previousDay);
   return stocks.map((stock) => {
     const evidence = extra.get(stock.symbol);
     const report = evidence?.turnover;
@@ -93,7 +99,8 @@ export function rankCandidates(feed: ScreenerFeed, stocks: ScreenerOpportunity[]
     const sector = comparable?.industryName || sectorOf(stock);
     const peers = comparable?.peers.length
       ? comparable.peers.map((peer) => peer.changePct).filter(Number.isFinite)
-      : aligned && sector === sectorOf(stock) ? samplePeers(stock, feed, previousDay) : [];
+      : aligned && sector && sector === sectorOf(stock)
+        ? (groups.get(sector) ?? []).filter(peer => peer.symbol !== stock.symbol).map(peer => peer.change) : [];
     const peerBasis = comparable?.peers.length ? comparable.peerBasis || "行业样本" : "已评分同行";
     const up = peers.filter((value) => value > 0).length;
     const down = peers.filter((value) => value < 0).length;

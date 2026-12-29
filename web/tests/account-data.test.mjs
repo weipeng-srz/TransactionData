@@ -11,6 +11,8 @@ import { JOURNAL_STORAGE_KEY, createReviewEntry, emptyJournal } from "../app/lib
 
 const watchlist = "ticklens.watchlist.v1";
 const holdings = "ticklens.holdings.v1";
+const position = { code: "000001", shares: 10, cost: 12, updatedAt: "2026-12-18T02:00:00Z" };
+const book = (shares) => JSON.stringify([{ ...position, shares }]);
 function service() {
   const sqlite = new DatabaseSync(":memory:");
   const directory = new URL("../drizzle/", import.meta.url);
@@ -37,7 +39,7 @@ test("stores each key by authenticated owner, detects concurrent changes and pre
   assert.equal((await put(api.fetcher, initial)).status, 200);
   assert.equal((await put(api.fetcher, initial)).status, 200, "lost response retries are idempotent");
   assert.equal((await put(api.fetcher, write({ value: '[]' }))).status, 409, "stale writes cannot overwrite");
-  assert.equal((await put(api.fetcher, write({ key: holdings, value: '[{"shares":10}]' }))).status, 200, "different keys do not conflict");
+  assert.equal((await put(api.fetcher, write({ key: holdings, value: book(10) }))).status, 200, "different keys do not conflict");
   const removed = await put(api.fetcher, write({ value: null, revision: 1 }));
   assert.equal(removed.status, 200);
   assert.equal((await removed.json()).entry.revision, 2);
@@ -140,10 +142,10 @@ test("two browsing windows reconcile recent queries without suppressing a real s
   const add = (tab, ...rows) =>
     tab.storage.setItem(key, mergeRecentStocks(tab.storage.getItem(key) ?? "[]", JSON.stringify(rows)), mergeRecentStocks);
   add(first, visit("AAPL", 30), visit("000001", 10, "CN"));
-  first.storage.setItem(holdings, "server");
+  first.storage.setItem(holdings, book(10));
   await first.flush();
   add(second, visit("AAPL", 20), visit("MSFT", 40));
-  second.storage.setItem(holdings, "mine");
+  second.storage.setItem(holdings, book(20));
   await assert.rejects(second.flush(), /其他窗口/);
   assert.equal(second.isPending(key), false);
   assert.equal(second.getKeyError(key), null);
@@ -156,12 +158,12 @@ test("two browsing windows reconcile recent queries without suppressing a real s
   assert.deepEqual(visits.map((row) => [row.code, row.queriedAt]), [["MSFT", 40], ["AAPL", 30], ["000001", 10]]);
   assert.equal(first.getConfirmedEntry(key).revision, 2);
   assert.deepEqual(second.listKeys().filter((row) => row.conflict).map((row) => row.key), [holdings]);
-  assert.deepEqual(JSON.parse(second.exportPending()).entries, [{ key: holdings, value: "mine" }]);
+  assert.deepEqual(JSON.parse(second.exportPending()).entries, [{ key: holdings, value: book(20) }]);
   const comparison = await second.compareKey(holdings);
-  assert.equal(comparison.server.value, "server");
-  assert.equal(comparison.local.value, "mine");
+  assert.equal(comparison.server.value, book(10));
+  assert.equal(comparison.local.value, book(20));
   assert.throws(() => second.storage.setItem(holdings, "invalid", mergeRecentStocks), /不能自动合并/);
-  assert.equal(first.storage.getItem(holdings), "server");
+  assert.equal(first.storage.getItem(holdings), book(10));
 });
 
 test("an observation recheck cannot carry an old account into a newly signed in account", async (t) => {
@@ -246,7 +248,7 @@ test("refreshes a confirmed holdings key in a second window and preserves pendin
   const first = createAccountStorageClient(api.fetcher);
   const second = createAccountStorageClient(api.fetcher);
   await Promise.all([first.hydrate("alice"), second.hydrate("alice")]);
-  first.storage.setItem(holdings, '[{"code":"000001","shares":10}]');
+  first.storage.setItem(holdings, book(10));
   await first.flush();
   const savedAt = first.getConfirmedEntry(holdings).updatedAt;
   assert.ok(Number.isFinite(Date.parse(savedAt)), "the save acknowledgement supplies the server timestamp immediately");
@@ -256,12 +258,12 @@ test("refreshes a confirmed holdings key in a second window and preserves pendin
   assert.equal(second.getConfirmedEntry(holdings).updatedAt, savedAt);
   assert.equal(second.storage.getItem(holdings), first.storage.getItem(holdings));
 
-  first.storage.setItem(holdings, '[{"code":"000001","shares":20}]');
+  first.storage.setItem(holdings, book(20));
   await first.flush();
-  second.storage.setItem(holdings, '[{"code":"000001","shares":30}]');
+  second.storage.setItem(holdings, book(30));
   await assert.rejects(second.flush(), /其他窗口/);
   assert.equal(await second.refreshKey(holdings), undefined);
-  assert.match(second.storage.getItem(holdings), /30/);
+  assert.equal(second.storage.getItem(holdings), book(30));
   assert.equal(second.getConfirmedEntry(holdings).revision, 1);
   assert.equal(second.isPending(holdings), true);
 });
@@ -292,13 +294,13 @@ test("an unrelated tab conflict does not prevent a pending holding save from bei
   first.storage.setItem(watchlist, "first");
   await first.flush();
   second.storage.setItem(watchlist, "conflict");
-  second.storage.setItem(holdings, '[{"code":"000001","shares":20}]');
+  second.storage.setItem(holdings, book(20));
   await assert.rejects(second.flush(), /其他窗口/);
   assert.equal(second.isPending(watchlist), true);
   assert.match(second.getKeyError(watchlist), /其他窗口/);
   assert.equal(second.isPending(holdings), false);
   assert.equal(second.getKeyError(holdings), null);
-  assert.match(second.getConfirmedEntry(holdings).value, /20/);
+  assert.equal(second.getConfirmedEntry(holdings).value, book(20));
 });
 
 test("a rejected journal or oversized request envelope can be corrected against the same stored revision", async (t) => {
@@ -316,12 +318,13 @@ test("a rejected journal or oversized request envelope can be corrected against 
   const journal = "trendsight.trading-journal.v1";
   for (const [key, initial, rejected, corrected] of [
     [draft, "before", "bad envelope", "after"],
+    [holdings, book(10), JSON.stringify([position, { ...position, cost: 13 }]), book(20)],
     [journal, original, JSON.stringify({ version: 2 }), JSON.stringify(JSON.parse(original), null, 2)],
   ]) {
     client.storage.setItem(key, initial);
     await client.flushKey(key);
     client.storage.setItem(key, rejected);
-    await assert.rejects(client.flushKey(key), /上限|复盘数据格式无效/);
+    await assert.rejects(client.flushKey(key), /上限|复盘数据格式无效|持仓有无效或重复记录/);
     assert.equal(client.getConfirmedEntry(key).value, initial);
     assert.ok(client.isPending(key));
     client.storage.setItem(key, corrected);
@@ -395,4 +398,83 @@ test("split UTF-8 remains intact while corrupt bytes cannot overwrite a confirme
   const stored = (await (await api.fetcher("/api/account-data")).json()).entries[0];
   assert.equal(stored.value, first.value);
   assert.equal(stored.revision, 1);
+});
+
+test("holdings PUT validates the monitor's whole book before insert and CAS, preserving legacy objects and deletion revisions", async (t) => {
+  const api = service(); t.after(() => api.sqlite.close());
+  const save = (value, revision) => put(api.fetcher, write({ key: holdings, value, revision }));
+  const invalid = JSON.stringify([position, { ...position, cost: 23, name: "private-row" }]);
+  assert.equal((await save(invalid, 0)).status, 400);
+  assert.equal(api.sqlite.prepare("select count(*) as n from account_data").get().n, 0);
+  const archived = { position: { ...position, code: "600001" }, closedAt: "2026-12-21T03:00:00Z" };
+  const legacy = JSON.stringify({ "000001": { ...position, shares: "10", cost: "12.00" }, "600001": archived });
+  const original = (await (await save(legacy, 0)).json()).entry;
+  assert.equal(original.value, legacy);
+  for (const bad of [invalid, "null", "bad", '{"000002":' + JSON.stringify(position) + '}',
+    JSON.stringify([position, { ...archived, position }]),
+    JSON.stringify([{ ...position, trades: [] }]), JSON.stringify([{ ...position, currency: "USD" }]),
+    JSON.stringify(Array.from({ length: 201 }, (_, i) => ({ ...position, code: String(600000 + i) })))]) {
+    const rejected = await save(bad, 1);
+    assert.equal(rejected.status, 400);
+    const data = await rejected.json();
+    assert.equal(data.code, "INVALID_ACCOUNT_DATA");
+    assert.doesNotMatch(data.error, /private-row|000001|600001/);
+    const current = await (await api.fetcher("/api/account-data")).json();
+    assert.deepEqual(current.entries, [original], "rejection cannot advance revision, mutation or timestamp");
+  }
+  const removed = await save(null, 1);
+  assert.equal(removed.status, 200);
+  assert.equal((await removed.json()).entry.revision, 2);
+  assert.equal((await save(book(20), 1)).status, 409);
+});
+
+test("recovery is conditional on the inspected account, version, monitor rules and all review acknowledgements", async (t) => {
+  const { diagnosePositionBook, previewPositionRecovery, savePositionRecovery } = await import("../app/lib/positionRecovery.ts");
+  const { monitorKey } = await import("../app/lib/priceMonitor.ts");
+  const { readPositionBook } = await import("../app/lib/holdings.ts");
+  const api = service(); t.after(() => api.sqlite.close());
+  const original = JSON.stringify([position, { ...position, cost: 13 }]);
+  api.sqlite.prepare("INSERT INTO account_data VALUES (?, ?, ?, ?, ?, ?)").run("alice", holdings, original, 7, "legacy", position.updatedAt);
+  const edits = { 2: null };
+  const preview = previewPositionRecovery(diagnosePositionBook(original, null), edits, null);
+  const all = new Set([1, 2]);
+  const client = createAccountStorageClient(api.fetcher);
+  await client.hydrate("alice");
+  const base = client.getConfirmedEntry(holdings);
+  const save = (userId, checked, rules = null) => savePositionRecovery(userId, base, rules, preview, checked, client);
+  await assert.rejects(save("alice", new Set([2])), /逐项确认/);
+  await assert.rejects(save("bob", all), /账户/);
+  assert.equal((await put(api.fetcher, write({ key: monitorKey, value: "{}" }))).status, 200);
+  await assert.rejects(save("alice", all), /盯盘/);
+  assert.equal(client.getConfirmedEntry(holdings).revision, 7);
+  const rules = client.getConfirmedEntry(monitorKey);
+  const receipt = await save("alice", all, rules);
+  assert.equal(receipt.revision, 8);
+  assert.deepEqual(readPositionBook(receipt.value).active, [position]);
+  assert.deepEqual(client.getConfirmedEntry(monitorKey), rules);
+  await assert.rejects(save("alice", all, rules), /版本/);
+  const latest = await (await api.fetcher("/api/account-data")).json();
+  assert.deepEqual(latest.entries.sort((a, b) => a.key.localeCompare(b.key)), [receipt, rules]);
+});
+
+test("a second window winning after the recovery's version check cannot be overwritten by its stale preview", async (t) => {
+  const { diagnosePositionBook, previewPositionRecovery, savePositionRecovery } = await import("../app/lib/positionRecovery.ts");
+  const api = service(); t.after(() => api.sqlite.close());
+  const original = JSON.stringify([position, { ...position, cost: 13 }]);
+  api.sqlite.prepare("INSERT INTO account_data VALUES (?, ?, ?, ?, ?, ?)").run("alice", holdings, original, 7, "legacy", position.updatedAt);
+  const client = createAccountStorageClient(async (path, init) => {
+    if (init?.method === "PUT") {
+      const winner = await put(api.fetcher, write({ key: holdings, value: book(60), revision: 7 }));
+      assert.equal(winner.status, 200);
+    }
+    return api.fetcher(path, init);
+  });
+  await client.hydrate("alice");
+  const preview = previewPositionRecovery(diagnosePositionBook(original, null), { 2: null }, null);
+  await assert.rejects(savePositionRecovery("alice", client.getConfirmedEntry(holdings), null, preview, new Set([1, 2]), client), /其他窗口/);
+  assert.equal(client.listKeys()[0].conflict, true);
+  assert.equal(client.storage.getItem(holdings), preview.value, "the rejected recovery remains exportable");
+  const stored = (await (await api.fetcher("/api/account-data")).json()).entries[0];
+  assert.equal(stored.revision, 8);
+  assert.equal(stored.value, book(60));
 });

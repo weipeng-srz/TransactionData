@@ -1,0 +1,25 @@
+.panel {
+  margin-bottom: 18px;
+  padding: 12px 16px;
+  border: 1px solid var(--apple-border);
+  border-radius: 12px;
+  background: var(--apple-surface);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.panel summary { cursor: pointer; color: var(--apple-accent); }
+.panel p { margin: 8px 0; white-space: pre-wrap; }
+.panel [role="alert"] { color: var(--apple-warning); }
+.format { color: var(--apple-secondary); }
+.actions { display: flex; gap: 8px 12px; align-items: end; flex-wrap: wrap; margin-top: 12px; }
+.actions label { min-width: 0; }
+.actions span { align-self: center; }
+.actions button.confirm { background: var(--apple-accent); border-color: transparent; color: #fff; }
+.rows { max-height: 48vh; overflow: auto; margin-top: 12px; }
+.rows article { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 18px; padding: 14px 0; border-top: 1px solid var(--apple-border); }
+.rows label.choice { grid-column: 1 / -1; grid-template-columns: auto 1fr; align-items: baseline; color: var(--apple-text); font-size: 13px; }
+.rows article > div:last-child { color: var(--apple-secondary); }
+@media (max-width: 760px) {
+  .rows article { grid-template-columns: minmax(0, 1fr); }
+  .actions label { width: 100%; }
+}

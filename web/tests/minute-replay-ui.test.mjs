@@ -203,3 +203,36 @@ test("account result shows independent state mismatch and excludes the symbol fr
   assert.match(ui.html(), /模拟成交 0 笔.*有差异 1.*暂停本次模拟成交.*已完成 0 \/ 0/);
   assert.doesNotMatch(ui.html(), /合成样例/);
 });
+
+test("new account evidence is separated from legacy signals and the selected CSV cannot increase its coverage", async t => {
+  const row = { ...entry, record: { ...entry.record, confirmationSource: "recorded",
+    changes: [{ ...entry.record.changes[0], revision: 3, captureVersion: "forward-v1" }] },
+    stored: { revision: 3, observedAt: at, state: "confirmed", side: "B", score: 4, price: 10 } };
+  t.mock.method(globalThis, "fetch", async () => page([row, { ...entry, timelineKey: "000001" }]));
+  const ui = panel();
+  await ui.submit([replay.replayHeader, "600410,2026-12-21,14:51:01,14:51:01,10,500,10.01,500,交易,11,9,1,0,软件,高"].join("\n"));
+  const html = ui.html();
+  assert.match(html, /使用导入的 CSV.*账户新增样本 · 1 条记录.*后续盘口证据齐全 0\/1/);
+  assert.match(html, /最近接收 2026-12-21 06:51:00.000 UTC/);
+  assert.match(html, /回放核对证据不足.*0\/1（0.0%）.*1\/1（100.0%）/);
+  assert.doesNotMatch(panel(undefined, true).html(), /账户新增样本/);
+});
+
+test("account replay reports verified books independently of price-only books and deduplicates overlapping windows", async t => {
+  const row = { ...entry, record: { ...entry.record, confirmationSource: "recorded",
+    changes: [{ ...entry.record.changes[0], revision: 3, captureVersion: "forward-v1" }] },
+    stored: { revision: 3, observedAt: at, state: "confirmed", side: "B", score: 4, price: 10 } };
+  const receivedAt = Date.parse(at) + 1000;
+  const raw = { date: entry.record.date, time: "14:51:01", stockKey: entry.stockKey, at: receivedAt, receivedAt,
+    bid: 10, ask: 10.01, bidSize: 500, askSize: 500, status: "trading", source: "test" };
+  const complete = { ...raw, upper: 11, lower: 9, limitAt: receivedAt, limitSource: "腾讯",
+    split: 1, cash: 0, actionAt: receivedAt, actionSource: "东方财富实施分配与新浪日K", knownAt: receivedAt + 100 };
+  const priceOnly = { ...raw, at: raw.at + 30000, receivedAt: receivedAt + 30000, time: "14:51:31" };
+  t.mock.method(globalThis, "fetch", async () => Response.json({ records: [row], books: [complete, priceOnly, complete],
+    total: 1, next: null, version: "snapshot" }));
+  const ui = panel();
+  await ui.submit();
+  const html = ui.html();
+  assert.match(html, /模拟成交 1 笔.*账户双边盘口 2 条，其中 1 条可用于模拟成交/);
+  assert.match(html, /后续盘口证据齐全 1\/1（100.0%）.*账户核验盘口 · 1 条盘口/);
+});

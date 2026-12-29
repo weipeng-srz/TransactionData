@@ -213,6 +213,15 @@ node --experimental-strip-types --test tests/{review-quotes,review-editor,review
 
 ## 本地盯盘回归
 
+在 `web/` 可额外运行以下离线回归。入口矩阵要用本次构建产物。
+
+```sh
+node --experimental-strip-types --test tests/{us-settlement-precision,us-history-coverage,discovery-review,portfolio-earnings-conflict,earnings-storage,position-recovery}.test.mjs
+node --experimental-strip-types --test tests/{minute-book-evidence,minute-forward-stats,signal-delivery-recovery,monitor-rankings,monitor-research,monitor-risk,monitor-replay,monitor-versions,trade-intel,trade-intel-route}.test.mjs
+```
+
+[研究摘要](../monitor-research.md)用 reader 验证，核对 writer、Cookie、Origin、跨账户或重复参数不能读取。确认默认查询无行情外拉，显式查询 L1 不写库。关页采集后分别看两市场风险的可估值和纳入数，并分开记录初始化与新增首确的证据。按[网页榜单](../monitor-rankings.md)切换主板，核对请求数和详情版本。联查 [Trade Intel](../trade-intel.md) 时，勾选后清空预览不得发出账户写请求。真实环境和隔离样本分开记录。
+
 在 `web/` 执行 `node --experimental-strip-types --test tests/{monitor-service,holding-signal-reliability,holding-signal-timeline,minute-evidence-clock,us-close-evidence}.test.mjs`。检查新库和 0006 老记录升级、回执冲突、写入中断、清仓后恢复、同一修订跨页、通知和已读隔离。模拟不代表本机通知权限或交易时段上游可用。
 
 用[本地测试实例](../local-monitor.md)单独验证。先在独立目录的库副本上应用迁移 0008，再重复迁移。比较账户、持仓、信号、覆盖、盘口和已读版本。在 Chrome 测试账户取得传输密钥后断网，等 IndexedDB 事务提交，关闭页面并切换账户，检查原批次未被发送。重开原账户，模拟错误回执后再返回正确回执，核对原可用时间和单次修订。关闭页面观察调度心跳，重启 LaunchAgent 后核对队列及 `--brief` 增量。交易日对照[实盘核验](../market-workflows.md#关页盯盘核验)。不得将个人快照、凭据或真实会话写入测试夹具。

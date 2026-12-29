@@ -29,7 +29,7 @@ import {
   type HoldingsCsvImport,
   type StockHolding,
 } from "../lib/holdings";
-import type { GlobalIndexFeed } from "../lib/globalIndexes";
+import { summarizeIndexBreadth, type GlobalIndexFeed } from "../lib/globalIndexes";
 import type { PortfolioRealtimeSnapshot } from "../lib/realtimeMarket";
 import { createPortfolioRealtimePoller } from "../lib/portfolioRealtimePoller";
 import { realtimeFeed } from "../lib/realtimeFeed";
@@ -73,7 +73,7 @@ import { useHoldingSignalTimeline } from "../features/portfolio/useHoldingSignal
 import { buildHoldingDailyLevels, dailyReviewSession, holdingLevelOptions, readHoldingDailyHistory,
   verifyHoldingDailyClose, type HoldingDailyHistory } from "../lib/holdingDailyLevels";
 import type { PortfolioQuote } from "../features/portfolio/types";
-import { formatCurrency, signedCurrency, signedPercent, currencyName } from "../features/portfolio/formatting";
+import { formatCurrency, formatUnitPrice, signedCurrency, signedPercent, currencyName } from "../features/portfolio/formatting";
 import { useAppearance } from "./AppearanceProvider";
 import { useAuth } from "./AuthProvider";
 import SiteBanner from "./SiteBanner";
@@ -1014,14 +1014,14 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
   );
 
   const portfolioInsights = useMemo(
-    () => buildPortfolioInsights(portfolioStocks, holdings, quotes),
-    [holdings, quotes, portfolioStocks],
+    () => buildPortfolioInsights(portfolioStocks, holdings, quotes, feedQuotes),
+    [holdings, quotes, portfolioStocks, feedQuotes],
   );
 
   const usdCny = fxPreference.enabled ? Number(fxPreference.usdCny) : undefined;
   const digest = useMemo(
-    () => buildPortfolioWorkbenchDigest(portfolioStocks, holdings, quotes, usdCny),
-    [portfolioStocks, holdings, quotes, usdCny],
+    () => buildPortfolioWorkbenchDigest(portfolioStocks, holdings, quotes, usdCny, feedQuotes),
+    [portfolioStocks, holdings, quotes, usdCny, feedQuotes],
   );
   const reviews = useMemo(() => new Map(digest.holdings.map((position) => [position.key, position])), [digest]);
   const loadingCount = portfolioStocks.filter((stock) => {
@@ -1103,6 +1103,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
 
         {holdingsSync.invalidBook && <div className={styles.bookWarning} role="alert">
           <span>账户持仓记录异常。仅显示可读取的记录，已暂停组合汇总和新增收益记录。</span>
+          <Link href="/account#data-heading">导出原件与逐项修复</Link>
           <button type="button" onClick={() => void holdingsSync.verify(true)}>重新核对服务器</button>
           {holdingsSync.verifyMessage && <span>{holdingsSync.verifyMessage}</span>}
         </div>}
@@ -1518,10 +1519,10 @@ function FxConversionPanel({
 }
 
 function PortfolioDecisionBrief({ summary }: { summary: PortfolioInsightSummary }) {
-  const dataHeadline = summary.tracked ? `${summary.completionPct}% 行情可用` : "等待建立自选";
+  const dataHeadline = summary.tracked ? `可估值 ${summary.priced}/${summary.tracked} 只` : "等待建立自选";
   const reviewCount = summary.validation.partial + summary.validation.warning;
   const dataDetail = summary.tracked
-    ? `${summary.ready}/${summary.tracked} 只可用${summary.failed ? ` · ${summary.failed} 只失败` : ""} · ${summary.validation.verified} 只通过 3 项一致性校验${reviewCount ? ` · ${reviewCount} 只待复核` : ""}`
+    ? `行情请求成功 ${summary.ready}/${summary.tracked}${summary.failed ? ` · ${summary.failed} 只失败` : ""} · ${summary.validation.verified} 只通过 3 项一致性校验${reviewCount ? ` · ${reviewCount} 只待复核` : ""}`
     : "添加股票后会显示来源、时效与完整度";
   const performanceHeadline = summary.bestHolding
     ? `${summary.bestHolding.stockName} · 持仓累计 ${signedPercent(summary.bestHolding.valuePct)}`
@@ -1565,7 +1566,7 @@ function PortfolioDecisionBrief({ summary }: { summary: PortfolioInsightSummary 
             <>
               <div className={styles.performanceMetrics}>
                 <span><small>当日涨跌</small><b className={toneClass(lead.dayChangePct)}>{lead.dayChangePct == null ? "—" : signedPercent(lead.dayChangePct)}</b></span>
-                <span><small>现价 / 成本</small><b>{formatCurrency(lead.price, lead.currency)} / {formatCurrency(lead.cost, lead.currency)}</b></span>
+                <span><small>现价 / 成本</small><b>{formatUnitPrice(lead.price, lead.currency)} / {formatUnitPrice(lead.cost, lead.currency)}</b></span>
                 <span><small>持仓盈亏</small><b className={toneClass(lead.profit)}>{signedCurrency(lead.profit, lead.currency)}</b></span>
               </div>
               <p className={styles.verificationLine}>
@@ -1602,6 +1603,21 @@ function PortfolioDecisionBrief({ summary }: { summary: PortfolioInsightSummary 
 }
 
 function GlobalMarketPulse({ feed, onRetry }: { feed: GlobalFeedState; onRetry: () => void }) {
+  const [checkedAt, setCheckedAt] = useState(() => Date.now());
+  const { pressure, nextCheckAt, statuses, staleOpenIds } = useMemo(
+    () => summarizeIndexBreadth(feed.data?.quotes ?? [], [], feed.data ? new Date(feed.data.fetchedAt) : null, new Date(checkedAt)),
+    [feed.data, checkedAt],
+  );
+  useEffect(() => {
+    if (nextCheckAt == null) return;
+    const check = () => { if (!document.hidden) setCheckedAt(Date.now()); };
+    const timer = window.setTimeout(check, Math.max(0, nextCheckAt - Date.now()));
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [nextCheckAt, checkedAt]);
   const shanghai = feed.data?.quotes.find((quote) => quote.id === "shanghai");
   const chinext = feed.data?.quotes.find((quote) => quote.id === "chinext");
   const nasdaq = feed.data?.usQuotes.find((quote) => quote.id === "nasdaq");
@@ -1610,7 +1626,7 @@ function GlobalMarketPulse({ feed, onRetry }: { feed: GlobalFeedState; onRetry: 
     ? ` ${formatMarketValue(nasdaq.phaseValue)}${nasdaq.phaseChangePct == null ? "" : ` · ${signedPercent(nasdaq.phaseChangePct)}`}` : "";
   const quoteTime = (quote: typeof shanghai) => quote
     ? `北京${quote.timestampKind === "quote" ? "报价" : "采集 · 源时间未知"} ${quote.date} ${quote.time}` : "";
-  const aShareFear = feed.data?.fearGauges?.find((quote) => quote.id === "a-share-fear");
+  const aShareFear = pressure?.gauge;
   const usFear = feed.data?.fearGauges?.find((quote) => quote.id === "us-vix");
   const cards = [
     {
@@ -1619,7 +1635,7 @@ function GlobalMarketPulse({ feed, onRetry }: { feed: GlobalFeedState; onRetry: 
       code: shanghai?.code ?? "000001",
       value: shanghai?.price ?? null,
       changePct: shanghai?.changePct ?? null,
-      meta: shanghai?.marketStatus ?? "A股核心指数",
+      meta: shanghai ? staleOpenIds.has("shanghai") ? "报价待核验" : statuses.get("shanghai") : "A股核心指数",
       stamp: quoteTime(shanghai),
       proxy: null as string | null,
       kind: "index" as const,
@@ -1630,7 +1646,7 @@ function GlobalMarketPulse({ feed, onRetry }: { feed: GlobalFeedState; onRetry: 
       code: chinext?.code ?? "399006",
       value: chinext?.price ?? null,
       changePct: chinext?.changePct ?? null,
-      meta: chinext?.marketStatus ?? "成长风格指数",
+      meta: chinext ? staleOpenIds.has("chinext") ? "报价待核验" : statuses.get("chinext") : "成长风格指数",
       stamp: quoteTime(chinext),
       proxy: null as string | null,
       kind: "index" as const,
@@ -1654,8 +1670,8 @@ function GlobalMarketPulse({ feed, onRetry }: { feed: GlobalFeedState; onRetry: 
       code: aShareFear?.code ?? "CN-PRESSURE",
       value: aShareFear?.value ?? null,
       changePct: aShareFear?.changePct ?? null,
-      meta: aShareFear?.level ?? "市场压力代理",
-      stamp: aShareFear?.updatedAt ? `北京 ${aShareFear.updatedAt}` : "",
+      meta: pressure?.status ?? "市场压力代理",
+      stamp: pressure?.stamp,
       proxy: null as string | null,
       kind: "fear" as const,
     },
@@ -1693,12 +1709,12 @@ function GlobalMarketPulse({ feed, onRetry }: { feed: GlobalFeedState; onRetry: 
             <article className={styles.globalMetric} key={card.id}>
               <header><span>{card.name}</span><em>{card.code}</em></header>
               {card.value == null && !feed.data ? <div className={styles.globalSkeleton} />
-                : <strong>{card.value == null ? "未取得" : formatMarketValue(card.value)}</strong>}
+                : <strong>{card.id === "a-share-fear" ? card.value?.toFixed(1) ?? "—" : card.value == null ? "未取得" : formatMarketValue(card.value)}</strong>}
               <footer>
                 <span className={card.kind === "fear" ? fearToneClass(card.value) : toneClass(card.changePct)}>
                   {card.kind === "fear" && card.changePct == null ? card.meta : card.changePct == null ? "—" : signedPercent(card.changePct)}
                 </span>
-                <small>{card.kind === "fear" && card.changePct == null ? "压力水平" : card.meta}</small>
+                <small>{card.id === "a-share-fear" ? pressure?.coverage : card.kind === "fear" && card.changePct == null ? "压力水平" : card.meta}</small>
               </footer>
               {card.stamp && <small className={styles.globalTime}>{card.stamp}</small>}
               {card.proxy && <p className={styles.globalProxyNote}>

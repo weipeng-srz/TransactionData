@@ -1,5 +1,5 @@
 import { parseCsvRecords } from "./csv.ts";
-import { readDailyTradesMetadata, type DailyTradesRequest } from "./dailyTrades.ts";
+import { dailyTradeHeader, readDailyTradesMetadata, type DailyTradesRequest } from "./dailyTrades.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { readTradeAudit } from "./tradeIntegrity.ts";
 
@@ -132,14 +132,29 @@ export function analyzeLevelOneCsv(csv: string, request: Pick<DailyTradesRequest
   const recordKind = meta.find((cell) => cell.startsWith("记录类型="))?.slice("记录类型=".length) || "类型待核验";
   // Guard the data, not just the main table. The evidence panel, threshold
   // bands, trend and previous-window deltas must all see the same gap.
-  if (audit?.mode === "暂停") {
+  const stale = meta.includes("快照状态=过期");
+  if (stale || audit?.mode === "暂停") {
     const buckets = [flow.totals, ...flow.windows.flatMap(w => [w.latest, w.previous]), ...flow.trend.map(t => t.buckets)];
     for (const group of buckets) for (const bucket of group) bucket.net = null;
   }
-  return { ...readDailyTradesMetadata(csv), recordKind, audit, flow, count: slices.length };
+  const captured = meta.find(cell => cell.startsWith("采集时间="))?.slice("采集时间=".length) ?? "";
+  return { ...readDailyTradesMetadata(csv), recordKind, audit, flow, captured, stale, count: slices.length };
 }
 
 export type LevelOneFile = { csv: string; metadata: ReturnType<typeof analyzeLevelOneCsv> };
+
+// Keep the trade bytes, original capture and reference clocks. Only the
+// metadata changes. Both download and cross-tab handoff use this same CSV.
+export function staleLevelOneFile(csv: string, request: Pick<DailyTradesRequest, "code" | "date">, reason: string): LevelOneFile {
+  const body = csv.indexOf("\n" + dailyTradeHeader.join(",")) + 1;
+  if (!body) throw new Error("L1 文件缺少成交明细表头");
+  const [meta] = parseCsvRecords(csv.slice(0, body).replace(/^\uFEFF/, ""));
+  const cells = meta.filter(cell => !/^(净差口径|快照状态|过期原因)=/.test(cell));
+  cells.push("净差口径=暂停", "快照状态=过期", "过期原因=" + (reason.trim().slice(0, 200) || "刷新失败"));
+  const header = cells.map(cell => /[",\r\n]/.test(cell) ? '"' + cell.replaceAll('"', '""') + '"' : cell).join(",");
+  const staleCsv = "\uFEFF" + header + "\r\n" + csv.slice(body);
+  return { csv: staleCsv, metadata: analyzeLevelOneCsv(staleCsv, request) };
+}
 
 export async function loadLevelOneFile(url: string, request: DailyTradesRequest, signal: AbortSignal): Promise<LevelOneFile> {
   for (let attempt = 0; ; attempt++) {

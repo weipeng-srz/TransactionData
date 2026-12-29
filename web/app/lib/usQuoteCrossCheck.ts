@@ -5,6 +5,7 @@ import { exchangeClock } from "./quoteEvidence.ts";
 import type { RealtimeSnapshot } from "./realtimeMarket.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { matchesUSDailyPrice } from "./usCloseEvidence.ts";
+import { tencentUSListing } from "./usTencentListing.ts";
 
 const prices = ["open", "high", "low", "price"] as const;
 const labels = ["开盘价", "最高价", "最低价", "常规价"];
@@ -41,8 +42,34 @@ function impossibleTurnover(q: QuoteObservation, high?: string, low?: string) {
     || q.amount - unit > (q.high + halfStep(high)) * q.volume;
 }
 
-function compare(primary: QuoteObservation, secondary: QuoteObservation, raw: string[], settled: boolean): QuoteCrossCheck {
-  const result = (status: QuoteCrossCheck["status"], detail: string) => ({ status, primary, secondary, detail });
+type TencentClose = { ticker: string[]; stamp: string[] };
+
+// A third digit of zero does not prove padding. Both Tencent quote copies
+// must describe this exact bar at an explicit two-decimal scale. They are
+// evidence of precision only, never additional sources of the closing price.
+function paddedCents(primary: QuoteObservation, secondary: QuoteObservation, raw: string[], { ticker, stamp }: TencentClose) {
+  const regular = primary.usRawPrices;
+  if (!regular || primary.price !== secondary.price || primary.price < 1 || ticker[30] !== stamp[30]
+    || ![ticker, stamp].every(row => decimal(row[6]) === secondary.volume && decimal(row[36]) === secondary.volume)) return;
+  const columns = { open: 5, high: 33, low: 34, price: 3 };
+  for (const [i, field] of prices.entries()) {
+    const value = ticker[columns[field]];
+    if (!/^\d{1,10}\.\d{4}$/.test(regular[field]) || decimal(regular[field]) !== primary[field]
+      || !/^\d{1,10}\.\d{2}$/.test(value) || value !== stamp[columns[field]] || value + "0" !== raw[i]) return;
+  }
+  for (const row of [ticker, stamp]) {
+    const amount = decimal(row[37]);
+    if (amount > 0 && impossibleTurnover({ ...secondary, amount, amountStep: 1 }, row[33], row[34])) return;
+  }
+  return { regular, columns, ticker };
+}
+
+function compare(primary: QuoteObservation, secondary: QuoteObservation, raw: string[], settled?: TencentClose): QuoteCrossCheck {
+  const settlement: QuoteCrossCheck["settlement"] = settled ? {
+    listing: settled.stamp[2], updatedAt: settled.stamp[30], rounding: [], ohlc: "matched",
+    close: primary.price === secondary.price ? "matched" : "rounded",
+  } : undefined;
+  const result = (status: QuoteCrossCheck["status"], detail: string) => ({ status, primary, secondary, detail, settlement });
   if (!validRange(secondary)) return { status: "unavailable", primary, detail: "腾讯美股量价字段异常" };
   const ratio = Math.max(primary.volume, secondary.volume) / Math.min(primary.volume, secondary.volume);
   // A regular print can differ between consolidated tapes. Do not convert
@@ -50,12 +77,27 @@ function compare(primary: QuoteObservation, secondary: QuoteObservation, raw: st
   if (!settled && (primary.time.slice(0, 5) !== secondary.time.slice(0, 5) || primary.volume !== secondary.volume)) {
     return result("incomparable", "美股常规报价的分钟或累计股数不同，不能确认同一笔");
   }
+  const proof = settled && ratio <= 1.01 && paddedCents(primary, secondary, raw, settled);
   const differences = prices.flatMap((key, i) => {
     // Only an explicit source scale can explain rounding. No tolerance
     // based on display precision, percentage moves or adjusted prices.
     const digits = raw[i].split(".")[1]?.length;
-    return matchesUSDailyPrice(primary[key], secondary[key], digits, key === "price" ? "close" : key) ? [] : [labels[i]];
+    if (matchesUSDailyPrice(primary[key], secondary[key], digits, key === "price" ? "close" : key)) return [];
+    if (settlement && proof && key !== "price") {
+      // Explicit, directional rounding in integer USD ten-thousandths.
+      // No half-cent epsilon, no change to intraday, close or sub-dollar rules.
+      const regular = proof.regular[key];
+      const ticks = Number(regular.replace(".", ""));
+      const quote = proof.ticker[proof.columns[key]];
+      if (Math.floor((ticks + 50) / 100) === Number(quote.replace(".", ""))) {
+        settlement.rounding.push({ field: key, regular, daily: raw[i], quote });
+        return [];
+      }
+    }
+    if (settlement && key === "price") settlement.close = "conflict";
+    return [labels[i]];
   });
+  if (settlement) settlement.ohlc = differences.length ? "conflict" : settlement.rounding.length ? "rounding-candidate" : "matched";
   // Only compare previous-close fields from the two current quotes. A
   // previous raw K-line can be on the other side of a stock split.
   if (!settled && primary.previousClose != null && secondary.previousClose != null
@@ -65,24 +107,26 @@ function compare(primary: QuoteObservation, secondary: QuoteObservation, raw: st
   if (impossibleTurnover(secondary, raw[1], raw[2])) return result("conflict", "腾讯美股成交额与股数、日内价格区间不符，单位待核");
   if (ratio >= 10) return result("conflict", "美股同日收盘成交量相差一个数量级以上，股数单位待核");
   if (ratio > 1.01) return result("incomparable", "美股收盘价可比，累计股数差异超过 1%，成交量口径待核");
+  if (settlement?.ohlc === "rounding-candidate") {
+    const names = settlement.rounding.map(item => labels[prices.indexOf(item.field)]).join("、");
+    return result("matched", "新浪与腾讯常规收盘价一致，" + names + "为舍入候选（腾讯两位报价与三位日 K 补零相符）"
+      + (ratio > 1 ? "，两源股数有差异" : "") + "。收盘可供估值，日收益和 B/S 仍须独立核验开高低收");
+  }
   const rounded = prices.some(k => primary[k].toFixed(4) !== secondary[k].toFixed(4));
   return result("matched", (settled ? "新浪常规收盘与腾讯不复权日 K " : "新浪与腾讯同分钟同累计股数，")
     + (rounded ? "在来源精度内相符" : "价格相符") + (ratio > 1 ? "，两源股数有差异" : "") + "，仅作交叉核对");
 }
 
-// Tencent's quote can carry a timestamp after the close. In that case
-// only its listing ID is used to request a dated, unadjusted daily bar.
+// Tencent's quote can carry a timestamp after the close. Use its listing ID
+// to fetch the unadjusted daily bar. Only that bar supplies the second close.
 // The embedded extended session (pandata) is never an input.
 async function compareTencent(primary: QuoteObservation, close: string, settled: boolean, signal: AbortSignal): Promise<QuoteCrossCheck> {
   const { code, date } = primary;
   const unavailable = (detail: string): QuoteCrossCheck => ({ status: "unavailable", primary, detail });
   const body = await getText("https://qt.gtimg.cn/q=us" + encodeURIComponent(code), signal, "gbk");
-  const match = /^\s*v_us([\w.-]+)="([^"]+)";?\s*$/.exec(body);
-  const fields = match?.[2].split("~");
-  const listing = fields?.[2] ?? "";
-  const suffix = listing.slice(code.length);
-  if (!fields || match?.[1] !== code || !listing.startsWith(code) || !/^\.(?:OQ|AM|N)$/.test(suffix)
-    || fields[0] !== "200" || fields[35] !== "USD") return unavailable("腾讯美股证券、交易场所或币种未核实");
+  const identity = tencentUSListing(body, code);
+  if (!identity) return unavailable("腾讯美股证券、交易场所或币种未核实");
+  const { fields, listing } = identity;
 
   if (settled) {
     const symbol = "us" + listing;
@@ -106,7 +150,7 @@ async function compareTencent(primary: QuoteObservation, close: string, settled:
     return compare(primary, {
       code, date, time: "", fetchedAt: now.toISOString(), provider: "腾讯美股不复权日 K",
       price, open, high, low, volume: decimal(last[5]), amount: null, previousClose: null, volumeStep: 1,
-    }, raw, true);
+    }, raw, { ticker: fields, stamp });
   }
 
   const now = new Date();
@@ -124,13 +168,13 @@ async function compareTencent(primary: QuoteObservation, close: string, settled:
   return compare(primary, {
     code, date, time, fetchedAt: now.toISOString(), provider: "腾讯美股常规报价", price, open, high, low,
     volume, amount: Number.isFinite(amount) && amount > 0 ? amount : null, previousClose, volumeStep: 1, amountStep: 1,
-  }, raw, false);
+  }, raw);
 }
 
 export async function crossCheckUSQuote(quote: RealtimeSnapshot, signal: AbortSignal): Promise<QuoteCrossCheck> {
   signal.throwIfAborted();
   const { code, date, time, fetchedAt, price, open, high, low, volume, previousClose } = quote;
-  const primary = { provider: quote.source, code, date, time, fetchedAt, price, open, high, low,
+  const primary = { provider: quote.source, code, date, time, fetchedAt, price, open, high, low, usRawPrices: quote.usRawPrices,
     volume, previousClose, amount: quote.amountEstimated ? null : quote.amount, volumeStep: 1 };
   const skip = (detail: string): QuoteCrossCheck => ({ status: "incomparable", primary, detail });
   const captured = new Date(fetchedAt);

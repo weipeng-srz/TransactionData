@@ -47,6 +47,11 @@ export type FinancialBalanceMetrics = {
   interestCoverage: number | null;
 };
 
+export type DebtPart = { label: string } & (
+  | { value: number; status: "reported" }
+  | { value: null; status: "unavailable" | "unreported" | "invalid" }
+);
+
 export type FinancialAnalysisPeriod = {
   reportDate: string;
   noticeDate: string;
@@ -64,6 +69,7 @@ export type FinancialAnalysisPeriod = {
   ttmYoY: FinancialMetrics;
   ttmQoQ: FinancialMetrics;
   balance: FinancialBalanceMetrics;
+  debtCoverage?: ReturnType<typeof summarizeDebt>;
   balanceYoY: FinancialBalanceMetrics;
   balanceQoQ: FinancialBalanceMetrics;
   qualityFlags: FinancialQualityFlag[];
@@ -164,7 +170,7 @@ export function buildFinancialAnalysis({
       quarter,
       ordinal: Number(reportDate.slice(0, 4)) * 4 + quarter,
       cumulativeRaw,
-      balance: parseBalance(balanceRow, indicatorRow),
+      ...parseBalance(balanceRow, indicatorRow),
       reportedRoe: toNumber(indicatorRow.ROEJQ),
       reportedRoic: toNumber(indicatorRow.ROIC),
       cashCoverageComparable: !/银行|保险|证券/.test(String(indicatorRow.ORG_TYPE ?? incomeRow.ORG_TYPE ?? "")),
@@ -224,6 +230,7 @@ export function buildFinancialAnalysis({
       ttmYoY: compareMetrics(period.ttm, yearAgo?.ttm),
       ttmQoQ: compareMetrics(period.ttm, previous?.ttm),
       balance: period.balance,
+      debtCoverage: period.debtCoverage,
       balanceYoY: compareBalance(period.balance, yearAgo?.balance),
       balanceQoQ: compareBalance(period.balance, previous?.balance),
       qualityFlags: financialQualityFlags({
@@ -244,13 +251,35 @@ export function buildFinancialAnalysis({
   };
 }
 
-function parseBalance(row: Row, indicators: Row): FinancialBalanceMetrics {
-  const debtParts = [row.SHORT_LOAN, row.LONG_LOAN, row.BOND_PAYABLE, row.NONCURRENT_LIAB_1YEAR, row.LEASE_LIAB]
-    .map(toNumber)
-    .filter((value): value is number => value != null);
-  const interestBearingDebt = debtParts.length ? debtParts.reduce((sum, value) => sum + value, 0) : null;
+// Keep partial amounts out of the numeric balance map used by comparisons and exports.
+export function summarizeDebt(parts: DebtPart[]) {
+  const reported = parts.filter(part => part.status === "reported");
+  const sum = reported.reduce((total, part) => total + part.value, 0);
+  const knownSubtotal = reported.length && Number.isFinite(sum) ? sum : null;
+  const total = reported.length === parts.length ? knownSubtotal : null;
+  return { parts, knownSubtotal, total };
+}
+
+function cnDebtPart(row: Row, key: string, label: string): DebtPart {
+  if (!Object.hasOwn(row, key)) return { label, value: null, status: "unavailable" };
+  const raw = row[key];
+  if (raw == null || (typeof raw === "string" && !raw.trim())) return { label, value: null, status: "unreported" };
+  const value = toNumber(raw);
+  if (value == null || value < 0) return { label, value: null, status: "invalid" };
+  return { label, value, status: "reported" };
+}
+
+function parseBalance(row: Row, indicators: Row) {
+  const debtCoverage = summarizeDebt([
+    cnDebtPart(row, "SHORT_LOAN", "短期借款"),
+    cnDebtPart(row, "LONG_LOAN", "长期借款"),
+    cnDebtPart(row, "BOND_PAYABLE", "应付债券"),
+    cnDebtPart(row, "NONCURRENT_LIAB_1YEAR", "一年内到期非流动负债"),
+    cnDebtPart(row, "LEASE_LIAB", "租赁负债"),
+  ]);
+  const interestBearingDebt = debtCoverage.total;
   const cash = toNumber(row.MONETARYFUNDS);
-  return {
+  const balance: FinancialBalanceMetrics = {
     accountsReceivable: toNumber(row.ACCOUNTS_RECE),
     inventory: toNumber(row.INVENTORY),
     contractLiabilities: toNumber(row.CONTRACT_LIAB),
@@ -270,6 +299,7 @@ function parseBalance(row: Row, indicators: Row): FinancialBalanceMetrics {
     inventoryDays: toNumber(indicators.CHZZTS),
     interestCoverage: toNumber(indicators.INTEREST_COVERAGE_RATIO) ?? toNumber(indicators.INTSTCOVRATE),
   };
+  return { balance, debtCoverage };
 }
 
 function deriveMetrics(raw: NullableNumberMap, roe: number | null, roic: number | null, cashCoverageComparable = true): FinancialMetrics {

@@ -90,6 +90,9 @@ export async function fetchRemoteMarketCsv(request: RemoteMarketRequest, signal?
     "数据来源=新浪公开K线",
     `采集时间=${fetchedAt}`,
   ];
+  // An explicitly empty factor feed is displayable, but cannot attest to
+  // adjacent-day factor continuity for an executable minute replay.
+  if (factors.length) metadata.push(`复权因子起日=${factors.at(-1)!.date}`);
   if (applicableProfile) {
     metadata.push(
       `换手率口径=${applicableProfile.date}成交量(股)÷腾讯实时行情流通A股本`,

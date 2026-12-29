@@ -205,6 +205,34 @@ test("a retained feed ages out on resume even before the new request completes",
   assert.match(app.render(), /开市广度（沿用报价）.*无有效样本.*跨市场最近快照.*上涨 100%（1\/1）/);
 });
 
+test("the regions pressure card expires on resume and only scores recovered quotes, ignoring a retained API score", async context => {
+  const fetchedAt = "2026-12-29T03:00:00Z";
+  const app = mount(context, Date.parse(fetchedAt));
+  const wire = indexes.GLOBAL_INDEXES.filter(d => d.region === "A股")
+    .map(d => `var hq_str_${d.symbol}="${d.name},980,-20,-2,,,2026-12-29,10:40:01";`).join("\n");
+  const quotes = indexes.parseGlobalIndexResponse(wire, new Date(fetchedAt));
+  const fearGauges = indexes.parseFearGaugeQuotes(wire, quotes, new Date(fetchedAt));
+  const snapshot = { ...feed, fetchedAt, quotes, fearGauges };
+  await setImmediate();
+  app.pending[0].resolve(Response.json(snapshot));
+  await setImmediate();
+  assert.match(app.render("regions"), /90\.0.*压力极高.*当前有效 9\/9/);
+  app.advance(1_000);
+  app.resume();
+  await setImmediate();
+  const expired = app.render("regions");
+  assert.match(expired, /无有效样本.*当前有效 0\/9.*暂停当前压力评级.*源时间 2026-12-29 10:40:01.*采集 2026-12-29 11:00:00/);
+  assert.doesNotMatch(expired, /压力极高|global-fear-scale/);
+  app.pending[1].resolve(Response.json({
+    ...snapshot, fetchedAt: "2026-12-29T03:00:01Z",
+    quotes: [{ ...quotes[0], changePct: 1, time: "11:00:00" }, ...quotes.slice(1)],
+  }));
+  await setImmediate();
+  const recovered = app.render("regions");
+  assert.match(recovered, /15\.0.*压力很低.*当前有效 1\/9.*上涨 1、下跌 0.*源时间 2026-12-29 11:00:00/);
+  assert.doesNotMatch(recovered, /压力极高/);
+});
+
 test("turnover comparisons and MA20 restart after a missing trading day", async (context) => {
   const app = mount(context);
   await setImmediate();

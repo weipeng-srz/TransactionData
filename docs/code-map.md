@@ -1,6 +1,6 @@
 # 代码与功能地图
 
-按 F01–F13 定位页面、服务端接口、计算模块和回归测试。下列入口按 2026-12-28 工作区源码核对。业务口径与排查步骤见[功能研究地图](./feature-research-map.md)和[领域约束](./ai/domain-invariants.md)。线上可用性与策略效果需要独立验证。
+按 F01–F13 定位页面、服务端接口、计算模块和回归测试。下列入口按 2026-12-29 工作区源码核对。业务口径与排查步骤见[功能研究地图](./feature-research-map.md)和[领域约束](./ai/domain-invariants.md)。线上可用性与策略效果需要独立验证。
 
 ## 使用方式
 
@@ -15,7 +15,7 @@
 
 | 任务 | 实现和验证 |
 | --- | --- |
-| 查 8 个页面、26 个应用 API、4 个本机服务路径 | [接口矩阵](../web/tests/api-endpoint-matrix.test.mjs)、[应用路由](../web/app/api)、[Worker](../web/worker/index.ts)、[监控接口](../web/app/lib/monitorService.ts) |
+| 查 8 个页面、27 个应用 API、5 个本机服务路径 | [接口矩阵](../web/tests/api-endpoint-matrix.test.mjs)、[应用路由](../web/app/api)、[Worker](../web/worker/index.ts)、[监控接口](../web/app/lib/monitorService.ts) |
 | 请求限制、非 UTF-8 输入、重复参数、读取超时 | [requestBody.ts](../web/app/lib/requestBody.ts) → [boundedText.ts](../web/app/lib/boundedText.ts) 和 [requestDeadline.ts](../web/app/lib/requestDeadline.ts) → [输入回归](../web/tests/api-request-integrity.test.mjs) |
 | 上游来源、降级和复用 | [数据来源](data-sources.md)、[沪深适配器回归](../web/tests/cn-provider-integrity.test.mjs)、[美股适配器回归](../web/tests/us-provider-integrity.test.mjs)、[财报回归](../web/tests/financial-integrity.test.mjs) |
 | 两市行情异常与恢复 | [Worker 复用](../web/app/lib/marketSnapshotCache.ts)、[美股分钟归档](../web/app/lib/usMinuteArchive.ts) → [上游超时与恢复](../web/tests/market-upstream-resilience.test.mjs)。[共享行情](../web/app/lib/realtimeFeed.ts) → [分钟隔离和缓存淘汰](../web/tests/realtime-resilience.test.mjs)。[个股页](../web/app/page.tsx) → [分支重试与收盘复核](../web/tests/stock-page-lifecycle.test.mjs) |
@@ -137,6 +137,20 @@
 
 - [0007](../web/drizzle/0007_market_evidence.sql) 和 [Drizzle 表定义](../web/db/marketEvidenceSchema.ts) 对应美股[同日分钟归档](../web/app/lib/usMinuteArchive.ts)、[选股断点](../web/app/lib/scanPersistence.ts)及[持仓盘口与回放](../web/app/lib/holdingSignalStore.ts)。见[跨实例和迁移回归](../web/tests/market-evidence.test.mjs)。
 - 美股分批结果经 [mergeRound](../web/app/lib/scanRanking.ts) 合并，再按[策略事件](../web/app/lib/strategyEvidence.ts)重算统计。沪深个股新闻页的[历史查询](../web/app/features/portfolio/HistoricalNews.tsx)独立于评分。
+
+### 盯盘数据的采集、复用与恢复
+
+| 功能 | 实现入口 | 回归 |
+| --- | --- | --- |
+| F01–F05 [首屏分路重试](stock-initial-load.md)与[债务分项](debt-coverage.md) | [页面](../web/app/page.tsx)、[部分失败样式](../web/app/components/StockInitialLoading.module.css)、[财报](../web/app/lib/financialAnalysis.ts) | [生命周期](../web/tests/stock-page-lifecycle.test.mjs)、[财务](../web/tests/financial-analysis.test.mjs) |
+| F02/F03 [报价精度](us-price-verification.md)、[权益与补证](us-history-coverage.md) | [腾讯身份](../web/app/lib/usTencentListing.ts) → [交叉核验](../web/app/lib/usQuoteCrossCheck.ts) / [日线补证](../web/app/lib/usDailySupplement.ts) | [舍入](../web/tests/us-settlement-precision.test.mjs)、[历史](../web/tests/us-history-coverage.test.mjs) |
+| F06/F13 [持仓恢复](position-recovery.md) | [账户入口](../web/app/api/account-data/route.ts) → [持仓诊断](../web/app/lib/positionRecovery.ts) → [预览](../web/app/components/PositionRecovery.tsx) | [坏账本与冲突](../web/tests/position-recovery.test.mjs) |
+| F07 [冲突撤销](earnings-recovery.md)、[容量保护](earnings-capacity.md) | [记录](../web/app/lib/portfolioEarnings.ts) → [字典编码](../web/app/lib/earningsStorage.ts) | [跨日](../web/tests/portfolio-earnings-conflict.test.mjs)、[容量](../web/tests/earnings-storage.test.mjs) |
+| F08 [持续采集](minute-forward-evidence.md)、[投递恢复](signal-delivery-recovery.md) | [账户盘口](../web/app/lib/minuteBookEvidence.ts)、[分组统计](../web/app/lib/minuteForwardStats.ts)、[浏览器队列](../web/app/lib/signalOutbox.ts) | [盘口](../web/tests/minute-book-evidence.test.mjs)、[分母](../web/tests/minute-forward-stats.test.mjs)、[故障](../web/tests/signal-delivery-recovery.test.mjs) |
+| F03/F07/F08/F09 [AI 研究](monitor-research.md) | [汇总与 L1](../web/app/lib/monitorResearch.ts)、[风险](../web/app/lib/monitorRisk.ts)、[回放](../web/app/lib/monitorReplay.ts)、[规则](../web/app/lib/monitorVersions.ts)、[离线版本](../web/scripts/monitor-version.mjs) | [接口与命令行](../web/tests/monitor-research.test.mjs)、[风险](../web/tests/monitor-risk.test.mjs)、[回放](../web/tests/monitor-replay.test.mjs)、[版本](../web/tests/monitor-versions.test.mjs) |
+| F06/F10 [量能预热](monitor-turnover.md)、[复核](discovery-review.md)、[后台榜单](monitor-rankings.md) | [量能](../web/app/lib/monitorTurnover.ts)、[会话榜单](../web/app/api/screener/monitorRanking.ts)、[轮次](../web/app/lib/monitorScan.ts)、[排序](../web/app/lib/scanRanking.ts) | [持仓采集](../web/tests/monitor-service.test.mjs)、[复核](../web/tests/discovery-review.test.mjs)、[批次](../web/tests/monitor-rankings.test.mjs)、[切换](../web/tests/screener-request-lifecycle.test.mjs) |
+| F11 [市场压力](global-pressure.md) | [指数筛选](../web/app/lib/globalIndexes.ts) | [压力时效](../web/tests/fear-gauges.test.mjs) |
+| F12 [Trade Intel](trade-intel.md) | [会话接口](../web/app/api/trade-intel/route.ts) → [源页面解析](../web/app/lib/tradeIntelPage.ts) → [去重](../web/app/lib/tradeIntel.ts) → [联查与预览](../web/app/features/review/TradeIntelObservations.tsx)、[样式](../web/app/features/review/TradeIntelObservations.module.css) | [来源与身份](../web/tests/trade-intel-route.test.mjs)、[导入保护](../web/tests/trade-intel.test.mjs) |
 
 ## 五条关键调用链
 

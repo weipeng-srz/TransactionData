@@ -166,3 +166,19 @@ test("a first confirmation already invalidated at arrival cannot disqualify anot
   assert.equal(play([{ ...late, record: { ...late.record, firstConfirmedAt: revised.at } }]).audit.counts.different, 1);
   assert.equal(compareMinuteEvents([late], [{ ...original.events[0], timelineKey: late.timelineKey }]).counts.different, 1);
 });
+
+test("a new complete monitor book cannot turn a legacy path into a fill or hide that path", () => {
+  const legacy = record();
+  const books = Array.from({ length: 6 }, (_, i) => {
+    const time = "10:0" + (i + 1) + ":02";
+    const at = Date.parse(local(time));
+    return { date, time, stockKey: legacy.stockKey, at, receivedAt: at, source: "fixture",
+      bid: 10, ask: 10.01, bidSize: 400, askSize: 500, status: "trading", upper: 11, lower: 9, limitAt: at,
+      limitSource: "腾讯", split: 1, cash: 0, actionSource: "东方财富实施分配与新浪日K", actionAt: at, knownAt: at + 500 };
+  });
+  const result = runVerifiedReplay({ records: [legacy], books }, [], replayDefaults);
+  assert.equal(result.quoteSource, "account");
+  assert.equal(result.rows[0].fill, undefined);
+  assert.match(result.rows[0].notes[0], /新增/);
+  assert.ok(minuteSignalSamples(result.events, result.books, 5).samples[0].outcome);
+});

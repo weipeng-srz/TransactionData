@@ -20,7 +20,19 @@
 | 维护复盘和策略 | [复盘专题](trading-review.md) | [代码与功能地图](code-map.md) |
 | 选择检查命令、准备交付 | [验证指南](ai/verification.md) | [文档维护矩阵](ai/documentation-maintenance.md) |
 
+## 盯盘、覆盖与恢复
+
+| 任务 | 专题 |
+| --- | --- |
+| 美股为何能估值但未计收益或风险 | [价格精度](us-price-verification.md)、[历史与权益](us-history-coverage.md)、[收益撤销](earnings-recovery.md) |
+| 复用榜单与复核研究条件 | [后台榜单](monitor-rankings.md)、[候选与报价](discovery-review.md)、[压力时效](global-pressure.md)、[债务分项](debt-coverage.md) |
+| 复查采集时点和缺口 | [新样本证据](minute-forward-evidence.md)、[投递与通知](signal-delivery-recovery.md)、[同刻量能](monitor-turnover.md) |
+| 不开网页做研究 | [AI 只读接口](monitor-research.md)、[研究版本摘要](monitor-versions.md)、[观察日志](trade-intel.md) |
+| 数据异常、容量和重试 | [持仓恢复](position-recovery.md)、[收益容量](earnings-capacity.md)、[首屏部分失败](stock-initial-load.md) |
+
 ## 页面与接口验收
+
+[2026-12-29 盯盘与研究修复验收](monitor-acceptance-2026-12-29.md)覆盖美股精度和权益、榜单复用、分钟采集、AI 接口、量能、外部日志与 13 组回归。
 
 [2026-12-29 六项反馈验收](workflow-fixes-2026-12-29.md)记录旧报价误计涨跌、全球开市广度、美股评分日和待评队列、个人资料退出确认与窄屏页签的复现和修复。
 

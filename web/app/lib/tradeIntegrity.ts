@@ -150,14 +150,61 @@ export function tradeAuditCells(audit: TradeIntegrity): string[] {
     ...stamps("取数前", audit.before), ...stamps("取数后", audit.end)];
 }
 
+type TradeIssue = { message: string; row?: number };
+
+function utcCapture(value = "") {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value)
+      || !validMarketDay(value.slice(0, 10)) || !validMarketTime(value.slice(11, 19))) return NaN;
+  return Date.parse(value);
+}
+
+function checkTradeTimes(values: Map<string, string>, last: string): TradeIssue | null {
+  const day = values.get("交易日期") ?? "";
+  const capture = utcCapture(values.get("采集时间"));
+  if (!validMarketDay(day) || !Number.isFinite(capture) || capture > Date.now()) return { message: "交易日或文件采集时间无效" };
+  const lastTrade = Date.parse(day + "T" + last + "+08:00");
+  if (capture < lastTrade) return { message: "文件采集时间早于末条成交" };
+  if (values.get("数据截止") !== day + " " + last + " 北京时间") return { message: "数据截止与末条成交不符" };
+  let previousQuote = "", previousCapture = 0;
+  for (const prefix of ["取数前", "取数后"]) {
+    const quote = values.get(prefix + "快照时间");
+    if (!quote) continue;
+    const at = utcCapture(values.get(prefix + "采集时间"));
+    if (!validMarketTime(quote.slice(11)) || quote < previousQuote || !Number.isFinite(at)
+        || at < Date.parse(day + "T" + quote.slice(11) + "+08:00") || at < previousCapture || at > capture
+        || (prefix === "取数后" && at < lastTrade)) {
+      return { message: prefix + "快照时刻或采集顺序异常" };
+    }
+    previousQuote = quote;
+    previousCapture = at;
+  }
+  return null;
+}
+
+function checkEstimatedAmounts(rows: string[][]): TradeIssue | null {
+  for (const row of rows) {
+    // Price is exported to mills and volume in full lots. Their product
+    // in cents is integral. A vendor's aggregate turnover has no such identity.
+    const shares = Number(row[9]);
+    const cents = Math.round(Number(row[5]) * 1000) * (shares / 10);
+    if (!/^\d+(?:\.\d{1,3})?$/.test(row[5]) || !(Number(row[5]) > 0)
+        || !/^\d+$/.test(row[8]) || !/^\d+$/.test(row[9]) || !Number.isSafeInteger(shares) || Number(row[8]) * 100 !== shares
+        || !Number.isSafeInteger(cents) || Math.round(Number(row[11]) * 100) !== cents) {
+      return { row: Number(row[2]), message: "第 " + row[2] + " 条" + row[12] + "的估算金额与量价不符" };
+    }
+  }
+  return null;
+}
+
 // Reconcile the serialized evidence against the bytes the user will download.
 // Old files had no audit fields, so they cannot acquire a "matched" label.
-export function readTradeAudit(meta: string[], rows: string[][]) {
+export function readTradeAudit(meta: string[], rows: string[][], expired = false) {
   const values = new Map(meta.map(cell => {
     const pos = cell.indexOf("=");
     return [cell.slice(0, pos), cell.slice(pos + 1)] as const;
   }));
-  if (!values.has("核验源") && !values.has("净差口径") && !values.has("常规段核验")) return null;
+  if (!values.has("核验源") && !values.has("常规段核验") && (!values.has("净差口径")
+      || (values.get("快照状态") === "过期" && values.get("净差口径") === "暂停"))) return null;
   if (values.size !== meta.length || values.get("核验源") !== "腾讯行情快照") throw new Error("L1 核验元数据异常");
   const stamp = (name: string) => values.get(name + "快照时间") || "未取得";
   const day = values.get("交易日期");
@@ -196,6 +243,25 @@ export function readTradeAudit(meta: string[], rows: string[][]) {
   if (mode !== "暂停" && (stamp("取数前") === "未取得" || stamp("取数后") === "未取得"
       || (mode === "仅观察" && stamp("取数前").slice(11) >= "15:00:00") || parts.some(p => p.status === "冲突") || parts[0].status === "待核验"
       || (mode === "常规段金额相符" && parts[0].status !== "相符"))) throw new Error("L1 净差口径与证据冲突");
-  return { mode, parts, source: values.get("核验源"), before: stamp("取数前"), end: stamp("取数后"),
-    sequence: values.get("序号核验"), reason: values.get("核验说明") };
+  const basis = values.get("成交金额口径");
+  const estimated = basis === "成交价×成交量估算";
+  const basisConflict = (basis !== "上游成交额" && !estimated)
+    || (mode === "仅观察" && parts[0].status !== (estimated ? "估算" : "盘中观察"));
+  const issue: TradeIssue | null = (estimated ? checkEstimatedAmounts(rows) : null)
+    ?? checkTradeTimes(values, rows.at(-1)?.[1] ?? "")
+    ?? (basisConflict ? { message: "成交金额口径与核验状态不符" } : null);
+  const stale = expired || values.get("快照状态") === "过期";
+  const reason = [stale && ("过期快照 · " + (values.get("过期原因") || "刷新失败")), issue?.message, values.get("核验说明")]
+    .filter(Boolean).join("。");
+  return { mode: stale || issue ? "暂停" : mode, parts, source: values.get("核验源"), before: stamp("取数前"), end: stamp("取数后"),
+    checkedAt: values.get("取数后采集时间"), sequence: values.get("序号核验"), stale, issue, reason };
+}
+
+type EvidenceVersion = { captured: string; audit: ReturnType<typeof readTradeAudit> };
+
+// Re-exporting an old pair of reference snapshots is not a new verification.
+export function hasNewTradeEvidence(old: EvidenceVersion, next: EvidenceVersion) {
+  const captured = utcCapture(old.captured), checked = utcCapture(old.audit?.checkedAt);
+  return utcCapture(next.captured) > (Number.isFinite(captured) ? captured : 0)
+    && (!Number.isFinite(checked) || utcCapture(next.audit?.checkedAt) > checked);
 }

@@ -142,8 +142,11 @@ export function retainUSHistoryEvidence(previous: HoldingDailyHistory | undefine
     ? previous.publicClose : undefined);
   const earlier = [...(previous.priorPublicCloses ?? []), ...(previous.publicClose ? [previous.publicClose] : [])]
     .filter(item => item.date !== publicClose?.date && current.bars.has(item.date));
-  const missing = current.adjustmentUnavailable ? previous.actions?.filter(item =>
-    !current.actions?.some(next => next.date === item.date)) : undefined;
+  // A neutral baseline or an unrelated correction cannot rescind an
+  // observed split. Cash outside a shorter window need not be carried.
+  const missing = previous.actions?.filter(item =>
+    (current.adjustmentUnavailable || item.ratio !== 1 || current.bars.has(item.date))
+    && !current.actions?.some(next => next.date === item.date));
   const adjustmentGap = missing?.some(item => item.date <= current.dataAt
     && (current.bars.keys().next().value ?? "") < item.date);
   const unresolved = current.adjustmentUnavailable ? previous.unverifiedDates?.filter(day =>

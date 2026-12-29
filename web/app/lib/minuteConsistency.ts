@@ -1,8 +1,9 @@
 import type { MinuteReplayRecord, MinuteReplayPage } from "./holdingSignalTimeline.ts";
 import { confirmationDelivery, minuteChangeClock, minuteEpoch } from "./holdingSignalLatency.ts";
 import {
-  minuteRevisionLog, replayEvents, replayMinutes, type ReplayConfig, type ReplayEvent, type ReplayQuote,
+  accountReplayBooks, minuteRevisionLog, replayEvents, replayMinutes, type ReplayConfig, type ReplayEvent, type ReplayQuote,
 } from "./minuteReplay.ts";
+import { minuteForwardStats } from "./minuteForwardStats.ts";
 import { signalStateLabels } from "./signalEvidence.ts";
 
 export type AuditStatus = "matched" | "different" | "unknown" | "skipped";
@@ -150,11 +151,22 @@ export function runVerifiedReplay(selection: MinuteReplayPage, quotes: ReplayQuo
   const audit = compareMinuteEvents(selection.records, raw);
   // A broken order can change all later position-dependent decisions for this
   // security. Preserve its trace but do not present fills or performance.
+  const { books, verified } = accountReplayBooks(selection.books ?? []);
+  const quoteSource = quotes.length ? "file" : verified.length ? "account" : "none";
+  const matched = new Set(audit.rows.filter(row => row.status === "matched").map(row => row.timelineKey));
+  const current = new Set(eligible.filter(row => row.record.changes[0]?.captureVersion === "forward-v1").map(row => row.timelineKey));
   const events = raw.map(event => event.kind === "confirm" && audit.blocked.has(event.stockKey)
     ? { ...event, exclusion: "一致性差异，暂停本证券模拟" } : event);
-  const replay = replayMinutes(events, quotes, config);
+  // Additional account fill requirements must not erase previously eligible
+  // price paths merely because a later capture added the first complete book.
+  const executionEvents = quoteSource !== "account" ? events : events.map(event =>
+    event.kind === "confirm" && !event.exclusion && (!current.has(event.timelineKey) || !matched.has(event.timelineKey))
+      ? { ...event, exclusion: "账户盘口仅用于新增且一致性相符的记录" } : event);
+  const forward = minuteForwardStats({ ...selection, books }, raw, audit, verified);
+  const execution = quotes.length ? quotes : verified;
+  const replay = replayMinutes(executionEvents, execution, config);
   return {
-    ...replay, audit, events, unknown, quotes, books: selection.books ?? [], version: selection.version,
+    ...replay, audit, events, unknown, quotes: execution, books, forward, quoteSource, version: selection.version,
     recordCount: selection.records.length, backfilled: selection.records.length - eligible.length,
     estimated: events.filter(item => item.estimated && item.kind === "confirm").length,
     opposite: replay.rows.filter(row => row.notes.includes("同批反向，不成交")).length,

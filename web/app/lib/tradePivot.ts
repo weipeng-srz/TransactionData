@@ -1,7 +1,7 @@
 import { parseCsvRecords } from "./csv.ts";
 import { dailyTradeHeader, normalizeDailyTradesRequest, sessionName, sideName } from "./dailyTrades.ts";
 import { asSlice } from "./levelOneFlow.ts";
-import { readTradeAudit } from "./tradeIntegrity.ts";
+import { hasNewTradeEvidence, readTradeAudit } from "./tradeIntegrity.ts";
 
 export const pivotMaxBytes = 12 * 1024 * 1024;
 export const pivotMaxFiles = 12;
@@ -61,11 +61,12 @@ export function parsePivotFile(csv: string, origin: PivotOrigin, expected?: { co
   const source = value("数据来源");
   const example = source === "TrendSight 模拟样本";
   if (example && origin !== "模拟样本") throw new Error("模拟数据请通过样本入口打开");
-  const audit = readTradeAudit(meta, raw);
-  const status = example ? "模拟样本" : stale ? "过期快照" : audit?.mode ?? "缺少核验";
+  const audit = readTradeAudit(meta, raw, stale);
+  const expired = stale || value("快照状态") === "过期";
+  const status = example ? "模拟样本" : expired ? "过期快照" : audit?.mode ?? "缺少核验";
   const rows = raw.map((row, i) => {
     if (i && row[1] < raw[i - 1][1]) throw new Error("切片时间倒退");
-    return pivotRow(row, i, request, status);
+    return pivotRow(row, i, request, i + 1 === audit?.issue?.row ? "量价冲突" : status);
   });
   const last = rows[rows.length - 1].成交时间;
   if (value("数据截止") !== date + " " + last + " 北京时间") throw new Error("明细截止与末条记录不符");
@@ -73,13 +74,15 @@ export function parsePivotFile(csv: string, origin: PivotOrigin, expected?: { co
   const totals = sumPivot(rows);
   return { id: code + "/" + date, name, code, date, origin, source, captured, status, last, audit, rows,
     totals, basis: value("成交金额口径"), kind: value("记录类型"), granularity: value("聚合粒度"),
-    allowNet: example || (!stale && Boolean(audit) && audit?.mode !== "暂停") };
+    allowNet: example || (!expired && Boolean(audit) && audit?.mode !== "暂停") };
 }
 
 export function markPivotStale(files: PivotFile[], code: string) {
   return files.map(f => {
     if (f.code !== code || f.origin === "模拟样本" || f.origin === "本地文件") return f;
-    return { ...f, allowNet: false, status: "过期快照", rows: f.rows.map(row => ({ ...row, 核验状态: "过期快照" })) };
+    return { ...f, allowNet: false, status: "过期快照",
+      audit: f.audit && { ...f.audit, stale: true, mode: "暂停" },
+      rows: f.rows.map(row => row.核验状态 === "量价冲突" ? row : { ...row, 核验状态: "过期快照" }) };
   });
 }
 
@@ -112,6 +115,7 @@ export function mergePivotFiles(previous: readonly PivotFile[], incoming: readon
           (!Number.isFinite(Date.parse(file.captured)) || Date.parse(file.captured) < Date.parse(old.captured)))) {
         throw new Error(file.id + " 截止或采集时间倒退，请先移除旧版本再单独查看");
       }
+      if (old.status === "过期快照" && !hasNewTradeEvidence(old, file)) continue;
       next[index] = file;
     }
   }

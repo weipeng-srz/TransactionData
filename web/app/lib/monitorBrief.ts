@@ -29,7 +29,8 @@ export async function monitorBrief(db: D1Database, user: string, now: Date, afte
   // event and change index, so a page boundary never drops the rest of a batch.
   const [account, snapshots, timeline, events, coverage, notices, history] = await db.batch([
     db.prepare("SELECT value,revision FROM account_data WHERE user_key=? AND key=?").bind(user, holdingsStorageKey),
-    db.prepare("SELECT key,revision,captured_at,payload,delivery_id FROM monitor_snapshots WHERE user_key=?").bind(user),
+    db.prepare(`SELECT key,revision,captured_at,json_remove(payload,'$.risk','$.progress','$.lastFinished') AS payload,
+      delivery_id FROM monitor_snapshots WHERE user_key=? AND key NOT LIKE 'turnover-%'`).bind(user),
     db.prepare("SELECT revision,started_at FROM holding_signal_timelines WHERE user_key=?").bind(user),
     db.prepare(`WITH history AS (
       SELECT printf('%016d:%s:%08d',c.value->>'revision',r.timeline_key,c.key) AS cursor,

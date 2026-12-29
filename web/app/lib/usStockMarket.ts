@@ -8,6 +8,7 @@ import { dailyReviewSession } from "./holdingDailyLevels.ts";
 import { officialUSCloses, publicUSClose } from "./usCloseEvidence.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import { equitySessionClose } from "./equitySessions.ts";
+import { supplementUSHistory, type DamagedUSBar } from "./usDailySupplement.ts";
 
 const dailyEndpoint = "https://stock.finance.sina.com.cn/usstock/api/jsonp.php/var%20_trendsight=/US_MinKService.getDailyK";
 const maxResponseBytes = 12 * 1024 * 1024;
@@ -34,7 +35,7 @@ export function normalizeUSMarketRequest(value: unknown): { code: string; days: 
   return { code, days };
 }
 
-export function parseUSDailyResponse(body: string, code?: string, invalidDates?: Set<string>): USDailyRow[] {
+export function parseUSDailyResponse(body: string, code?: string, invalidDates?: Set<string>, damaged?: DamagedUSBar[]): USDailyRow[] {
   const start = body.indexOf("[");
   const end = body.lastIndexOf("]");
   if (start < 0 || end <= start) throw new Error("美股日线服务返回了异常内容");
@@ -68,6 +69,8 @@ export function parseUSDailyResponse(body: string, code?: string, invalidDates?:
       || !Number.isSafeInteger(volume) || (!volume && reported > 0)
       || !Number.isSafeInteger(Math.round(amount * 10_000))) {
       invalidDates?.add(date);
+      const digits = typeof item.c === "string" && /^\d+\.\d{2,3}$/.test(item.c) ? item.c.split(".")[1].length : 4;
+      damaged?.push({ date, close, digits });
       continue;
     }
     // Save the source scale before the CSV writer pads raw prices to four places.
@@ -112,17 +115,17 @@ export async function fetchUSHistory(code: string, days: number, signal?: AbortS
       const body = await readProviderText(response, maxResponseBytes, deadline.signal);
       const captured = new Date();
       const clock = exchangeClock("US", captured);
-      const invalidDates = new Set<string>();
+      const damaged: DamagedUSBar[] = [];
       const observed = (date: string) => date < clock.date || (date === clock.date && clock.time >= "09:30:00");
-      const rows = parseUSDailyResponse(body, request.code, invalidDates)
+      const rows = parseUSDailyResponse(body, request.code, undefined, damaged)
         .filter(row => observed(row.date))
         .slice(-request.days);
       if (!rows.length) throw new Error("美股日线服务未返回可用数据");
       // The quote fallback cares about the latest two days only. Do not let
       // an older malformed row hide a newer one in an unsorted response.
-      const invalidDate = [...invalidDates].filter(date => observed(date) && (rows.length < request.days || date >= rows[0].date))
-        .sort().at(-1);
-      return { rows, captured, invalidDate };
+      const damage = damaged.filter(({ date }) => observed(date) && (rows.length < request.days || date >= rows[0].date))
+        .sort((a, b) => a.date.localeCompare(b.date));
+      return { rows, captured, invalidDate: damage.at(-1)?.date, damage };
     });
   } finally {
     deadline.dispose();
@@ -205,19 +208,24 @@ async function fetchPublicClose(code: string, signal?: AbortSignal) {
 
 export async function fetchUSMarketCsv(input: unknown, signal?: AbortSignal): Promise<string> {
   const { code, days } = normalizeUSMarketRequest(input);
-  const [{ rows, captured, invalidDate }, name, actions, closingFile, publicClose] = await Promise.all([
+  const [{ rows: original, captured, damage }, name, actions, closingFile, publicClose] = await Promise.all([
     fetchUSHistory(code, days, signal), resolveUSName(code, signal),
     fetchUSActions(code, signal), fetchClosingFile(code, signal), fetchPublicClose(code, signal),
   ]);
   signal?.throwIfAborted();
-  if (invalidDate) throw new Error("美股日 K 价量异常：" + invalidDate);
-  const adjustments = adjustUSDailyRows(rows, code, actions);
+  const actionDates = actions && new Set([...actions, ...exchangeCorrections(code)].map(action => action.date));
+  const { rows, supplements, evidence } = await supplementUSHistory(code, days, original, damage, actionDates, signal);
+  signal?.throwIfAborted();
+  const adjustments = adjustUSDailyRows(rows, code, actions, evidence);
+  const verifiedGaps = [...adjustments.values()].filter(item => item.gapVerified).length;
   const pending = [...adjustments.values()].some(item => item.uncertain);
   const adjusted = [...adjustments.values()].some(item => item.factor !== 1);
   const basis = pending ? "新浪美股日K · 权益待核验" : adjusted ? "新浪美股日K · 前复权" : "新浪美股日K";
   const contexts = rows.map(({ date, rawPriceDigits, amountEstimated }) => {
-    const { factor, action, uncertain } = adjustments.get(date)!;
+    const { factor, action, uncertain, gapVerified } = adjustments.get(date)!;
     return ["#DAY", `交易日期=${date}`, `前复权因子=${factor}`,
+      ...(supplements.has(date) ? ["日线来源=东方财富不复权日K"] : []),
+      ...(gapVerified ? ["跳空复核=东方财富原始与前复权日K符合已知因子"] : []),
       ...(rawPriceDigits ? [`原始OHLC小数位=${rawPriceDigits}`] : []),
       ...(amountEstimated ? ["成交金额估算=1"] : []),
       ...(action ? [`旧股派现=${action.cash}`, `新旧股比=${action.ratio}`, `权益来源=${action.source}`] : []),
@@ -247,8 +255,9 @@ export async function fetchUSMarketCsv(input: unknown, signal?: AbortSignal): Pr
     "市场=US",
     "币种=USD",
     "时区=America/New_York",
+    ...(supplements.size ? [`数据来源=新浪美股日K · 东方财富不复权日K补充${supplements.size}日`] : []),
     `价格口径=${basis}`,
-    `复权源=${actions ? "新浪美股复权" : "未取得"}`,
+    `复权源=${actions ? "新浪美股复权" : "未取得"}` + (verifiedGaps ? ` · 东方财富跳空复核${verifiedGaps}日` : ""),
     "成交数据级别=日K聚合",
     "成交时间精度=日线拆分展示",
     "成交金额口径=上游日成交额按合成量拆分" + (rows.some(row => row.amountEstimated) ? "，缺失按原始收盘价×成交量估算" : ""),

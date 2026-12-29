@@ -39,6 +39,7 @@ export default function CandidateValidation(props: Props) {
   const [reports, setReports] = useState<Awaited<ReturnType<typeof fetchCandidateEvidence>>>(new Map());
   const [progress, setProgress] = useState("");
   const [message, setMessage] = useState("");
+  const [visibleCount, setVisibleCount] = useState(100);
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
 
@@ -135,7 +136,7 @@ export default function CandidateValidation(props: Props) {
       <table>
         <thead><tr><th>候选 / 得分</th><th>行业或题材</th><th>同行涨 / 平 / 跌</th>
           <th>20 日相对{market === "CN" ? "沪深 300" : "SPY"}</th><th>同刻额比</th><th>公告线索</th><th>基础 / 风险</th></tr></thead>
-        <tbody>{ranked.map((row) => {
+        <tbody>{(feed.diagnostics.monitor ? ranked.slice(0, visibleCount) : ranked).map((row) => {
           const document = row.catalyst.item;
           return <tr key={row.stock.symbol}>
             <th scope="row"><button type="button" onClick={() => props.onOpen(row.stock)}>{row.stock.name} · {row.score?.toFixed(1) ?? "待核验"}</button>
@@ -152,6 +153,8 @@ export default function CandidateValidation(props: Props) {
           </tr>;
         })}</tbody>
       </table>
+      {feed.diagnostics.monitor && ranked.length > visibleCount &&
+        <button type="button" onClick={() => setVisibleCount(n => n + 100)}>显示更多同行明细（已显示 {visibleCount}/{ranked.length}）</button>}
     </div> : null}
     <details className={styles.method}><summary>排序口径与数据边界</summary>
       <p>取原评分的强度、趋势、动量和事件背景贡献，减一次原风险扣分。附加项为同期日 K 涨跌幅相对基准的百分点数 ÷ 2（±6 分）、行业指数或同行均涨跌幅百分点（±3 分）、3 ×（上涨数 − 下跌数）÷ 同行数（至少两只）、3 ×（同刻累计额 ÷ 前 20 日同刻中位数 − 1）（±3 分），以及公告线索。缺项不加减、不重分权重，合计限 0 至 100 分。沿用本批日 K 口径，结果不含现金分配。</p>

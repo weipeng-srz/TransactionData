@@ -12,14 +12,52 @@ export type ReplayQuote = {
   split: number; cash: number; industry: string; volatility: string;
   priorAt?: number; opposingShares?: number;
 };
-// Captured books do not assert daily limits or corporate actions. Use only for price paths.
+// Browser and older snapshots have prices only. The monitor can additionally
+// attest to the daily terms it obtained before making the observation available.
 export type ObservedBook = Pick<ReplayQuote, "stockKey" | "date" | "time" | "at" | "receivedAt"
-  | "bid" | "ask" | "bidSize" | "askSize" | "status"> & { source: string; industry?: string; volatility?: string };
+  | "bid" | "ask" | "bidSize" | "askSize" | "status"> & {
+    source: string; industry?: string; volatility?: string;
+    upper?: number; lower?: number; limitAt?: number; limitSource?: "腾讯";
+    split?: number; cash?: number; actionAt?: number; actionSource?: "东方财富实施分配与新浪日K";
+    knownAt?: number;
+  };
+
+export function accountReplayBooks(input: readonly ObservedBook[]) {
+  const unique = new Map<string, ObservedBook>();
+  const daily = new Map<string, string>();
+  const disputed = new Set<string>();
+  const verified: ReplayQuote[] = [];
+  for (const book of input) {
+    const key = [book.stockKey, book.at, book.receivedAt].join("|");
+    const prior = unique.get(key);
+    if (!prior || (!prior.knownAt && book.knownAt)) unique.set(key, book);
+  }
+  const books = [...unique.values()];
+  for (const book of books) {
+    const { upper, lower, split, cash, limitAt, actionAt, knownAt, bid, ask, stockKey, date } = book;
+    if (stockKey.startsWith("US:") || book.status !== "trading" || !bid || !ask || bid >= ask
+      || ![book.askSize, book.bidSize].every(size => Number.isSafeInteger(size) && size > 0)
+      || book.limitSource !== "腾讯" || book.actionSource !== "东方财富实施分配与新浪日K"
+      || !limitAt || !actionAt || !knownAt || !upper || !lower || !split || cash == null
+      || ![lower, upper, split, cash, limitAt, actionAt, knownAt].every(Number.isFinite)
+      || !(lower > 0 && lower <= bid && ask <= upper && split > 0 && cash >= 0)
+      || book.at !== Date.parse(date + "T" + book.time + "+08:00") || book.receivedAt < book.at
+      || Math.max(book.receivedAt, limitAt, actionAt) > knownAt
+      || !isReplaySession({ ...book, receivedAt: knownAt })) continue;
+    const day = stockKey + date;
+    const terms = JSON.stringify([upper, lower, split, cash]);
+    if (daily.has(day) && daily.get(day) !== terms) disputed.add(day);
+    daily.set(day, terms);
+    verified.push({ ...book, upper, lower, split, cash, receivedAt: knownAt, industry: "", volatility: "" });
+  }
+  return { books, verified: verified.filter(q => !disputed.has(q.stockKey + q.date)) };
+}
 export type ReplayEvent = {
   transitionId: string;
   stockKey: string; timelineKey: string; date: string; time: string;
   side: "B" | "S"; score: number; at: number; trigger: number | null;
   ruleVersion?: string;
+  evaluatedAt?: string;
   availableAt?: string | null;
   receivedAt?: string | null;
   exclusion?: string;
@@ -167,7 +205,7 @@ export function replayEvents(entries: readonly MinuteReplayRecord[]) {
       // Legacy audit logs have no revision. Their append-only index is stable across pages.
       const transitionId = timelineKey + "|" + (change.revision == null ? "legacy-" + index : "r" + change.revision);
       const { availableAt, receivedAt } = change;
-      const { at, estimated } = minuteChangeClock(change);
+      const { at, estimated, observed, available } = minuteChangeClock(change);
       if (!Number.isFinite(at) || at < prior) {
         // An undated or out-of-order break cannot safely bound the prior state.
         history.length = 0;
@@ -200,6 +238,8 @@ export function replayEvents(entries: readonly MinuteReplayRecord[]) {
         : !Number.isFinite(triggerAt) || at < triggerAt ? "触发时间无法核验"
         : at - triggerAt > 120_000 ? "迟到超过 120 秒，仅供复盘" : undefined;
       active = { stockKey, timelineKey, transitionId, date, time, at, kind: "confirm", estimated,
+        ...(change.evaluatedAt && observed <= Date.parse(change.evaluatedAt) && Date.parse(change.evaluatedAt) <= available
+          ? { evaluatedAt: change.evaluatedAt } : {}),
         ruleVersion: version, availableAt, receivedAt, exclusion,
         trigger: change.price ?? null, side: match[1] as "B" | "S", score: Number(match[2]) };
       history.push(active);

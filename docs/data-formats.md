@@ -29,7 +29,7 @@ Web 页面通过同域 API 获取数据。历史行情、成交下载和新闻�
 
 ### 文件结构
 
-1. 沪深文件首行 `#META` 含股票代码、名称、价格口径、数据级别、时间精度、成交金额口径、数据来源和 UTC ISO 采集时间。两市均以日 K 正文读完时计时，等待名称、股本或权益资料不推进日 K 采集时间。
+1. 沪深文件首行 `#META` 含股票代码、名称、价格口径、数据级别、时间精度、成交金额口径、数据来源和 UTC ISO 采集时间。因子列表非空时另附 `复权因子起日`，记录上游最早一条因子的生效日期。空列表仍可展示日 K，不作为分钟回放的连续权益证据。两市均以日 K 正文读完时计时，等待名称、股本或权益资料不推进日 K 采集时间。
 2. 每个交易日一行 `#DAY`：交易日期和当日前复权因子；最新交易日若取得同日流通 A 股本，会一并写入。若腾讯股本观察日是上海当天且早于日 K 源发布当日数据的时间，可多一行当日 `#DAY`。该行只提供同日股本和因子，不生成 OHLC，不推进数据截止或日 K 定稿。
 3. 一行表头。
 4. 每个交易日由开、高、低、收四个价格点合成的日 K 代理记录。
@@ -56,17 +56,18 @@ Web 页面通过同域 API 获取数据。历史行情、成交下载和新闻�
 
 `POST /api/us-stock-data` 在兼容原始 `成交价格(元)` 列的同时提供 `原始成交价格(元)`、`前复权成交价格(元)`，币种以 `#META` 的 USD 为准。原始 OHLC 用于核对收盘，图表按日因子折算。旧版「新浪美股日K」两列相同的文件仍可读。
 
-[日线读取](../web/app/lib/usStockMarket.ts)按美东采集时刻排除尚未开盘的当日及未来日期。若已取得 `days` 根有效日线，从窗口首日起核对已识别的价量异常。有效日线不足时核对全部已观测交易日。窗口内出现无效 OHLC、成交量或无法按指定精度表示的金额等异常时，接口返回 502，不跳过该日生成 CSV。有可用日线时错误中标出最近异常日。缺成交额仍适用下述估算规则。
+[日线读取](../web/app/lib/usStockMarket.ts)按美东采集时刻排除尚未开盘的当日及未来日期。CSV 按最近 `days` 个已观测日期检查无效 OHLC、成交量或无法按指定精度表示的金额等异常，损坏日也计入窗口。仅末根之前的异常日或窗口内部缺日可按[历史补证规则](us-history-coverage.md)取同证券、同日期的完整东方财富不复权日 K。损坏日无法补证时仍返回 502 并标出最近异常日。普通缺日没有实源时保留缺口。缺成交额仍适用下述估算规则。
 
 新文件另有以下证据。
 
 - `#META` 的 `复权源`、`价格口径` 分别说明数据来源和行情可比性。源未取得时不能推断期间没有权益事件。
+- 有历史日线补证时，`#META` 的 `数据来源` 记录补充来源和数量，相应 `#DAY` 带 `日线来源=东方财富不复权日K`。大幅跳空两侧各一根的原始和前复权 OHLC 通过已知因子核对后，`#DAY` 附 `跳空复核`，`复权源` 附通过的日期数。未通过的跳空仍附 `权益待核验=1`。
 - `#META` 的 `采集时间` 为美东当地 `YYYY-MM-DD HH:mm:ss`，`数据截止` 为末根日 K 日期。随附官方或公开收盘记录时，另列同格式的 `收盘证据采集时间`。该时刻须介于日 K 采集与本机接收之间，旧文件缺此字段时按日 K 采集时间核对。附加证据不能将盘中取得的日 K 变为已定稿。见[收盘证据读取](../web/app/lib/holdingDailyLevels.ts)。
 - `成交金额口径` 以「上游日成交额按合成量拆分」开头时，按开、低、高、收四点分配整股与美元金额，合计保留日量及精确至 0.0001 美元的日额。提前收盘日末点为美东 13:00。缺有效成交额且有量时用原始收盘价乘日量，并在 `#DAY` 写 `成交金额估算=1`，解析为 `DailyContext.amountEstimated: true`。新口径的复权金额按拆分金额除以当日因子计算，旧文件沿用合成点前复权价乘股数。不能据旧文件缺标记断言金额来自上游。
 - 可选 `#META` 字段 `官方收盘记录=` 后跟 JSON 数组，按 CSV 规则转义。服务端 `US_OFFICIAL_CLOSES` 和可选 HTTPS 接口 `US_OFFICIAL_CLOSE_URL` 返回值使用同一数组格式，合并后执行下述去重。每项含 `code`（证券代码）、`date`（美东交易日 YYYY-MM-DD）、`venue`（上市交易所）、`price`（正数，不复权美元，最多四位小数）、`publishedAt`（UTC，YYYY-MM-DDTHH:mm:ssZ）和 `reference`（公开出处或公告号，1–160 字符）。发布须在该交易日收盘至采集之间。只输出对应代码和本次日 K 覆盖日期的有效记录。同日多条有效记录全部弃用。更正时替换原记录。
 - 可选 `#META` 字段 `公开收盘记录=` 是一个经 CSV 转义的 JSON 对象。包含 `provider`（Yahoo Finance）、`code`、美东 `date` 和常规末笔 `time`、不复权美元 `open/high/low/price`、正整数股数 `volume`、UTC ISO `fetchedAt` 和美东 `observedAt`。读取时由 UTC 采集时间还原美东时刻，同日、同证券校验，单独存为 `publicClose`，不能写入官方记录数组。
 - [记录校验](../web/app/lib/usCloseEvidence.ts)接受 NYSE、NYSE Arca、NYSE American、Nasdaq、Cboe BZX。部署方须先核实证券上市地、原文和发布时刻。程序校验格式和已登记的上市交易所，无法验证原文真伪。字段会随行情下发，禁止填入凭据或私有链接。
-- 可选 `#DAY` 字段 `原始OHLC小数位=2/2/2/2` 按开、高、低、收记录各字段的比对精度，顺序独立于四条合成价格行。只有新浪原始字符串明确保留 2 或 3 位小数时采用该位数，其余字段、无效标记及旧文件按 4 位核对。仅对有原始价格列的新浪美股日 K 启用。不能从 CSV 补零、数值大小或前复权展示值推断精度。
+- 可选 `#DAY` 字段 `原始OHLC小数位=2/2/2/2` 按开、高、低、收记录各字段的比对精度，顺序独立于四条合成价格行。只有新浪原始字符串明确保留 2 或 3 位小数，或东方财富补充行与源声明的小数位一致时采用对应精度，其余字段、无效标记及旧文件按 4 位核对。仅对有原始价格列的新浪美股日 K 启用。不能从 CSV 补零、数值大小或前复权展示值推断精度。
 - 常规报价与交易所价按美元四位小数核对。与低精度原始日 K 比较时，低于 1 美元的收盘价按该字段精度四舍五入，恰好半个单位向上舍入。开高低各容许半个末位单位，含边界。持仓保留常规报价原值，日 K 保留原始值。末分钟另核，不参与上述舍入。
 - 有行情的 `#DAY` 含 `交易日期`、`前复权因子`。事件日附 `旧股派现`、`新旧股比` 和 `权益来源`，无法解释的跳空等情况附 `权益待核验=1`。窗口开始前的拆合股和末根之后已生效的事件可单独写入无价格、无因子的 `#DAY`，供核对旧持仓股数基准。开盘前不提前使用当日事件。缺事件日日 K 时，按原始前收和该事件折算关键位，暂停依赖完整复权序列的日线分析。解析结果见 [DailyContext](../web/app/lib/market.ts)。
 - 令原始前收为 P、现价为 Q、每旧股现金为 C、每旧股换得股数为 R。原始涨跌为 Q/P − 1，除权参考价为 (P − C)/R，复权涨跌为 Q/参考价 − 1，税前理论总回报为 (Q×R + C)/P − 1。事件仅累乘到事件前各日的因子，乘数为 P/参考价。已调整的报价昨收不得再次扣现，详见 [权益核验](../web/app/lib/corporateActions.ts)。
@@ -80,6 +81,8 @@ Web 页面通过同域 API 获取数据。历史行情、成交下载和新闻�
 东财和腾讯都提供 L1 聚合切片。东财排除零笔快照，提供切片成交笔数，金额按价格乘股数估算。腾讯约 3 秒一片，沿用上游金额，笔数留空。数据序号表示文件内顺序，原始分页连续性另核对。收盘后有元级快照时优先取腾讯。见[核验流程](quote-trade-verification.md#怎样核对成交明细)。
 
 `#META` 记录来源、粒度、成交笔数和金额口径、末条时间、采集时间，新增核验源、序号核验、核验说明与净差口径（暂停、仅观察、常规段金额相符）。常规段和盘后段分别记录状态、条数、合计、快照、差额和容差，取数前后分别保留北京时间、UTC 采集时间、日额和盘后额。金额以元计，缺失留空。暂停时各窗口净差均为空。回读校验各段与原始行，带核验字段的文件仅在两段均相符时允许按完整行情导入。兼容缺少核验字段的旧 CSV，未授予核验状态。
+
+带核验字段的明细按北京时间核对末条成交和快照，UTC 采集时间不得早于对应事件，取数前后顺序不能倒退，文件采集不得早于快照采集或晚于读取时间。仅当 `成交金额口径=成交价×成交量估算` 时按导出价和股数逐条复核至分。时序或估算冲突时保留原始行并暂停净差。个股刷新失败后导出的文件写入 `快照状态=过期`、`过期原因` 和 `净差口径=暂停`，不改原采集时间、快照或成交行。
 
 [切片资金统计](../web/app/lib/levelOneFlow.ts)复用下载文件的 16 列和 `#META` 交易时段口径。按全量、单条 ≥300 万元、单条 ≥500 万元分别统计，三组有重叠。连续竞价中 `2/B` 为主动买、`1/S` 为主动卖，其他方向及非连续竞价记录计入未知。净差为已分类买额减卖额，未取得已分类金额时留空。覆盖率以已分类金额占总额的比例计算。累计含所有时段，最近 5/15 自然分钟以最后一条常规记录为右端点，左开右闭，与紧邻等长前窗比较。分段趋势按上午、下午分别起算。
 
@@ -261,9 +264,12 @@ A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次�
 [收益记录](../web/app/lib/portfolioEarnings.ts)沿用 `ticklens.portfolio-earnings.v1`，每个市场日按币种记录。快照的 `observedAt` 是 UTC 观察时刻，`quoteTime` 是计入持仓中最早的市场当地报价时刻。`priced/positions` 表示快照覆盖，`closeVerified: true` 表示快照当时全部持仓的收盘核验通过，金额为税费前估算。`observePortfolioEarnings` 另返回本轮 `current`，只在内存中展示。
 
 - 可选 `disputedClocks` 按持仓签名顺序记录各证券争议的交易所时刻，与 `closeTimes` 的采集毫秒一起防止同刻单源或旧标签恢复被撤销的收益。跨日只更正同持仓签名且同币种的已有记录。
+- 可选 `dailyTimes` 记录同一顺序的原始日 K 接收时刻，和 `closeTimes` 一样使用 Unix 毫秒，0 表示缺失。可选 `reviewIssues` 为收盘价格或权益争议所涉证券在签名中的下标，按升序保存，从 0 开始。已撤销的核验金额在 `corrections` 中保留最近 10 次的版本、收益和原观察时间，恢复时递增 `closeVersion`。见[跨日撤销与恢复](earnings-recovery.md)。
 - 可选 `holdingsRevision` 为观察时已确认的持仓版本（正整数）。旧记录缺省保留未知，待保存的更改不借用旧版本。
 - 可选 `retainedCloses` 为已计入的同日沿用核验收盘只数，取值从 1 至 `priced`。与整日沿用早先完整快照分开显示。
-- 可选 `priceIssue: true` 仅用于 `incomplete_quotes` 的价格或权益冲突。`holdings_changed` 表示持仓变化缺少完整流水，其中 `unrecordedExit: true` 表示移除持仓却缺少卖出流水。以上两类状态的盈亏均为空，不计入合计。
+- 可选 `priceIssue: true` 仅用于 `incomplete_quotes` 的价格或权益冲突。`priceIssueReason` 可记录本轮首个冲突的证券和原因，最长 512 字符。`holdings_changed` 表示持仓变化缺少完整流水，其中 `unrecordedExit: true` 表示移除持仓却缺少卖出流水。以上两类状态的盈亏均为空，不计入合计。
+
+[收益存储](../web/app/lib/earningsStorage.ts)可读取原有 `version: 1` 明细与同一账户键的 `version: 2` 字典格式。后者以 `positions` 存持仓签名片段、`signatures` 存有序片段下标数组，日记录的 `signature` 引用该数组。报价及日 K 的时刻无损编码，读回后还原为逐持仓毫秒数组。只读加载不迁移，保存时复用原账户版本校验。异常记录或压缩后仍超出单项 2 MiB 的数据停止自动覆盖。见[容量说明](earnings-capacity.md)。
 
 历史查询向 `POST /api/local-stock-news` 提交 `code`、`limit`、`through`（北京时间 YYYY-MM-DD）。按截止日及前 14 天请求，按发布时间复核后限量。查询失败时禁止替换为最新新闻。
 
@@ -285,6 +291,8 @@ A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次�
 
 分钟回放请求 `scope=all&period=1m&replay=1` 的 `records[].stored` 可选，包含 `revision`、`observedAt`、`state`、`side`、`score`、`price`、`invalidatedTime`。若当前入库行超出请求快照、裁去新变更或缺修订证据，不附终态。客户端分别核对入库终态和变更链，不回写。见[核对规则](replay-consistency.md)。
 
+新增分钟变更带服务端写入的 `captureVersion=forward-v1`。同快照的 `books[]` 可附后台核验的上下限 `upper/lower`、每旧股换股数和派现 `split/cash`，对应来源 `limitSource/actionSource` 和取得时刻 `limitAt/actionAt`。盘口时刻 `at`、行情接收 `receivedAt`、后台核验 `knownAt` 及两类辅助证据时刻均为 Unix 毫秒。浏览器写入只接受有效的一档价量和原始时钟。详见[新增样本与覆盖分母](minute-forward-evidence.md)。
+
 ### 持仓辅助数据
 
 - `GET /api/holding-turnover?code=...` 的 `turnover` 保留金额（元）`amount/median/ratio/sampleCount/reason`，并列成交量（股）`volume/volumeMedian/volumeRatio/volumeSampleCount/volumeReason`、`vwap`（元/股）、`listedAShares`、`turnoverPct`（百分数）、`samples[]`（日期、金额、股数）和 `lunchBreak`。顶层 `profile` 含同日流通股本、报价时刻和源换手率，`profileError` 与 `turnoverError` 分列。`scope=amount` 仍提供量、额及换手证据，仅省略同行和行业。
@@ -293,7 +301,7 @@ A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次�
 
 ### 分钟回放盘口 CSV
 
-[分钟回放](../web/app/features/portfolio/MinuteReplay.tsx)按账户版本读取全部分钟记录，不继承时间线筛选。可只检查事件时序。模拟成交另需本地盘口 CSV（最多 8 MiB），仅在浏览器处理。L1 成交切片不能充当历史盘口。
+[分钟回放](../web/app/features/portfolio/MinuteReplay.tsx)按账户版本读取全部分钟记录，不继承时间线筛选。可只检查事件时序。未选文件时可用证据完整的后台盘口模拟核对相符的新增信号。若选择本地盘口 CSV（最多 8 MiB），该文件独立用于模拟及价格路径，仅在浏览器处理。L1 成交切片不能充当历史盘口。
 
 - [模板与解析](../web/app/lib/minuteReplay.ts)依次要求证券、日期、盘口时刻、接收时刻、买一、买量、卖一、卖量、状态、涨停价、跌停价、每旧股换股数、每旧股派现、行业、波动状态。可追加末列「锁板同价对手成交股数」，表示该股上一条盘口以来的已核验同价对手成交，未知留空。
 - 证券为六位代码或 `US:代码`。两个时间均为当日交易所当地 `HH:mm:ss`，可带三位毫秒。价格按原币，数量按整股，单边缺价留空且量填 0。状态为交易、停牌或未知。涨跌停价格成对提供。换股与派现无事件时明确填 1 和 0，同日条件需一致。行业、波动状态可为空。
@@ -329,10 +337,17 @@ A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次�
 - 持仓导入显式市场、币种、货币符号冲突会拒绝对应行。信号 CSV 附带日期、市场、证券、方向、周期、状态、未读等筛选、时间与条数。首见时间缺失保留未知。
 - `ticklens.screener-research-pool.v1` 条目兼容可选 `renewedAt/hypothesis/invalidation/reviewDate/outcome`。交易复盘兼容可选 `quoteTime/quoteRecordedAt/followUps`。`quoteTime` 保留交易所原始时点，`quoteRecordedAt` 表示用户采用报价的 UTC ISO 时间，仅在原始行情时点与有效操作价均存在时接受。旧备份缺采用时刻不补写。每次复核的 `assessment` 可保存假设、判定和至多 3 个原文引用，字段与校验见[事件复核](research-event-review.md)。复盘恢复仍需通过领域校验。
 
+## 登录会话下的只读数据
+
+- [榜单](monitor-rankings.md)使用 `GET /api/screener?market=CN&source=monitor`，可传 `snapshot=latest` 查看当前进度，或同时传 `version` 和 `symbol` 读该版明细。不含可用版本时显式请求返回 404。切换市场用 US。
+- [同刻量能](monitor-turnover.md)的 `GET /api/holding-turnover` 在有效快照可用时复用，`freshness` 标识 origin、expectedTime、status 和 validUntil。部分或落后时按实际截点解读。
+- [Trade Intel](trade-intel.md)的 `GET /api/trade-intel` 不接受参数，仅开放给绑定账户，返回 `version`、`userId`、`fetchedAt`、`observations`。未配置或账户不符返回 404，来源失败或页面结构异常返回 502。导入只在用户确认后经原复盘保存路径提交。
+
 ## 本机盯盘接口
 
 [Worker 入口](../web/worker/index.ts)仅在配置了独立服务身份时接受主机名为 `127.0.0.1` 的请求，拒绝 Cookie 和 Origin。服务应仅绑定回环地址。两个角色使用各自的 `Authorization: Bearer <token>`，响应均为 `private, no-store`。无配置或主机不符返回 404，凭据错误 401，方法错误 405，参数错误 400，存储或服务异常 503。账户来自服务配置，调用方不能指定其他账户。详见[部署和日常核验](local-monitor.md)。
 
+- `GET /api/ai/research` 只用 reader。详见[研究接口参数与分母](monitor-research.md)。默认五段为 `risk`、`replay`、`versions`、`turnover`、`l1`。单项传 `section`。L1 无 `stock` 时提供持仓查询目录，有代码时才请求该股公开源。版本文件只能由本地脚本离线读取。
 - `GET /api/ai/brief` 只用 reader，通过一次 D1 批读取得 `asOf`、`tradeDates`、`monitor`、`holdingsRevision`、`counts`、`holdings`、`signals`、`notices`、`candidates`。不启动扫描、不写库、不标已读。每只持仓按当前版本返回原币价格、实际价格来源、逐通道质量、日 K 和分钟末价、已有盘口、当日盈亏及已存覆盖。未采集或版本不匹配时 `snapshot=null`。采集时间异常、缺报价采集时间、超出两倍当前采集间隔（至少 60 秒）或盘中跨日时标记 `stale`。该标记不替代各通道的时点和价格检查。
 - `counts` 的分母为活跃持仓。排除过期快照后，`continuousMinutes` 计从 09:31 开始、通过连续性核验的序列，`minutes` 还要求分钟通道处于可用或已收盘状态，`signalEligible` 计本批能提交分钟观察的证券。后者可含零信号。估值、盘口及待确认批次数独立统计。
 - `valuations` 按网页同一复核视图中有效正价格计数。`quality.valuation` 为 verified 或 unavailable，`quality.dayProfit` 另有 provisional（待核验）。仅 verified 计入 `dayProfits` 和正式 `profit`。待核验原因见 `profitIssue`，`estimatedProfit` 可为空。不能使用 `rawPrice` 覆盖被隔离的收盘价。
@@ -345,5 +360,5 @@ A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次�
 - `candidates` 每市场列出独立轮次前 12 名、源、交易日、参考报价、评分依据、模型、样本数、累计策略证据、进度与缺口。状态包括 not-collected、scoring、partial、ready、unavailable。失败可保留原批和原时间。跨时点、盘后回看、交易日不符、超过 5 分钟或采集异常标记过期。
 - `/api/ai/brief` 的美股 `candidates[]` 项与 `/api/ai/candidates?market=US` 分页均返回 `expectedTradeDate`（日期或 `null`）和 `scoreDateStatus`。`aligned`、`lagging`、`future`、`unknown` 分别表示对齐、落后、超前、证据不足。与简报 `batch.tradeDate` 或分页 `tradeDate` 比对，日期对齐不保证报价新鲜。
 - `GET /api/ai/candidates?market=CN|US` 仅 reader，默认读当前版本。跟随 `batch.evidencePath` 可固定简报版本，`cursor` 依次传回 `next`。每页至多 36 行，含完整评分项、页内逐证券事件和当版累计策略统计。新批到达后旧版本索引保留 6 小时，版本不可用时重读简报。后台评分令牌不对外返回。
-- `POST /api/monitor/tick` 只接受 writer。无参数取调度计划，单参数 `stock` 仅处理账户已存持仓或其待投递批次，`scan` 只接受 CN/US，`notified` 配合 `X-Notice-Time` 记录事件首次通知的 UTC 时间。调度端不能提交任意持仓或改写账户数据。
+- `POST /api/monitor/tick` 只接受 writer。无参数取调度计划，其中 `turnovers` 是独立于实时报价的沪深预热队列，单参数 `turnover` 只允许预热指定持仓。单参数 `stock` 仅处理账户已存持仓或其待投递批次，`scan` 只接受 CN/US，`notified` 配合 `X-Notice-Time` 记录事件首次通知的 UTC 时间。调度端不能提交任意持仓或改写账户数据。
 - 浏览器的 `POST /api/holding-signals` 沿用会话及同源校验。`{userId,transportKey:true}` 取得账户传输密钥。观察批次可附 `deliveryId`，成功返回 `{ok,userId,deliveryId,receivedAt}`。同 ID、同载荷重传沿用首次回执，重试标记不计入摘要。同 ID 异载荷拒绝，跨账户隔离。旧客户端不带 ID 时保留原处理方式。持久化批次收到匹配的回执后才能删除。

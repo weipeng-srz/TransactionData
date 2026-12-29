@@ -127,3 +127,125 @@ test("an older tab for one holding does not suppress a fresh dispute for another
   assert.deepEqual(result.days[0].closeTimes, [Date.parse(later), Date.parse(latest)]);
   assert.equal(save(result, clean, latest, positions).days[0].profit, null);
 });
+
+function correctedDaily(fetchedAt, close, updatedAt = fetchedAt) {
+  const revised = { ...bar, close };
+  return quote(fetchedAt, undefined, { candles: [revised], dailyHistory: {
+    ...quote(fetchedAt).dailyHistory, updatedAt, observedAt: date + " 15:02:00", bars: new Map([[date, revised]]),
+  } });
+}
+
+test("first raw-close conflict on Friday, Saturday or Monday before open removes the same 100 CNY", () => {
+  const start = save(empty, { [code]: quote(first) }, first);
+  for (const at of [later, weekend, "2026-12-28T01:00:00Z"]) {
+    const raw = { [code]: correctedDaily(at, 10.90) };
+    const asOf = new Date(at);
+    const reviewed = reviewPortfolioPrices(raw, holdings, asOf);
+    assert.match(reviewed[code].priceReview.issue, /收盘价冲突/);
+    const result = observePortfolioEarnings(start, holdings, reviewed, asOf);
+    const history = reload(result.history);
+    assert.deepEqual(history, result.history);
+    assert.equal(history.days.length, 1);
+    const [row] = history.days;
+    assert.equal(row.date, date);
+    assert.equal(row.priceIssue, true);
+    assert.match(row.priceIssueReason, /600000.*新浪.*11 元.*原始日 K.*10\.9 元/);
+    assert.equal(row.closeVerified, undefined);
+    assert.equal(row.profit, null);
+    assert.equal(row.openingValue, null);
+    assert.deepEqual(row.corrections, [{ version: 1, profit: 100, observedAt: new Date(first).toISOString() }]);
+    assert.equal(summarizeEarnings(history.days, "CNY", "2026-12").profit, null);
+    assert.equal(save(history, raw, at), history, "repeated evidence does not generate another correction");
+    if (at !== later) {
+      assert.equal(result.current.CNY, undefined);
+      assert.equal(save(empty, raw, at), empty);
+      assert.equal(save(start, raw, at, { [code]: { ...stock, cost: 10.1 } }), start);
+      assert.equal(save(start, { [code]: quote(at, undefined, { dailyFetch: "error", dailyHistory: undefined }) }, at), start);
+    }
+  }
+});
+
+test("a later daily correction survives old quotes and old bars independently, until a fresh pair agrees", () => {
+  const start = save(empty, { [code]: quote(first) }, first);
+  const disputed = reload(save(start, { [code]: correctedDaily(first, 10.9, weekend) }, weekend));
+  assert.equal(disputed.days[0].profit, null);
+  assert.deepEqual(disputed.days[0].closeTimes, [Date.parse(first)]);
+  assert.deepEqual(disputed.days[0].dailyTimes, [Date.parse(weekend)]);
+  const after = "2026-12-26T02:00:00Z";
+  for (const stale of [quote(first), quote(after), correctedDaily(first, 11, weekend),
+    { ...correctedDaily(after, 11), retainedClose: { at: after } }]) {
+    assert.equal(save(disputed, { [code]: stale }, after), disputed);
+  }
+  const restored = save(disputed, { [code]: correctedDaily(first, 11, after) }, after);
+  assert.equal(restored.days[0].profit, 100);
+  assert.equal(restored.days[0].closeVerified, true);
+  assert.equal(restored.days[0].closeVersion, 2);
+  assert.equal(restored.days[0].reviewIssues, undefined);
+  assert.equal(restored.days[0].priceIssueReason, undefined);
+  assert.equal(save(restored, { [code]: correctedDaily(after, 10.9, weekend) }, after), restored);
+  assert.deepEqual(reload(restored), restored);
+});
+
+test("a mixed-date portfolio withdraws Friday's conflict and keeps Monday's observation independent", () => {
+  const other = "600001";
+  const positions = { ...holdings, [other]: { ...stock, code: other } };
+  const second = { code: other, dailyHistory: { ...quote(first).dailyHistory, code: other } };
+  const start = save(empty, { [code]: quote(first), [other]: quote(first, undefined, second) }, first, positions);
+  const monday = "2026-12-28T01:31:00Z";
+  const asOf = new Date(monday);
+  const raw = { [code]: correctedDaily(monday, 10.90), [other]: quote(monday, undefined, {
+    ...second, date: "2026-12-28", time: "09:30:59", previousClose: 11, price: 11.5,
+  }) };
+  const result = observePortfolioEarnings(start, positions, reviewPortfolioPrices(raw, positions, asOf), asOf);
+  const [friday, today] = result.history.days;
+  assert.equal(friday.date, date);
+  assert.equal(friday.corrections[0].profit, 200);
+  assert.equal(friday.profit, null);
+  assert.deepEqual(friday.closeTimes, [Date.parse(monday), Date.parse(first)]);
+  assert.equal(today.date, "2026-12-28");
+  assert.equal(today.priced, 1);
+  assert.equal(today.priceIssue, undefined);
+  assert.equal(result.current.CNY, today);
+  assert.deepEqual(reload(result.history), result.history);
+});
+
+test("a US early-close dispute first seen on the holiday withdraws returns even with independent valuation evidence", () => {
+  const day = "2026-12-24", key = "US:AAPL";
+  const positions = { [key]: { ...stock, code: "AAPL", currency: "USD", market: "US" } };
+  const session = { ...bar, date: day };
+  const received = day + "T18:10:00Z";
+  const row = { ...session, code: "AAPL", time: "13:00:00", quoteKind: "delayed", source: "新浪",
+    previousClose: 10, price: 11, fetchedAt: received, status: "ready", candles: [session],
+    realtimeFetch: "ready", dailyFetch: "ready", dailyHistory: { code: "AAPL", covered: true, dataAt: day,
+      priceBasis: "不复权", observedAt: day + " 13:01:00", source: "日 K", updatedAt: received, bars: new Map([[day, session]]) } };
+  const initial = save(empty, { [key]: row }, received, positions);
+  assert.equal(initial.days[0].closeVerified, true);
+  const holiday = new Date("2026-12-25T13:00:00Z");
+  const late = { ...row, dailyHistory: { ...row.dailyHistory, updatedAt: holiday.toISOString(),
+    bars: new Map([[day, { ...session, close: 10.9 }]]), publicClose: { ...session, code: "AAPL",
+      price: 11, time: "13:00:00", observedAt: day + " 13:10:00", provider: "Yahoo Finance" } } };
+  const view = reviewPortfolioPrices({ [key]: late }, positions, holiday);
+  assert.equal(view[key].price, 11);
+  assert.ok(view[key].priceReview.issue);
+  const result = observePortfolioEarnings(initial, positions, view, holiday);
+  assert.equal(result.current.USD, undefined);
+  assert.equal(result.history.days.length, 1);
+  assert.equal(result.history.days[0].date, day);
+  assert.equal(result.history.days[0].corrections[0].profit, 100);
+  assert.equal(summarizeEarnings(result.history.days, "USD").profit, null);
+});
+
+test("a late price dispute over a prior intraday estimate cannot be reversed with an earlier close from a slow tab", () => {
+  const beforeClose = { status: "ready", date, time: "14:55:00", previousClose: 10, price: 10.5 };
+  const saved = recordPortfolioEarnings(empty, holdings, { [code]: beforeClose }, new Date(date + "T06:55:02Z"));
+  assert.equal(saved.days[0].profit, 50);
+  const disputed = reload(save(saved, { [code]: correctedDaily(weekend, 10.9) }, weekend));
+  assert.equal(disputed.days[0].profit, null);
+  assert.equal(disputed.days[0].closeVersion, undefined);
+  assert.deepEqual(disputed.days[0].reviewIssues, [0]);
+  assert.equal(save(disputed, { [code]: quote(first) }, weekend), disputed);
+  const after = "2026-12-26T02:00:00Z";
+  const restored = save(disputed, { [code]: correctedDaily(after, 11) }, after);
+  assert.equal(restored.days[0].profit, 100);
+  assert.equal(restored.days[0].closeVersion, 1);
+});

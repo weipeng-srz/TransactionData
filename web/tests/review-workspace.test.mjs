@@ -6,6 +6,7 @@ import React from "react";
 import * as jsxRuntime from "react/jsx-runtime";
 import ts from "typescript";
 import * as journal from "../app/lib/tradingJournal.ts";
+import * as tradeIntel from "../app/lib/tradeIntel.ts";
 import * as security from "../app/lib/security.ts";
 import { currentObservationQuote } from "../app/features/review/useReviewQuotes.ts";
 
@@ -19,6 +20,7 @@ function memoryStorage() {
 }
 
 function ReviewFollowUp() { return null; }
+function TradeIntelObservations() { return null; }
 function MarketSamples() { return null; }
 function ReviewEditor() { return null; }
 function StrategyLibrary() { return null; }
@@ -84,6 +86,7 @@ function workspace(accountStorage = memoryStorage(), href = "https://example.tes
       if (name === "react/jsx-runtime") return jsxRuntime;
       if (name.endsWith(".css")) return { default: new Proxy({}, { get: (_, key) => key }) };
       if (name === "../../lib/tradingJournal") return journal;
+      if (name === "../../lib/tradeIntel") return tradeIntel;
       if (name === "../../lib/accountStorage") return {
         accountStorage, flushAccountStorageKey: () => flush(), getAccountStorageStatus: () => ({ userId }),
         subscribeAccountStorageChanges: (listener) => { listeners.set("account-storage", listener); return () => listeners.delete("account-storage"); },
@@ -95,6 +98,7 @@ function workspace(accountStorage = memoryStorage(), href = "https://example.tes
       if (name === "../../hooks/useWorkspaceView") return { useWorkspaceView: (_views, initial) => hooks.useState(initial) };
       if (name === "./useJournalCheck") return { useJournalCheck: () => ({ saveStatus: "", checkStatus: "", retryCheck() {} }) };
       if (name === "./ReviewFollowUp") return { default: ReviewFollowUp };
+      if (name === "./TradeIntelObservations") return { default: TradeIntelObservations };
       if (name === "./ReviewInsights") return { MarketSamples, RuleScores: () => null };
       if (name === "../../components/AccountSync") return { AccountConflicts: () => null, AccountDifference: () => null };
       if (name === "./ReviewEditor") return { default: ReviewEditor };
@@ -943,4 +947,41 @@ test("research handoff retains sector locally; stale account controls cannot sub
   assert.equal(recorded.assessment.verdict, "refuted");
   assert.equal(recorded.assessment.thesis, original.thesis);
   assert.equal(recorded.assessment.nextAction, original.nextAction);
+});
+
+test("Trade Intel links only the selected market and appends confirmed observations to the journal key", async () => {
+  const storage = memoryStorage();
+  const original = validEntry();
+  const other = validEntry({ code: "600111", title: "另一只股票" });
+  journal.saveJournal(storage, { ...journal.emptyJournal(), entries: [original, other] });
+  const writes = [];
+  const harness = workspace({ ...storage, setItem: (key, value) => { writes.push(key); storage.setItem(key, value); } });
+  const panel = () => nodes(harness.render(), node => node.type === TradeIntelObservations)[0].props;
+  const entry = { code: "600519", market: "CN", date: "2026-10-13", id: "source-1", reason: "量能不足" };
+  const observations = tradeIntel.parseTradeIntel(JSON.stringify([entry, { ...entry, id: 2, reason: "另一条理由" }]));
+  const preview = tradeIntel.previewTradeIntel(observations, panel().journal, panel().userId);
+  panel().onRelated(observations[0]);
+  assert.match(text(harness.render()), /确认后入场/);
+  assert.doesNotMatch(text(harness.render()), /另一只股票/);
+  assert.deepEqual(writes, []);
+  harness.setUser("bob");
+  assert.equal(await panel().onImport(preview, new Set([0])), false);
+  assert.deepEqual(writes, []);
+  harness.setUser("alice");
+  const updated = { ...original, thesis: "另一窗口已更改" };
+  journal.saveJournal(storage, { ...journal.emptyJournal(), entries: [updated, other] });
+  assert.equal(await panel().onImport(preview, new Set([0])), false);
+  assert.deepEqual(writes, []);
+  assert.match(text(harness.render()), /重新核对预览/);
+  const refreshed = tradeIntel.previewTradeIntel(observations, panel().journal, panel().userId);
+  harness.setFlush(async () => { throw new Error("确认超时"); });
+  assert.equal(await panel().onImport(refreshed, new Set([0])), false);
+  assert.match(text(harness.render()), /确认超时/);
+  harness.setFlush(async () => {});
+  assert.equal(await panel().onImport(refreshed, new Set([0])), true);
+  assert.deepEqual(writes, [journal.JOURNAL_STORAGE_KEY, journal.JOURNAL_STORAGE_KEY]);
+  const saved = journal.readJournal(storage);
+  assert.deepEqual(saved.entries, [updated, other, observations[0]]);
+  assert.match(text(harness.render()), /已新增 1 条 Trade Intel 观察草稿/);
+  harness.unmount();
 });

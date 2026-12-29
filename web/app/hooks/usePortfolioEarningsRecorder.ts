@@ -6,9 +6,10 @@ import {
 } from "../lib/accountStorage";
 
 import { useEffect, useMemo, useState } from "react";
+import { earningsCapacityWarning, earningsStorageWarning, readEarningsHistory, serializeEarningsHistory } from "../lib/earningsStorage";
 import { holdingsStorageKey, type ClosedPosition, type StockHoldings } from "../lib/holdings";
 import {
-  earningsStorageKey, observePortfolioEarnings, parseEarningsHistory, recordPortfolioEarnings,
+  earningsStorageKey, observePortfolioEarnings, recordPortfolioEarnings,
   type EarningsHistory, type EarningsQuote,
 } from "../lib/portfolioEarnings";
 
@@ -18,11 +19,12 @@ export type EarningsRecorderState = {
   holdingsRevision?: number;
   now: Date | null;
   storageError: boolean;
+  storageWarning?: string;
+  capacityWarning?: string;
 };
 
 // The workspace owns recording so opening or closing the calendar never changes
-// which observations are persisted. Storage format and observation rules stay in
-// portfolioEarnings, shared with the existing calculation tests.
+// which observations are persisted.
 export function usePortfolioEarningsRecorder(
   holdings: StockHoldings,
   quotes: Record<string, EarningsQuote>,
@@ -31,28 +33,22 @@ export function usePortfolioEarningsRecorder(
 ): EarningsRecorderState {
   const [history, setHistory] = useState<EarningsHistory>({ version: 1, days: [] });
   const [ready, setReady] = useState(false);
-  const [storageError, setStorageError] = useState(false);
+  const [storageWarning, setStorageWarning] = useState<string>();
+  const [capacityWarning, setCapacityWarning] = useState<string>();
   const [now, setNow] = useState<Date | null>(null);
-
-  // parseEarningsHistory deliberately tolerates malformed rows for display.
-  // An automatic writer may never persist a partial parse over the original.
-  function readHistory(raw: string | null) {
-    if (raw === null) return parseEarningsHistory(null);
-    const value = JSON.parse(raw);
-    const history = parseEarningsHistory(value);
-    if (value?.version !== 1 || !Array.isArray(value.days) || history.days.length !== value.days.length) {
-      throw new Error("收益记录格式异常，请先核对账户");
-    }
-    return history;
-  }
 
   useEffect(() => {
     let stored: EarningsHistory = { version: 1, days: [] };
-    let failed = false;
-    try { stored = readHistory(accountStorage.getItem(earningsStorageKey)); }
-    catch { failed = true; }
+    let warning: string | undefined;
+    let raw: string | null = null;
+    try {
+      raw = accountStorage.getItem(earningsStorageKey);
+      stored = readEarningsHistory(raw);
+    }
+    catch (error) { warning = earningsStorageWarning(error); }
     const frame = requestAnimationFrame(() => {
-      setHistory(stored); setNow(new Date()); setStorageError(failed); setReady(true);
+      setCapacityWarning(earningsCapacityWarning(raw));
+      setHistory(stored); setNow(new Date()); setStorageWarning(warning); setReady(true);
     });
     const timer = window.setInterval(() => setNow(new Date()), 60_000);
     return () => { cancelAnimationFrame(frame); window.clearInterval(timer); };
@@ -61,12 +57,16 @@ export function usePortfolioEarningsRecorder(
   // Never label an optimistic local edit with the previous server revision.
   const holdingsRevision = ready && hydrated && !isAccountStorageKeyPending(holdingsStorageKey)
     ? getConfirmedAccountEntry(holdingsStorageKey)?.revision : undefined;
-  const { history: observed, current } = useMemo(() => ready && hydrated && now
-    ? observePortfolioEarnings(history, holdings, quotes, now, holdingsRevision, closed) : { history, current: {} },
-  [closed, history, holdings, holdingsRevision, hydrated, now, quotes, ready]);
+  // A new receipt can arrive between minute ticks. Use the actual observation
+  // time for both the preview and its evidence checks.
+  const { history: observed, current, asOf } = useMemo(() => {
+    if (!ready || !hydrated || !now) return { history, current: {}, asOf: now };
+    const asOf = new Date();
+    return { ...observePortfolioEarnings(history, holdings, quotes, asOf, holdingsRevision, closed), asOf };
+  }, [closed, history, holdings, holdingsRevision, hydrated, now, quotes, ready]);
 
   useEffect(() => {
-    if (!ready || !hydrated || !now || observed === history) return;
+    if (!ready || !hydrated || !now || (observed === history && !isAccountStorageKeyPending(earningsStorageKey))) return;
     const { userId } = getAccountStorageStatus();
     if (!userId) return;
     let cancelled = false;
@@ -76,47 +76,50 @@ export function usePortfolioEarningsRecorder(
       const initialHoldings = accountStorage.getItem(holdingsStorageKey);
       // Never replace a pending edit, including an unresolved server conflict.
       if (isAccountStorageKeyPending(holdingsStorageKey)) await flushAccountStorageKey(holdingsStorageKey);
-      if (obsolete()) return;
-      const [positionsReady, historyReady] = await Promise.all([
-        refreshAccountStorageKey(holdingsStorageKey), refreshAccountStorageKey(earningsStorageKey),
-      ]);
-      if (obsolete() || !positionsReady || !historyReady || isAccountStorageKeyPending(holdingsStorageKey)
-        || isAccountStorageKeyPending(earningsStorageKey)) return;
-      // useHoldingsSync will provide the newer positions on the next render.
-      if (accountStorage.getItem(holdingsStorageKey) !== initialHoldings) return;
-      const latest = readHistory(accountStorage.getItem(earningsStorageKey));
-      const observedAt = new Date();
-      const updated = recordPortfolioEarnings(latest, holdings, quotes, observedAt, getConfirmedAccountEntry(holdingsStorageKey)?.revision, closed);
-      if (updated !== latest) {
-        // Another window may win between the GET and PUT without Web Locks.
-        // Reuse its history and recompute on the next render with refreshed holdings.
-        const value = JSON.stringify(updated);
-        accountStorage.setItem(earningsStorageKey, value, (server) => {
-          readHistory(server);
-          return server;
-        });
-        await flushAccountStorageKey(earningsStorageKey);
+      // Resolve a lost response with its original mutationId before refreshing.
+      if (!obsolete() && isAccountStorageKeyPending(earningsStorageKey)) await flushAccountStorageKey(earningsStorageKey);
+      // Bound races with another device to two fresh reads/recomputations.
+      // Never retry a stale encoded snapshot against a newer revision.
+      for (let attempt = 0; attempt <= 2 && !obsolete(); attempt++) {
+        const [positionsReady, historyReady] = await Promise.all([
+          refreshAccountStorageKey(holdingsStorageKey), refreshAccountStorageKey(earningsStorageKey),
+        ]);
         if (obsolete()) return;
-        const confirmed = accountStorage.getItem(earningsStorageKey);
-        if (confirmed !== value) {
-          setHistory(readHistory(confirmed));
-          setNow(observedAt);
-          setStorageError(false);
+        if (!positionsReady || !historyReady || isAccountStorageKeyPending(holdingsStorageKey)
+          || isAccountStorageKeyPending(earningsStorageKey)) {
+          setStorageWarning("持仓或收益版本尚未确认，本轮暂未保存。请查看账户同步状态。");
           return;
         }
-      }
-      if (!obsolete()) {
+        // useHoldingsSync will provide the newer positions on the next render.
+        if (accountStorage.getItem(holdingsStorageKey) !== initialHoldings) return;
+        let value = accountStorage.getItem(earningsStorageKey);
+        const latest = readEarningsHistory(value);
+        const observedAt = new Date();
+        const updated = recordPortfolioEarnings(latest, holdings, quotes, observedAt, getConfirmedAccountEntry(holdingsStorageKey)?.revision, closed);
+        if (updated !== latest) {
+          value = serializeEarningsHistory(updated);
+          accountStorage.setItem(earningsStorageKey, value, (server) => {
+            readEarningsHistory(server);
+            return server;
+          });
+          await flushAccountStorageKey(earningsStorageKey);
+          if (obsolete()) return;
+          if (accountStorage.getItem(earningsStorageKey) !== value) continue;
+        }
         setHistory(updated);
         setNow(observedAt);
-        setStorageError(false);
+        setCapacityWarning(earningsCapacityWarning(value));
+        setStorageWarning(undefined);
+        return;
       }
+      if (!obsolete()) setStorageWarning("其他窗口持续更新收益，已保留服务器记录，本轮暂未保存。稍后自动重试。");
     };
     // Serialize the complete read/recompute/write sequence. Without Web Locks
     // the server revision check still protects simultaneous or cross-device writes.
     const operation = navigator.locks ? navigator.locks.request(`${earningsStorageKey}:${userId}`, save) : save();
-    void operation.catch(() => { if (!obsolete()) setStorageError(true); });
+    void operation.catch((error) => { if (!obsolete()) setStorageWarning(earningsStorageWarning(error)); });
     return () => { cancelled = true; };
   }, [closed, history, holdings, hydrated, now, observed, quotes, ready]);
 
-  return { history: observed, current, holdingsRevision, now, storageError };
+  return { history: observed, current, holdingsRevision, now: asOf, storageError: !!storageWarning, storageWarning, capacityWarning };
 }

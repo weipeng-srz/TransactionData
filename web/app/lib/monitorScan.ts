@@ -1,6 +1,6 @@
-import { fetchScreenerFeed } from "./screenerData.ts";
+import { fetchScreenerFeed, screenerModelVersion } from "./screenerData.ts";
 import { usScoreEvidence } from "./screenerSession.ts";
-import { mainBoard, mergeRound, scoreQueue } from "./scanRanking.ts";
+import { mainBoard, mergeRound, scoreQueue, scoringCoverage } from "./scanRanking.ts";
 import { readScan, writeScan } from "./scanPersistence.ts";
 import { validStrategySamples } from "./strategyEvidence.ts";
 import type { ScreenerFeed, ScreenerMarket, ScreenerOpportunity } from "./screenerTypes.ts";
@@ -32,21 +32,21 @@ function validate(feed: ScreenerFeed, market: ScreenerMarket) {
   return feed;
 }
 
-// The full chart and research detail stay in the original D1 batch. Ranking
-// reads only the score, strategies and phase gates. Keep summary evidence for
-// the brief. Never use this reduced representation to answer a detail request.
-function rankBatch(prior: Ranking | undefined, batch: ScreenerFeed, part: string): Ranking {
+// The full chart and phase features stay in the original D1 batch. The list
+// needs 21 closes, the risk penalty and research dimensions for comparisons.
+// Never use this reduced representation to answer a detail request.
+function rankBatch(prior: Ranking | undefined, batch: ScreenerFeed, part: string, replay?: "intermediate"): Ranking {
   const location = new Map(prior?.location);
   const opportunities = batch.opportunities.map(item => {
     if (!location.has(item.symbol)) location.set(item.symbol, part);
-    return { ...item, chart: { dates: [], prices: [], volumes: [] }, riskEvidence: undefined, researchScore: undefined,
+    return { ...item, chart: { dates: item.chart.dates.slice(-21), prices: item.chart.prices.slice(-21), volumes: item.chart.volumes.slice(-21) },
       phaseAnalysis: {
         mainUptrend: { ...item.phaseAnalysis.mainUptrend, features: [] },
         accumulation: { ...item.phaseAnalysis.accumulation, features: [] },
       } };
   });
   const reduced = { ...batch, opportunities };
-  return { version: part, location, feed: prior ? mergeRound(prior.feed, reduced) : reduced };
+  return { version: part, location, feed: prior ? mergeRound(prior.feed, reduced, replay) : reduced };
 }
 
 function remember(key: string, ranking: Ranking) {
@@ -56,14 +56,15 @@ function remember(key: string, ranking: Ranking) {
 }
 
 // An isolate restart replays only the parts referenced by the winning snapshot.
-async function restore(db: D1Database, scope: string, market: ScreenerMarket, parts: string[]) {
+async function restore(db: D1Database, scope: string, market: ScreenerMarket, parts: string[], signal?: AbortSignal) {
   const prior = completed.get(scope);
   if (prior && prior.version === parts.at(-1)) return prior;
   let ranking: Ranking | undefined;
-  for (const part of parts) {
+  for (const [index, part] of parts.entries()) {
+    signal?.throwIfAborted();
     const batch = await readScan<ScreenerFeed>(scope + part, db);
     if (!batch) throw new Error("本轮评分批次已不可用");
-    ranking = rankBatch(ranking, batch, part);
+    ranking = rankBatch(ranking, validate(batch, market), part, index < parts.length - 1 ? "intermediate" : undefined);
   }
   if (!ranking) throw new Error("无评分记录");
   validate(ranking.feed, market);
@@ -72,15 +73,15 @@ async function restore(db: D1Database, scope: string, market: ScreenerMarket, pa
 
 // Rankings and the two percentile labels change after each supplement. All
 // other evidence comes verbatim from the batch that first scored the symbol.
-async function detailRows(db: D1Database, scope: string, ranking: Ranking, offset: number) {
-  const rows = ranking.feed.opportunities.slice(offset, offset + 36);
+async function detailRows(db: D1Database, scope: string, ranking: Ranking, offset: number, count = 36) {
+  const rows = ranking.feed.opportunities.slice(offset, offset + count);
   const symbols = new Set(rows.map(row => row.symbol));
   const parts = [...new Set(rows.map(row => ranking.location.get(row.symbol)))];
   const details = new Map<string, ScreenerOpportunity>();
   for (let i = 0; i < parts.length; i += 4) {
     await Promise.all(parts.slice(i, i + 4).map(async part => {
       const batch = part && await readScan<ScreenerFeed>(scope + part, db);
-      if (!batch || batch.diagnostics.round?.token !== ranking.feed.diagnostics.round?.token
+      if (!batch || batch.market !== ranking.feed.market || batch.diagnostics.round?.token !== ranking.feed.diagnostics.round?.token
         || batch.fetchedAt !== ranking.feed.fetchedAt || batch.diagnostics.modelVersion !== ranking.feed.diagnostics.modelVersion)
         throw new Error("评分原始批次不匹配");
       for (const row of batch.opportunities) if (symbols.has(row.symbol) && ranking.location.get(row.symbol) === part)
@@ -163,4 +164,100 @@ export async function candidatePage(db: D1Database, user: string, market: Screen
     total: feed.opportunities.length, rows, strategySamples, strategyEvidence: feed.strategyEvidence,
     rankStart: offset + 1, startedAt: feed.diagnostics.round?.startedAt, resumed: !!feed.diagnostics.resumedFrom,
     next: offset + rows.length < feed.opportunities.length ? version + ":" + (offset + rows.length) : null };
+}
+
+type RankingPointer = {
+  version: string; market: ScreenerMarket; model: string; fetchedAt: string; tradeDate: string; scored: number;
+};
+type StoredRanking = {
+  batch?: RankingPointer & { pending: number; completedPages: number; totalPages: number };
+  progress?: Progress;
+  lastFinished?: RankingPointer;
+  status: string;
+};
+
+// Exhausted retries or short histories count as completed work, never as scores.
+export function finishedRanking(saved?: StoredRanking | null): RankingPointer | undefined {
+  const batch = saved?.batch;
+  if (!batch || saved?.progress || batch.pending !== 0 || !(batch.totalPages > 0)
+    || batch.completedPages !== batch.totalPages || !batch.scored) return saved?.lastFinished;
+  const { version, market, model, fetchedAt, tradeDate, scored } = batch;
+  return { version, market, model, fetchedAt, tradeDate, scored };
+}
+
+export async function readMonitorRanking(db: D1Database, user: string, market: ScreenerMarket,
+  signal: AbortSignal, latest = false, detail?: { version: string; symbol: string }) {
+  const row = await db.prepare("SELECT payload FROM monitor_snapshots WHERE user_key=? AND key=?")
+    .bind(user, "scan-" + market).first<{ payload: string }>();
+  if (!row) return null;
+  const saved: StoredRanking = JSON.parse(row.payload);
+  const current = saved.batch;
+  if (!current) return null;
+  const scope = await scanScope(user, market);
+  const load = async (version: string) => {
+    signal.throwIfAborted();
+    // Check the durable expiry even on a warm isolate. A version is not a
+    // credential and cannot address a different account or market.
+    const parts = await readScan<string[]>(scope + version + "/parts", db);
+    if (!Array.isArray(parts) || parts.at(-1) !== version || new Set(parts).size !== parts.length
+      || parts.some(part => !/^[0-9a-f-]{36}$/.test(part))) return;
+    const cached = completed.get(scope + "read");
+    const ranking = cached?.version === version ? cached : await restore(db, scope, market, parts, signal);
+    signal.throwIfAborted();
+    const { feed } = ranking;
+    const d = feed.diagnostics;
+    const round = d.round;
+    if (!round?.token || d.modelVersion !== screenerModelVersion || d.roundUnavailable
+      || !Number.isSafeInteger(round.completedPages) || !Number.isSafeInteger(round.totalPages)
+      || round.completedPages < 1 || round.completedPages > round.totalPages
+      || !Number.isFinite(Date.parse(round.startedAt)) || Date.parse(round.startedAt) > Date.now()
+      || !(Date.parse(round.expiresAt) > Date.parse(round.startedAt))
+      || !(Date.parse(feed.fetchedAt) <= Date.now()) || !feed.opportunities.length
+      || !scoringCoverage(feed, false).balanced || (market === "CN" && !scoringCoverage(feed, true).balanced)) return;
+    if (completed.get(scope)?.version !== version) remember(scope + "read", ranking);
+    return { ranking, round, batches: parts.length };
+  };
+  if (detail) {
+    const found = await load(detail.version);
+    if (!found) return null;
+    const { ranking } = found;
+    const index = ranking.feed.opportunities.findIndex(item => item.symbol === detail.symbol);
+    if (index < 0) return null;
+    const [stock] = await detailRows(db, scope, ranking, index, 1);
+    return { version: detail.version, market, fetchedAt: ranking.feed.fetchedAt, stock };
+  }
+  const eligible = (point?: RankingPointer): point is RankingPointer => !!point && point.market === market
+    && point.model === screenerModelVersion && point.scored > 0 && !!point.version
+    && (market !== "US" || usScoreEvidence(point.tradeDate, new Date()).scoreDateStatus === "aligned");
+  const finished = finishedRanking(saved);
+  const prefer = eligible(finished) && (!eligible(current) || finished.tradeDate === current.tradeDate)
+    ? finished : undefined;
+  const choices = !latest && prefer && prefer.version !== current.version ? [prefer, current] : [current];
+  for (const point of choices) {
+    if (!eligible(point)) continue;
+    const found = await load(point.version);
+    if (!found) continue;
+    const { ranking: { feed }, round, batches } = found;
+    const d = feed.diagnostics;
+    if (feed.tradeDate !== point.tradeDate || feed.fetchedAt !== point.fetchedAt
+      || d.analyzedCount !== point.scored || feed.opportunities.some(item => item.audit.modelVersion !== point.model)) return null;
+    const freshUntil = new Date(Math.min(Date.parse(round.expiresAt), Date.parse(round.startedAt) + 300_000,
+      Date.parse(round.freshUntil ?? round.expiresAt))).toISOString();
+    const done = point.version === finished?.version;
+    if (done && (round.completedPages !== round.totalPages || scoreQueue(feed, false).length)) return null;
+    const times = { startedAt: round.startedAt, freshUntil, expiresAt: round.expiresAt,
+      completedPages: round.completedPages, totalPages: round.totalPages, snapshotKind: round.snapshotKind };
+    const monitor = { version: point.version, latestVersion: current.version, finishedVersion: prefer?.version,
+      finished: done, batches, ...times };
+    const failed = saved.status === "unavailable";
+    const warnings = [...d.warnings];
+    if (!done) warnings.push("后台尚未完成全轮评分，仅展示已保存批次");
+    if (failed) warnings.push("最近一次后台更新失败，已保存榜单仅供回看");
+    // Reuse the browser's expiry and validation gates, but never grant it a
+    // continuation token or turn an unfinished scan into complete coverage.
+    return { ...feed, diagnostics: { ...d, checkpoint: undefined, monitor,
+      incomplete: d.incomplete || !done || failed, warnings, roundUnavailable: failed,
+      round: { ...times, token: "" } } };
+  }
+  return null;
 }

@@ -2,6 +2,7 @@ import { candidatePage } from "./monitorScan.ts";
 import { signalArchive } from "./signalArchive.ts";
 import { monitorBrief, validCursor } from "./monitorBrief.ts";
 import { captureCandidates, capturePosition, planMonitor } from "./monitorStore.ts";
+import { captureTurnover, validTurnoverCode } from "./monitorTurnover.ts";
 import { parseStockRoute, stockStorageKey } from "./security.ts";
 
 type MonitorEnv = {
@@ -25,7 +26,8 @@ export async function monitorService(request: Request, env: MonitorEnv) {
   const url = new URL(request.url);
   const history = url.pathname === "/api/ai/history";
   const candidates = url.pathname === "/api/ai/candidates";
-  const read = candidates || history || url.pathname === "/api/ai/brief";
+  const research = url.pathname === "/api/ai/research";
+  const read = candidates || history || research || url.pathname === "/api/ai/brief";
   const user = env.MONITOR_ACCOUNT;
   if (!user || url.hostname !== "127.0.0.1" || (!read && url.pathname !== "/api/monitor/tick")
     || env.MONITOR_READER_SHA256 === env.MONITOR_WRITER_SHA256) return reply({ error: "未启用" }, 404);
@@ -39,6 +41,12 @@ export async function monitorService(request: Request, env: MonitorEnv) {
   const params = url.searchParams;
   const bad = () => reply({ error: "请求参数无效" }, 400);
   try {
+    if (research) {
+      const { readMonitorResearch, researchQuery } = await import("./monitorResearch.ts");
+      const query = researchQuery(params);
+      if (!query) return bad();
+      return reply(await readMonitorResearch(db, user, now, request.signal, query));
+    }
     if (candidates) {
       const market = params.get("market"), cursor = params.get("cursor");
       if ((market !== "CN" && market !== "US") || params.size !== 1 + Number(cursor !== null)
@@ -61,8 +69,10 @@ export async function monitorService(request: Request, env: MonitorEnv) {
     const key = params.get("stock");
     const scan = params.get("scan");
     const notice = params.get("notified");
+    const turnover = params.get("turnover");
     const stock = parseStockRoute(key);
     if (key && stock && stockStorageKey(stock) === key) await capturePosition(db, user, key, request.signal);
+    else if (validTurnoverCode(turnover)) await captureTurnover(db, user, turnover, request.signal);
     else if (scan === "CN" || scan === "US") await captureCandidates(db, user, scan, request.signal);
     else if (notice && notice.length < 100) {
       const delivered = request.headers.get("X-Notice-Time") ?? "";

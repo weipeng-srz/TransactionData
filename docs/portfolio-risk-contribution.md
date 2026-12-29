@@ -4,6 +4,8 @@
 
 [持仓首页](../web/app/components/PortfolioHome.tsx)传入当前账户的全部有效持仓和[复核后的报价](../web/app/features/portfolio/reviewPrices.ts)。搜索、列表筛选和自选股都不改变样本，最多 200 只持仓一并计算。持仓变动待确认时暂停计算。[风险面板](../web/app/features/portfolio/PortfolioRiskPanel.tsx)仅展开时在浏览器中计算，不额外请求行情，不保存结果，不影响账户盈亏。
 
+已配置本机服务时，可用[研究查询](monitor-research.md)复用后台已核验日线。界面与只读端共用分解函数，但采集时刻可能不同。比较前请核对持仓修订、行情和历史时点。美股历史和权益缺口见[补证规则](us-history-coverage.md)。
+
 ## 覆盖范围
 
 按 A 股 CNY、美股 USD 分开计算，不折算汇率。每组同时展示三项覆盖信息。

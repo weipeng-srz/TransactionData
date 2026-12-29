@@ -4,11 +4,15 @@
 
 ## 日常检查
 
+先用 `--brief` 核实心跳和持仓修订，再读[研究摘要](monitor-research.md)。切换主板可直接使用[同一后台榜单](monitor-rankings.md)。[量能预热](monitor-turnover.md)和[分钟证据](minute-forward-evidence.md)由新版调度与 Worker 配合采集。投递异常时按[恢复说明](signal-delivery-recovery.md)检查。
+
 在已配置的机器上，从仓库根目录运行。命令以 JSON 输出账户信息，避免贴到公共日志中。
 
 ```sh
 node web/scripts/monitor.mjs --brief
 node web/scripts/monitor.mjs --brief --after=0
+node web/scripts/monitor.mjs --research
+node web/scripts/monitor.mjs --research --section=l1 --holdings
 node web/scripts/monitor.mjs --history
 node web/scripts/monitor.mjs --archive | node web/scripts/verify-signal-archive.mjs
 launchctl print "gui/$(id -u)/local.trendsight.monitor"
@@ -27,6 +31,13 @@ launchctl print "gui/$(id -u)/local.trendsight.monitor"
 脚本 `--history` 返回原始表的一页，按 `--history --cursor=<next>` 读到 `next=null`。同一快照可重读指定页。修订、已读水位或通知数变化会使旧游标失效。收到 409、下载被截断、没有清单或校验失败时丢弃本轮并重新下载。原始信号归档不含登录凭据、持仓账本或完整数据库，升级前仍需备份 D1。
 
 候选摘要展示每市场前 12 名。跟随 `batch.evidencePath` 用 reader 读取这一版本的全部排名，续页用 `/api/ai/candidates?market=CN&cursor=<next>`，美股改为 US。用 `scored`、`pending`、`failed`、`excluded` 对照 `eligible`。美股还要区分扩展池与涨幅榜报价总数。没有历史策略事件的已评分股票仍保留评分依据。只读调用不推进评分。
+
+## 更新已有实例
+
+1. 核对当前服务使用的端口、工作目录、持久化路径、账户和独立密钥目录。停调度与 Worker，备份原始 D1、环境配置和旧构建。构建会清空 dist，切勿覆盖唯一一份配置。
+2. 复用原有持久化目录，按下方构建和迁移命令确认已应用 0008。无需为本次升级创建新账户、重跑 `--init` 或重复安装 LaunchAgent。只在能访问日志源的 Worker 上启用可选[日志绑定](trade-intel.md)。该绑定独立于盯盘账户设置。
+3. 重连原环境，先启动 Worker，再重启指向新版脚本的原调度程序。检查 `--brief` 的心跳与账户版本、`--research` 各段时点及 `unavailable`。历史风险快照可能要等首次成功采集。观察 `replay.forward.current`，不要补写缺失的旧证据。
+4. 检查榜单版本、切换板块请求数、预热截点和日志预览。仅验证在线联查时无需确认导入。已有持仓若不符合严格读写契约，应先[导出并预览修复](position-recovery.md)。
 
 ## 首次部署
 

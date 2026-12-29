@@ -37,6 +37,7 @@ function screen(component, { props, rows = [], entries = [], confirm, logout, re
     "./AppearanceProvider": { useAppearance: () => ({ appearance: "light" }) },
     "./SiteBanner": { default: () => null },
     "./AccountSync": { AccountSyncHistory: () => null },
+    "./PositionRecovery": { default: () => null },
     "./Auth.module.css": { default: {} },
     "../lib/authClient": { ...auth, authRequest: url => { requests.push(url); return request?.(url); } },
     "../lib/accountComparison": { accountCategory },

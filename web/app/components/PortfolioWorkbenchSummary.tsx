@@ -8,7 +8,7 @@ import { createRequestDeadline } from "../lib/requestDeadline";
 import {
   buildPortfolioSignalAvailability,
   discoveryReviewPool,
-  selectPortfolioDiscoveryIdeas,
+  reviewPortfolioDiscovery,
   type PortfolioWorkbenchActionName,
   type PortfolioWorkbenchDigest,
 } from "../lib/portfolioWorkbench";
@@ -31,6 +31,30 @@ const markets: StockMarket[] = ["CN", "US"];
 const actionPageSize = 6;
 const holdingPageSize = 8;
 
+export async function readDiscoveryFeed(market: StockMarket, latest: boolean, signal: AbortSignal) {
+  const endpoint = `/api/screener?market=${market}`;
+  let response = await fetch(endpoint + "&source=monitor" + (latest ? "&snapshot=latest" : ""), { signal, cache: "no-store" });
+  // Only a confirmed cache miss can start a separate scan. A timeout or an account
+  // error must not silently start a second scan or replace the last ranking.
+  if (response.status === 404) {
+    response = await fetch(endpoint + (latest ? "&refresh=1" : ""), { signal });
+  }
+  const payload = await response.json() as ScreenerFeed & { error?: string };
+  if (!response.ok || payload?.market !== market || !Array.isArray(payload.opportunities) || !payload.diagnostics) {
+    throw new Error(payload?.error || `${marketName(market)}选股数据暂不可用`);
+  }
+  return payload;
+}
+
+function marketStamp(market: StockMarket, value?: string) {
+  const timestamp = Date.parse(value ?? "");
+  if (!Number.isFinite(timestamp)) return "时点未知";
+  return new Date(timestamp).toLocaleString("zh-CN", {
+    month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+    timeZone: market === "US" ? "America/New_York" : "Asia/Shanghai", hourCycle: "h23",
+  });
+}
+
 // Each market finishes independently. Leaving the review tab cancels only unfinished work.
 function useDiscoveryMarket(
   market: StockMarket,
@@ -43,14 +67,7 @@ function useDiscoveryMarket(
     if (!loading) return;
     const controller = new AbortController();
     const deadline = createRequestDeadline(controller.signal, 25_000);
-    void deadline.run(async () => {
-      const response = await fetch(`/api/screener?market=${market}${refresh ? "&refresh=1" : ""}`, { signal: deadline.signal });
-      const payload = await response.json() as ScreenerFeed & { error?: string };
-      if (!response.ok || payload?.market !== market || !Array.isArray(payload.opportunities) || !payload.diagnostics) {
-        throw new Error(payload?.error || `${marketName(market)}选股数据暂不可用`);
-      }
-      return payload;
-    }).then((payload) => {
+    void deadline.run(() => readDiscoveryFeed(market, refresh, deadline.signal)).then((payload) => {
       if (controller.signal.aborted) return;
       setReviewTime(new Date());
       setDiscovery((current) => ({
@@ -60,7 +77,7 @@ function useDiscoveryMarket(
       }));
     }).catch((reason) => {
       if (controller.signal.aborted) return;
-      const message = deadline.signal.aborted ? "候选扫描超过 25 秒"
+      const message = deadline.signal.aborted ? "读取候选超过 25 秒"
         : reason instanceof Error ? reason.message : "选股数据暂不可用";
       setDiscovery((current) => ({
         ...current,
@@ -105,23 +122,33 @@ export default function PortfolioWorkbenchSummary({
   const [reviewTime, setReviewTime] = useState(() => new Date());
   const { CN, US } = discovery.feeds;
   const cnTargets = useMemo(() => CN && { ...CN, opportunities: discoveryReviewPool(CN, watchlist).slice(0, 3) }, [CN, watchlist]);
-  const cnIssue = CN && candidateSnapshotIssue(CN, reviewTime);
-  const usIssue = US && candidateSnapshotIssue(US, reviewTime);
-  const checks = useCandidateQuotes(cnTargets, null, Boolean(!active || cnIssue || !cnTargets?.opportunities.length));
-  const ideas = useMemo(() => selectPortfolioDiscoveryIdeas({
-    CN: cnTargets && { ...cnTargets, opportunities: cnTargets.opportunities.map(stock => ({ ...stock, check: checks?.[stock.symbol] })) },
-    US,
-  }, watchlist, 6, reviewTime), [cnTargets, checks, US, watchlist, reviewTime]);
+  const usTargets = useMemo(() => US && { ...US, opportunities: discoveryReviewPool(US, watchlist).slice(0, 3) }, [US, watchlist]);
+  const cnIssue = CN && (discovery.markets.CN === "ready" ? candidateSnapshotIssue(CN, reviewTime) : "上版仅供回看");
+  const usIssue = US && (discovery.markets.US === "ready" ? candidateSnapshotIssue(US, reviewTime) : "上版仅供回看");
+  const cnChecks = useCandidateQuotes(cnTargets, null, Boolean(!active || cnIssue || !cnTargets?.opportunities.length));
+  const usChecks = useCandidateQuotes(usTargets, null, Boolean(!active || usIssue || !usTargets?.opportunities.length));
+  const { ideas, verified, invalid } = useMemo(() => reviewPortfolioDiscovery({
+    CN: cnTargets && { ...cnTargets, opportunities: cnTargets.opportunities.map(stock => ({ ...stock, check: cnChecks?.[stock.symbol] })) },
+    US: usTargets && { ...usTargets, opportunities: usTargets.opportunities.map(stock => ({ ...stock, check: usChecks?.[stock.symbol] })) },
+  }, watchlist, 6, reviewTime), [cnTargets, cnChecks, usTargets, usChecks, watchlist, reviewTime]);
 
   useEffect(() => {
     const tick = () => { if (!document.hidden) setReviewTime(new Date()); };
-    const timer = window.setInterval(tick, 15_000);
+    const next = Math.min(reviewTime.getTime() + 15_000,
+      ...[cnTargets, usTargets].flatMap(feed => feed ? [
+        Date.parse(feed.fetchedAt) + 300_000, Date.parse(feed.diagnostics.round?.freshUntil ?? ""),
+        ...feed.opportunities.map(stock => Date.parse(stock.quoteEvidence?.capturedAt ?? "") + 300_000),
+      ] : []).filter(time => time > reviewTime.getTime()),
+      ...[cnChecks, usChecks].flatMap(checks => Object.values(checks ?? {}).map(check => check.validUntil ?? 0))
+        .filter(time => time > reviewTime.getTime()),
+    );
+    const timer = window.setTimeout(tick, Math.max(0, next - Date.now()));
     document.addEventListener("visibilitychange", tick);
     return () => {
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", tick);
     };
-  }, []);
+  }, [reviewTime, cnTargets, usTargets, cnChecks, usChecks]);
 
   useDiscoveryMarket("CN", active && discovery.markets.CN === "loading", manualScan, setDiscovery, setReviewTime);
   useDiscoveryMarket("US", active && discovery.markets.US === "loading", manualScan, setDiscovery, setReviewTime);
@@ -170,7 +197,6 @@ export default function PortfolioWorkbenchSummary({
       requested.forEach((market) => {
         nextMarkets[market] = "loading";
         delete nextErrors[market];
-        delete feeds[market];
       });
       return { feeds, markets: nextMarkets, errors: nextErrors };
     });
@@ -199,8 +225,9 @@ export default function PortfolioWorkbenchSummary({
         </div>
         <div className={styles.asOf}>
           <div className={styles.statusItems}>
-            <strong>行情可用 {digest.quoteCoverage.ready + digest.quoteCoverage.partial}/{digest.quoteCoverage.tracked || 0}</strong>
-            {digest.quoteCoverage.partial > 0 && <span>部分可用 {digest.quoteCoverage.partial} 只</span>}
+            <strong>可估值 {digest.quoteCoverage.priced}/{digest.quoteCoverage.tracked}</strong>
+            <span>行情请求成功 {digest.quoteCoverage.ready + digest.quoteCoverage.partial}/{digest.quoteCoverage.tracked}</span>
+            {digest.quoteCoverage.partial > 0 && <span>资料不完整 {digest.quoteCoverage.partial} 只</span>}
             {digest.quoteCoverage.loading > 0 && <span>加载中 {digest.quoteCoverage.loading} 只</span>}
             {digest.quoteCoverage.failed > 0 && <span className={styles.issue}>失败 {digest.quoteCoverage.failed} 只</span>}
             {digest.quoteCoverage.lagging > 0 && <span className={styles.issue}>落后同市场 {digest.quoteCoverage.lagging} 只</span>}
@@ -393,28 +420,46 @@ export default function PortfolioWorkbenchSummary({
       </div>
 
       <article className={`${styles.panel} ${styles.discoveryPanel} platform-mobile-visibility`} data-active={mobileChapter === "discovery"}>
-        <PanelHeader eyebrow="DISCOVERY" title="新票研究候选" meta="快照有效期 5 分钟" />
+        <PanelHeader eyebrow="DISCOVERY" title="新票研究候选" meta="评分快照最多 5 分钟 · 独立核验最多 2 分钟" />
         <div className={styles.discoveryStatus} role="status">
           <div>
             <div className={styles.statusItems}>
               <span>A 股 · {cnIssue || marketLoadText(discovery.markets.CN)}</span>
               <span>美股 · {usIssue || marketLoadText(discovery.markets.US)}</span>
             </div>
-            {CN && <small>本批剔除封板股 {CN.opportunities.filter(stock => stock.limitStatus?.state === "sealed").length} 只
-              {cnTargets && !cnIssue && ` · 核验分时 ${cnTargets.opportunities.length} 只 · 通过 ${ideas.filter(idea => idea.market === "CN").length} 只`}
-            </small>}
-            {US?.opportunities.some(stock => stock.quoteEvidence?.session.includes("日 K")) && <small>美股仅有日 K 参考价的样本不列入分级候选。</small>}
+            {markets.map(market => {
+              const feed = discovery.feeds[market];
+              if (!feed) return null;
+              const monitor = feed.diagnostics.monitor;
+              const targets = market === "CN" ? cnTargets : usTargets;
+              const issue = market === "CN" ? cnIssue : usIssue;
+              return <small key={market}>{marketName(market)} · {market === "US" ? "美东" : "北京"}{" "}
+                {monitor ? `后台${monitor.finished ? "完成榜单" : "评分中"} · ${feed.diagnostics.analyzedCount} 只已评分 · ${marketStamp(market, monitor.startedAt)} 起 · 报价有效至 ${marketStamp(market, monitor.freshUntil)}` : `快照采集 ${marketStamp(market, feed.fetchedAt)}`}
+                {market === "CN" && ` · 剔除封板股 ${feed.opportunities.filter(stock => stock.limitStatus?.state === "sealed").length} 只`}
+                {targets && !issue && ` · 预筛 ${targets.opportunities.length} 只 · 行情核验通过 ${verified[market]} 只 · 计划有效 ${ideas.filter(idea => idea.market === market).length} 只`}
+              </small>;
+            })}
             {discoveryErrors.length ? <small>{discoveryErrors.join("；")}</small> : null}
           </div>
           {!discoveryLoading && discoveryHasError && <button type="button" onClick={() => retryDiscovery(true)}>重试失败市场</button>}
-          {!discoveryLoading && (CN || US) && <button type="button" onClick={() => retryDiscovery(false)}>刷新候选</button>}
+          {!discoveryLoading && (CN || US) && <button type="button" onClick={() => retryDiscovery(false)}>读取最新榜单</button>}
         </div>
+        {invalid.map(item => <div key={`${item.market}:${item.symbol}`} className={styles.discoveryStatus}>
+          <div>
+            <strong>{item.name} · {item.symbol} · 计划失效，已移出当前候选</strong>
+            <small>评分价 {formatUnitPrice(item.price, item.currency)} · {item.check?.firstStop?.date ?? item.check?.date} {item.check?.firstStop?.time ?? item.check?.time} 核验价 {formatUnitPrice(item.check?.firstStop?.price ?? item.check?.price, item.currency)} 已触及失效位 {formatUnitPrice(item.plan.stopPrice, item.currency)}</small>
+          </div>
+          <button type="button" onClick={() => onOpenStock(stockRouteKey({ code: item.symbol, market: item.market }))}>查看行情</button>
+        </div>)}
         {ideas.length ? (
           <div className={styles.ideaGrid}>
             {ideas.map((idea) => (
               <div key={`${idea.market}:${idea.symbol}`} className={styles.ideaCard}>
-                <header><span>{idea.market === "US" ? "美股" : "A股"} · {idea.sector} · 报价 {idea.check?.date || idea.quoteEvidence?.tradeDate} {idea.check?.time || idea.quoteEvidence?.time}</span><b>{idea.recommendation === "强烈关注" ? "A级候选" : "B级候选"}</b></header>
+                <header><span>{idea.market === "US" ? "美股 · 美东时间" : "A 股 · 北京时间"} · {idea.sector}</span><b>{idea.recommendation === "强烈关注" ? "A级候选" : "B级候选"}</b></header>
                 <button type="button" onClick={() => onOpenStock(stockRouteKey({ code: idea.symbol, market: idea.market }))}><strong>{idea.name}</strong><small>{idea.symbol} · {idea.signal}</small></button>
+                <p>评分价 {formatUnitPrice(idea.price, idea.currency)} · {idea.quoteEvidence?.tradeDate} {idea.quoteEvidence?.time || (idea.market === "US" ? "日 K" : "时点待核验")} · 采集 {marketStamp(idea.market, idea.quoteEvidence?.capturedAt)}<br />
+                  核验价 {formatUnitPrice(idea.check?.price, idea.currency)} · {idea.check?.date} {idea.check?.time} · {idea.check?.source}
+                </p>
                 <div><span><small>评分 /100</small><b>{idea.score}</b></span><span><small>风险 /100 ↑</small><b>{idea.risk}</b></span><span><small>风险收益比</small><b>{idea.plan.rewardRisk.toFixed(1)}x</b></span><span><small>成交额</small><b>{idea.amount}</b></span></div>
                 <p>模型研究候选，非买入建议。观察 {formatUnitPrice(idea.plan.watchLow, idea.currency)}–{formatUnitPrice(idea.plan.watchHigh, idea.currency)}；失效/止损参考 {formatUnitPrice(idea.plan.stopPrice, idea.currency)}。</p>
                 <footer><span>模型 {idea.audit.modelVersion} · 完整度 {idea.audit.completeness}%</span><button type="button" onClick={() => onAddStock({ code: idea.symbol, name: idea.name, market: idea.market, currency: idea.currency, addedAt: new Date().toISOString() })}>＋ 加入自选</button></footer>
@@ -422,12 +467,24 @@ export default function PortfolioWorkbenchSummary({
             ))}
           </div>
         ) : discoveryLoading ? <div className={styles.discoveryLoading}>候选按市场渐进返回，已完成的市场会立即展示…</div>
-          : discoveryHasError || cnIssue || usIssue ? <EmptyCopy>候选扫描不完整，请重试或刷新后再核对。</EmptyCopy>
+          : discoveryHasError ? <EmptyCopy>部分榜单未取得，已列出失败市场及原因。</EmptyCopy>
+          : cnIssue && usIssue ? <EmptyCopy>当前两市均无可分级的实时快照，可继续查看收盘研究。</EmptyCopy>
           : <EmptyCopy>本批暂无通过报价、交易状态和模型门槛的候选。可在智能选股中查看未核验样本。</EmptyCopy>}
+        {US && <div className={styles.discoveryFooter}>
+          <div>
+            <strong>美股收盘研究 · 评分截至 {US.tradeDate || "日期待核验"}</strong>
+            <div>日 K 仅作评分参考。常规盘独立核验通过后才参与当前分级。</div>
+            {usTargets?.opportunities.map(item => <div key={item.symbol}>
+              {item.symbol} · {formatUnitPrice(item.price, item.currency)} · 评分 {item.score}
+              {!usIssue && usChecks?.[item.symbol]?.reason ? ` · ${usChecks[item.symbol].reason}` : ""}
+            </div>)}
+          </div>
+          <Link href="/screener?market=US">查看美股收盘研究 →</Link>
+        </div>}
         <div className={styles.discoveryFooter}>
           <details>
             <summary>候选范围与使用限制</summary>
-            <p>排除自选、ST、封板和停牌股。A 股预筛前三另核报价和分时。</p>
+            <p>排除自选、ST、封板和停牌股。各市场预筛前三独立核验。A 股检查报价、卖盘和分时，美股核对两源同分钟同累计股数报价及前收。</p>
             <p>候选未考虑个人现金、行业敞口和风险预算，不提供建议仓位。</p>
           </details>
           <Link href="/screener">打开智能选股 <b aria-hidden="true">→</b></Link>
@@ -502,8 +559,8 @@ function newsEmptyText(coverage: PortfolioWorkbenchDigest["newsCoverage"]): stri
 function marketLoadText(status: MarketLoadState): string {
   if (status === "ready") return "已就绪";
   if (status === "error") return "失败";
-  if (status === "loading") return "扫描中";
-  return "待扫描";
+  if (status === "loading") return "读取中";
+  return "待读取";
 }
 
 function marketName(market: StockMarket): string {

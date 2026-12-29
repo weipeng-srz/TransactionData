@@ -65,7 +65,7 @@ const tableRows: TableRow[] = [
   { key: "fixedAssets", label: "固定资产", group: "资产质量", source: "balance", format: "amount", formula: "资产负债表期末固定资产" },
   { key: "constructionInProgress", label: "在建工程", group: "资产质量", source: "balance", format: "amount", formula: "资产负债表期末在建工程" },
   { key: "cash", label: "货币资金", group: "偿债能力", source: "balance", format: "amount", formula: "资产负债表期末货币资金" },
-  { key: "interestBearingDebt", label: "有息负债", group: "偿债能力", source: "balance", format: "amount", formula: "短期借款 + 长期借款 + 应付债券 + 一年内到期非流动负债 + 租赁负债" },
+  { key: "interestBearingDebt", label: "有息负债", group: "偿债能力", source: "balance", format: "amount", formula: "A 股按短期借款、长期借款、应付债券、一年内到期非流动负债和租赁负债合计。美股按短期借款、长期债务流动与非流动部分和融资租赁负债合计。缺项时留空。" },
   { key: "netDebt", label: "净负债", group: "偿债能力", source: "balance", format: "amount", formula: "有息负债 - 货币资金" },
   { key: "currentRatio", label: "流动比率", group: "偿债能力", source: "balance", format: "ratio", formula: "流动资产 ÷ 流动负债" },
   { key: "quickRatio", label: "速动比率", group: "偿债能力", source: "balance", format: "ratio", formula: "速动资产 ÷ 流动负债" },
@@ -92,17 +92,17 @@ function FinancialDashboard({ dataset, load, currency = "CNY" }: { dataset: Fina
     return () => cancelAnimationFrame(frame);
   }, [hasAnalysis, financialView]);
 
+  const periods = useMemo(() => dataset.analysis.periods.map(checkDebtCoverage), [dataset.analysis.periods]);
   const visiblePeriods = useMemo(() => {
-    const periods = dataset.analysis.periods;
     if (range === "8q") return periods.slice(0, 8).reverse();
     if (range === "12q") return periods.slice(0, 12).reverse();
     const years = range === "5y" ? 5 : 10;
     return periods.filter((period) => period.quarter === 4).slice(0, years).reverse();
-  }, [dataset.analysis.periods, range]);
+  }, [periods, range]);
   const latest = visiblePeriods.at(-1);
   const effectiveMode: FinancialViewMode = range.endsWith("y") ? "cumulative" : mode;
   const diagnosticPeriods = useMemo(() => latest
-    ? dataset.analysis.periods.slice(dataset.analysis.periods.indexOf(latest)) : [], [dataset.analysis.periods, latest]);
+    ? periods.slice(periods.indexOf(latest)) : [], [periods, latest]);
   const signals = useMemo(() => buildSignals(diagnosticPeriods), [diagnosticPeriods]);
   const conclusions = latest ? buildConclusions(latest, dataset, diagnosticPeriods) : [];
   const labels = visiblePeriods.map(shortPeriodLabel);
@@ -258,6 +258,7 @@ function FinancialDashboard({ dataset, load, currency = "CNY" }: { dataset: Fina
             </FinanceChartCard>
             <FinanceChartCard id="finance-assets" title="资产负债与经营质量" subtitle="各项首个非零期末值设为 100，原值见明细">
               <FinancialChart labels={labels} series={indexedQualitySeries} leftUnit="指数" ariaLabel="应收账款、存货、合同负债和有息负债指数趋势" />
+              {renderDebtCoverage(visiblePeriods, currency)}
             </FinanceChartCard>
             <section className="finance-signal-card" id="finance-signals">
               <header><div><p className="eyebrow">单季度 · {latest.reportDate}</p><h4>异常与改善信号</h4></div><span>{signals.length} 条</span></header>
@@ -321,6 +322,7 @@ function FinancialDashboard({ dataset, load, currency = "CNY" }: { dataset: Fina
                     <tbody>{renderTableRows(tableRows, visiblePeriods, effectiveMode, displayMode, activeMetric?.key ?? null, setExpandedMetric, currency)}</tbody>
                   </table>
                 </div>
+                {renderDebtCoverage(visiblePeriods, currency)}
                 <p className="finance-table-note">
                   {currency === "USD"
                     ? "按公司财政年度 FY 标注。单季优先采用 SEC 单季披露值，缺失时由同一财年累计值差分。TTM 须四季齐全，财年末优先采用年报累计值。"
@@ -688,6 +690,43 @@ function followsQuarter(current: FinancialAnalysisPeriod, previous: FinancialAna
   return (current.fiscalYear - previous.fiscalYear) * 4 + current.quarter - previous.quarter === 1;
 }
 
+function checkDebtCoverage(period: FinancialAnalysisPeriod): FinancialAnalysisPeriod {
+  // Older cached responses may contain partial totals and comparisons without any evidence.
+  if (period.debtCoverage) return period;
+  const missing = { interestBearingDebt: null, netDebt: null };
+  return {
+    ...period,
+    balance: { ...period.balance, ...missing },
+    balanceYoY: { ...period.balanceYoY, ...missing },
+    balanceQoQ: { ...period.balanceQoQ, ...missing },
+  };
+}
+
+function renderDebtCoverage(periods: FinancialAnalysisPeriod[], currency: StockCurrency) {
+  const latest = periods.at(-1);
+  if (!latest) return null;
+  const yearAgo = periods.find(item => item.fiscalYear === latest.fiscalYear - 1 && item.quarter === latest.quarter);
+  const issue = latest.balance.interestBearingDebt == null
+    ? "本期分项不全，有息负债、净负债及相关增速留空"
+    : yearAgo && yearAgo.balance.interestBearingDebt == null
+      ? "去年同期分项不全，债务同比留空"
+      : yearAgo?.balance.interestBearingDebt === 0
+        ? "去年同期有息负债为零，同比留空"
+        : latest.balance.cash == null ? "本期缺少货币资金，净负债留空" : "";
+  const reasons = { unavailable: "来源未提供", unreported: "本期未列值", invalid: "数据异常" };
+  return <details className="finance-table-note">
+    <summary>查看有息负债分项{issue && ` · ${issue}`}</summary>
+    {[...periods].reverse().map(({ reportDate, debtCoverage }) => {
+      if (!debtCoverage) return <p key={reportDate}>{reportDate} · 旧数据缺少分项记录，请刷新财报。</p>;
+      const { parts, total, knownSubtotal } = debtCoverage;
+      return <p key={reportDate}>
+        <strong>{reportDate} · {total == null ? "已知小计" : "合计"} {formatAmount(knownSubtotal, currency)}</strong>
+        {" · "}{parts.map(part => `${part.label} ${part.status === "reported" ? formatAmount(part.value, currency) : reasons[part.status]}`).join("，")}
+      </p>;
+    })}
+  </details>;
+}
+
 function buildSignals(periods: FinancialAnalysisPeriod[]) {
   const latest = periods[0];
   const previous = periods[1];
@@ -714,7 +753,8 @@ function buildSignals(periods: FinancialAnalysisPeriod[]) {
   const parentProfit = latest.single.parentNetProfit;
   const deductProfit = latest.single.deductNetProfit;
   if (parentProfit != null && parentProfit > 0 && deductProfit != null && deductProfit / parentProfit < 0.7) signals.push({ title: "非经常性损益依赖", evidence: `扣非净利润仅占归母净利润 ${formatPercent((deductProfit / parentProfit) * 100, false)}。`, tone: "watch" });
-  if (latest.balanceYoY.interestBearingDebt != null && revenueGrowth != null && latest.balanceYoY.interestBearingDebt > revenueGrowth + 20) signals.push({ title: "债务扩张", evidence: `有息负债同比 ${formatPercent(latest.balanceYoY.interestBearingDebt)}，明显快于营收。`, tone: "watch" });
+  const debtGrowth = latest.balanceYoY.interestBearingDebt;
+  if (debtGrowth != null && debtGrowth > 0 && revenueGrowth != null && debtGrowth > revenueGrowth + 20) signals.push({ title: "债务扩张", evidence: `有息负债同比 ${formatPercent(debtGrowth)}，明显快于营收。`, tone: "watch" });
   if ((latest.singleYoY.capex ?? 0) > 30 && ((latest.balanceYoY.constructionInProgress ?? 0) > 20 || (latest.balanceYoY.fixedAssets ?? 0) > 20)) signals.push({ title: "扩产投入增强", evidence: `资本开支同比 ${formatPercent(latest.singleYoY.capex)}，固定资产/在建工程同步增加。`, tone: "positive" });
   if ((latest.balanceYoY.contractLiabilities ?? 0) > 30) signals.push({ title: "订单先行线索", evidence: `合同负债同比 ${formatPercent(latest.balanceYoY.contractLiabilities)}，可能反映预收或订单增加。`, tone: "positive" });
   const goodwillRatio = ratio(latest.balance.goodwill, latest.balance.parentEquity);

@@ -9,13 +9,15 @@ export type CorporateAction = {
   date: string;
   cash: number; // gross cash in quote currency per OLD share
   ratio: number; // new shares per OLD share
-  source: "新浪美股复权" | "Cboe BZX";
+  source: "新浪美股复权" | "Cboe BZX" | "OCC 60438";
 };
 
 // Exchange corrections take precedence over a missing or subsequently backfilled event.
 // https://www.cboe.com/us/equities/notices/newlistings/ — 2026-12-21 13:46:28 ET
 const corrections: ReadonlyMap<string, CorporateAction[]> = new Map([
   ["LNOK", [{ date: "2026-12-21", cash: 3.77718462, ratio: 1, source: "Cboe BZX" }]],
+  // https://infomemo.theocc.com/infomemos?number=60438 — gross short-term capital gain per MUU share.
+  ["MUU", [{ date: "2026-12-10", cash: 0.49981, ratio: 1, source: "OCC 60438" }]],
 ]);
 
 export function exchangeCorrections(code: string) {
@@ -42,7 +44,7 @@ export function readCorporateAction(date: string, cells: Map<string, string>): C
   const source = cells.get("权益来源");
   const cash = Number(cells.get("旧股派现") || NaN);
   const ratio = Number(cells.get("新旧股比") || NaN);
-  if ((source !== "新浪美股复权" && source !== "Cboe BZX") || !Number.isFinite(cash) || cash < 0
+  if ((source !== "新浪美股复权" && source !== "Cboe BZX" && source !== "OCC 60438") || !Number.isFinite(cash) || cash < 0
     || !Number.isFinite(ratio) || ratio <= 0 || (!cash && ratio === 1)) return;
   return { date, cash, ratio, source };
 }

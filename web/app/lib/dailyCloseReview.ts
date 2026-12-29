@@ -73,8 +73,15 @@ export function reviewDailyClose(
   const conflict = Boolean(conflictDate);
   const pendingUSClose = market === "US" && postClose && !verified
     && (quote?.date === session?.date || history?.dataAt === session?.date);
+  // A pair of equal regular closes can price a holding. The Tencent scale
+  // evidence never attests to the separate raw daily bar, returns or signals.
+  const check = quote?.crossCheck;
+  const rounding = market === "US" && postClose && !conflict && quote?.date === session?.date
+    && !quote?.quoteRefreshFailed && check?.status === "matched" && check.settlement?.ohlc === "rounding-candidate";
+  const precision = rounding ? "新浪与腾讯收盘价一致，开高低存在舍入候选"
+    + (verified ? "，另经原始日 K 核验" : "，仅供估值") + " · " : "";
   return { date: session?.date ?? "", postClose, verified, conflict, conflictDate, pendingUSClose, evidence,
-    reason: evidence ? reason + " · " + evidence.detail : reason };
+    reason: precision + (evidence ? reason + " · " + evidence.detail : reason) };
 }
 
 // Only the last opened session can require a live close quote. Never promote a

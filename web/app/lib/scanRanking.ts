@@ -89,7 +89,7 @@ export function scoringEstimate(feed: ScreenerFeed, pending: number, rate: numbe
   return `按本轮速度预计剩余 ${seconds} 秒（不含失败重试）${warning}`;
 }
 
-export function mergeRound(current: ScreenerFeed, next: ScreenerFeed): ScreenerFeed {
+export function mergeRound(current: ScreenerFeed, next: ScreenerFeed, replay?: "intermediate"): ScreenerFeed {
   const a = current.diagnostics;
   const b = next.diagnostics;
   const batch = b.sampling;
@@ -112,24 +112,27 @@ export function mergeRound(current: ScreenerFeed, next: ScreenerFeed): ScreenerF
   let evidence = {};
   {
     // Recompute from events. Batch medians cannot be combined by averaging.
+    // During cold replay the prior batches have each already been validated.
+    // Validate the full combined history again before publishing the final rank.
     if (current.strategySamples && next.strategySamples
-      && validStrategySamples(current.strategySamples, new Set(byCode.keys()), current.tradeDate, current.market)
+      && (replay || validStrategySamples(current.strategySamples, new Set(byCode.keys()), current.tradeDate, current.market))
       && validStrategySamples(next.strategySamples, new Set(next.opportunities.map(item => item.symbol)), next.tradeDate, next.market)) {
       const strategySamples: StrategySamples = { ...current.strategySamples };
       for (const [strategy, events] of Object.entries(next.strategySamples)) {
         strategySamples[strategy] = [...(strategySamples[strategy] ?? []),
-          ...events.filter(event => requested.has(event.security) && !byCode.has(event.security))]
-          .sort((a, b) => a.security.localeCompare(b.security) || a.date.localeCompare(b.date));
+          ...events.filter(event => requested.has(event.security) && !byCode.has(event.security))];
       }
-      evidence = { strategySamples, strategyEvidence: summarizeStrategySamples(current.market, strategySamples) };
+      if (!replay) for (const [strategy, events] of Object.entries(strategySamples))
+        strategySamples[strategy] = [...events].sort((a, b) => a.security.localeCompare(b.security) || a.date.localeCompare(b.date));
+      evidence = { strategySamples, strategyEvidence: replay ? [] : summarizeStrategySamples(current.market, strategySamples) };
     } else evidence = { strategySamples: undefined, strategyEvidence: [] };
   }
   for (const item of next.opportunities) if (!byCode.has(item.symbol)) byCode.set(item.symbol, item);
   // Start from a deterministic order even when parallel batches finish in
   // reverse order. Stable phase sorts must break ties the same way each time.
-  const opportunities = rankPhaseOpportunities([...byCode.values()]
+  const opportunities = replay ? [...byCode.values()] : rankPhaseOpportunities([...byCode.values()]
     .sort((x, y) => y.score - x.score || x.symbol.localeCompare(y.symbol)));
-  opportunities.forEach((item, index) => {
+  if (!replay) opportunities.forEach((item, index) => {
     item.strategies = item.strategies.filter(label => label !== "今日精选");
     if (index < 12) item.strategies.unshift("今日精选");
   });

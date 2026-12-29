@@ -203,7 +203,7 @@ export default function TradePivotPage() {
             <div><span>成交额（万元）</span><strong title={money.format(totals.amount) + " 元"}>{rows.length ? format(totals.amount) : "—"}</strong></div>
             <div><span>{observing ? "已取净差" : "主动净差"}（万元）</span><strong className={net ? net > 0 ? "is-up" : "is-down" : ""}>
               {paused ? "暂停" : net == null ? "—" : (net > 0 ? "+" : "") + format(net)}</strong></div>
-            <div><span>方向覆盖</span><strong>{totals.coverage == null ? "—" : (totals.coverage * 100).toFixed(1) + "%"}</strong></div>
+            <div><span>方向可识别金额占比</span><strong>{totals.coverage == null ? "—" : (totals.coverage * 100).toFixed(1) + "%"}</strong></div>
             <div><span>切片数</span><strong>{count.format(totals.count)}</strong></div>
           </div>
           <div className={styles.bar} aria-hidden="true">{[totals.buy, totals.sell, totals.unknown].map((n, i) =>
@@ -211,7 +211,21 @@ export default function TradePivotPage() {
           <div className={styles.legend}>
             {["主动买入", "主动卖出", "方向未知"].map((label, i) => <span key={label}>{label} {format([totals.buy, totals.sell, totals.unknown][i])} 万</span>)}
           </div>
-          {paused && <p role="status" className={styles.warning}>所选明细含过期、未核验或金额冲突的切片。净差暂停，仅供核对。</p>}
+          <p className={styles.caption}>金额核验 · {active?.status ?? Array.from(new Set(files.map(f => f.status))).join(" / ")}</p>
+          {paused && <div role="status" className={styles.warning}>
+            净差暂停，原始金额仅供核对。方向可识别金额占比不代表核验通过。
+            {files.filter(f => !f.allowNet && (!active || active === f)).map(f => {
+              const issue = f.audit?.issue;
+              const row = issue?.row ? f.rows[issue.row - 1] : null;
+              return <div key={f.id}>
+                {f.id} · {issue?.message || (f.status === "过期快照" ? "快照过期，请获取最新明细" : f.audit?.reason || f.status)}
+                {row && <details className={styles.notes}>
+                  <summary>定位原行 · 文件序号 {row.文件序号}</summary>
+                  <SliceTable rows={[row]} />
+                </details>}
+              </div>;
+            })}
+          </div>}
         </section>
 
         <section className={styles.panel} aria-label="Perspective 交互透视表">
