@@ -19,6 +19,12 @@ pnpm dev
 
 打开终端打印的地址。`pnpm dev` 先对项目本地 D1 幂等应用尚未执行的 `drizzle/` 迁移，失败则不启动服务。首次使用个人功能须注册本地账户；访客可使用个股查询。开发、构建与预览实际运行 vinext，配置入口是 [vite.config.ts](vite.config.ts)。
 
+## 研究工具预览
+
+打开 `/trade-pivot?demo=1` 可查看[双股模拟成交和透视表](../docs/trade-pivot.md)及[分钟回放示例](../docs/replay-consistency.md)。Perspective 的 client、server、viewer、viewer-datagrid 应使用相同版本。表格按需加载本地构建的 WASM 和浏览器 Worker，无须单独安装 Python 服务。
+
+登录后从个股「模型与风险」保存和导入[日 K 研究版本](../docs/research-versions.md)。批量实验另见[组合脚本的归档选项](../docs/portfolio-backtest-versions.md)。
+
 ## 日常命令
 
 以下命令在 `web/` 执行，脚本定义见 [package.json](package.json)。

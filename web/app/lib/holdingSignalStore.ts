@@ -298,11 +298,16 @@ export async function readMinuteReplayPage(
   const [count, page] = await db.batch([
     db.prepare(`SELECT count(*) AS total FROM holding_signal_records WHERE ${eligible}`).bind(user, revision),
     db.prepare(`SELECT stock_key, trade_date, bar_time, timeline_key, first_confirmed_at, changes,
-        payload->>'state' AS state FROM holding_signal_records WHERE ${eligible}
+        payload->>'state' AS state,
+        CASE WHEN revision <= ?2 AND changes->>'$[#-1].revision' IS NOT NULL THEN json_object(
+          'revision', revision, 'state', payload->>'state', 'side', payload->>'side',
+          'score', payload->>'score', 'price', payload->>'price',
+          'invalidatedTime', payload->>'invalidatedTime', 'observedAt', updated_at) END AS stored
+        FROM holding_signal_records WHERE ${eligible}
         AND timeline_key < ?3 ORDER BY timeline_key DESC LIMIT ?4`).bind(user, revision, before || "~", pageSize + 1),
   ]);
   const rows = page.results as (Pick<StoredSignal, "stock_key" | "trade_date" | "bar_time" | "timeline_key" | "first_confirmed_at" | "changes">
-    & { state: TimelineSignal["state"] })[];
+    & { state: TimelineSignal["state"]; stored: string | null })[];
   const records: MinuteReplayPage["records"] = rows.slice(0, pageSize).map(row => {
     const all = JSON.parse(row.changes) as TimelineSignal["changes"];
     const changes = all.filter(change => (change.revision ?? 0) <= revision);
@@ -313,7 +318,9 @@ export async function readMinuteReplayPage(
       : last.endsWith(" 观察") ? "watch" : "forming" : row.state;
     const first = changes.some(change => change.at === row.first_confirmed_at && /^[BS]\d+ 已确认$/.test(change.to))
       ? row.first_confirmed_at : null;
-    return { stockKey: row.stock_key, timelineKey: row.timeline_key, record: {
+    // Never synthesize this independent cross-check from the replay itself.
+    return { stockKey: row.stock_key, timelineKey: row.timeline_key,
+      ...(row.stored && all.length === changes.length ? { stored: JSON.parse(row.stored) } : {}), record: {
       period: "1m", date: row.trade_date, time: row.bar_time, state, changes,
       firstConfirmedAt: first, confirmedAt: first, confirmationSource: first ? "recorded" : "unknown",
     } };

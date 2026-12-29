@@ -5,6 +5,7 @@ import { parseSignalObservations } from "./holdingSignalStore.ts";
 import { deliverSignals } from "./signalDelivery.ts";
 import { validReceipt } from "./signalReceipt.ts";
 import { advanceScan } from "./monitorScan.ts";
+import { sameUSScoreSession, usScoreEvidence } from "./screenerSession.ts";
 import type { ScreenerFeed } from "./screenerTypes.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { rechecksCnClose } from "./quoteEvidence.ts";
@@ -100,27 +101,43 @@ export function candidateEvidence(feed: ScreenerFeed) {
   };
 }
 
-export async function captureCandidates(db: D1Database, user: string, market: StockMarket, signal: AbortSignal) {
+export async function captureCandidates(db: D1Database, user: string, market: StockMarket, signal: AbortSignal,
+  advance = advanceScan) {
   const deadline = createRequestDeadline(signal, 25_000);
   const key = "scan-" + market;
   const at = new Date().toISOString();
   const row = await db.prepare("SELECT payload,captured_at FROM monitor_snapshots WHERE user_key=? AND key=?")
     .bind(user, key).first<MonitorRow>();
   const prior = row && JSON.parse(row.payload);
+  let progress = prior?.progress;
   let result;
   try {
-    const clock = monitorCadence(market, new Date());
-    const progress = clock.active && !prior?.startedActive ? undefined : prior?.progress;
-    const scan = await deadline.run(() => advanceScan(db, user, market, deadline.signal, progress));
+    const now = new Date(at);
+    const clock = monitorCadence(market, now);
+    // A continuation freezes the old daily ceiling as well as the quote list.
+    // After the close, even a still-valid checkpoint cannot reach today's bar.
+    const crossedClose = market === "US" && progress
+      && !sameUSScoreSession(prior.batch?.startedAt ?? prior.batch?.fetchedAt, now);
+    if (crossedClose || (clock.active && !prior?.startedActive)) progress = undefined;
+    const scan = await deadline.run(() => advance(db, user, market, deadline.signal, progress));
     const batch = candidateEvidence(scan.feed);
-    result = { status: scan.progress ? "scoring" : scan.pending || batch.incomplete ? "partial" : "ready",
-      progress: scan.progress, parts: scan.parts, startedActive: monitorCadence(market, new Date(batch.fetchedAt)).active,
+    const dates = market === "US" ? usScoreEvidence(batch.tradeDate, now) : null;
+    if (dates && (dates.scoreDateStatus === "future" || (prior?.batch?.tradeDate
+      && prior.batch.tradeDate > batch.tradeDate && prior.batch.tradeDate <= (dates.expectedTradeDate ?? "")))) {
+      throw new Error("美股评分交易日异常，保留上次候选");
+    }
+    // Repeating a frozen stale benchmark never catches up. Preserve its date,
+    // but retry a new sample instead of extending it with different-day rows.
+    const lagging = dates?.scoreDateStatus === "lagging";
+    const next = lagging ? undefined : scan.progress;
+    result = { status: next ? "scoring" : lagging || scan.pending || batch.incomplete ? "partial" : "ready",
+      progress: next, parts: scan.parts, startedActive: monitorCadence(market, new Date(batch.fetchedAt)).active,
       batch: { ...batch, pending: scan.pending, version: scan.version, batches: scan.parts.length,
-        incomplete: !!scan.progress || !!scan.pending || batch.incomplete,
+        incomplete: lagging || !!next || !!scan.pending || batch.incomplete,
         evidenceRecords: scan.feed.opportunities.length, evidencePath: "/api/ai/candidates?market=" + market + "&cursor=" + scan.version + ":0" } };
   } catch {
     const failures = (prior?.failures ?? 0) + 1;
-    result = { ...prior, status: "unavailable", failures, progress: failures < 3 ? prior?.progress : undefined,
+    result = { ...prior, status: "unavailable", failures, progress: failures < 3 ? progress : undefined,
       batch: prior?.batch ?? null };
   } finally { deadline.dispose(); }
   await db.prepare(`INSERT INTO monitor_snapshots(user_key,key,revision,captured_at,payload) VALUES (?,?,0,?,?)
@@ -132,7 +149,8 @@ export async function planMonitor(db: D1Database, user: string, now: Date) {
   const { revision, stocks } = await positions(db, user);
   const current = await db.prepare(`SELECT key,revision,captured_at,delivery_id,
     CASE WHEN key LIKE 'scan-%' THEN json_object('continuing',json_type(payload,'$.progress')='object',
-    'active',payload->>'startedActive','status',payload->>'status','stamp',payload->>'$.batch.fetchedAt','version',payload->>'$.batch.version')
+    'active',payload->>'startedActive','status',payload->>'status','stamp',payload->>'$.batch.fetchedAt','version',payload->>'$.batch.version',
+    'startedAt',payload->>'$.batch.startedAt','tradeDate',payload->>'$.batch.tradeDate')
     ELSE json_type(payload,'$.quality.dayProfit') END AS payload FROM monitor_snapshots WHERE user_key=?`)
     .bind(user).all<MonitorRow>();
   const saved = new Map(current.results?.map(row => [row.key, row]));
@@ -155,8 +173,17 @@ export async function planMonitor(db: D1Database, user: string, now: Date) {
     const elapsed = now.getTime() - Date.parse(row.captured_at);
     if (state.status === "unavailable") return elapsed >= (state.continuing ? 15_000 : 120_000);
     if (state.continuing || !state.version) return true;
-    const active = monitorCadence(market, now).active;
+    const { active, settling } = monitorCadence(market, now);
     if (active && !state.active) return true;
+    if (market === "US") {
+      const dates = usScoreEvidence(state.tradeDate, now);
+      if (dates.expectedTradeDate && !sameUSScoreSession(state.startedAt ?? state.stamp, now)) return true;
+      if (dates.expectedTradeDate && dates.scoreDateStatus !== "aligned") {
+        // Allow the provider to finish publishing. Never poll a market-wide
+        // scan on every five-second scheduler tick while its source is late.
+        return elapsed >= (settling ? 120_000 : 15 * 60_000);
+      }
+    }
     const interval = active ? 15 * 60_000 : 6 * 3600_000;
     return now.getTime() - Date.parse(state.stamp ?? row.captured_at) >= interval;
   });

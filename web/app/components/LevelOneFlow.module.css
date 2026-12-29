@@ -18,6 +18,7 @@
   cursor: pointer;
 }
 .panel button:disabled { cursor: wait; opacity: .65; }
+.panel header button + button { margin-left: 0; color: white; background: var(--apple-accent); }
 .panel .warning { color: var(--apple-warning); }
 .panel summary { color: var(--apple-accent); cursor: pointer; width: fit-content; }
 .panel details { margin-top: 6px; scroll-margin-top: 100px; }

@@ -7,8 +7,12 @@ import { pathToFileURL } from "node:url";
 import { calculateIndicators, LEGACY_SIGNAL_GUIDE_POLICY } from "../app/lib/market.ts";
 import { collectGuideSignals, estimateLiquidityRoundTripCostPct, isGuideEntryTradable, resolveGuideExit } from "../app/lib/research.ts";
 import { parseCNListResponse } from "../app/lib/screenerData.ts";
+import { openPortfolioVersion } from "./portfolio-backtest-version.mjs";
 
-const args = parseArgs(process.argv.slice(2));
+const entrypoint = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+const flags = parseArgs(process.argv.slice(2));
+const version = entrypoint ? await openPortfolioVersion(flags) : null;
+const args = version?.parameters ?? flags;
 const config = {
   sampleSize: integerArg(args, "sample-size", 1_000),
   bars: integerArg(args, "bars", 1_250),
@@ -18,17 +22,18 @@ const config = {
   baseRoundTripCostPct: numberArg(args, "base-cost", 0.25),
   minimumDailyAmount: numberArg(args, "minimum-daily-amount", 50_000_000),
   cacheDir: String(args["cache-dir"] ?? join(tmpdir(), "trendsight-bs-portfolio-cache-v1")),
-  output: args.output ? String(args.output) : "",
+  output: flags.output ? String(flags.output) : "",
   exitRule: String(args["exit-rule"] ?? "fixed"),
 };
 if (!["fixed", "sell-signal"].includes(config.exitRule)) throw new Error("--exit-rule 必须为 fixed 或 sell-signal");
 
-const runAt = new Date().toISOString();
+const runAt = version?.runAt ?? new Date().toISOString();
 const closedBeforeDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" }).format(new Date(runAt));
 async function main() {
-  await mkdir(config.cacheDir, { recursive: true });
+  if (!version?.offline) await mkdir(config.cacheDir, { recursive: true });
 
   const universe = await fetchUniverse();
+  version?.checkInputs();
   const eligible = universe
     .filter((quote) => /^(?:sh|sz)/.test(quote.symbol) && quote.price > 0 && quote.volume > 0 && !/(?:\*?ST|退)/i.test(quote.name))
     .sort((left, right) => hashKey(left.code).localeCompare(hashKey(right.code)));
@@ -42,6 +47,7 @@ async function main() {
     const batch = eligible.slice(cursor, cursor + 120);
     cursor += batch.length;
     const loaded = await mapLimit(batch, 6, loadSecurity);
+    version?.checkInputs();
     for (let index = 0; index < loaded.length && securities.length < config.sampleSize; index += 1) {
       if (loaded[index].ok) securities.push(loaded[index].value);
       else failures.push({ code: batch[index].code, error: loaded[index].error });
@@ -128,13 +134,26 @@ async function main() {
     failureExamples: failures.slice(0, 12),
   };
 
+  if (version) {
+    result.version = await version.finish({
+      runAt, closedBeforeDate,
+      symbols: securities.map(({ quote }) => quote.symbol),
+      parameters: {
+        "sample-size": config.sampleSize, bars: config.bars, capital: config.initialCapital,
+        "holding-periods": config.holdingPeriods, "max-positions": config.maxPositions,
+        "base-cost": config.baseRoundTripCostPct, "minimum-daily-amount": config.minimumDailyAmount,
+        "exit-rule": config.exitRule,
+      },
+      report: result,
+    });
+  }
   if (config.output) {
-    await writeFile(config.output, `${JSON.stringify(result, null, 2)}\n`, "utf8");
+    await writeFile(config.output, `${JSON.stringify(result, null, 2)}\n`, { flag: version ? "wx" : "w" });
   }
   console.log(`FINAL_RESULT ${JSON.stringify(result)}`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
+if (entrypoint) await main();
 
 export function buildEvents(security, indicators, mode) {
   const signals = deduplicateSignals(indicators.guidePoints);
@@ -362,10 +381,13 @@ async function loadSecurity(quote) {
   klineUrl.searchParams.set("ma", "no");
   klineUrl.searchParams.set("datalen", String(config.bars));
   const factorUrl = `https://finance.sina.com.cn/realstock/company/${quote.symbol}/qfq.js?d=${runAt.slice(0, 10)}`;
-  const [klineBody, factorBody] = await Promise.all([
+  const inputs = [
     fetchCached(`kline-${quote.symbol}-${config.bars}`, klineUrl, 5 * 1024 * 1024, 6 * 60 * 60_000),
     fetchCached(`factor-${quote.symbol}-${runAt.slice(0, 10)}`, factorUrl, 256 * 1024, 6 * 60 * 60_000),
-  ]);
+  ];
+  // An archive must include both outcomes, even when one request fails first.
+  if (version) await Promise.allSettled(inputs);
+  const [klineBody, factorBody] = await Promise.all(inputs);
   const rows = parseKlines(klineBody).filter((row) => row.date < closedBeforeDate);
   if (rows.length < 500) throw new Error(`只有 ${rows.length} 根日K`);
   const factors = parseFactors(factorBody);
@@ -399,17 +421,23 @@ async function loadSecurity(quote) {
 }
 
 async function fetchCached(key, url, maxBytes, ttlMs) {
+  const acquire = () => acquireInput(key, url, maxBytes, ttlMs);
+  return version ? version.input(key, String(url), maxBytes, acquire) : (await acquire()).body;
+}
+
+async function acquireInput(key, url, maxBytes, ttlMs) {
   const path = join(config.cacheDir, `${key.replace(/[^a-z0-9_.-]/gi, "_")}.txt`);
   try {
     const cached = JSON.parse(await readFile(`${path}.meta`, "utf8"));
-    if (Date.now() - cached.savedAt <= ttlMs) return await readFile(path, "utf8");
+    if (Date.now() - cached.savedAt <= ttlMs) return { body: await readFile(path, "utf8"), savedAt: cached.savedAt, source: "cache" };
   } catch { /* cache miss */ }
   const body = await fetchText(url, maxBytes);
+  const savedAt = Date.now();
   await Promise.all([
     writeFile(path, body, "utf8"),
-    writeFile(`${path}.meta`, JSON.stringify({ savedAt: Date.now() }), "utf8"),
+    writeFile(`${path}.meta`, JSON.stringify({ savedAt }), "utf8"),
   ]);
-  return body;
+  return { body, savedAt, source: "fetch" };
 }
 
 async function fetchText(url, maxBytes) {

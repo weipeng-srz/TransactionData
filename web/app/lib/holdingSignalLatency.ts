@@ -1,4 +1,4 @@
-import type { TimelineRecord } from "./holdingSignalTimeline.ts";
+import type { MinuteReplayRecord, TimelineRecord, TimelineSignal } from "./holdingSignalTimeline.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 
 function epoch(time?: string | null) {
@@ -10,7 +10,7 @@ function elapsed(start: number, end: number) {
 }
 
 // Use the exchange offset on the bar's own date, including US daylight saving.
-function minuteEpoch({ stockKey, record }: TimelineRecord) {
+export function minuteEpoch({ stockKey, record }: MinuteReplayRecord) {
   if (record.period !== "1m" || !/^\d\d:\d\d$/.test(record.time)) return NaN;
   const local = epoch(`${record.date}T${record.time}:00Z`);
   if (!Number.isFinite(local)) return NaN;
@@ -18,7 +18,19 @@ function minuteEpoch({ stockKey, record }: TimelineRecord) {
   return local + (local - epoch(`${clock.date}T${clock.time}Z`));
 }
 
-export function confirmationDelivery(entry: TimelineRecord) {
+// A later timestamp cannot repair a missing or inverted link in the delivery chain.
+export function minuteChangeClock(change: TimelineSignal["changes"][number]) {
+  const observed = epoch(change.at);
+  const available = epoch(change.availableAt);
+  const received = epoch(change.receivedAt);
+  return {
+    observed, available, received,
+    at: Math.max(observed, change.availableAt ? available : observed, change.receivedAt ? received : observed),
+    estimated: !(observed <= available && available <= received),
+  };
+}
+
+export function confirmationDelivery(entry: MinuteReplayRecord) {
   const { record } = entry;
   const confirmedAt = record.firstConfirmedAt;
   // Never use a later reconfirmation or the last review to repair missing evidence.
@@ -28,8 +40,7 @@ export function confirmationDelivery(entry: TimelineRecord) {
   const initial = record.changes[0];
   const firstReceipt = epoch(initial?.receivedAt ?? initial?.availableAt ?? initial?.at);
   const confirmed = epoch(confirmedAt);
-  const available = epoch(change?.availableAt);
-  const received = epoch(change?.receivedAt);
+  const { available, received } = change ? minuteChangeClock(change) : { available: NaN, received: NaN };
   const snapshotMs = elapsed(trigger, confirmed);
   const clientMs = elapsed(confirmed, available);
   const syncMs = elapsed(available, received);

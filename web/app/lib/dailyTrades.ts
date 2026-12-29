@@ -352,6 +352,11 @@ export function parseTencentDailyTradePage(body: string, symbol?: string, page?:
   });
 }
 
+export const dailyTradeHeader = [
+  "交易日期", "成交时间", "数据序号", "股票代码", "股票名称", "成交价格(元)", "价格变动(元)", "涨跌幅(%)",
+  "成交量(手)", "成交量(股)", "成交笔数", "成交金额(元)", "性质", "原始性质代码", "交易时段", "数据级别",
+] as const;
+
 export function buildDailyTradesCsv(request: DailyTradesRequest, parsed: ParsedDailyTrades, audit?: TradeIntegrity): string {
   const fetchedAt = new Date().toISOString();
   const lastTradeTime = parsed.trades.reduce((latest, trade) => trade.time > latest ? trade.time : latest, "");
@@ -373,10 +378,7 @@ export function buildDailyTradesCsv(request: DailyTradesRequest, parsed: ParsedD
     `数据来源=${parsed.source}`,
     ...(audit ? tradeAuditCells(audit) : []),
     `采集时间=${fetchedAt}`,
-  ], [
-    "交易日期", "成交时间", "数据序号", "股票代码", "股票名称", "成交价格(元)", "价格变动(元)", "涨跌幅(%)",
-    "成交量(手)", "成交量(股)", "成交笔数", "成交金额(元)", "性质", "原始性质代码", "交易时段", "数据级别",
-  ]];
+  ], [...dailyTradeHeader]];
   const previousClose = parsed.previousClose ?? request.previousClose;
   let previousPrice = previousClose;
   parsed.trades.forEach((trade, index) => {
@@ -418,14 +420,14 @@ export function readDailyTradesMetadata(csv: string) {
     tradeCount: get("上游提供成交笔数"),
   };
 }
-function sideName(value: string): string {
+export function sideName(value: string): string {
   if (value === "1" || value === "S") return "卖盘";
   if (value === "2" || value === "B") return "买盘";
   if (value === "4" || value === "M") return "中性盘";
   return "其他";
 }
 
-function sessionName(time: string): string {
+export function sessionName(time: string): string {
   if (time >= "09:15:00" && time <= "09:25:00") return "开盘集合竞价";
   if ((time >= "09:30:00" && time <= "11:30:00") || (time >= "13:00:00" && time < "14:57:00")) return "连续竞价";
   if (time >= "14:57:00" && time <= "15:00:00") return "收盘集合竞价";

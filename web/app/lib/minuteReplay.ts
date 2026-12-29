@@ -1,6 +1,7 @@
 import { parseCsvRecords } from "./csv.ts";
 import { equitySessionClose, previousEquitySessions } from "./equitySessions.ts";
 import type { MinuteReplayRecord } from "./holdingSignalTimeline.ts";
+import { minuteChangeClock, minuteEpoch } from "./holdingSignalLatency.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import { parseStockRoute } from "./security.ts";
 
@@ -109,14 +110,46 @@ export function isReplaySession(quote: ReplayQuote | ObservedBook): boolean {
   return morning || (time >= "13:00:00" && receipt.time < "14:57:00");
 }
 
+// A revision identifies one change per bar. Older unnumbered changes keep their
+// original append positions. Never merge separate bars just because clocks tie.
+export function minuteRevisionLog(changes: MinuteReplayRecord["record"]["changes"]) {
+  const seen = new Map<number, typeof changes[number]>();
+  const unique: typeof changes = [];
+  let prior = 0;
+  let duplicates = 0;
+  for (const change of changes) {
+    const revision = change.revision;
+    if (revision != null && seen.has(revision)) {
+      const previous = seen.get(revision)!;
+      if (JSON.stringify(previous, Object.keys(previous).sort()) !== JSON.stringify(change, Object.keys(change).sort())) {
+        return { unique: [], duplicates, problem: "同一修订的内容冲突" };
+      }
+      duplicates++;
+      continue;
+    }
+    if (revision == null ? prior > 0 : !Number.isSafeInteger(revision) || revision <= prior) {
+      return { unique: [], duplicates, problem: "修订倒退或缺少编号" };
+    }
+    if (revision != null) {
+      seen.set(revision, change);
+      prior = revision;
+    }
+    unique.push(change);
+  }
+  return { unique, duplicates, problem: "" };
+}
+
 // The latest row can have a new score, price, side, or even a withdrawal.
 // Only the transitions expose what could have been known at each instant.
 export function replayEvents(entries: readonly MinuteReplayRecord[]) {
   const events: ReplayEvent[] = [];
   let unknown = 0;
-  for (const { stockKey, timelineKey, record } of entries) {
+  for (const entry of entries) {
+    const { stockKey, timelineKey, record } = entry;
     if (record.period !== "1m") continue;
-    const { date, time, changes } = record;
+    const { date, time } = record;
+    const { unique: changes, problem } = minuteRevisionLog(record.changes);
+    if (problem) { unknown++; continue; }
     const confirmed = /^([BS])(\d+) 已确认$/;
     const first = record.firstConfirmedAt ?? record.confirmedAt;
     if (record.confirmationSource === "derived" || !first || !changes.length || changes[0].from !== "") {
@@ -124,7 +157,7 @@ export function replayEvents(entries: readonly MinuteReplayRecord[]) {
       continue;
     }
     const version = changes[0].ruleVersion?.trim();
-    const triggerAt = exchangeMidnight(stockKey, date) + Date.parse(date + "T" + time + ":00Z") - Date.parse(date + "T00:00:00Z");
+    const triggerAt = minuteEpoch(entry);
     const history: ReplayEvent[] = [];
     let active: ReplayEvent | undefined;
     let last = "";
@@ -134,15 +167,13 @@ export function replayEvents(entries: readonly MinuteReplayRecord[]) {
       // Legacy audit logs have no revision. Their append-only index is stable across pages.
       const transitionId = timelineKey + "|" + (change.revision == null ? "legacy-" + index : "r" + change.revision);
       const { availableAt, receivedAt } = change;
-      const at = Math.max(Date.parse(change.at), Date.parse(availableAt || change.at), Date.parse(receivedAt || change.at));
+      const { at, estimated } = minuteChangeClock(change);
       if (!Number.isFinite(at) || at < prior) {
         // An undated or out-of-order break cannot safely bound the prior state.
         history.length = 0;
         unknown++;
         break;
       }
-      const estimated = !availableAt || !receivedAt || Date.parse(availableAt) < Date.parse(change.at)
-        || Date.parse(receivedAt) < Date.parse(availableAt);
       if (change.from !== last || !/^[BSb]\d+ (?:形成中|观察|已确认|已撤销)$/.test(change.to)) {
         // Preserve earlier fills, but stop pending orders at the first known gap.
         if (active) history.push({ ...active, transitionId: transitionId + "|end", at, availableAt, receivedAt, estimated, kind: "gap" });

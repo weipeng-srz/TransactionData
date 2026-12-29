@@ -15,7 +15,7 @@
 
 | 任务 | 实现和验证 |
 | --- | --- |
-| 查 7 个页面、26 个应用 API、4 个本机服务路径 | [接口矩阵](../web/tests/api-endpoint-matrix.test.mjs)、[应用路由](../web/app/api)、[Worker](../web/worker/index.ts)、[监控接口](../web/app/lib/monitorService.ts) |
+| 查 8 个页面、26 个应用 API、4 个本机服务路径 | [接口矩阵](../web/tests/api-endpoint-matrix.test.mjs)、[应用路由](../web/app/api)、[Worker](../web/worker/index.ts)、[监控接口](../web/app/lib/monitorService.ts) |
 | 请求限制、非 UTF-8 输入、重复参数、读取超时 | [requestBody.ts](../web/app/lib/requestBody.ts) → [boundedText.ts](../web/app/lib/boundedText.ts) 和 [requestDeadline.ts](../web/app/lib/requestDeadline.ts) → [输入回归](../web/tests/api-request-integrity.test.mjs) |
 | 上游来源、降级和复用 | [数据来源](data-sources.md)、[沪深适配器回归](../web/tests/cn-provider-integrity.test.mjs)、[美股适配器回归](../web/tests/us-provider-integrity.test.mjs)、[财报回归](../web/tests/financial-integrity.test.mjs) |
 | 两市行情异常与恢复 | [Worker 复用](../web/app/lib/marketSnapshotCache.ts)、[美股分钟归档](../web/app/lib/usMinuteArchive.ts) → [上游超时与恢复](../web/tests/market-upstream-resilience.test.mjs)。[共享行情](../web/app/lib/realtimeFeed.ts) → [分钟隔离和缓存淘汰](../web/tests/realtime-resilience.test.mjs)。[个股页](../web/app/page.tsx) → [分支重试与收盘复核](../web/tests/stock-page-lifecycle.test.mjs) |
@@ -57,7 +57,26 @@
 | **F12 交易复盘** | [/review](../web/app/review/page.tsx) → [记录、筛选与备份](../web/app/features/review/ReviewWorkspace.tsx)（[样式](../web/app/features/review/ReviewWorkspace.module.css)）、[编辑器](../web/app/features/review/ReviewEditor.tsx)（[样式](../web/app/features/review/ReviewEditor.module.css)）、[对话框](../web/app/features/review/ReviewDialog.tsx)、[策略库](../web/app/features/review/StrategyLibrary.tsx)、[洞察](../web/app/features/review/ReviewInsights.tsx)。 | [记录、净盈亏、规则快照与备份合并](../web/app/lib/tradingJournal.ts)。[编辑校验](../web/app/features/review/reviewValidation.ts)检查录入，[currentObservationQuote](../web/app/features/review/useReviewQuotes.ts) 筛选可自动填入的观察价。草稿和历史通过 F13 保存。 | [记录与盈亏](../web/tests/trading-journal.test.mjs)、[筛选与备份](../web/tests/review-workspace.test.mjs)、[编辑](../web/tests/review-editor.test.mjs)、[策略](../web/tests/review-strategies.test.mjs)、[报价](../web/tests/review-quotes.test.mjs)、[数据库](../web/tests/review-account-database.test.mjs)、[复盘验收](trading-review.md#验证) |
 | **F13 账户与状态同步** | [/login](../web/app/login/page.tsx)、[/register](../web/app/register/page.tsx) → [认证表单](../web/app/components/AuthForm.tsx)。[/account](../web/app/account/page.tsx) → [个人资料](../web/app/components/AccountProfile.tsx)、[同步与备份](../web/app/components/AccountSync.tsx)。共用[账户样式](../web/app/components/Auth.module.css)。 | [中间件](../web/middleware.ts)和[访问策略](../web/app/lib/accessPolicy.ts)，[AuthProvider](../web/app/components/AuthProvider.tsx) → [认证客户端](../web/app/lib/authClient.ts) → [/api/auth/](../web/app/api/auth/) → [服务端会话](../web/app/lib/authServer.ts) / [身份](../web/app/lib/serverIdentity.ts)。[账户队列](../web/app/lib/accountStorage.ts) / [数据协议](../web/app/lib/accountData.ts) → [/api/account-data](../web/app/api/account-data/route.ts) → [账户数据表](../web/db/accountSchema.ts)。[用户与会话表](../web/db/schema.ts)另列。 | [表单与已确认备份](../web/tests/account-interface.test.mjs)、[超时、重试与回执](../web/tests/account-sync-reliability.test.mjs)、[会话切换与退出](../web/tests/auth-session-reliability.test.mjs)、[版本与请求大小](../web/tests/account-data.test.mjs)、[认证](../web/tests/auth.test.mjs)、[客户端](../web/tests/auth-client.test.mjs)、[权限](../web/tests/account-access-policy.test.mjs)、[复盘持久化](../web/tests/review-account-database.test.mjs) |
 
+### 成交透视、分钟核对与研究版本
+
+| 场景 | 入口与执行顺序 | 回归 |
+| --- | --- | --- |
+| F03 [成交透视](trade-pivot.md) | [个股入口](../web/app/components/LevelOneFlow.tsx) → [同源交接](../web/app/lib/tradePivotTransfer.ts) → [独立页面](../web/app/trade-pivot/page.tsx) → [校验与汇总](../web/app/lib/tradePivot.ts) → [交互表格](../web/app/features/trade-pivot/PerspectiveGrid.tsx) → [按需加载引擎](../web/app/features/trade-pivot/perspectiveRuntime.ts) | [同秒保留、替换与核验](../web/tests/trade-pivot.test.mjs)、[双股样本](../web/app/features/trade-pivot/pivotSample.ts) |
+| F08 [分钟信号回放核对](replay-consistency.md) | [入库终态](../web/app/lib/holdingSignalStore.ts) → [回放类型](../web/app/lib/holdingSignalTimeline.ts) → [时钟](../web/app/lib/holdingSignalLatency.ts)、[事件还原](../web/app/lib/minuteReplay.ts) → [逐根核对](../web/app/lib/minuteConsistency.ts) → [回放面板](../web/app/features/portfolio/MinuteReplay.tsx)、[差异详情](../web/app/features/portfolio/MinuteReplayCheck.tsx) | [合成样例](../web/app/lib/minuteReplayExample.ts)、[事件](../web/tests/minute-consistency.test.mjs)、[入库](../web/tests/holding-signal-timeline.test.mjs)、[页面](../web/tests/minute-replay-ui.test.mjs) |
+| F08/F09 [单股版本与复算](research-versions.md) | [工作台](../web/app/page.tsx) → [回测卡](../web/app/components/SignalBacktestCard.tsx) → [版本面板](../web/app/components/ResearchVersions.tsx) → [保存、导入与比较](../web/app/lib/researchVersions.ts) | [输入与组件](../web/tests/research-versions.test.mjs) |
+| F08 [组合回测存档](portfolio-backtest-versions.md) | [脚本](../web/scripts/backtest-bs-portfolio.mjs) → [原件与清单](../web/scripts/portfolio-backtest-version.mjs) | [离线复算](../web/tests/portfolio-backtest-version.test.mjs) |
+
 ## 行情、持仓与策略核验入口
+
+### 复盘时点、广度与选股日期
+
+| 场景 | 实现 | 回归 |
+| --- | --- | --- |
+| F12 快速观察与涨跌 | [报价筛选](../web/app/features/review/useReviewQuotes.ts) → [采用时重查](../web/app/features/review/ReviewEditor.tsx) → [时钟与比较](../web/app/lib/tradingJournal.ts)，供[复盘中心](../web/app/features/review/ReviewWorkspace.tsx)和[个股](../web/app/features/review/StockReviewEntry.tsx)共用 | [时效](../web/tests/review-quotes.test.mjs)、[编辑](../web/tests/review-editor.test.mjs)、[旧记录](../web/tests/review-workspace.test.mjs)、[个股](../web/tests/stock-review-entry.test.mjs) |
+| F11 当前开市广度 | [页面核查时钟](../web/app/global-markets/page.tsx) → [全球现货](../web/app/lib/globalIndexes.ts)与[美股时区](../web/app/lib/usMarketIndexes.ts) → [概览](../web/app/features/global-markets/MarketOverview.tsx) | [临界秒](../web/tests/global-data-integrity.test.mjs)、[到期重算](../web/tests/global-market-view.test.mjs) |
+| F10 美股评分日与后台换轮 | [评分日上限](../web/app/lib/screenerSession.ts)供[HTTP 缓存](../web/app/api/screener/route.ts)、[行情与采样](../web/app/lib/screenerData.ts)、[后台计划](../web/app/lib/monitorStore.ts)、[简报](../web/app/lib/monitorBrief.ts)、[分页](../web/app/lib/monitorScan.ts)使用 | [跨收盘与补评](../web/tests/screener-rounds.test.mjs)、[后台恢复](../web/tests/monitor-service.test.mjs) |
+| F10 待评数 | [选股页](../web/app/screener/page.tsx)与[批次详情](../web/app/features/screener/RoundScan.tsx)共用[评分覆盖](../web/app/lib/scanRanking.ts)，[扫描说明](../web/app/features/screener/ScanDetails.tsx)区分资格与失败原因 | [选股摘要](../web/tests/screener-request-lifecycle.test.mjs) |
+| F13 退出与 F01 窄屏导航 | [资料表单](../web/app/components/AccountProfile.tsx)在实际退出前检查未提交修改。[工作区页签](../web/app/components/WorkspaceTabs.tsx)在数量徽标到达后重新测量[可用宽度](../web/app/components/WorkspaceTabs.module.css) | [账户交互](../web/tests/account-interface.test.mjs)、[页签布局](../web/tests/desktop-workspace.test.mjs) |
 
 按场景追踪跨模块调用。交易时钟、证据和失败降级见[功能研究地图](feature-research-map.md)，文件、流式接口和账户字段见[数据格式](data-formats.md)。投资者场景编号及验收样本见[需求](investor-requirements.md)与[验收](investor-acceptance.md)。
 

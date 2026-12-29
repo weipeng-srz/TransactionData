@@ -7,6 +7,8 @@ import * as jsx from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import * as replay from "../app/lib/minuteReplay.ts";
+import * as consistency from "../app/lib/minuteConsistency.ts";
+import * as examples from "../app/lib/minuteReplayExample.ts";
 import * as metrics from "../app/lib/minuteSignalPerformance.ts";
 import * as performance from "../app/lib/signalPerformance.ts";
 import * as clock from "../app/lib/quoteEvidence.ts";
@@ -31,15 +33,16 @@ const stats = component(source("features/portfolio/MinuteReplayStats"), {
   "../../components/SignalPerformanceTable": table, "../../lib/minuteSignalPerformance": metrics,
 });
 const code = source("features/portfolio/MinuteReplay");
+const check = component(source("features/portfolio/MinuteReplayCheck"), {});
 
 // Submit the actual JSX handlers and render their resulting status and stats.
-function panel(timeoutMs) {
+function panel(timeoutMs, sampleOnly = false) {
   const slots = [];
   let index;
   const hooks = {
     useState(initial) {
       const i = index++;
-      slots[i] ??= initial;
+      slots[i] ??= typeof initial === "function" ? initial() : initial;
       return [slots[i], value => { slots[i] = value; }];
     },
     useRef(initial) { const i = index++; return slots[i] ??= { current: initial }; },
@@ -47,10 +50,11 @@ function panel(timeoutMs) {
   };
   const { default: MinuteReplay } = component(code, {
     react: hooks, "../../lib/minuteReplay": replay, "../../lib/quoteEvidence": clock,
+    "../../lib/minuteConsistency": consistency, "../../lib/minuteReplayExample": examples, "./MinuteReplayCheck": check,
     "../../lib/requestDeadline": { createRequestDeadline: (parent, ms) => createRequestDeadline(parent, timeoutMs ?? ms) },
     "./MinuteReplayStats": stats, "./useHoldingSignalTimeline": { readReplayPages },
   });
-  const render = () => { index = 0; return MinuteReplay({ userId: "fixture" }); };
+  const render = () => { index = 0; return MinuteReplay(sampleOnly ? { sampleOnly } : { userId: "fixture" }); };
   const form = () => render().props.children.find(node => node?.type === "form");
   return {
     html: () => renderToStaticMarkup(render()),
@@ -174,4 +178,28 @@ test("historical backfill cannot count as a minute replay sample or trigger a fi
   await ui.submit();
   assert.match(ui.html(), /读取 2 条分钟记录.*可回放事件 0 条.*模拟成交 0 笔/);
   assert.match(ui.html(), /排除补录 2 条/);
+});
+
+test("standalone demo never loads or submits private data and labels the deliberate mismatch", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("unreachable"); });
+  const ui = panel(undefined, true);
+  assert.match(ui.html(), /分钟信号回放示例.*合成样例.*相符 5.*有差异 1.*证据不足 1/);
+  assert.doesNotMatch(ui.html(), /历史盘口 CSV|账户快照|查看独立样例/);
+  assert.match(ui.html(), /000333.*B4 已确认.*B5 已确认/);
+  ui.change();
+  assert.doesNotMatch(ui.html(), /回放完成/);
+  await ui.submit("invalid");
+  assert.match(ui.html(), /样例版本 demo-v1/);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("account result shows independent state mismatch and excludes the symbol from fills and performance", async t => {
+  const row = { ...entry, record: { ...entry.record, confirmationSource: "recorded",
+    changes: [{ ...entry.record.changes[0], revision: 3 }] },
+    stored: { revision: 3, observedAt: at, state: "confirmed", side: "B", score: 5, price: 10 } };
+  t.mock.method(globalThis, "fetch", async () => page([row]));
+  const ui = panel();
+  await ui.submit([replay.replayHeader, "600410,2026-12-21,14:51:01,14:51:01,10,500,10.01,500,交易,11,9,1,0,软件,高"].join("\n"));
+  assert.match(ui.html(), /模拟成交 0 笔.*有差异 1.*暂停本次模拟成交.*已完成 0 \/ 0/);
+  assert.doesNotMatch(ui.html(), /合成样例/);
 });

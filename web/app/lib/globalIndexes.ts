@@ -2,7 +2,7 @@ import { readProviderText } from "./boundedText.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { indexSession } from "./globalMarketCalendars.ts";
 import { equitySessionClose, previousEquitySessions } from "./equitySessions.ts";
-import { hasCurrentUSCashQuote, parsePayloads as parseIndexPayloads, parseUSMarketResponse, resolveUSMarketPhase, US_INDEXES, US_QUOTE_SYMBOLS, type USIndexSessionQuote } from "./usMarketIndexes.ts";
+import { hasCurrentUSCashQuote, openBreadthMaxAgeMs, parsePayloads as parseIndexPayloads, parseUSMarketResponse, resolveUSMarketPhase, US_INDEXES, US_QUOTE_SYMBOLS, type USIndexSessionQuote } from "./usMarketIndexes.ts";
 
 const quoteEndpoint = "https://hq.sinajs.cn/list=";
 const vixHistoryEndpoint = "https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv";
@@ -133,8 +133,25 @@ function countBreadth(moves: Array<number | null>): IndexBreadth {
   return { rising, flat, falling, available, missing: moves.length - available, risingPct: available ? Math.round(rising / available * 100) : null };
 }
 
+// Freeze the possible interpretations at collection. A future stamp must not
+// become credible merely because the page retained the snapshot long enough.
+function cashExpiry(definition: GlobalIndexDefinition, quote: GlobalIndexQuote, collected: Date) {
+  if (!sourceClock([quote.date, quote.time], 0) || !inOpenSession(definition, quote, collected)) return NaN;
+  const date = zonedDate(collected, definition.timezone);
+  const time = zonedTime(collected, definition.timezone);
+  const venueClock = Date.parse(`${date}T${time}Z`) + collected.getUTCMilliseconds();
+  const venueEpoch = Date.parse(`${quote.date}T${quote.time}Z`) + collected.getTime() - venueClock;
+  const beijingEpoch = Date.parse(`${quote.date}T${quote.time}+08:00`);
+  const stamps = [venueEpoch, beijingEpoch].filter(stamp => stamp <= collected.getTime());
+  return Math.max(...stamps) + openBreadthMaxAgeMs;
+}
+
 /** Count distinct venues covered by open indices, separately from cash quote coverage. */
-export function summarizeIndexBreadth(quotes: GlobalIndexQuote[], usQuotes: USIndexSessionQuote[], collected: Date | null) {
+export function summarizeIndexBreadth(quotes: GlobalIndexQuote[], usQuotes: USIndexSessionQuote[], collected: Date | null, asOf = collected) {
+  const now = collected && asOf && asOf > collected ? asOf : collected;
+  // Session boundaries and US cash timestamps have minute precision. Other
+  // exchanges can have a nearer, second-precision quote expiry.
+  let nextCheckAt = now ? (Math.floor(now.getTime() / 60_000) + 1) * 60_000 : null;
   const global = new Map(quotes.map((quote) => [quote.id, quote]));
   const us = new Map(usQuotes.map((quote) => [quote.id, quote]));
   const venues = new Set<string>();
@@ -152,18 +169,24 @@ export function summarizeIndexBreadth(quotes: GlobalIndexQuote[], usQuotes: USIn
   };
   for (const definition of GLOBAL_INDEXES) {
     const quote = global.get(definition.id);
-    const status = collected ? resolveMarketStatus(definition, collected) : quote?.marketStatus;
+    const status = now ? resolveMarketStatus(definition, now) : quote?.marketStatus;
     if (status) statuses.set(definition.id, status);
-    const current = status === "交易中" && quote?.timestampKind === "quote" && inOpenSession(definition, quote, collected);
+    let current = status === "交易中" && quote?.timestampKind === "quote"
+      && (!collected || now === collected || resolveMarketStatus(definition, collected) === "交易中");
+    if (current && quote && collected && now) {
+      const expiresAt = cashExpiry(definition, quote, collected);
+      current = now.getTime() < expiresAt;
+      if (current && nextCheckAt != null) nextCheckAt = Math.min(nextCheckAt, expiresAt);
+    }
     record(definition.id, quote?.changePct, status === "交易中", definition.city === "沪深" ? ["上海", "深圳"] : [definition.city], current);
   }
-  const phase = collected ? resolveUSMarketPhase(collected) : usQuotes[0]?.phase;
+  const phase = now ? resolveUSMarketPhase(now) : usQuotes[0]?.phase;
   for (const definition of US_INDEXES) {
     const quote = us.get(definition.id);
     if (phase) statuses.set(definition.id, phase);
-    record(definition.id, quote?.cashChangePct, phase === "盘中", ["纽交所", "纳斯达克"], hasCurrentUSCashQuote(quote, collected));
+    record(definition.id, quote?.cashChangePct, phase === "盘中", ["纽交所", "纳斯达克"], hasCurrentUSCashQuote(quote, collected, now));
   }
-  return { venues: [...venues], open: countBreadth(open), snapshot: countBreadth(snapshot), statuses, staleOpenIds };
+  return { venues: [...venues], open: countBreadth(open), snapshot: countBreadth(snapshot), statuses, staleOpenIds, nextCheckAt };
 }
 
 export async function fetchGlobalIndexFeed(now = new Date(), signal?: AbortSignal, { includeHistory = true }: { includeHistory?: boolean } = {}): Promise<GlobalIndexFeed> {

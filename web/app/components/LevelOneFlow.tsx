@@ -1,4 +1,5 @@
 import { memo } from "react";
+import { openTradePivot } from "../lib/tradePivotTransfer";
 import type { FlowBucket, LevelOneFile, LevelOneFlowSummary } from "../lib/levelOneFlow";
 import styles from "./LevelOneFlow.module.css";
 
@@ -45,7 +46,9 @@ function Trend({ trend, minutes }: { trend: LevelOneFlowSummary["trend"]; minute
   </div>;
 }
 
-function LevelOneFlow({ metadata, loading, stale, reload, message }: {
+function LevelOneFlow({ metadata, loading, stale, reload, message, code, csv }: {
+  code?: string;
+  csv?: string;
   metadata: LevelOneFile["metadata"] | null;
   loading: boolean;
   stale: boolean;
@@ -63,6 +66,7 @@ function LevelOneFlow({ metadata, loading, stale, reload, message }: {
       {flow && <span>常规窗口截至 {flow.windowEnd ?? "未覆盖"} · 累计含全部时段</span>}
       {message && <span className={stale ? styles.warning : ""} role="status">{message}</span>}
       <button type="button" onClick={reload} disabled={loading}>{loading ? "正在更新…" : "刷新 L1"}</button>
+      <button type="button" onClick={() => openTradePivot(code, csv, stale)}>成交透视 ↗</button>
     </header>
     {metadata && flow && total && <>
       {audit ? <div className={styles.audit} data-paused={paused}>

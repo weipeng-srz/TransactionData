@@ -1,6 +1,7 @@
 import { readBoundedText } from "./boundedText.ts";
 import { summarizeStrategySamples, type StrategySample, type StrategySamples } from "./strategyEvidence.ts";
 import { readScan, writeScan } from "./scanPersistence.ts";
+import { sameUSScoreSession, usScoreDate } from "./screenerSession.ts";
 import { historyWarnings, rankPhaseOpportunities } from "./scanRanking.ts";
 import { usIndexEvidence } from "./usMarketIndexes.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
@@ -177,7 +178,8 @@ export async function fetchScreenerFeed(market: ScreenerMarket, signal?: AbortSi
   if (root && round && !batch && !force && !scan?.resumedFrom && request?.headers.get("X-TrendSight-Recover") === "1") {
     const saved = await readScan<ScreenerFeed>(root);
     const point = saved?.diagnostics.round;
-    if (saved && point && Date.now() < Date.parse(point.expiresAt) && point.completedPages === point.totalPages) {
+    if (saved && point && Date.now() < Date.parse(point.expiresAt) && point.completedPages === point.totalPages
+      && (market !== "US" || (sameUSScoreSession(point.startedAt, new Date(now)) && saved.tradeDate === usScoreDate(new Date(now))))) {
       // An evicted or incomplete quote snapshot cannot back a recovered ranking.
       const headers = new Headers(request.headers);
       headers.set("X-TrendSight-Round", point.token);
@@ -202,6 +204,7 @@ export async function fetchScreenerFeed(market: ScreenerMarket, signal?: AbortSi
   const activeCache = () => {
     const entry = cache.get(market);
     if (!entry || (entry.owner && entry.owner !== scan?.owner)) return;
+    if (market === "US" && !sameUSScoreSession(entry.value.fetchedAt, new Date(Date.now()))) return;
     const point = entry.value.diagnostics.checkpoint;
     if (point && (Date.parse(point.expiresAt) <= now
       || exchangeClock(market, new Date(point.startedAt)).date !== exchangeClock(market, new Date(now)).date)) return;
@@ -283,7 +286,8 @@ export async function fetchScreenerFeed(market: ScreenerMarket, signal?: AbortSi
     }
     const latest = cache.get(market);
     if (!latest || Date.parse(value.fetchedAt) >= Date.parse(latest.value.fetchedAt)) {
-      cache.set(market, { value, expiresAt: Date.now() + (value.diagnostics.incomplete ? staleRetryTtlMs : cacheTtlMs[market]),
+      const delayed = market === "US" && value.tradeDate !== usScoreDate(new Date(now));
+      cache.set(market, { value, expiresAt: Date.now() + (value.diagnostics.incomplete || delayed ? staleRetryTtlMs : cacheTtlMs[market]),
         owner: value.diagnostics.checkpoint ? scan?.owner : undefined });
     }
     const completed = lastCompleted.get(market);
@@ -1379,7 +1383,10 @@ async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: st
     fetchUSDailyRows("SPY", historyWindowDays, stage).catch(() => [] as DailyRow[]),
   ]));
   signal.throwIfAborted();
-  const asOf = roundHistory("US", scan);
+  // The workbench's JSON, interactive scans and monitor all score completed
+  // bars. Explicit supplements retain the original round's cutoff.
+  const cutoff = usScoreDate(scan?.round ? new Date(scan.startedAt) : now);
+  const asOf = (rows: DailyRow[]) => cutoff ? rows.filter(row => row.date <= cutoff) : [];
   const benchmarkRows = asOf(rawBenchmark);
   const supported = marketList.quotes.filter(quote => isUSStockSymbol(quote.symbol));
   const qualityQuotes = supported.filter((quote) => isUSQualityQuote(quote, "standard"));
@@ -1440,16 +1447,12 @@ async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: st
     opportunity.audit.finality = "最新日 K 定稿待核验";
     return { opportunity, rows };
   });
-  const reference = context?.tradeDate || benchmarkRows.at(-1)?.date || observedDates.sort().at(-1) || "";
-  if (scan?.round) {
-    // Ranking uses regular-session daily prices, so a different daily cutoff
-    // cannot be treated as a new score under the old market snapshot.
-    analyzed.forEach((entry, index) => {
-      if (entry.ok && entry.value.rows.at(-1)?.date !== reference)
-        analyzed[index] = { ok: false, reason: new ScanPriceBasisError("评分日与本轮不一致") };
-    });
-    if (!context) scan.saveContext({ indexes, benchmarkRows, fetchedAt: now.toISOString(), tradeDate: reference });
-  }
+  const tradeDate = context?.tradeDate || benchmarkRows.at(-1)?.date || observedDates.sort().at(-1) || "";
+  analyzed.forEach((entry, index) => {
+    if (entry.ok && entry.value.rows.at(-1)?.date !== tradeDate)
+      analyzed[index] = { ok: false, reason: new ScanPriceBasisError("评分日与本轮不一致") };
+  });
+  if (scan?.round && !context) scan.saveContext({ indexes, benchmarkRows, fetchedAt: now.toISOString(), tradeDate });
   recordScanFailures(sampling, symbols, analyzed);
   const analyzedItems = analyzed.flatMap((result) => result.ok ? [result.value] : []);
   sampling.researchTimedOut = await enrichWithinBudget(analyzedItems, benchmarkRows, "US", signal, startedAt, report);
@@ -1457,7 +1460,6 @@ async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: st
   const opportunities = rankPhaseOpportunities(analyzedItems.map(item => item.opportunity)
     .sort((left, right) => right.score - left.score || left.symbol.localeCompare(right.symbol)));
   opportunities.slice(0, 12).forEach((item) => item.strategies.unshift("今日精选"));
-  const tradeDate = scan?.round ? reference : latestOpportunityDate(opportunities) || observedDates.sort().at(-1) || "";
   const strategySamples: StrategySamples = {};
   const strategyEvidence = buildStrategyEvidence("US", analyzedItems.map(item => item.rows),
     analyzedItems.map(item => item.opportunity.symbol), strategySamples);
@@ -1467,7 +1469,8 @@ async function buildUSFeed(signal: AbortSignal, report: ScanReporter, batch?: st
     market: "US",
     tradeDate,
     fetchedAt: now.toISOString(),
-    quoteStatus: usQuoteStatus(),
+    quoteStatus: cutoff && tradeDate && tradeDate < cutoff
+      ? `日 K 滞后 · 最近已收盘交易日 ${cutoff}` : usQuoteStatus(),
     session: equitySessionLabel("US", usClock.date, usClock.time),
     source: "新浪财经美股涨幅榜与日K、公开指数与 CBOE VIX 行情",
     sourceLinks: [

@@ -8,6 +8,8 @@ import { accountStorage } from "./lib/accountStorage";
 import { mergeRecentStocks, recentStocksStorageKey } from "./lib/recentStocks";
 import StockReviewEntry from "./features/review/StockReviewEntry";
 import SignalBacktestCard from "./components/SignalBacktestCard";
+import ResearchVersions from "./components/ResearchVersions";
+import { dailyStudyExecution, dailyStudyPeriods, saveStudy, studyMarkdown, type BenchmarkDataset, type DailyStudy } from "./lib/researchVersions";
 import AdvancedResearchPanel from "./components/AdvancedResearchPanel";
 import HoldingProfitCard from "./components/HoldingProfitCard";
 import PriceReviewNote from "./components/PriceReviewNote";
@@ -28,7 +30,7 @@ import { isCurrentRiskQuote, newsAgeDays } from "./lib/researchWindows";
 import { benchmarkSignalBars, dailySignalBars } from "./lib/dailyFinality";
 import { equitySessionClose, equitySessionLabel, isObservedRegularClose } from "./lib/equitySessions";
 import { useHoldingsSync } from "./hooks/useHoldingsSync";
-import { readHoldingDailyHistory, type HoldingDailyHistory } from "./lib/holdingDailyLevels";
+import { csvObservedAt, readHoldingDailyHistory, type HoldingDailyHistory } from "./lib/holdingDailyLevels";
 import { dailyRefreshDue, refreshStockDailyHistory, reviewDailyClose, reviewedDailyBars } from "./lib/dailyCloseReview";
 import { describeQuote, exchangeClock } from "./lib/quoteEvidence";
 import { realtimeFeed, type RealtimeView } from "./lib/realtimeFeed";
@@ -240,7 +242,8 @@ async function requestBenchmark(code: string, market: StockMarket, signal: Abort
     });
     const parsed = parseMarketCsv(csv);
     if (parsed.codes.length !== 1 || parsed.codes[0] !== code) throw new Error("基准证券与请求不匹配");
-    return { ...parsed, requestedAt };
+    return { ...parsed, requestedAt, receivedAt: new Date().toISOString(),
+      observedAt: csvObservedAt(csv, market), provider: dailyProvider(csv, parsed.priceBasis) };
   } finally {
     deadline.dispose();
   }
@@ -335,7 +338,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   const [initialRouteError, setInitialRouteError] = useState("");
   const [dataset, setDataset] = useState<ParsedDataset & { dailyHistory?: HoldingDailyHistory }>(initialDataset);
   const [reviewFailed, setReviewFailed] = useState(false);
-  const [benchmarkDataset, setBenchmarkDataset] = useState<(ParsedDataset & { requestedAt: Date }) | null>(null);
+  const [benchmarkDataset, setBenchmarkDataset] = useState<BenchmarkDataset | null>(null);
   const [newsDataset, setNewsDataset] = useState<ParsedNewsDataset>(() => emptyNewsDataset());
   const [financialDataset, setFinancialDataset] = useState<FinancialDataset>(() => emptyFinancialDataset());
   const [identifiedFundCode, setIdentifiedFundCode] = useState("");
@@ -728,15 +731,14 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   const todayGuide = realtimeDailySeries.included ? dailyIndicators.guidePoints.at(-1) ?? null : null;
   // Intraday chart rows include synthetic OHLC points. Only the separate
   // account timeline replay has timestamped signal changes and a quote book.
-  const signalBacktest = useMemo(() => backtestGuideSignals(pricePending ? [] : dailyCandles, dailyIndicators, [5, 10, 20], {
+  const signalBacktest = useMemo(() => backtestGuideSignals(pricePending ? [] : dailyCandles, dailyIndicators, dailyStudyPeriods, {
     ruleVersion: bsVersion,
     benchmark: benchmarkCandles,
     roundTripCostPct,
     market: selectedMarket,
     code: selectedCode,
     name: dataset.stockNames[selectedCode] ?? "",
-    costModel: "liquidity",
-    positionValue: 80_000,
+    ...dailyStudyExecution,
   }), [benchmarkCandles, dailyCandles, dailyIndicators, dataset.stockNames, roundTripCostPct, selectedCode, selectedMarket, pricePending, bsVersion]);
   const riskMetrics = useMemo(() => calculateRiskMetrics(dailyCandles, benchmarkCandles), [benchmarkCandles, dailyCandles]);
 
@@ -762,6 +764,19 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     [analyticalDataset, selectedCode, lastRow],
   );
   const selectedName = dataset.stockNames[selectedCode] ?? "";
+  const dailyStudy = useMemo<DailyStudy>(() => ({
+    market: selectedMarket, code: selectedCode, name: selectedName, rule: bsVersion, fee: roundTripCostPct,
+    daily: dailyCandles, benchmark: benchmarkCandles, benchmarkCode, benchmarkDataset, dataset,
+    ready: !isDemo && !pricePending && marketLoad.phase === "success", cachedAt: marketLoad.cachedAt,
+    result: signalBacktest,
+    closeProof: closeReview.verified && closeProof?.quote.fetchedAt ? {
+      source: closeProof.quote.source, fetchedAt: closeProof.quote.fetchedAt, retainedAt: retainedClose?.at ?? "",
+      observedAt: closeProof.quote.date + " " + closeProof.quote.time.padEnd(8, ":00"),
+      ...(closeReview.evidence?.independentClose ? { independentClose: true as const } : {}),
+    } : undefined,
+  }), [selectedMarket, selectedCode, selectedName, bsVersion, roundTripCostPct, dailyCandles, benchmarkCandles,
+    benchmarkCode, benchmarkDataset, dataset, isDemo, pricePending, marketLoad, signalBacktest, closeReview.verified,
+    closeReview.evidence?.independentClose, closeProof, retainedClose]);
   useEffect(() => {
     document.title = `${selectedName ? `${selectedName} ` : ""}${selectedCode} · TrendSight`;
     return () => { document.title = "TrendSight · 市场研究工作台"; };
@@ -1389,7 +1404,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
     }
   };
 
-  const exportResearchReport = () => {
+  const exportResearchReport = async () => {
     const exportedAt = new Date().toISOString();
     const report = buildResearchReport({
       benchmarkName: `${benchmarkName} (${benchmarkCode})${benchmarkPending ? " · 复权待核验，已排除" : benchmarkCandles.length ? "" : " · 数据缺失"}`,
@@ -1401,14 +1416,24 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
       backtest: signalBacktest,
       newsDataset, newsLoad, marketObservedAt: freshness.market, generatedAt: exportedAt,
     });
-    const blob = new Blob([report], { type: "text/markdown;charset=utf-8" });
+    let appendix = "";
+    let notice = "当前回测无可归档的定稿输入，未附日 K 版本。";
+    if (dailyStudy.ready && signalBacktest.throughDate && buildResearchEvidence(researchInputs).close.status !== "conflict") {
+      try {
+        appendix = studyMarkdown(await saveStudy(dailyStudy, exportedAt));
+        notice = "已附日 K 版本，可在「模型与风险」导入复算。";
+      } catch (reason) {
+        notice = "未附日 K 版本。" + (reason instanceof Error ? reason.message : "请重试。");
+      }
+    }
+    const blob = new Blob([report, appendix], { type: "text/markdown;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
     anchor.download = `${selectedCode}-${timeframe}-${exportedAt.replaceAll(":", "-")}-research-report.md`;
     anchor.click();
     URL.revokeObjectURL(url);
-    setWorkspaceNotice("研究报告已导出；也可使用“打印 / PDF”生成版式化文件。");
+    setWorkspaceNotice("研究报告已导出。" + notice);
     reportTelemetry("report_exported");
   };
 
@@ -2013,7 +2038,9 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
         />
         <SignalBacktestCard backtest={signalBacktest} benchmarkName={benchmarkPending ? benchmarkName + "（复权待核验，已排除）" : benchmarkName} market={selectedMarket}
           dailyCandles={dailyCandles} dailyGuides={dailyIndicators.guidePoints}
-          priceBasis={dataset.priceBasis ?? ""} onCostChange={setRoundTripCostPct} />
+          priceBasis={dataset.priceBasis ?? ""} onCostChange={setRoundTripCostPct}>
+          <ResearchVersions key={user.id + ":" + selectedHoldingKey} study={dailyStudy} />
+        </SignalBacktestCard>
         <AdvancedResearchPanel risk={riskMetrics} factors={factorProfile} events={eventStudies} benchmarkName={benchmarkName} />
         </StockModelContent>}
         </> : <MemberNotice next={authReturnPath} feature="模型与风险" />}

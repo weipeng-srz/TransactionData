@@ -12,6 +12,8 @@
 | 修改 API、数据解析和计算口径 | [数据格式](data-formats.md) | [领域约束](ai/domain-invariants.md) |
 | 接入或排查公开数据源 | [数据来源](data-sources.md) | [功能研究地图](feature-research-map.md) |
 | 排查漏单、跨源差异和估值暂停 | [行情交叉核验与 L1 完整性](quote-trade-verification.md) | [个股研究数字核验](research-evidence.md) |
+| 分析成交与回放差异 | [沪深 L1 成交透视](trade-pivot.md) | [分钟信号核对](replay-consistency.md) |
+| 保存并复算 B/S 实验 | [单股研究版本](research-versions.md) | [组合离线复算](portfolio-backtest-versions.md) |
 | 看持仓风险、跟踪产业线索与复核 | [组合风险贡献与相关性](portfolio-risk-contribution.md) | [产业事件与假设复核](research-event-review.md) |
 | 配置关页盯盘、信号恢复和只读接口 | [本机服务](local-monitor.md) | [接口契约](data-formats.md#本机盯盘接口) |
 | 核对持仓、除息日、分时、成交与选股 | [24 项工作流与验收](market-workflows.md) | [功能研究地图](feature-research-map.md) |
@@ -19,6 +21,8 @@
 | 选择检查命令、准备交付 | [验证指南](ai/verification.md) | [文档维护矩阵](ai/documentation-maintenance.md) |
 
 ## 页面与接口验收
+
+[2026-12-29 六项反馈验收](workflow-fixes-2026-12-29.md)记录旧报价误计涨跌、全球开市广度、美股评分日和待评队列、个人资料退出确认与窄屏页签的复现和修复。
 
 [2026-12-28 工作区评审与验收](review-2026-12-28.md)汇总 7 个页面、30 个 API、实源交叉核对、断点续扫及本机性能对比。持续维护的契约见[请求正文与参数](data-formats.md#请求正文与参数)和[数据来源](data-sources.md)。
 
@@ -38,6 +42,8 @@
 | [架构](architecture.md) | 运行时、分层、请求和持久化路径 | 服务边界、认证或存储变化 |
 | [数据格式](data-formats.md) / [数据来源](data-sources.md) | 对外契约、单位、来源与降级 | API、上游或数据口径变化 |
 | [核价与成交](quote-trade-verification.md) | 时钟、单位、缺号、分段金额与冲突恢复 | 核验来源、门槛或后续处理变化 |
+| [成交透视](trade-pivot.md) / [回放核对](replay-consistency.md) | 交接、分档、实时证据与历史回放 | 数据交接、归类、时钟、差异处理变化 |
+| [单股研究版本](research-versions.md) / [组合版本](portfolio-backtest-versions.md) | 存档、校验、离线复算 | 输入、参数、版本与复算边界变化 |
 | [研究数字](research-evidence.md) / [组合风险](portfolio-risk-contribution.md) | 来源与复算、覆盖与协方差分解 | 估值或风险指标变化 |
 | [复盘专题](trading-review.md) / [事件复核](research-event-review.md) | 复盘、研究假设、原文引用与备份语义 | 复盘相关行为变化 |
 | [验证指南](ai/verification.md) | 检查选择、环境和脚本边界 | 测试/脚本/运行环境变化 |
@@ -49,6 +55,8 @@
 
 | 记录 | 用途 |
 | --- | --- |
+| [11 个金融机构量化工具核查 2026-12-29](quant-tools-review-2026-12-29.md) | 回放与实时成交量差异、行情乱序覆盖、数据修订复现，以及工具选型和授权边界 |
+| [三项研究工具验收 2026-12-29](quant-workflows-acceptance-2026-12-29.md) | 实际成交明细交接、浏览器耗时、隔离账户回放、日线版本与组合离线复算 |
 | [a-stock-data 与 Vibe Research 2026-12-29](stock-data-vibe-research-2026-12-29.md) | L1 缺行复现、交易日历与 ETF 数据边界、研究证据、组合风险及历史情景回放的离线验证 |
 | [财务验证 2026-08-19](financial-validation-2026-08-19.md) | 当时的财务口径和验证记录 |
 | [UX 评审 2026-10-08](ux-review-2026-10-08.md) | 当时的页面体验问题与建议，不代表每项仍未完成 |

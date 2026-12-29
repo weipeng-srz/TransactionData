@@ -4,6 +4,7 @@ import { cloneElement, useId, useRef, useState, type ReactElement, type InputHTM
 import { tradeMetrics, type ReviewEntry, type TradingRule, type TradingStrategy } from "../../lib/tradingJournal";
 import { stockRouteKey } from "../../lib/security";
 import { focusReviewError, reviewValidation, type ReviewFieldErrors } from "./reviewValidation";
+import { currentObservationQuote, type ReviewQuote } from "./useReviewQuotes";
 import styles from "./ReviewEditor.module.css";
 
 type ReviewEditorProps = {
@@ -14,7 +15,7 @@ type ReviewEditorProps = {
   onSave: (complete: boolean) => void;
   quickStart?: boolean;
   observationDate?: string;
-  quote?: { price: number; updatedAt: string };
+  quote?: ReviewQuote;
   unavailableQuoteTime?: string;
   onQuickSave?: (entry: ReviewEntry) => void;
   onCancel: () => void;
@@ -43,6 +44,13 @@ function EditorField({ label, required, hint, children, wide = false, name, id, 
 function metricText(value: number | null | undefined, suffix = "", signed = false): string {
   if (value == null || !Number.isFinite(value)) return "—";
   return `${signed && value > 0 ? "+" : ""}${value.toLocaleString("zh-CN", { maximumFractionDigits: 2 })}${suffix}`;
+}
+
+// Only call on the next draft, never mutate the entry received from the parent.
+function clearObservationQuote(draft: ReviewEntry, keepPrice = false) {
+  if (draft.quoteTime && !keepPrice) draft.operationPrice = null;
+  delete draft.quoteTime;
+  delete draft.quoteRecordedAt;
 }
 
 export default function ReviewEditor({ entry, quickStart, observationDate, quote, unavailableQuoteTime, onQuickSave, rules, strategies = [], onChange, onSave, onCancel, onDeriveRule, onCreateRule, errors, saving = false }: ReviewEditorProps) {
@@ -99,9 +107,9 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
     const stockChanged = entry.market !== next.market || entry.code !== next.code;
     if (stockChanged || entry.date !== next.date) setPreviousTrade(null);
     if (stockChanged && entry.code) next.name = "";
-    // A captured quote belongs to one security and observation date. Manual prices have no quoteTime.
-    if (entry.quoteTime && (stockChanged || entry.date !== next.date)) next.operationPrice = null;
-    if (stockChanged || entry.date !== next.date || entry.operationPrice !== next.operationPrice) delete next.quoteTime;
+    if (stockChanged || entry.date !== next.date || key === "operationPrice") {
+      clearObservationQuote(next, key === "operationPrice");
+    }
     onChange(next);
   }
 
@@ -119,10 +127,7 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
       const { quantity, fees, entryPrice, exitPrice, entryDate, exitDate } = previousTrade;
       Object.assign(next, { quantity, fees, entryPrice, exitPrice, entryDate, exitDate });
     }
-    if (next.quoteTime) {
-      delete next.quoteTime;
-      next.operationPrice = null;
-    }
+    clearObservationQuote(next);
     setPreviousTrade(null);
     onChange(next);
   }
@@ -197,9 +202,17 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
     const canProceed = entry.date && (observation ? entry.thesis.trim() : entry.code && (entry.operationPrice ?? 0) > 0 && (entry.quantity ?? 0) > 0);
     function prepare() {
       const next = { ...entry, title: entry.title || (observation ? entry.thesis.trim().slice(0, 80) : `${entry.name || entry.code} · 成交`) };
-      if (observation && quote && entry.date === observationDate) {
-        next.operationPrice = quote.price;
-        next.quoteTime = quote.updatedAt;
+      if (observation && entry.code && entry.date === observationDate) {
+        const now = new Date();
+        const current = currentObservationQuote(quote, entry.market, now, entry.date);
+        if (current) {
+          next.operationPrice = current.price;
+          next.quoteTime = current.updatedAt;
+          next.quoteRecordedAt = now.toISOString();
+        } else if (next.quoteTime) {
+          // A failed submission may have left the first attempt in the form.
+          clearObservationQuote(next);
+        }
       }
       return next;
     }
@@ -215,7 +228,9 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
         <legend>{linked ? `${entry.name} · ${entry.code}` : "选择本次记录方式"}</legend>
         <div className={`${styles.grid} ${styles.modeChoice}`}>
           <button type="button" aria-describedby={flow === "choose" ? id + "-observe" : undefined} aria-pressed={observation} onClick={() => {
-            onChange({ ...entry, kind: "observation", operation: "observe", quantity: null, operationPrice: null });
+            const next = { ...entry };
+            clearObservationQuote(next);
+            onChange({ ...next, kind: "observation", operation: "observe", quantity: null, operationPrice: null });
             setFlow("observation");
           }}>
             <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.75">
@@ -223,7 +238,11 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
             </svg>快速观察
           </button>
           <button type="button" aria-describedby={flow === "choose" ? id + "-trade" : undefined} aria-pressed={flow === "trade"} onClick={() => {
-            if (flow !== "trade") onChange({ ...entry, kind: "trade", operation: "buy", operationPrice: null });
+            if (flow !== "trade") {
+              const next = { ...entry };
+              clearObservationQuote(next);
+              onChange({ ...next, kind: "trade", operation: "buy", operationPrice: null });
+            }
             setFlow("trade");
           }}>
             <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
@@ -244,8 +263,8 @@ export default function ReviewEditor({ entry, quickStart, observationDate, quote
             <label className={styles.field}>{observation ? "观察日期" : "操作日期"}<input required type="date" value={entry.date} onChange={(event) => update("date", event.target.value)} /></label>
             {observation ? <>
               {entry.code && <p className={styles.hint} role="status">{entry.date !== observationDate ? "非今日的记录请在完整表单手动填写当时价格。" :
-                quote ? `将带入参考价 ${quote.price} ${currency} · ${quote.updatedAt}` :
-                unavailableQuoteTime ? `未取得可用的当日报价，暂不填价。上次行情 · ${unavailableQuoteTime}` : "暂无报价，可先保存观察，稍后补价。"}</p>}
+                quote ? `参考价 ${quote.price} ${currency} · ${quote.updatedAt}。保存时只带入当前交易时段内最近 2 分钟的报价。` :
+                unavailableQuoteTime ? `未取得当前交易时段内最近 2 分钟的有效报价，暂不填价。上次行情 · ${unavailableQuoteTime}` : "暂无报价，可先保存观察，稍后补价。"}</p>}
               <label className={`${styles.field} ${styles.wide}`}>一句话观察<textarea required rows={3} maxLength={20000} value={entry.thesis} onChange={(event) => update("thesis", event.target.value)} placeholder="我看到了什么，接下来验证什么？" /></label>
             </> : <>
               <label className={styles.field}>成交类型<select value={entry.operation} disabled={entry.kind === "observation"} onChange={(event) => update("operation", event.target.value as ReviewEntry["operation"])}>

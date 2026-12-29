@@ -26,6 +26,10 @@ export type TimelineSignal = Omit<SignalRecord, "price" | "changes"> & {
 export type MinuteReplayRecord = {
   stockKey: string;
   timelineKey: string;
+  /** Independent D1 result, omitted if the latest state is newer than the requested snapshot. */
+  stored?: Pick<TimelineSignal, "state" | "side" | "score" | "price" | "observedAt"> & {
+    revision: number; invalidatedTime?: string | null;
+  };
   record: Pick<TimelineSignal, "period" | "date" | "time" | "changes" | "state" | "firstConfirmedAt" | "confirmedAt" | "confirmationSource">;
 };
 export type MinuteReplayPage = { books?: import("./minuteReplay.ts").ObservedBook[]; version: string; total: number; next: string | null; records: MinuteReplayRecord[] };

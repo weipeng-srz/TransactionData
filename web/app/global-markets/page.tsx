@@ -80,6 +80,7 @@ export default function GlobalMarketsPage() {
   const [historyIssues, setHistoryIssues] = useState<string[]>([]);
   const [feedState, setFeedState] = useState<FeedState>("loading");
   const [fetchedAt, setFetchedAt] = useState("");
+  const [checkedAt, setCheckedAt] = useState(0);
   const [error, setError] = useState("");
   const [preservedStock, setPreservedStock] = useState<ReturnType<typeof parseStockRoute>>(null);
   const [globalView, setGlobalView] = useWorkspaceView(globalViews, "overview", "view", globalAnchors);
@@ -115,6 +116,7 @@ export default function GlobalMarketsPage() {
       setShanghaiHistory(body.shanghaiHistory ?? []);
       setHistoryIssues(body.historyIssues ?? []);
       setFetchedAt(body.fetchedAt);
+      setCheckedAt(Date.now());
       setError("");
       setFeedState("live");
     } catch (reason) {
@@ -139,7 +141,11 @@ export default function GlobalMarketsPage() {
     const stop = pollMarket(window, ["CN", "US"], 15_000, () => {
       if (document.visibilityState === "visible") void refresh(true);
     });
-    const handleVisibility = () => { if (document.visibilityState === "visible") void refresh(true); };
+    const handleVisibility = () => {
+      if (document.visibilityState !== "visible") return;
+      setCheckedAt(Date.now());
+      void refresh(true);
+    };
     document.addEventListener("visibilitychange", handleVisibility);
     return () => {
       window.clearTimeout(initialTimer);
@@ -152,9 +158,19 @@ export default function GlobalMarketsPage() {
   const quoteById = useMemo(() => new Map(quotes.map((quote) => [quote.id, quote])), [quotes]);
   const usQuoteById = useMemo(() => new Map(usQuotes.map((quote) => [quote.id, quote])), [usQuotes]);
   const fearGaugeByMarket = useMemo(() => new Map(fearGauges.map((quote) => [quote.market, quote])), [fearGauges]);
-  const { open: openMarketMoves, snapshot, venues, statuses, staleOpenIds } = useMemo(
-    () => summarizeIndexBreadth(quotes, usQuotes, fetchedAt ? new Date(fetchedAt) : null), [quotes, usQuotes, fetchedAt],
+  const { open: openMarketMoves, snapshot, venues, statuses, staleOpenIds, nextCheckAt } = useMemo(
+    () => summarizeIndexBreadth(quotes, usQuotes, fetchedAt ? new Date(fetchedAt) : null, new Date(checkedAt)),
+    [quotes, usQuotes, fetchedAt, checkedAt],
   );
+  // Re-evaluate a retained snapshot at the next quote or session boundary,
+  // even when fetching is slow or failing. Never refresh its collection time.
+  useEffect(() => {
+    if (nextCheckAt == null) return;
+    const timer = window.setTimeout(() => {
+      if (document.visibilityState === "visible") setCheckedAt(Date.now());
+    }, Math.max(0, nextCheckAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [nextCheckAt, checkedAt]);
   const cashStamp = (id: string) => {
     const us = usQuoteById.get(id);
     if (us) return us.cashUpdatedAt ? `现货 ${us.cashUpdatedAt}` : "现货源时间未知";
@@ -250,7 +266,7 @@ export default function GlobalMarketsPage() {
           <section id="a-share-indexes" className="global-a-share-board" aria-label="A股核心指数行情" tabIndex={-1}>
             <RegionPanel fetchedAt={fetchedAt} statuses={statuses} staleOpenIds={staleOpenIds} region="A股" definitions={GLOBAL_INDEXES.filter((item) => item.region === "A股")} quoteById={quoteById} fearGauge={fearGaugeByMarket.get("A股")} feedState={feedState} onRetry={() => void refresh()} />
           </section>
-          <USMarketPanel fetchedAt={fetchedAt} quotes={usQuotes} staleOpenIds={staleOpenIds} fearGauge={fearGaugeByMarket.get("美股")} feedState={feedState} onRetry={() => void refresh()} />
+          <USMarketPanel fetchedAt={fetchedAt} currentPhase={statuses.get("dow")} quotes={usQuotes} staleOpenIds={staleOpenIds} fearGauge={fearGaugeByMarket.get("美股")} feedState={feedState} onRetry={() => void refresh()} />
           {(["美洲", "欧洲", "亚太"] as GlobalRegion[]).map((region) => (
             <RegionPanel fetchedAt={fetchedAt} statuses={statuses} staleOpenIds={staleOpenIds} key={region} region={region} definitions={GLOBAL_INDEXES.filter((item) => item.region === region)} quoteById={quoteById} feedState={feedState} onRetry={() => void refresh()} />
           ))}
@@ -603,14 +619,15 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
   );
 }
 
-function USMarketPanel({ quotes, staleOpenIds, fearGauge, feedState, onRetry, fetchedAt }: { fetchedAt: string; quotes: USIndexSessionQuote[]; staleOpenIds: Set<string>; fearGauge?: FearGaugeQuote; feedState: FeedState; onRetry: () => void }) {
+function USMarketPanel({ quotes, staleOpenIds, fearGauge, feedState, onRetry, fetchedAt, currentPhase }: { fetchedAt: string; currentPhase?: string; quotes: USIndexSessionQuote[]; staleOpenIds: Set<string>; fearGauge?: FearGaugeQuote; feedState: FeedState; onRetry: () => void }) {
   const quoteById = new Map(quotes.map((quote) => [quote.id, quote]));
   const phase = quotes[0]?.phase;
+  const shifted = phase && currentPhase && phase !== currentPhase;
   return (
     <section id="us-indexes" className="global-region-card is-us-market" tabIndex={-1}>
       <header>
         <div><span>US</span><h3>美股核心指数</h3></div>
-        <small>{phase ? `新浪财经 · 纽约采集 ${localCollectionTime(fetchedAt, "America/New_York")} · ${phase}` : feedState === "loading" || feedState === "refreshing" ? "正在连接美股行情" : "美股行情暂不可用"}</small>
+        <small>{phase ? `新浪财经 · 纽约采集 ${localCollectionTime(fetchedAt, "America/New_York")} · ${phase}` : feedState === "loading" || feedState === "refreshing" ? "正在连接美股行情" : "美股行情暂不可用"}{shifted && ` · 当前${currentPhase}`}</small>
       </header>
       <div className="global-us-disclosure">
         <span>现货指数为主口径。盘前盘后参考 ETF，夜盘参考指数期货。休市或日历待核验时仅列最近现货。</span>
@@ -619,7 +636,7 @@ function USMarketPanel({ quotes, staleOpenIds, fearGauge, feedState, onRetry, fe
       <div className="global-us-index-list">
         {US_INDEXES.map((definition) => {
           const quote = quoteById.get(definition.id);
-          const usesProxy = quote?.phaseIsProxy ?? false;
+          const usesProxy = !shifted && (quote?.phaseIsProxy ?? false);
           const spotValue = quote?.cashPrice;
           const spotChangePct = quote?.cashChangePct;
           const spotLabel = quote?.phase === "盘中" ? "现货指数" : quote?.closeLabel;
@@ -629,7 +646,7 @@ function USMarketPanel({ quotes, staleOpenIds, fearGauge, feedState, onRetry, fe
             <article id={`quote-${definition.id}`} tabIndex={-1} key={definition.id}>
               <div className="global-us-index-head">
                 <div><span className="global-country-code">{definition.code}</span><strong>{definition.name}</strong></div>
-                <span className={`global-us-phase ${phaseTone(quote?.phase)}`}>{quote?.phase ?? (feedState === "loading" || feedState === "refreshing" ? "连接中" : "暂无行情")}</span>
+                <span className={`global-us-phase ${phaseTone(quote?.phase)}`}>{shifted && quote && "采集时"}{quote?.phase ?? (feedState === "loading" || feedState === "refreshing" ? "连接中" : "暂无行情")}</span>
               </div>
               <div className="global-us-stage-value">
                 <div><small>{spotLabel ?? "最近现货指数"}</small><strong>{spotValue == null ? "—" : formatPrice(spotValue)}</strong></div>

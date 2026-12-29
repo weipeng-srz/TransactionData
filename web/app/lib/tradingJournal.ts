@@ -1,6 +1,7 @@
 /** Versioned, local-first journal. Invalid backups fail as a whole; history is never truncated. */
 import { cnStockCodePattern, usStockSymbolPattern } from "./security.ts";
 import { equitySessionClose } from "./equitySessions.ts";
+import { exchangeClock } from "./quoteEvidence.ts";
 import { accountDataMaxBytes } from "./accountData.ts";
 import { maxReviewCitations, reviewCitationId, validReviewCitation, type ReviewCitation } from "./reviewCitation.ts";
 
@@ -56,6 +57,8 @@ export type ReviewEntry = {
   operation: ReviewOperation;
   operationPrice: number | null;
   quoteTime?: string;
+  /** When the user adopted the automatic quote, independent of later edits. */
+  quoteRecordedAt?: string;
   marketContext: string;
   setup: string;
   strategyId: string;
@@ -378,7 +381,7 @@ function parseEntry(value: unknown, validate = true): ReviewEntry {
   // Version 1 predates strategy assignment. Add only that missing field, never normalize existing values.
   const compatible = value && typeof value === "object" && !Array.isArray(value) && !Object.prototype.hasOwnProperty.call(value, "strategyId")
     ? { ...value, strategyId: "" } : value;
-  const optional = ["followUps", "quoteTime"].filter((key) => compatible && Object.hasOwn(compatible, key));
+  const optional = ["followUps", "quoteTime", "quoteRecordedAt"].filter((key) => compatible && Object.hasOwn(compatible, key));
   const entry = object(compatible, optional.length ? [...entryKeys, ...optional] : entryKeys, "复盘记录");
   string(entry.id, "复盘 ID", 200, true);
   string(entry.strategyId, "策略 ID", 200);
@@ -408,6 +411,10 @@ function parseEntry(value: unknown, validate = true): ReviewEntry {
   const result = { ...entry, tags: [...entry.tags as string[]], mistakes: [...entry.mistakes as string[]], ruleChecks } as ReviewEntry;
   if ("followUps" in entry) result.followUps = parseFollowUps(entry.followUps, result);
   if ("quoteTime" in entry) string(entry.quoteTime, "行情时点", 120, true);
+  if ("quoteRecordedAt" in entry) {
+    timestamp(entry.quoteRecordedAt, "观察取价时间");
+    if (!entry.quoteTime || !positive(result.operationPrice)) throw new Error("观察取价缺少原始行情时点或价格");
+  }
   const errors = validate ? validateReviewEntry(result) : [];
   if (errors.length) throw new Error(`复盘「${result.title || result.id}」：${errors.join("；")}`);
   return result;
@@ -489,10 +496,21 @@ function finite(value: number): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
-/** Underlying stock movement since the recorded operation, regardless of trade direction. */
+// A recent HTTP response can still contain an old trade. Compare the source
+// clock at adoption, without carrying a quote through lunch or overnight.
+export function freshObservationClock(market: JournalMarket, date: string, time: string, now: Date) {
+  if (!Number.isFinite(now.getTime()) || !/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(time)) return false;
+  const clock = exchangeClock(market, now);
+  if (date !== clock.date || time > clock.time) return false;
+  const close = equitySessionClose(market, date);
+  if (!close || time < "09:30:00" || clock.time > close) return false;
+  if (market === "CN" && time < "13:00:00" && clock.time > "11:30:00") return false;
+  return Date.parse(date + "T" + clock.time + "Z") - Date.parse(date + "T" + time + "Z") <= 120_000;
+}
+
 // Journal dates use Beijing time. A timed observation records the original
 // exchange clock, which can still be on the preceding day in New York.
-export function canCompareReviewQuote(entry: Pick<ReviewEntry, "date" | "market" | "quoteTime">,
+export function canCompareReviewQuote(entry: Pick<ReviewEntry, "date" | "market" | "quoteTime" | "quoteRecordedAt" | "createdAt">,
   quote: { asOfDate: string; asOfTime?: string; dailyClose?: boolean } | undefined, today: string) {
   if (!quote?.asOfDate || entry.date > today) return false;
   if (!entry.quoteTime) return quote.asOfDate >= entry.date;
@@ -501,9 +519,21 @@ export function canCompareReviewQuote(entry: Pick<ReviewEntry, "date" | "market"
   const [, day, minute, second = "00"] = source;
   if (day !== entry.date && !(entry.market === "US"
     && Date.parse(entry.date) - Date.parse(day) === 86_400_000)) return false;
+  const print = minute + ":" + second;
+  const adopted = new Date(entry.quoteRecordedAt ?? entry.createdAt);
+  if (!Number.isFinite(adopted.getTime())) return false;
+  const clock = exchangeClock(entry.market, adopted);
+  // In older records createdAt is the form opening time, a lower bound only.
+  // It can prove a price was already stale, but a later edit is not the action.
+  if (entry.quoteRecordedAt || clock.date + clock.time >= day + print) {
+    if (chinaDateFormatter.format(adopted) !== entry.date || !freshObservationClock(entry.market, day, print, adopted)) return false;
+  }
   if (quote.asOfDate !== day) return quote.asOfDate > day;
   const time = quote.dailyClose ? equitySessionClose(entry.market, day) : quote.asOfTime;
-  return !!time && time >= minute + ":" + second;
+  // The quote source has second precision. With an exact adoption timestamp
+  // the same second cannot prove the comparison print followed the action.
+  if (!time || time < print) return false;
+  return entry.quoteRecordedAt ? time > clock.time : day > clock.date || time >= clock.time;
 }
 
 export function priceChange(operationPrice: number | null, latestPrice: number | null): { amount: number; percent: number } | null {

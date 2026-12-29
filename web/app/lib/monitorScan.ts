@@ -1,4 +1,5 @@
 import { fetchScreenerFeed } from "./screenerData.ts";
+import { usScoreEvidence } from "./screenerSession.ts";
 import { mainBoard, mergeRound, scoreQueue } from "./scanRanking.ts";
 import { readScan, writeScan } from "./scanPersistence.ts";
 import { validStrategySamples } from "./strategyEvidence.ts";
@@ -158,6 +159,7 @@ export async function candidatePage(db: D1Database, user: string, market: Screen
   const strategySamples = Object.fromEntries(Object.entries(feed.strategySamples!).map(([key, events]) =>
     [key, events.filter(event => symbols.has(event.security))]));
   return { market, version, fetchedAt: feed.fetchedAt, tradeDate: feed.tradeDate, model: feed.diagnostics.modelVersion,
+    ...(market === "US" ? usScoreEvidence(feed.tradeDate, new Date()) : {}),
     total: feed.opportunities.length, rows, strategySamples, strategyEvidence: feed.strategyEvidence,
     rankStart: offset + 1, startedAt: feed.diagnostics.round?.startedAt, resumed: !!feed.diagnostics.resumedFrom,
     next: offset + rows.length < feed.opportunities.length ? version + ":" + (offset + rows.length) : null };

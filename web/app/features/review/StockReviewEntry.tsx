@@ -80,12 +80,12 @@ export default function StockReviewEntry({ code, name, market, active, researchT
           <div className={styles.recordHeading}><div className={styles.meta}><time dateTime={entry.date}>{entry.date}</time><span>{operationLabels[entry.operation]}</span><span data-complete={entry.status === "complete"}>{entry.status === "complete" ? "已完成" : "草稿"}</span></div><a aria-label={`编辑${entry.title || "未命名复盘"}`} href={`/review?entry=${encodeURIComponent(entry.id)}`}>编辑</a></div>
           <h3><a href={`/review?entry=${encodeURIComponent(entry.id)}`}>{entry.title || "未命名复盘"}</a></h3>
           <dl className={styles.prices}>
-            <div><dt>操作时价格</dt><dd>{money(entry.operationPrice, market)}</dd></div>
+            <div><dt>{entry.quoteTime ? "观察参考价" : "操作时价格"}</dt><dd>{money(entry.operationPrice, market)}</dd></div>
             <div><dt>{quote?.stale ? "上次行情价" : "最新行情价"}</dt><dd>{money(quote?.price ?? null, market)}</dd></div>
-            <div><dt>操作后标的涨跌</dt><dd data-direction={change ? change.percent > 0 ? "up" : change.percent < 0 ? "down" : "" : ""}>{change ? `${signed(change.percent)}%` : "—"}</dd>{change && <small>{signed(change.amount, 4)} {market === "US" ? "USD" : "CNY"}</small>}</div>
+            <div><dt>{entry.quoteTime ? "观察报价后涨跌" : "操作后标的涨跌"}</dt><dd data-direction={change ? change.percent > 0 ? "up" : change.percent < 0 ? "down" : "" : ""}>{change ? `${signed(change.percent)}%` : "—"}</dd>{change && <small>{signed(change.amount, 4)} {market === "US" ? "USD" : "CNY"}</small>}</div>
           </dl>
           {entry.quoteTime && <p className={styles.quoteTime}>观察报价 · {entry.quoteTime}</p>}
-          {quote && !comparable && <p className={styles.quoteTime}>{entry.quoteTime ? "行情时点不足以验证观察后涨跌" : "行情日期不足以计算操作后涨跌"}</p>}
+          {quote && !comparable && <p className={styles.quoteTime}>{entry.quoteTime ? "行情时点不足或原观察报价过期，暂不计算涨跌" : "行情日期不足以计算操作后涨跌"}</p>}
           {entry.lesson ? <p className={styles.lesson}><span>复盘结论</span>{entry.lesson}</p> :
             entry.thesis && entry.thesis !== entry.title && <p className={styles.lesson}><span>决策依据</span>{entry.thesis}</p>}
           {entry.nextAction && <p className={styles.next}><span>下一步</span>{entry.nextAction}</p>}

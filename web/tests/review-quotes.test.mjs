@@ -108,7 +108,9 @@ test("invalid market dates and future quote timestamps cannot enter post-operati
 
 test("quick observation can only adopt a timed quote from the current exchange date", () => {
   const now = new Date("2026-10-12T19:30:00Z"); // Shanghai 10/13, New York 10/12.
-  const stock = { ...snapshot(us.code), quoteKind: "delayed", fetchedAt: now.toISOString() };
+  const stock = { ...snapshot(us.code), quoteKind: "delayed", time: "15:29:59", fetchedAt: now.toISOString() };
+  const delayed = reviewQuoteFromResponse(us, { ...stock, time: "15:00:00" });
+  assert.equal(currentObservationQuote(delayed, "US", now), undefined);
   const live = reviewQuoteFromResponse(us, stock);
   assert.equal(currentObservationQuote(live, "US", now), live);
   assert.equal(currentObservationQuote(live, "US", new Date("2026-10-12T18:00:00Z")), undefined);
@@ -122,6 +124,21 @@ test("quick observation can only adopt a timed quote from the current exchange d
     reviewQuoteFromResponse(us, { ...stock, quoteKind: "daily-bar" }),
     reviewQuoteFromResponse(us, { ...stock, quoteKind: undefined, source: "新浪美股日 K 备用价" }),
   ]) assert.equal(currentObservationQuote(quote, "US", now), undefined);
+});
+
+test("observations require a source print within 120 seconds of adoption in the same cash session", () => {
+  const quote = (time, date = "2026-10-13") => ({ price: 10, asOfDate: date, asOfTime: time });
+  const ten = new Date("2026-10-13T02:00:00Z");
+  assert.ok(currentObservationQuote(quote("09:58:00"), "CN", ten));
+  for (const time of ["09:57:59", "09:40:00", "10:00:01"]) assert.equal(currentObservationQuote(quote(time), "CN", ten), undefined);
+  assert.equal(currentObservationQuote(quote("11:30:00"), "CN", new Date("2026-10-13T03:31:00Z")), undefined);
+  assert.equal(currentObservationQuote(quote("12:59:59"), "CN", new Date("2026-10-13T05:00:00Z")), undefined);
+  assert.equal(currentObservationQuote(quote("10:00:00", "2026-10-01"), "CN", new Date("2026-10-01T02:00:10Z")), undefined);
+  assert.equal(currentObservationQuote(quote("13:00:00","2026-12-24"), "US", new Date("2026-12-24T18:01:00Z")), undefined);
+  const q = quote("12:59:00", "2026-12-24");
+  const halfDay = new Date("2026-12-24T17:59:05Z");
+  assert.equal(currentObservationQuote(q, "US", halfDay, "2026-12-25"), q);
+  assert.equal(currentObservationQuote(q, "US", halfDay, "2026-12-24"), undefined);
 });
 
 test("a failed symbol is reported immediately without marking healthy quotes or a cancelled batch stale", async () => {

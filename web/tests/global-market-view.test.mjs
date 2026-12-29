@@ -24,7 +24,7 @@ const page = compile("../app/global-markets/page.tsx");
 const overview = compile("../app/features/global-markets/MarketOverview.tsx");
 const map = compile("../app/features/global-markets/MarketMap.tsx");
 
-function mount(context) {
+function mount(context, now = Date.parse("2026-12-14T02:00:00Z")) {
   const state = [], refs = [], timers = [], effects = [], pending = [];
   let slot = 0, active = "overview", inPage = false, interval, visibility;
   const document = { visibilityState: "visible", addEventListener(_, fn) { visibility = fn; }, removeEventListener() {} };
@@ -58,6 +58,7 @@ function mount(context) {
     const exports = {};
     vm.runInNewContext(code, {
       exports, window, document, URLSearchParams, AbortController, Error, DOMException,
+      Date: class extends Date { static now() { return now; } },
       fetch: (_, { signal }) => new Promise((resolve) => pending.push({ signal, resolve })),
       require: (name) => modules[name] ?? { default: () => null },
     });
@@ -78,7 +79,7 @@ function mount(context) {
   const cleanups = effects.map((fn) => fn());
   context.after(() => cleanups.forEach((fn) => fn?.()));
   timers.forEach((fn) => fn());
-  return { render, pending, tick: () => interval(), resume: () => visibility() };
+  return { render, pending, tick: () => interval(), resume: () => visibility(), advance: ms => { now += ms; } };
 }
 
 const shanghai = indexes.GLOBAL_INDEXES.find(({ id }) => id === "shanghai");
@@ -178,6 +179,30 @@ test("stale cash remains in snapshot rankings and is called out in overview, reg
   assert.match(overview, /涨幅居前.*上证指数.*报价待核验.*\+1.20%/);
   assert.match(app.render("regions"), /报价时刻待核验，未计入开市广度/);
   assert.match(app.render("map"), /报价时刻待核验/);
+});
+
+test("a retained feed ages out on resume even before the new request completes", async context => {
+  const fetchedAt = "2026-12-14T02:00:00.000Z";
+  const app = mount(context, Date.parse(fetchedAt));
+  const snapshot = { ...feed, fetchedAt, quotes: [{ ...feed.quotes[0], changePct: 1.2, time: "09:40:01" }] };
+  await setImmediate();
+  app.pending[0].resolve(Response.json(snapshot));
+  await setImmediate();
+  assert.match(app.render(), /当前开市广度.*上涨 100%（1\/1）.*跨市场最近快照/);
+  app.advance(1_000);
+  app.resume();
+  await setImmediate();
+  assert.match(app.render(), /当前开市广度.*无有效样本.*跨市场最近快照.*上涨 100%（1\/1）/);
+  assert.match(app.render("regions"), /报价时刻待核验，未计入开市广度/);
+  assert.match(app.render("map"), /报价时刻待核验/);
+  app.pending[1].resolve(Response.json(snapshot));
+  await setImmediate();
+  assert.match(app.render(), /1 个开市报价待核验/);
+  app.tick();
+  await setImmediate();
+  app.pending[2].resolve(Response.json({ error: "模拟失败" }, { status: 502 }));
+  await setImmediate();
+  assert.match(app.render(), /开市广度（沿用报价）.*无有效样本.*跨市场最近快照.*上涨 100%（1\/1）/);
 });
 
 test("turnover comparisons and MA20 restart after a missing trading day", async (context) => {

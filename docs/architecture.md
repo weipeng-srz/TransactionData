@@ -23,6 +23,9 @@ flowchart LR
     UI --> MODEL["CSV 解析 / 指标 / 研究模型"]
     UI --> CACHE["公开行情、新闻和选股快照的 Cache API 缓存"]
     UI --> FEED["个股与组合共享的页内实时行情"]
+    UI --> PIVOT["成交透视 /trade-pivot"]
+    PIVOT --> GRID["同源 WASM 与浏览器 Worker"]
+    MODEL --> STUDY["研究版本 JSON 与 Markdown"]
     FEED --> API
     API --> POLICY["访问策略与请求校验"]
     POLICY -->|访客可用| CLIENT["服务端数据客户端"]
@@ -57,6 +60,12 @@ flowchart LR
 | 已加载同一证券，点「重试失败项」 | 复用已识别的市场和代码，仅重发状态为 `error` 的分支。成功结果和只读缓存保留原时间，新闻未失败时保留筛选 |
 | 点页头刷新 | 重新识别并加载各适用分支，同时触发实时报价。已有同证券报价请求时沿用，报价与三路查询独立计时 |
 
+### 成交透视和研究复算
+
+公开[成交透视页](trade-pivot.md)通过一次性同源通道接收个股页明细，也可直接请求已有报价与成交接口，或读取本地 CSV。只有载入有效切片后才加载 Perspective。浏览器 Worker 负责透视，Cloudflare Worker 继续负责上游请求。切片不写入个人账户。
+
+[分钟核对](replay-consistency.md)沿用账户回放分页和已有 D1 终态字段。独立样例不读账户。[单股版本](research-versions.md)通过文件跨会话保存，客户端复算不改行情或账户。[组合版本](portfolio-backtest-versions.md)只涉及 Node 研究脚本的目录读写。
+
 ### 中美市场的服务端请求
 
 各路上游时限不会延长个股查询的 15 秒。美股日 K、两市检索、新闻、财务、实时报价与沪深 L1 路由会向下传递 `request.signal`。沪深日 K 在服务端单独计时。
@@ -73,7 +82,7 @@ flowchart LR
 
 ### API 请求与上游读取
 
-1. Worker 先识别本机服务路径。应用路由按访问策略和身份检查放行，业务写入独立校验用户、版本和请求来源。[入口矩阵](../web/tests/api-endpoint-matrix.test.mjs)枚举 7 个页面与 26 个应用路由，并调用构建产物验证访客权限及 4 个本机服务入口。
+1. Worker 先识别本机服务路径。应用路由按访问策略和身份检查放行，业务写入独立校验用户、版本和请求来源。[入口矩阵](../web/tests/api-endpoint-matrix.test.mjs)枚举 8 个页面与 26 个应用路由，并调用构建产物验证访客权限及 4 个本机服务入口。
 2. [requestBody.ts](../web/app/lib/requestBody.ts) 负责输入流限制、股票参数类型和重复查询参数检测。[boundedText.ts](../web/app/lib/boundedText.ts) 负责受限的流式读取。请求或上游超时、取消、超限时停止读流，非成功上游响应主动释放正文。价格、交易所、日历、公告主体等校验仍在对应适配器中。各类限额见[请求契约](data-formats.md#请求正文与参数)。
 3. 若 HTTP/1.1 请求已声明超限且不超过 1 MiB，最多用 100 毫秒丢弃正文，避免本地 Worker 在响应后重置复用连接。丢弃期间不解码、不写库。更大或未知长度的超限流直接取消，客户端可能需要重连。
 4. 查询作用域统一覆盖连接及正文。沪深日 K 取消会传到备用数据源，行业镜像成功后停止其他读取。选股进度流经 [screenerScan.ts](../web/app/lib/screenerScan.ts) 和 [scanRecovery.ts](../web/app/features/screener/scanRecovery.ts) 校验后才替换页面结果。全球市场先验证整份快照，刷新失败保留上一份可用快照并显示错误。
@@ -101,6 +110,8 @@ flowchart LR
 
 ### 选股
 
+美股普通查询、交互新轮和后台扫描共用[最近已结束常规盘](../web/app/lib/screenerSession.ts)。实例缓存、HTTP 缓存和自动恢复均需检查收盘边界。补评保留首批的截止时点，后台新交易日则换轮。详见[本机调度](local-monitor.md#采集与恢复)。
+
 - [screener/page.tsx](../web/app/screener/page.tsx) → `GET /api/screener?market=CN|US` → `screenerData.ts`；聚合行情、日 K、指数与研究评分。可复用已完成快照与已解析的报价页，不跨 HTTP 请求复用在途 Promise；每次请求独立取消，`request.signal` 沿分页、历史、财务、指数及其依赖透传，取消后停止队列/重试且不写入快照缓存。路由和数据函数各有 25 秒上限，浏览器为 30 秒，响应体读取也在预算内。跨层契约是 [screenerTypes.ts](../web/app/lib/screenerTypes.ts) 的 `ScreenerFeed`。
 - 行情、基准等首阶段上限 12 秒，候选日 K 评分限扫描开始后的前 20 秒，单个报价分页或候选最多 4 秒。阶段超时尽量交付已完成样本。[buildCNFeed 与 buildUSFeed](../web/app/lib/screenerData.ts) 在服务端直接调用 `fetchGlobalIndexFeed`，传入 `includeHistory: false`，只取指数快照，跳过 VIX 与沪深历史请求。
 - [报价断点](../web/app/lib/screenerCheckpoint.ts)保留解析后的主批报价页和同轮补评所需的市场背景，限同源、同会话、同市场及同一市场当地日期。实例内至多六个，正常返回时尝试镜像到 Worker 本地 Cache API。若实例已回收且镜像缺失，需重新刷新。补缺页限首次开始后 5 分钟，后采页优先，按代码去重，重取候选历史，另起排名。符合[版本条件](data-formats.md#json-接口)的完整 A 股报价可单独延长评分期限，不再追加报价。
@@ -122,7 +133,7 @@ flowchart LR
 | Cboe VIX 历史 | 10 秒 | 实例内复用 6 小时，刷新失败可沿用上次历史 |
 | 搜狐沪深历史 | 12 秒 | 上证指数与深证综指一次请求，按代码和共同交易日合并。实例内复用 5 分钟，刷新失败可沿用已收盘的历史 |
 
-可选历史失败、少于 20 根或末日倒退时，`historyIssues` 标明沿用数据的截止日或暂不可用。[全球日历](../web/app/lib/globalMarketCalendars.ts)和[中美交易日历](../web/app/lib/equitySessions.ts)以采集时刻判定各场所当地时段。开市广度还要核验现货源时间，待核验的报价可留在最近快照。美股[时段代理](../web/app/lib/usMarketIndexes.ts)不参与现货广度。见[数据回归](../web/tests/global-data-integrity.test.mjs)。
+可选历史失败、少于 20 根或末日倒退时，`historyIssues` 标明沿用数据的截止日或暂不可用。[全球日历](../web/app/lib/globalMarketCalendars.ts)和[中美交易日历](../web/app/lib/equitySessions.ts)以采集时刻判定各场所当地时段。页面按核查时刻更新市场状态，开市广度仅纳入落后不足 20 分钟的同一时段现货，待核验的报价可留在最近快照。美股[时段代理](../web/app/lib/usMarketIndexes.ts)不参与现货广度。见[数据回归](../web/tests/global-data-integrity.test.mjs)。
 
 ### 组合与复盘
 

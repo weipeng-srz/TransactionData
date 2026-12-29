@@ -11,7 +11,7 @@ import { accountCategory } from "../app/lib/accountComparison.ts";
 const user = { id: "test", email: "test@example.org", displayName: "测试", bio: "", createdAt: "2026-01-01T00:00:00Z" };
 const nodes = tree => Array.isArray(tree) ? tree.flatMap(nodes) : tree?.props ? [tree, ...nodes(tree.props.children)] : [];
 
-function screen(component, { props, rows = [], entries = [] } = {}) {
+function screen(component, { props, rows = [], entries = [], confirm, logout, request } = {}) {
   let cursor = 0;
   let focused;
   let download;
@@ -29,13 +29,16 @@ function screen(component, { props, rows = [], entries = [] } = {}) {
       useSyncExternalStore: (_, read) => read(),
     },
     "next/link": { default: "a" },
-    "next/navigation": { useRouter: () => ({}) },
-    "./AuthProvider": { useAuth: () => ({ user: component === "AuthForm" ? null : user, syncStatus: "ready" }) },
+    "next/navigation": { useRouter: () => ({ replace: path => requests.push(path) }) },
+    "./AuthProvider": { useAuth: () => ({
+      user: component === "AuthForm" ? null : user, syncStatus: "ready", refresh: async () => user,
+      logout: () => { requests.push("/api/auth/logout"); return logout?.(); },
+    }) },
     "./AppearanceProvider": { useAppearance: () => ({ appearance: "light" }) },
     "./SiteBanner": { default: () => null },
     "./AccountSync": { AccountSyncHistory: () => null },
     "./Auth.module.css": { default: {} },
-    "../lib/authClient": { ...auth, authRequest: url => { requests.push(url); } },
+    "../lib/authClient": { ...auth, authRequest: url => { requests.push(url); return request?.(url); } },
     "../lib/accountComparison": { accountCategory },
     "../lib/accountStorage": {
       listAccountStorageKeys: () => rows.slice(),
@@ -49,8 +52,8 @@ function screen(component, { props, rows = [], entries = [] } = {}) {
   }).outputText;
   const exports = {};
   vm.runInNewContext(compiled, {
-    exports, require: name => imports[name], Blob, URLSearchParams,
-    window: { location: { search: "?next=%2Freview" }, setTimeout() {} },
+    exports, require: name => imports[name], Blob, Error, URLSearchParams,
+    window: { location: { search: "?next=%2Freview" }, setTimeout() {}, confirm },
     URL: { createObjectURL(blob) { download = blob; return "blob:test"; } },
     document: { createElement: () => ({ click() {} }) },
   });
@@ -126,6 +129,86 @@ test("profile undo restores original values without writing or retaining email v
   assert.match(await ui.submit(1), /"newPasswordConfirmation"/);
   assert.equal(ui.input("newPasswordConfirmation")["aria-invalid"], true);
   assert.deepEqual(ui.requests, []);
+});
+
+test("logout asks before discarding profile and password edits, cancellation keeps the form private and editable", async () => {
+  const prompts = [];
+  let discard = false;
+  const ui = screen("AccountProfile", { confirm: message => { prompts.push(message); return discard; } });
+  ui.edit("bio", "draft bio");
+  ui.button("退出登录").onClick();
+  assert.deepEqual(ui.requests, []);
+  assert.match(prompts[0], /个人资料.*放弃/);
+  assert.equal(ui.input("bio").value, "draft bio");
+  ui.edit("email", "unsaved@example.org");
+  ui.edit("emailCurrentPassword", "verifySecret");
+  ui.edit("newPassword", "draftSecret", 1);
+  ui.button("退出登录").onClick();
+  assert.match(prompts[1], /个人资料.*密码/);
+  assert.doesNotMatch(prompts.join(""), /draft bio|unsaved@example|verifySecret|draftSecret/);
+  assert.equal(ui.input("email").value, "unsaved@example.org");
+  assert.equal(ui.input("emailCurrentPassword").value, "verifySecret");
+  assert.equal(ui.input("newPassword").value, "draftSecret");
+  assert.equal(ui.button("保存个人信息").disabled, false);
+  assert.deepEqual(ui.requests, []);
+  ui.button("撤销修改").onClick();
+  discard = true;
+  ui.button("退出登录").onClick();
+  await new Promise(setImmediate);
+  assert.match(prompts[2], /密码.*放弃/);
+  assert.doesNotMatch(prompts[2], /个人资料/);
+  assert.deepEqual(ui.requests, ["/api/auth/logout", "/"]);
+});
+
+test("profile save blocks logout, a failed save still needs confirmation and a successful save clears it", async () => {
+  const pending = Promise.withResolvers();
+  const prompts = [];
+  const ui = screen("AccountProfile", {
+    confirm: message => { prompts.push(message); return false; },
+    request: () => pending.promise,
+  });
+  ui.edit("displayName", "新昵称");
+  const saving = ui.submit();
+  assert.equal(ui.button("退出登录").disabled, true);
+  ui.button("退出登录").onClick();
+  assert.deepEqual(prompts, []);
+  assert.deepEqual(ui.requests, ["/api/auth/profile"]);
+  pending.resolve({ user });
+  await saving;
+  ui.button("退出登录").onClick();
+  await new Promise(setImmediate);
+  assert.deepEqual(prompts, []);
+  assert.deepEqual(ui.requests, ["/api/auth/profile", "/api/auth/logout", "/"]);
+
+  const failed = screen("AccountProfile", {
+    confirm: message => { prompts.push(message); return false; },
+    request: async () => { throw new Error("保存失败"); },
+  });
+  failed.edit("displayName", "等待重试");
+  await failed.submit();
+  failed.button("退出登录").onClick();
+  assert.equal(prompts.length, 1);
+  assert.equal(failed.input("displayName").value, "等待重试");
+  assert.deepEqual(failed.requests, ["/api/auth/profile"]);
+});
+
+test("a failed workspace flush preserves form drafts and undo clears the logout warning", async () => {
+  let warnings = 0;
+  const ui = screen("AccountProfile", {
+    confirm: () => { warnings++; return true; },
+    logout: async () => { throw new Error("工作台尚未同步"); },
+  });
+  ui.edit("displayName", "未保存");
+  ui.button("退出登录").onClick();
+  await new Promise(setImmediate);
+  assert.equal(warnings, 1);
+  assert.equal(ui.input("displayName").value, "未保存");
+  assert.match(ui.html(), /工作台尚未同步/);
+  ui.button("撤销修改").onClick();
+  ui.button("退出登录").onClick();
+  await new Promise(setImmediate);
+  assert.equal(warnings, 1);
+  assert.deepEqual(ui.requests, ["/api/auth/logout", "/api/auth/logout"]);
 });
 
 test("account history prioritizes pending changes and backs up only confirmed versions, including deletions", async () => {

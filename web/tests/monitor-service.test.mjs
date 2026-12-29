@@ -15,7 +15,8 @@ import { createHoldingSignalHandlers } from "../app/api/holding-signals/route.ts
 import { exportHoldingSignalCsv } from "../app/features/portfolio/holdingSignalCsv.ts";
 import { parseCsvRecords } from "../app/lib/csv.ts";
 import { evaluateHolding, monitorCadence } from "../app/lib/monitorMarket.ts";
-import { capturePosition, drainMonitor, planMonitor, candidateEvidence } from "../app/lib/monitorStore.ts";
+import { captureCandidates, capturePosition, drainMonitor, planMonitor, candidateEvidence } from "../app/lib/monitorStore.ts";
+import { usScoreDate } from "../app/lib/screenerSession.ts";
 import { monitorBrief } from "../app/lib/monitorBrief.ts";
 import { monitorService } from "../app/lib/monitorService.ts";
 import { deliverSignals } from "../app/lib/signalDelivery.ts";
@@ -253,6 +254,84 @@ test("candidate snapshot exposes model, actual scoring scope and evidence withou
   assert.equal(batch.scored, 36);
   assert.deepEqual(batch.rows[0].reasons, ["test"]);
   assert.equal(JSON.stringify(batch).includes("hidden"), false);
+});
+
+test("US score day advances strictly after the regular or early close and skips holidays", () => {
+  for (const [clock, expected] of [
+    ["2026-12-24T18:00:00.999Z", "2026-12-23"], ["2026-12-24T18:00:01Z", "2026-12-24"],
+    ["2026-12-25T21:01:00Z", "2026-12-24"], ["2026-12-27T21:01:00Z", "2026-12-24"],
+    ["2026-12-28T14:28:01Z", "2026-12-24"], ["2026-12-28T21:00:00Z", "2026-12-24"],
+    ["2026-12-28T21:00:01Z", "2026-12-28"], ["2026-12-29T06:00:00Z", "2026-12-28"],
+    ["2026-07-01T20:00:00Z", "2026-06-30"], ["2026-07-01T20:00:01Z", "2026-07-01"],
+    ["2099-12-28T21:01:00Z", null],
+  ]) assert.equal(usScoreDate(new Date(clock)), expected, clock);
+});
+
+test("US monitor reopens Dec 24 scores after Dec 28 close, backs off for late data and keeps verified dates", async t => {
+  const { db } = fixture(t);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-28T20:59:00Z") });
+  const due = async () => (await planMonitor(db, "alice", new Date())).scans.includes("US");
+  const brief = async () => (await monitorBrief(db, "alice", new Date(), null)).candidates.find(r => r.market === "US");
+  const capture = async (tradeDate, more = false) => captureCandidates(db, "alice", "US", new AbortController().signal,
+    async (_db, _user, _market, _signal, progress) => {
+      assert.equal(progress, undefined, "do not resume an earlier score day");
+      const fetchedAt = new Date().toISOString();
+      return { version: fetchedAt, parts: ["first"], pending: Number(more),
+        progress: more ? { parts: ["first"], expiresAt: new Date(Date.now() + 300000).toISOString() } : undefined,
+        feed: { market: "US", tradeDate, fetchedAt, opportunities: [],
+          diagnostics: { modelVersion: "fixture", incomplete: false, round: { startedAt: fetchedAt } } } };
+    });
+  await capture("2026-12-24");
+  assert.equal((await brief()).scoreDateStatus, "aligned");
+  t.mock.timers.tick(60_000);
+  assert.equal(await due(), false, "do not request an unfinished close");
+  t.mock.timers.tick(1000);
+  assert.equal(await due(), true, "do not wait the six-hour off-hours interval");
+  const old = await brief();
+  assert.equal(old.expectedTradeDate, "2026-12-28");
+  assert.equal(old.scoreDateStatus, "lagging");
+  assert.equal(old.batch.tradeDate, "2026-12-24");
+  assert.equal(old.stale, true);
+  await capture("2026-12-24", true);
+  assert.equal((await brief()).status, "partial");
+  t.mock.timers.tick(119_999);
+  assert.equal(await due(), false);
+  t.mock.timers.tick(1);
+  assert.equal(await due(), true);
+  await capture("2026-12-28");
+  const updated = await brief();
+  assert.equal(updated.batch.tradeDate, "2026-12-28");
+  assert.equal(updated.scoreDateStatus, "aligned");
+  assert.equal(updated.stale, false);
+  assert.equal(await due(), false);
+  t.mock.timers.tick(5_000);
+  await capture("2026-12-24");
+  const regressed = await brief();
+  assert.equal(regressed.status, "unavailable");
+  assert.deepEqual(regressed.batch, updated.batch);
+  assert.equal(regressed.stale, true);
+});
+
+test("a still-valid US checkpoint from before the close cannot continue a previous-day ranking", async t => {
+  const { db } = fixture(t);
+  const stamp = "2026-12-24T17:59:00.000Z";
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-24T18:00:01Z") });
+  await db.prepare("INSERT INTO monitor_snapshots(user_key,key,revision,captured_at,payload) VALUES (?,?,?,?,?)")
+    .bind("alice", "scan-US", 0, stamp, JSON.stringify({ status:"scoring", startedActive:true,
+      progress:{parts:["old"],expiresAt:"2026-12-24T18:04:00.000Z"},
+      batch:{version:"old",tradeDate:"2026-12-23",fetchedAt:stamp} })).run();
+  let checkpoint = "not called";
+  await captureCandidates(db, "alice", "US", new AbortController().signal, async (...args) => {
+    checkpoint = args[4];
+    throw new Error("source offline");
+  });
+  assert.equal(checkpoint, undefined);
+  const us = (await monitorBrief(db, "alice", new Date(), null)).candidates.find(r => r.market === "US");
+  assert.equal(us.batch.tradeDate, "2026-12-23");
+  assert.equal(us.status, "unavailable");
+  t.mock.timers.tick(15_000);
+  assert.equal((await planMonitor(db, "alice", new Date())).scans.includes("US"), false,
+    "the discarded checkpoint must not cause an immediate continuation retry");
 });
 
 test("price remains available without return evidence, only estimates use the unverified price change", () => {

@@ -44,6 +44,7 @@ pnpm test
 | 财报错期、缺失补零、同业错配 | `node --experimental-strip-types --test tests/{financial-integrity,financial-dashboard,financial-analysis,us-fund-profiles}.test.mjs` |
 | 新闻误匹配、备用源失败、公告漏行 | `node --experimental-strip-types --test tests/{news-source-integrity,news-events,us-stock-news,holding-announcements,portfolio-workbench}.test.mjs` |
 | 隔日预测、回测样本和报告导出 | `node --experimental-strip-types --test tests/{research-data-integrity,research-report-export,backtest-card,next-day-prediction,bs-signal-v3}.test.mjs` |
+| 成交透视、分钟核对与离线归档 | `node --experimental-strip-types --test tests/{trade-pivot,daily-trades,minute-consistency,minute-replay,minute-replay-ui,holding-signal-timeline,research-versions,portfolio-backtest-version}.test.mjs` |
 | 持仓误覆盖、成交归因、暂估误计 | `node --experimental-strip-types --test tests/{holding-data-integrity,holding-reconciliation,portfolio-earnings,portfolio-return-coverage}.test.mjs` |
 | 组合筛选、监控、日历与信号明细 | `node --experimental-strip-types --test tests/{portfolio-home-ui,portfolio-detail-experience,portfolio-stock-list}.test.mjs` |
 | 信号时点、尾盘覆盖、写入与分页 | `node --experimental-strip-types --test tests/{holding-signal-reliability,holding-signal-timeline,minute-signal-context,minute-evidence-clock}.test.mjs` |
@@ -129,7 +130,7 @@ TRENDSIGHT_D1_PERSIST_PATH="$trendsight_migration_dir" pnpm db:migrate:local
 | `backtest-screener-phases.mjs` | 获取市场列表与历史行情；默认 1,000 只，写 `.cache/phase-backtest` 和 `outputs/` 的 JSON / Markdown；`--reuse-sample` 仍可能访问网络 |
 | `backtest-eight-dimension-score.mjs` | 依赖已有样本报告与历史缓存，缺失财务缓存时请求东方财富；写 `.cache/eight-dimension-backtest` 与结果 JSON / Markdown |
 | `backtest-main-force-intent.mjs` | 读取已有样本报告和 `.cache/phase-backtest` 历史缓存，运行本地计算并写 JSON / Markdown；默认输入报告可能不存在 |
-| `backtest-bs-portfolio.mjs` | 抓取股票池/日 K/复权因子，默认 1,000 只；默认缓存写系统临时目录，指定 `--output` 才写结果 JSON |
+| [backtest-bs-portfolio.mjs](../portfolio-backtest-versions.md) | 抓取股票池、日 K、复权因子，默认 1,000 只，缓存写系统临时目录。`--save-version` 写新目录，`--replay-version` 从原件离线复算。版本模式的 `--output` 必须指向新文件 |
 | `validate-bs-holdout.mjs` | 必需 `--input` JSON 或 gzip 样本，排除前 120 只探索股票后验证；本地计算，可用 `--output` 写结果 |
 | [validate-bs-daily.mjs](../../web/scripts/validate-bs-daily.mjs) | 可选两个位置参数，默认清单 `outputs/phase-backtest-1000-20260827.json` 和缓存目录 `.cache/phase-backtest`。需对应的 `<symbol>-2x640.json` 与 `sh000300-1500.json`。仅本地读取并输出 JSON，缺失或样本不匹配时失败。含留股、按年向前的校准实验。 |
 | `train-next-day-panel-model.mjs` | 必需 `--input`、`--output`、`--train-end`、`--validation-end`；本地训练并写模型 JSON，不自动替换应用模型产物 |
@@ -148,11 +149,29 @@ TRENDSIGHT_D1_PERSIST_PATH="$trendsight_migration_dir" pnpm db:migrate:local
 node --experimental-strip-types --test tests/desktop-workspace.test.mjs tests/site-banner-layout.test.mjs tests/stock-page-lifecycle.test.mjs tests/portfolio-stock-list.test.mjs tests/card-control-layout.test.mjs tests/screener-views.test.mjs tests/screener-request-lifecycle.test.mjs tests/global-layout.test.mjs tests/review-workspace.test.mjs
 ```
 
+### 研究工具验收
+
+- [成交透视](../trade-pivot.md)用 `/trade-pivot?demo=1` 核对四种预设、方向覆盖、金额、原始切片与主题。打开沪深个股页时不应请求 Perspective WASM。由个股进入新页后核对同一份快照，重导不应翻倍，刷新失败时保留旧行并暂停净差。
+- [分钟核对](../replay-consistency.md)用独立样例检查相符、矛盾和缺证据三种状态。用隔离账户验证同一快照分页，不能用样例冒充账户证据。
+- [单股研究](../research-versions.md)在隔离账户下载 JSON、改变费用后比较，刷新后分别导入原文件和 Markdown。跨证券、篡改和错误时钟须拒绝。组合脚本先跑离线测试，避免默认联网抓取。
+
 ### 浏览器准备
 
 1. 使用独立项目副本和全新的浏览器环境。在副本的 `web/` [安装依赖、启动服务](../../web/README.md#环境与首次启动)，不要复制 `.wrangler/`、环境文件和已有会话。仅修改 [迁移目录](#数据库与构建验证) 无法隔离开发服务。用本地测试账户和合成持仓，真实持仓文件仅做本地解析检查。
 2. 固定交易日和时钟，在浏览器拦截同域行情请求，按[响应契约](../data-formats.md)准备正常、缺失、错误和恢复四种响应。选股用固定分页或进度流，避免反复触发大批量请求。保留本地登录和账户存储链路。上游主备切换另用定向测试或独立采样验证。
 3. 先在 1280×800 和 390px 宽度验证浅色、深色主题，再按布局变化补查 320、820/821、980/981、1023/1024、1180/1181px 及宽屏。记录路由、视口、主题、样本和实际结果，保留脱敏截图。手机模拟无法验证真机键盘与安全区，详见[手机测试方案](../mobile-ux-test-plan.md)。
+
+### 报价、选股、退出与窄屏复验
+
+在 `web/` 下运行专项检查。浏览器操作要点和实源与模拟数据的区分见[六项反馈验收](../workflow-fixes-2026-12-29.md)。
+
+```sh
+node --experimental-strip-types --test tests/{review-quotes,review-editor,review-workspace,stock-review-entry,review-account-database,global-data-integrity,global-market-view,screener-rounds,screener-request-lifecycle,monitor-service,account-interface,desktop-workspace}.test.mjs
+```
+
+- **复盘**　在 10:00 打开观察，分别给 09:40 与 09:59:30 的报价。刷新后检查旧价未写入，新记录只比较晚于采用时刻的报价。另查写笔记时跨过 120 秒的情形。
+- **全球与选股**　页面保持打开，验证报价满 20 分钟时退出开市统计。检查美股跨收盘缓存、显式补评与后台自动换轮，按有效池核对待评队列。
+- **账户与窄屏**　修改资料，取消退出仍保留输入。仅在隔离账户测试放弃并退出。320px 直接打开复盘，等数量徽标到齐，再测 375px 复盘、430px 个股、菜单和方向键。
 
 ### 页面与故障复验
 

@@ -70,3 +70,79 @@ test("desktop stock content spans both legacy grid tracks and chart indicator co
   assert.match(styles, /@media \(min-width: 821px\)[\s\S]*?\.content\s*\{[^}]*grid-column: 1 \/ -1;/);
   assert.match(styles, /:global\(\.indicator-toggles\)\s*\{[^}]*flex: 0 0 auto;[^}]*flex-wrap: wrap;/);
 });
+
+test("mobile tabs reserve only whole slots when clipped and reclaim the More menu when labels fit", () => {
+  const nav = { clientWidth: 349 };
+  const scroller = { parentElement: nav, clientWidth: 297 };
+  const styles = new Map();
+  const track = {
+    style: { removeProperty: key => styles.delete(key), setProperty: (key, value) => styles.set(key, value) },
+    querySelectorAll: selector => {
+      if (selector.endsWith("span")) return [];
+      let left = 4;
+      return [44, 79, 44, 44, 79, 66].map(offsetWidth => {
+        const offsetLeft = left;
+        left += offsetWidth + 2;
+        return { offsetLeft, offsetWidth };
+      });
+    },
+  };
+  let overflow, resize, cleanup, previous;
+  const scrollRef = { current: scroller }, trackRef = { current: track };
+  const imports = {
+    react: {
+      useState: () => [false, next => { overflow = next; }],
+      useEffect(apply, deps) {
+        if (previous && deps.every((value, i) => value === previous[i])) return;
+        cleanup?.();
+        previous = deps;
+        cleanup = apply();
+      },
+    },
+    "react/jsx-runtime": jsx,
+    "./WorkspaceTabs.module.css": { default: {} },
+    "./WorkspaceTabIcon": { WorkspaceTabIcon: () => null },
+    "./useWorkspaceTabIndicator": { useWorkspaceTabIndicator: () => ({ scrollRef, trackRef, indicatorRef: {} }) },
+  };
+  const exports = {};
+  vm.runInNewContext(compiled, {
+    exports, require: name => imports[name],
+    window: { matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }) },
+    getComputedStyle: () => ({ columnGap: "2px" }),
+    ResizeObserver: class {
+      constructor(callback) { resize = callback; }
+      observe() {}
+      disconnect() { resize = undefined; }
+    },
+  });
+  const render = tabs => exports.WorkspaceTabs({ id: "stock", value: "overview", label: "个股研究视图", tabs });
+  render([]);
+  assert.equal(overflow, true);
+  assert.match(styles.get("--tab-column"), /\/ 3 /);
+  scroller.clientWidth = 242;
+  nav.clientWidth = 294;
+  resize();
+  assert.match(styles.get("--tab-column"), /\/ 2 /);
+  // The rail alone is still too narrow but all six labels fit without the menu.
+  scroller.clientWidth = 352;
+  nav.clientWidth = 404;
+  resize();
+  assert.equal(overflow, false);
+  assert.equal(styles.has("--tab-column"), false);
+  // Review counts arrive after the initial render, without a viewport resize.
+  nav.clientWidth = scroller.clientWidth = 296;
+  const labels = ["复盘记录", "交易策略", "交易规则", "复盘洞察"];
+  const tabs = labels.map(label => ({ id: label, label }));
+  const buttons = labels.map((_, i) => ({ offsetLeft: 4 + 68 * i, offsetWidth: 66 }));
+  track.querySelectorAll = selector => selector.endsWith("span") ? [] : buttons;
+  render(tabs);
+  assert.equal(overflow, false);
+  buttons.forEach((button, i) => {
+    button.offsetLeft = 4 + 88 * i;
+    if (i < 3) button.offsetWidth = 86;
+  });
+  render(tabs.map((tab, i) => i < 3 ? { ...tab, count: 0 } : tab));
+  assert.equal(overflow, true);
+  cleanup();
+  assert.equal(resize, undefined);
+});

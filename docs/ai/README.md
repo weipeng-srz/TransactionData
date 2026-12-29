@@ -30,6 +30,8 @@
 | 持仓、收益、风控、自选 | [代码地图](../code-map.md)、[研究地图](../feature-research-map.md)、[约束](domain-invariants.md) | `holdings.ts`、`portfolioEarnings.ts`、`holdingRisk.ts`、`watchlist.ts` |
 | 分币种风险贡献、相关性与样本缺口 | [组合风险贡献](../portfolio-risk-contribution.md)、[F07 持仓风控](../feature-research-map.md#f07-持仓收益与风控) | `features/portfolio/PortfolioRiskPanel.tsx`、`features/portfolio/portfolioRisk.ts` |
 | 隔日统计、评分、B/S、回测 | [研究地图](../feature-research-map.md)、[约束](domain-invariants.md)、[验证指南](verification.md) | `nextDayPrediction.ts`、`stockScore.ts`、`market.ts`；历史报告仅按需读 |
+| L1 成交透视与实时信号核对 | [成交透视](../trade-pivot.md)、[回放核对](../replay-consistency.md) | `trade-pivot/page.tsx`、`tradePivot.ts`、`minuteConsistency.ts` |
+| 归档、复算和比较 B/S 输入 | [单股版本](../research-versions.md)、[批量组合](../portfolio-backtest-versions.md) | `researchVersions.ts`、`scripts/portfolio-backtest-version.mjs` |
 | 选股、研究池、全球指数 | [代码地图](../code-map.md)、[研究地图](../feature-research-map.md)、[数据来源](../data-sources.md) | `screener/`、`global-markets/`、`screenerData.ts`、`globalIndexes.ts` |
 | 产业线索、复核引用与判定历史 | [产业事件与假设复核](../research-event-review.md)、[复盘专题](../trading-review.md) | `features/review/ReviewEvents.tsx`、`reviewEvents.ts`、`reviewCitation.ts`、`tradingJournal.ts` |
 | 复盘、草稿、策略、规则、导入 | [复盘专题](../trading-review.md)、[研究地图](../feature-research-map.md) | `features/review/`、`tradingJournal.ts`、`accountStorage.ts` |

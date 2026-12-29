@@ -286,6 +286,36 @@ test("US quote versions exclude forming and future bars, even on supplements aft
   assert.throws(() => mergeRound(refreshed, batch), /不一致/);
 });
 
+test("US JSON and new interactive rounds respect the same close across Christmas", async t => {
+  let now = Date.parse("2026-12-28T20:59:59Z");
+  const symbol = "SMPL";
+  const quote = {symbol, market:"NASDAQ", price:12, volume:1e7, chg:2, mktcap:2e9};
+  const latest = {...daily.at(-1), d:"2026-12-28", c:12.4};
+  const rows = [...daily, latest, {...latest, d:"2026-12-29", c:12.5}];
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "fetch", async input => {
+    const url = new URL(input);
+    if (url.pathname.includes("US_CategoryService.getList")) {
+      const data = url.searchParams.get("page") === "1" ? [quote] : [];
+      return new Response("var x=(" + JSON.stringify({ count:1, data }) + ")");
+    }
+    if (url.pathname.includes("US_MinKService.getDailyK")) return new Response("var x=(" + JSON.stringify(rows) + ")");
+    return offline();
+  });
+  const json = async () => GET(new Request("https://scan.test/api/screener?market=US"));
+  const before = await json();
+  assert.equal(before.headers.get("Cache-Control"), "no-store");
+  assert.equal((await before.json()).tradeDate, "2026-12-24");
+  assert.equal((await read("US")).tradeDate, "2026-12-24");
+  now += 2000;
+  // Only two seconds elapsed. Neither server nor browser may retain Thursday's cutoff.
+  for (const current of [await (await json()).json(), await read("US")]) {
+    assert.equal(current.tradeDate, "2026-12-28");
+    assert.equal(current.opportunities[0].audit.lastBarDate, "2026-12-28");
+    assert.equal(current.opportunities[0].price, 12.4);
+  }
+});
+
 test("target and quote denominators remain distinct across a long CN scan and an incomplete US sample", async () => {
   const { scoringCoverage, scoringEstimate } = await import("../app/lib/scanRanking.ts");
   const symbols = Array.from({ length: 3191 }, (_, i) => ["600", "601", "603", "605"][Math.floor(i / 1000)] + String(i % 1000).padStart(3, "0"));

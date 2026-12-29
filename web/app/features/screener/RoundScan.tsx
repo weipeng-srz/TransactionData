@@ -119,7 +119,7 @@ export default function RoundScan({ first, current, page, mainOnly, closed, onRe
         <div className={styles.roundCounts}>
           <span>{us ? `涨幅榜去重 ${current.diagnostics.scannedCount} · 门槛排除 ${current.diagnostics.scannedCount - total} · 有效证券 ${total}` : mainOnly ? "沪深主板去重有效报价" : "去重有效报价"}</span>
           <span> · 已评分 <strong>{scored}/{total}</strong></span>
-          <span> · 待评 <strong>{pending.length}</strong></span>
+          <span> · {closed ? "截止剩余" : "待评"} <strong>{balanced ? pending.length : "未知"}</strong></span>
           <span> · 失败 <strong data-warning={retries.length > 0}>{retries.length}</strong></span>
           <span> · 样本或口径不足 <strong>{skipped}</strong></span>
         </div>

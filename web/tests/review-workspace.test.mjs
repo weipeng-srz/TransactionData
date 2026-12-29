@@ -801,14 +801,14 @@ test("insight coverage counts trades in the selected currency, excluding observa
 });
 
 test("automatic observations use the exchange timestamp for ordering, including the New York afternoon", () => {
-  const item = validEntry({ date: "2026-10-13", quoteTime: "2026-10-13 14:30 北京时间" });
+  const item = validEntry({ date: "2026-10-13", createdAt: "2026-10-13T06:30:00.000Z", quoteTime: "2026-10-13 14:30 北京时间" });
   const earlier = { asOfDate: item.date, asOfTime: "10:15:00", price: 90, updatedAt: "10:15" };
   const comparable = journal.canCompareReviewQuote;
   assert.equal(comparable(item, earlier, item.date), false);
   assert.equal(comparable(item, { ...earlier, asOfTime: undefined }, item.date), false);
   assert.equal(comparable(item, { ...earlier, asOfTime: "14:31:00" }, item.date), true);
   assert.equal(comparable(item, { ...earlier, asOfTime: undefined, dailyClose: true }, item.date), true);
-  const us = { ...item, market: "US", code: "AAPL", quoteTime: "2026-10-12 15:30:00 美东时间 · 延时报价" };
+  const us = { ...item, market: "US", code: "AAPL", createdAt: "2026-10-12T19:30:00.000Z", quoteTime: "2026-10-12 15:30:00 美东时间 · 延时报价" };
   assert.equal(comparable(us, { ...earlier, asOfDate: "2026-10-12", asOfTime: "15:45:00" }, item.date), true);
   assert.equal(comparable(us, { ...earlier, asOfDate: "2026-10-12", asOfTime: "15:10:00" }, item.date), false);
   assert.equal(comparable({ ...us, quoteTime: "2026-10-11 15:30:00 美东时间" }, earlier, item.date), false);
@@ -818,6 +818,25 @@ test("automatic observations use the exchange timestamp for ordering, including 
   const harness = workspace(storage, undefined, true, { "CN:600519": earlier });
   assert.doesNotMatch(text(harness.render()), /-10\.00%/);
   assert.match(text(harness.render()), /行情时点早于观察|行情时点不足/);
+});
+
+test("observations suppress pre-adoption returns, including a demonstrably stale legacy baseline", () => {
+  const item = validEntry({ kind: "observation", operation: "observe", date: "2026-10-13", createdAt: "2026-10-13T02:00:00.000Z",
+    quoteTime: "2026-10-13 09:40:00 北京时间", operationPrice: 100 });
+  const quote = { price: 110, asOfDate: item.date, asOfTime: "09:58:00", updatedAt: "09:58" };
+  const compare = (entry, q) => journal.canCompareReviewQuote(entry, q, "2026-10-15");
+  assert.equal(compare(item, quote), false);
+  assert.equal(compare(item, { ...quote, asOfDate: "2026-10-14" }), false);
+  const adopted = { ...item, quoteTime: "2026-10-13 10:00:00 北京时间", quoteRecordedAt: "2026-10-13T02:01:00.000Z" };
+  assert.equal(compare(adopted, { ...quote, asOfTime: "10:00:59" }), false);
+  assert.equal(compare(adopted, { ...quote, asOfTime: "10:01:00" }), false);
+  assert.equal(compare({ ...adopted, updatedAt: "2026-10-14T02:00:00.000Z" }, { ...quote, asOfTime: "10:01:01" }), true);
+  const storage = memoryStorage();
+  journal.saveJournal(storage, { ...journal.emptyJournal(), entries: [item] });
+  const harness = workspace(storage, undefined, true, { "CN:600519": quote });
+  assert.doesNotMatch(text(harness.render()), /\+10\.00%/);
+  assert.match(text(harness.render()), /原观察报价过期/);
+  assert.throws(() => journal.parseEditingReviewEntry({ ...adopted, quoteRecordedAt: "invalid" }), /取价时间/);
 });
 
 test("unrestorable content never replaces a recoverable draft and a valid correction clears its error", async () => {

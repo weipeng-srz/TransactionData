@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
 import type { Candle, GuidePoint } from "../lib/market";
 import type { SignalBacktest } from "../lib/research";
 import type { StockMarket } from "../lib/security";
@@ -6,7 +6,8 @@ import { dailySignalSamples } from "../lib/signalPerformance";
 import SignalPerformanceTable from "./SignalPerformanceTable";
 import styles from "./SignalBacktestCard.module.css";
 
-function SignalBacktestCard({ backtest, benchmarkName = "沪深300", market = "CN", priceBasis = "", onCostChange, dailyCandles, dailyGuides }: {
+function SignalBacktestCard({ backtest, benchmarkName = "沪深300", market = "CN", priceBasis = "", onCostChange, dailyCandles, dailyGuides, children }: {
+  children?: ReactNode;
   backtest: SignalBacktest;
   benchmarkName?: string;
   market?: StockMarket;
@@ -51,6 +52,7 @@ function SignalBacktestCard({ backtest, benchmarkName = "沪深300", market = "C
         <DirectionHero label="S 点 · 仅风险提示" primary={sellPrimary} count={backtest.sellSignals} warning />
       </div>
       <p className={styles.basis}>胜率只统计已完成的样本。B 看扣费后的收益，S 用股价涨跌幅取反再扣费，正值表示跌幅超过成本。S 仅验证方向，不代表实际做空收益。</p>
+      {children}
       <div className={`backtest-table-wrap ${styles.horizons}`} role="region" aria-label="不同日 K 观察期表现，可左右滚动" tabIndex={0}>
         <table className="backtest-table">
           <thead><tr><th>方向与观察期</th><th>已完成</th><th>其中延迟退出</th><th>未退出</th><th>胜率</th><th>平均方向收益</th><th>Profit Factor</th><th>平均成本</th></tr></thead>

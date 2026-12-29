@@ -44,12 +44,14 @@
 }
 @media(max-width: 820px) {
   .navigation { top: var(--mobile-banner-offset, max(124px, calc(env(safe-area-inset-top) + 116px))); transition: top 180ms ease; }
-  .track { gap: 2px; }
-  .navigation .tabs button { min-height: 44px; padding: 0 12px; gap: 7px; font-size: 13px; }
+  .tabs { scroll-snap-type: x mandatory; scroll-padding-inline: 6px; }
+  .track { gap: 2px; width: 100%; grid-auto-columns: var(--tab-column, minmax(max-content, 1fr)); }
+  .navigation .tabs button { min-height: 44px; padding: 0 12px; gap: 7px; font-size: 13px; scroll-snap-align: start; }
   .panel { padding-top: 12px; }
 }
 @media (max-width: 520px) {
   .navigation .tabs button { gap: 4px; padding-inline: 6px; }
+  .tabs { scroll-padding-inline: 4px; }
   .track { padding-inline: 4px; }
   .icon { display: none; }
   .count { min-width: 16px; padding-inline: 4px; }

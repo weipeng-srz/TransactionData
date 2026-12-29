@@ -37,7 +37,7 @@ export type LevelOneFlowSummary = {
   uncertainCount: number;
 };
 
-function asSlice(row: string[], request: Pick<DailyTradesRequest, "code" | "date">): Slice {
+export function asSlice(row: string[], request: Pick<DailyTradesRequest, "code" | "date">): Slice {
   const [date, time, , code] = row;
   if (date !== request.date || code !== request.code) throw new Error("L1 记录与所选证券或交易日不一致");
   const cents = Math.round(Number(row[11]) * 100);

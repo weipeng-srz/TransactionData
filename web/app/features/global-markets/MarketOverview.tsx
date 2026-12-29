@@ -85,7 +85,7 @@ export default function MarketOverview({ loading, hasMarketData, open, snapshot,
   ].filter(({ rows }) => rows.length);
   return <section id="global-overview" aria-label="全球市场概览" tabIndex={-1} aria-busy={loading}>
     <div className="global-summary" aria-label="全球股指实时汇总">
-      <Breadth label={retained ? "上次采集开市广度" : "当前开市广度"} values={open} excluded={staleMoves.length > 0}
+      <Breadth label={retained ? "开市广度（沿用报价）" : "当前开市广度"} values={open} excluded={staleMoves.length > 0}
         empty={empty ?? (venues.length ? undefined : pendingCalendars ? "暂无已核实开市的交易所" : "暂无开市交易所")} />
       <Breadth label="跨市场最近快照" values={snapshot} empty={empty} />
       <article><span>开市交易所 · 去重</span><strong>{hasMarketData ? venues.length : "—"}</strong><small>{empty ?? (venues.join("、") || (pendingCalendars ? "部分日历待核验" : "常规时段内暂无开市"))}</small></article>
@@ -122,7 +122,7 @@ export default function MarketOverview({ loading, hasMarketData, open, snapshot,
     <details className={styles.scope}>
       <summary>广度、快照与场所口径</summary>
       <dl>
-        <div><dt>开市广度</dt><dd>按当地日历和常规时段统计，计入平盘，排除休市、缺失和待核验报价。</dd></div>
+        <div><dt>开市广度</dt><dd>按当地日历和常规时段统计，计入平盘。仅纳入当前交易时段内、距今不足 20 分钟的现货报价。缺失、时刻待核验及过期报价均排除。</dd></div>
         <div><dt>快照与榜单</dt><dd>各指数按最近现货比较，沿用行情源时刻。日 K 小图仅展示已取得的历史数据。</dd></div>
         <div><dt>交易所</dt><dd>沪深跨市指数覆盖上海与深圳，美股覆盖纽交所与纳斯达克。临时停市与特殊时段以交易所公告为准。</dd></div>
       </dl>

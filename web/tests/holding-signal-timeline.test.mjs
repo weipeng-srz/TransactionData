@@ -800,3 +800,50 @@ test("账户分钟回放按版本读取实际双边盘口，仅在连续后续�
   api.identify("bob");
   assert.equal((await api.read(params)).books, undefined);
 });
+
+test("分钟回放只附带快照修订内的账户终态，改分不能改写首次确认或倒灌旧页", async t => {
+  const api = service(); t.after(() => api.sqlite.close());
+  await api.write([]);
+  const params = { scope: "all", period: "1m", replay: "1" };
+  const submit = async (at, score, price) => {
+    api.at(at);
+    await api.write([{ ...snapshot(at, [["14:12", signal("B", score, "confirmed", price)]]),
+      ruleVersion: "minute-bs/2026-12-25.1", availableAt: at }]);
+    const current = await api.read(params);
+    const [{ stored, record }] = current.records;
+    assert.ok(stored, "当前修订应含独立账户终态");
+    assert.equal(stored.revision, record.changes.at(-1).revision);
+    assert.equal(stored.observedAt, at);
+    assert.deepEqual([stored.state, stored.side, stored.score, stored.price], ["confirmed", "B", score, price]);
+    assert.equal(record.firstConfirmedAt, utc("06:13"));
+    assert.equal(record.changes[0].to, "B4 已确认");
+    assert.equal(record.changes[0].price, 42);
+    return current;
+  };
+  const first = await submit(utc("06:13"), 4, 42);
+  const latest = await submit(utc("06:14"), 5, 43);
+  assert.ok(latest.records[0].stored.revision > first.records[0].stored.revision);
+  const prior = await api.read({ ...params, version: first.version, before: "~" });
+  assert.equal(Object.hasOwn(prior.records[0], "stored"), false);
+  assert.deepEqual(prior.records[0].record, first.records[0].record);
+});
+
+test("分钟回放的入库终态独立于变更链，旧链无修订时不声称可核查", async t => {
+  const api = service(); t.after(() => api.sqlite.close());
+  await api.write([]);
+  const params = { scope: "all", period: "1m", replay: "1" };
+  const at = utc("06:13");
+  api.at(at);
+  await api.write([{ ...snapshot(at, [["14:12", signal("S", 3)]]),
+    ruleVersion: "minute-bs/2026-12-25.1", availableAt: at }]);
+  const [before] = (await api.read(params)).records;
+  api.sqlite.exec(`UPDATE holding_signal_records SET payload = json_set(payload,
+    '$.side', 'B', '$.score', 5, '$.price', 44, '$.label', 'B5 已确认', '$.invalidatedTime', '14:15')`);
+  const [{ record, stored }] = (await api.read(params)).records;
+  assert.deepEqual(record, before.record);
+  assert.equal(record.changes.at(-1).to, "S3 已确认");
+  assert.ok(stored, "变更链与当前字段不符时仍需返回核验依据");
+  assert.deepEqual([stored.side, stored.score, stored.price, stored.invalidatedTime], ["B", 5, 44, "14:15"]);
+  api.sqlite.exec("UPDATE holding_signal_records SET changes = json_remove(changes, '$[0].revision')");
+  assert.equal(Object.hasOwn((await api.read(params)).records[0], "stored"), false);
+});

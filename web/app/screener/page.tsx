@@ -361,7 +361,9 @@ export default function ScreenerPage() {
   const mixedTimes = Boolean(feed?.diagnostics.resumedFrom);
   const isRefreshing = loadingMarket === market;
   const postClose = round?.snapshotKind === "post-close";
-  const coverage = feed && scoringCoverage(feed, market === "CN" && scope !== "all");
+  const mainOnly = market === "CN" && scope !== "all";
+  const coverage = feed && scoringCoverage(feed, mainOnly);
+  const queueLabel = closed ? "截止剩余" : !round || showingPrevious || isRefreshing ? "快照待评" : "待评";
   const diagnostics = feed?.diagnostics;
   const pageCount = diagnostics?.requestedPageCount ?? 0;
   const failedPages = diagnostics?.failedPageCount;
@@ -768,7 +770,7 @@ export default function ScreenerPage() {
               <span className={styles.scanCounts}>
                 <span>{market === "CN" ? "沪深京行情" : "美股涨幅榜"} <b>{coverageCount(feed.diagnostics.scannedCount)}</b></span>
                 <span>已评分 <b>{coverageCount(feed.diagnostics.analyzedCount)}</b></span>
-                <span>未评分 <b>{coverageCount(feed.diagnostics.scannedCount - feed.diagnostics.analyzedCount)}</b></span>
+                <span>{mainOnly ? "主板" : ""}{queueLabel} <b>{coverageCount(coverage?.balanced ? coverage.pending.length : undefined)}</b></span>
                 <span>筛后候选 <b>{coverageCount(visibleStocks.length)}</b></span>
               </span>
               {hasPageCount && <span className={styles.scanRatio}>
@@ -779,19 +781,26 @@ export default function ScreenerPage() {
                 入样后评分 {diagnostics.analyzedCount}/{diagnostics.prefilterCount}
                 <progress aria-label="入样后已评分证券" max={diagnostics.prefilterCount} value={diagnostics.analyzedCount} />
               </span>}
-              {coverage?.balanced && (market === "US" || scope !== "all") && <span>{market === "US" ? "有效候选" : "沪深主板"} {coverage.scored}/{coverage.total}（{coverage.coverage}）</span>}
+              {coverage?.balanced && (market === "US" || mainOnly) && <span>
+                {market === "US" ? `门槛排除 ${coverageCount(feed.diagnostics.scannedCount - coverage.total)} · 有效证券` : "沪深主板"} {coverage.scored}/{coverage.total}（{coverage.coverage}）
+              </span>}
               <span className={styles.scanMore}>查询未入选原因</span>
             </summary>
             {coverage && <span>已读报价评分率 {coverage.global}，包含未通过预筛和超出样本限额的证券。</span>}
+            {coverage?.balanced && <span>
+              {market === "US" ? "美股有效证券" : mainOnly ? "沪深主板" : "全部板块"} {coverageCount(coverage.total)}
+              {" · 已评分 "}{coverageCount(coverage.scored)} · {queueLabel} {coverageCount(coverage.pending.length)}
+              {" · 失败 "}{coverageCount(coverage.retries.length)} · 样本或口径不足 {coverageCount(coverage.skipped)}
+            </span>}
             <strong>读取报价 {coverageCount(feed.diagnostics.scannedCount)} → 实际日 K 评分 {coverageCount(feed.diagnostics.analyzedCount)} → 当前筛后候选 {visibleStocks.length}</strong>
-            <span>{activeBatch ? "按本轮已评分证券统一排名，未评分证券不参与排名。两市策略证据按同轮累计，市场概览保留首批口径。" : market === "CN" ? "A 股从涨停池、趋势和建仓观察预筛后择样。排名范围为评分样本。" : "美股从新浪涨幅榜按质量档和预评分择样。评分使用常规盘日 K，分钟信号未覆盖。"}</span>
+            <span>{activeBatch ? "按本轮已评分证券统一排名。两市策略证据按同轮累计，市场概览保留首批口径。" : market === "CN" ? "A 股从涨停池、趋势和建仓观察预筛后择样。排名范围为评分样本。" : "美股从新浪涨幅榜按质量档和预评分择样。评分使用常规盘日 K，分钟信号未覆盖。"}</span>
             <span>{activeBatch ? "累计送评 " : "预筛入样 "}{coverageCount(feed.diagnostics.prefilterCount)} · 其余已读报价因预筛条件或样本限额未入样 · 入样后因日 K 不足、口径待核验或拉取失败 {coverageCount(feed.diagnostics.failedHistoryCount)}</span>
             {market === "CN" && <span>北交所 · 已读取 {coverageCount(feed.diagnostics.beijingCount)} 只 · 已评分 {coverageCount(beijingScored)} 只。可加入研究观察池，暂未覆盖实时核验、自选和完整个股分析。</span>}
-            <ScanDetails key={market} feed={feed} visible={visibleStocks} />
+            <ScanDetails key={market} feed={feed} visible={visibleStocks} pending={coverage?.balanced ? coverage.pending : undefined} queueLabel={queueLabel} />
             <span>来源 {feed.source || "未知"} · 快照采集 {formatScreenerTime(feed.fetchedAt, market)} · 采集时段 {feed.session || "未知"} · 页面刷新 {formatScreenerTime(pageRefreshAt[market], market)}</span>
           </details>
           {primaryFeed && !isRefreshing && !showingPrevious ? <RoundScan key={`supplement:${market}:${primaryFeed.fetchedAt}:${scope}`}
-            mainOnly={market === "CN" && scope !== "all"} closed={closed} first={primaryFeed} current={feed}
+            mainOnly={mainOnly} closed={closed} first={primaryFeed} current={feed}
             page={activeBatch?.page ?? 0} onResult={(result, page) => {
               setBatches(current => ({ ...current, [market]: { first: primaryFeed, result, page } }));
               const evidence = evidenceSnapshot(result);

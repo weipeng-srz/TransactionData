@@ -7,6 +7,7 @@ import * as jsxRuntime from "react/jsx-runtime";
 import ts from "typescript";
 import * as journal from "../app/lib/tradingJournal.ts";
 import * as security from "../app/lib/security.ts";
+import * as reviewQuotes from "../app/features/review/useReviewQuotes.ts";
 
 const source = readFileSync(new URL("../app/features/review/ReviewEditor.tsx", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, {
@@ -19,7 +20,7 @@ vm.runInNewContext(ts.transpileModule(validationSource, { compilerOptions: { tar
   require(name) { if (name === "../../lib/tradingJournal") return journal; throw new Error(name); },
 });
 
-function editor(initialEntry, initialRules = []) {
+function editor(initialEntry, initialRules = [], clock = Date) {
   const slots = [];
   const changes = [];
   const saved = [];
@@ -36,13 +37,14 @@ function editor(initialEntry, initialRules = []) {
   };
   const exports = {};
   vm.runInNewContext(compiled, {
-    exports,
+    exports, Date: clock,
     require(name) {
       if (name === "react/jsx-runtime") return jsxRuntime;
       if (name.endsWith(".css")) return { default: new Proxy({}, { get: (_, key) => key }) };
       if (name === "../../lib/tradingJournal") return journal;
       if (name === "../../lib/security") return security;
       if (name === "./reviewValidation") return validationExports;
+      if (name === "./useReviewQuotes") return reviewQuotes;
       if (name === "react") return {
         cloneElement: React.cloneElement,
         useState(initial) {
@@ -430,12 +432,15 @@ test("rule creation preserves completion requirements when editing a completed r
   assert.equal(renderedControl(harness.render(), "title").props["aria-invalid"], true);
 });
 
+const freshQuote = { price: 1500, updatedAt: "2026-10-13 14:59:00 北京时间", asOfDate: "2026-10-13", asOfTime: "14:59:00" };
+class AtClose extends Date { constructor() { super("2026-10-13T07:00:00.000Z"); } }
+
 test("quick observation carries quote time and text into the very same draft, but never into a fill", () => {
   const stock = journal.createReviewEntry("2026-10-13", { code: "600519", name: "贵州茅台", market: "CN" });
-  const quick = editor(stock);
+  const quick = editor(stock, [], AtClose);
   let saved;
   Object.assign(quick.props, {
-    quickStart: true, observationDate: stock.date, quote: { price: 1500, updatedAt: "2026-10-13 15:00 北京时间" },
+    quickStart: true, observationDate: stock.date, quote: freshQuote,
     onQuickSave: (next) => { saved = next; },
   });
   button(quick.render(), "快速观察").props.onClick();
@@ -447,6 +452,7 @@ test("quick observation carries quote time and text into the very same draft, bu
   assert.equal(saved.thesis, "观察财报后量价变化");
   assert.equal(saved.operationPrice, 1500);
   assert.equal(saved.quoteTime, quick.props.quote.updatedAt);
+  assert.equal(saved.quoteRecordedAt, "2026-10-13T07:00:00.000Z");
   assert.equal(journal.parseJournal({ ...journal.emptyJournal(), entries: [saved] }).entries[0].id, stock.id);
   const trade = editor(stock);
   trade.props.quickStart = true;
@@ -481,10 +487,30 @@ test("observations hide empty trade metrics and explain when automatic pricing i
   assert.equal(quick.props.entry.quoteTime, undefined);
 });
 
+test("both quick save and opening the full form recheck age without a refresh or another render", () => {
+  for (const full of [false, true]) {
+    let now = "2026-10-13T02:00:10.000Z";
+    const h = editor(validEntry({ operationPrice: null }), [], class extends Date { constructor() { super(now); } });
+    Object.assign(h.props, { quickStart: true, observationDate: h.props.entry.date, quote: {
+      ...freshQuote, asOfTime: "10:00:00", updatedAt: "2026-10-13 10:00:00 北京时间",
+    } });
+    button(h.render(), "快速观察").props.onClick();
+    const form = h.render();
+    assert.match(text(form), /参考价 1500/);
+    now = "2026-10-13T02:02:01.000Z";
+    if (full) button(form, "完整填写").props.onClick();
+    else form.props.onSubmit({ preventDefault() {} });
+    assert.equal(h.props.entry.operationPrice, null);
+    assert.equal(h.props.entry.quoteTime, undefined);
+    assert.equal(h.props.entry.quoteRecordedAt, undefined);
+    assert.ok(h.props.entry.thesis);
+  }
+});
+
 test("changing the stock after quick observation drops the captured price, source time and previous name", () => {
   const entry = validEntry({ operationPrice: null });
-  const harness = editor(entry);
-  Object.assign(harness.props, { quickStart: true, observationDate: entry.date, quote: { price: 1500, updatedAt: "2026-10-13 15:00 北京时间" } });
+  const harness = editor(entry, [], AtClose);
+  Object.assign(harness.props, { quickStart: true, observationDate: entry.date, quote: freshQuote });
   button(harness.render(), "快速观察").props.onClick();
   button(harness.render(), "完整填写").props.onClick();
   assert.equal(harness.props.entry.operationPrice, 1500);
@@ -493,6 +519,7 @@ test("changing the stock after quick observation drops the captured price, sourc
   assert.equal(updated.code, "000001");
   assert.equal(updated.name, "");
   assert.equal(updated.quoteTime, undefined);
+  assert.equal(updated.quoteRecordedAt, undefined);
   assert.equal(updated.operationPrice, null);
   assert.equal(journal.priceChange(updated.operationPrice, 15), null);
   harness.render().props.onSubmit({ preventDefault() {} });

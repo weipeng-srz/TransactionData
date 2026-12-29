@@ -386,7 +386,10 @@ export default function ReviewWorkspace() {
     });
     if (!saved) return null;
     setQuickStart(false); clearDraft(); if (!keepOpen) clearEntryRoute(); setBaseEntry(JSON.stringify(next)); setEntry(keepOpen ? next : null);
-    setNotice(complete ? "复盘已完成。下一次记录时，继续检查你的交易规则。" : "草稿已保存到个人数据库，可以随时继续。");
+    setNotice(complete ? "复盘已完成。下一次记录时，继续检查你的交易规则。"
+      : next.kind === "observation" && next.code && next.operationPrice == null
+        ? "观察草稿已保存，未带入价格。可在编辑中补填观察时的价格。"
+        : "草稿已保存到个人数据库，可以随时继续。");
     return next;
   }
   async function deriveRule() {
@@ -624,16 +627,16 @@ export default function ReviewWorkspace() {
                     {item.setup && <span>{item.setup}</span>}
                   </p>
                   {(item.code || item.kind === "trade" || item.operationPrice != null) && <div className={styles.priceStrip}>
-                    <div><span>操作时价格</span><strong>{money(item.operationPrice, item.market)}</strong></div>
+                    <div><span>{item.quoteTime ? "观察参考价" : "操作时价格"}</span><strong>{money(item.operationPrice, item.market)}</strong></div>
                     <div><span>{quote?.stale ? "上次行情价" : "最新行情价"}</span><strong>{money(quote?.price ?? null, item.market)}</strong></div>
-                    <div><span>操作后标的涨跌</span><strong data-direction={change && change.percent > 0 ? "up" : change && change.percent < 0 ? "down" : ""}>{change ? `${signed(change.percent)}%` : "—"}</strong>{change && <small>{signed(change.amount, 4)} {item.market === "US" ? "USD" : "CNY"}</small>}</div>
+                    <div><span>{item.quoteTime ? "观察报价后涨跌" : "操作后标的涨跌"}</span><strong data-direction={change && change.percent > 0 ? "up" : change && change.percent < 0 ? "down" : ""}>{change ? `${signed(change.percent)}%` : "—"}</strong>{change && <small>{signed(change.amount, 4)} {item.market === "US" ? "USD" : "CNY"}</small>}</div>
                     {group && <div>
                       <span>{item.status === "draft" ? "净盈亏试算" : "已实现净盈亏"}</span>
                       <strong data-direction={metrics.netPnl == null ? "" : metrics.netPnl > 0 ? "up" : metrics.netPnl < 0 ? "down" : ""}>{money(metrics.netPnl, item.market, 2)}</strong>
                       <small>{group === "closed" ? "按手动录入成交计算" : group === "draft" ? "草稿 · 未计入统计" : tradeGroupLabels[group]}</small>
                     </div>}
                   </div>}
-                  <p className={styles.quoteTime}>{item.quoteTime && <span>观察报价 · {item.quoteTime}</span>}{quote ? `${quote.stale ? "上次行情" : "行情时点"} · ${quote.updatedAt || "数据源未提供"}${!comparable ? " · 行情时点不足以验证操作后变化，暂不计算涨跌" : ""}` : item.code ? quotesLoading ? "正在获取最新行情…" : "暂无可用行情，可稍后刷新" : "填写标的与操作时价格后可跟踪涨跌"}</p>
+                  <p className={styles.quoteTime}>{item.quoteTime && <span>观察报价 · {item.quoteTime}</span>}{quote ? `${quote.stale ? "上次行情" : "行情时点"} · ${quote.updatedAt || "数据源未提供"}${!comparable ? " · 行情时点不足或原观察报价过期，暂不计算涨跌" : ""}` : item.code ? quotesLoading ? "正在获取最新行情…" : "暂无可用行情，可稍后刷新" : "填写标的与操作时价格后可跟踪涨跌"}</p>
                   {item.thesis && item.thesis !== item.title && <details className={styles.thesis}><summary>{item.kind === "observation" ? "观察依据" : "决策依据"}</summary><p>{item.thesis}</p></details>}
                   {item.lesson && (item.lesson.length > 120 || item.lesson.includes("\n")
                     ? <details className={styles.thesis}><summary>核心经验</summary><p>{item.lesson}</p></details>

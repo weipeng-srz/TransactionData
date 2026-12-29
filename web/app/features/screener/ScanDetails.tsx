@@ -2,7 +2,9 @@ import { useState } from "react";
 import type { ScreenerFeed, ScreenerOpportunity } from "../../lib/screenerTypes";
 import styles from "../../screener/screener.module.css";
 
-export default function ScanDetails({ feed, visible }: { feed: ScreenerFeed; visible: ScreenerOpportunity[] }) {
+export default function ScanDetails({ feed, visible, pending, queueLabel }: {
+  feed: ScreenerFeed; visible: ScreenerOpportunity[]; pending?: string[]; queueLabel: string;
+}) {
   const [symbol, setSymbol] = useState("");
   const { sampling, universeCount, scannedCount, failedPageCount, requestedPageCount } = feed.diagnostics;
   if (!sampling) return <p>旧快照未记录分组和排除明细，刷新后可查。</p>;
@@ -12,7 +14,7 @@ export default function ScanDetails({ feed, visible }: { feed: ScreenerFeed; vis
   const excluded = sampling.excluded.find((group) => group.symbols.includes(query));
   const reason = scored ? `已评分 ${scored.score} · ${visible.some(item => item.symbol === scored.symbol) ? "当前列表可见" : "未匹配当前策略或筛选"}`
     : sampling.basisExcluded?.includes(query) ? "价格口径待核验，可能存在日 K 与评分日不一致、权益变动或异常跳空"
-    : excluded?.eligible ? "待评 · 首批样本限额" : excluded ? excluded.label : sampling.shortHistory.includes(query) ? "日 K 不足 20 根"
+    : excluded ? (pending?.includes(query) ? queueLabel + " · " : "") + excluded.label : sampling.shortHistory.includes(query) ? "日 K 不足 20 根"
     : sampling.failedHistory.includes(query) ? "日 K 获取或评分失败" : "本轮未读到此代码的有效报价";
   return <div className={styles.scanDetails}>
     <label>按代码核对 <input type="search" value={symbol} maxLength={15} placeholder={feed.market === "CN" ? "如 600000" : "如 AAPL"}

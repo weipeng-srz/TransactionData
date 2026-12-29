@@ -1,0 +1,64 @@
+.panel {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 14px 0;
+  padding: 14px;
+  border: 1px solid var(--apple-border);
+  border-radius: 14px;
+  background: var(--apple-surface-soft);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.panel :is(h4, p, dl, dd) { margin: 0; }
+.panel h4 { font-size: 14px; }
+.panel p, .panel dt, .comparison span { font-size: 12px; color: var(--apple-secondary); }
+.panel p[role="status"] { color: var(--apple-text); }
+.panel p:empty { display: none; }
+.toolbar, .toolbar > div, .changes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.toolbar { justify-content: space-between; }
+.toolbar button, .toolbar select {
+  max-width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 11px;
+  background: var(--apple-surface);
+  border: 1px solid var(--apple-border);
+  border-radius: 9px;
+  color: var(--apple-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.toolbar button:enabled:hover, .toolbar button:focus-visible { color: var(--apple-accent); border-color: currentColor; }
+.toolbar :disabled { opacity: .55; cursor: default; }
+.comparison {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+}
+.comparison > div { display: grid; gap: 2px; min-width: 0; }
+.changes { column-gap: 18px; }
+.scroll { min-width: 0; max-width: 100%; overflow-x: auto; }
+.scroll table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.scroll th, .scroll td {
+  border-bottom: 1px solid var(--apple-border);
+  font-size: 12px;
+  text-align: right;
+  padding: 7px 8px;
+  white-space: nowrap;
+}
+.scroll th:first-child { text-align: left; }
+.origin summary { cursor: pointer; color: var(--apple-accent); }
+.origin dl { margin: 10px 0; font-size: 12px; }
+.origin dl > div { display: grid; grid-template-columns: minmax(85px, 15%) 1fr; gap: 8px; padding: 3px 0; }
+@media print {
+  .panel { display: none; }
+}

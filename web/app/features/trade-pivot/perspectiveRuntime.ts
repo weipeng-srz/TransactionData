@@ -1,0 +1,112 @@
+/// <reference types="vite/client" />
+
+import perspective from "@perspective-dev/client";
+import viewer from "@perspective-dev/viewer";
+import "@perspective-dev/viewer-datagrid";
+import "@perspective-dev/viewer/themes/pro-light.css";
+import "@perspective-dev/viewer/themes/pro-dark.css";
+import "@perspective-dev/viewer/themes/intl/zh.css";
+import engineUrl from "@perspective-dev/server/dist/wasm/perspective-server.wasm?url";
+import viewerUrl from "@perspective-dev/viewer/dist/wasm/perspective-viewer.wasm?url";
+
+export type GridRow = Record<string, string | number | null>;
+export type GridSchema = Record<string, "string" | "float">;
+
+async function wasm(url: string) {
+  const response = await fetch(url, { signal: AbortSignal.timeout(20_000) });
+  if (!response.ok) throw new Error(`Perspective HTTP ${response.status}`);
+  return response.arrayBuffer();
+}
+
+let initialized: Promise<void> | undefined;
+async function initialize() {
+  // Fetch both before registering either, so a failed asset request can be retried.
+  const [engine, display] = await Promise.all([wasm(engineUrl), wasm(viewerUrl)]);
+  await viewer.init({ server: engine, viewer: display });
+}
+
+// The grid lives in its own shadow tree. The built-in autosizing measures
+// leaf labels, which can be much shorter than the parent trading session.
+function spaceColumns(element: HTMLElement) {
+  const grid = element.querySelector("perspective-viewer-datagrid")?.shadowRoot;
+  if (!grid || grid.querySelector("style[data-trades]")) return;
+  const style = document.createElement("style");
+  style.dataset.trades = "";
+  style.textContent = `
+    regular-table table tbody :is(.psp-tree-label, .psp-tree-leaf) { min-width: 166px !important; }
+    regular-table table tbody td, regular-table table thead .psp-sort-enabled { padding-inline: 18px !important; }
+  `;
+  grid.append(style);
+}
+
+export async function createGrid(host: HTMLElement, schema: GridSchema) {
+  initialized ??= initialize().catch((error) => {
+    initialized = undefined;
+    throw error;
+  });
+  await initialized;
+  if (!host.isConnected) return;
+  const client = await perspective.worker();
+  if (!host.isConnected) {
+    await client.terminate();
+    return;
+  }
+  const name = "L1 成交切片";
+  const table = await client.table(schema, { name }).catch(async (error) => {
+    await client.terminate();
+    throw error;
+  });
+  if (!host.isConnected) {
+    await client.terminate();
+    return;
+  }
+  const element = document.createElement("perspective-viewer");
+  host.append(element);
+  let pending = element.load(client);
+  let lastRows: readonly GridRow[] | undefined;
+  let lastLayout = "", lastTheme = "";
+  async function dispose() {
+    try { await pending; }
+    finally {
+      try { await element.delete(); }
+      finally {
+        try { await table.delete(); }
+        finally { await client.terminate(); }
+      }
+    }
+  }
+  // Serialize updates with teardown. A stock switch must never render an older
+  // slice set after a newer one, or call a deleted WebAssembly viewer.
+  function update(rows: readonly GridRow[], layout: string, appearance: string) {
+    pending = pending.then(async () => {
+      if (!host.isConnected) return;
+      if (lastRows !== rows) {
+        // Rows are a complete version, including different trades in one second.
+        await table.replace(rows);
+        lastRows = rows;
+      }
+      if (lastTheme !== appearance) {
+        await element.restoreWorkspace({ theme: appearance === "dark" ? "Pro Dark" : "Pro Light" });
+        lastTheme = appearance;
+      }
+      if (lastLayout !== layout) {
+        const config = JSON.parse(layout);
+        await element.restore(lastLayout ? config : {
+          table: name,
+          plugin: "Datagrid",
+          plugin_config: { font_size: 13, row_height: 32, edit_mode: "READ_ONLY" },
+          columns_config: {
+            "股数": { number_format: { minimumFractionDigits: 0, maximumFractionDigits: 0 } },
+            "切片数": { number_format: { minimumFractionDigits: 0, maximumFractionDigits: 0 } },
+          },
+          ...config,
+        });
+        spaceColumns(element);
+        lastLayout = layout;
+      }
+      await element.flush();
+    });
+    return pending;
+  }
+  return { element, update, dispose };
+}

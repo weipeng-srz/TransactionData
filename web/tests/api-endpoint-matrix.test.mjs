@@ -5,7 +5,7 @@ import { requiresAccount } from "../app/lib/accessPolicy.ts";
 import { authHandlers } from "../app/lib/authServer.ts";
 import worker from "../dist/server/index.js";
 
-const publicPages = ["/", "/login", "/register"];
+const publicPages = ["/", "/login", "/register", "/trade-pivot"];
 const privatePages = ["/account", "/global-markets", "/review", "/screener"];
 const stocks = [
   "local-stock-lookup", "local-stock-data", "local-stock-financials", "local-stock-news",

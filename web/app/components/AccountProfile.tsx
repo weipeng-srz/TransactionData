@@ -38,6 +38,10 @@ export default function AccountProfile() {
   const nameChanged = displayName.trim() !== user?.displayName;
   const bioChanged = bio.trim() !== (user?.bio ?? "");
   const profileChanged = nameChanged || bioChanged || emailChanged;
+  const formWarning = [
+    profileChanged && "个人资料尚未保存",
+    (currentPassword || newPassword || confirmation) && "密码修改尚未提交",
+  ].filter(Boolean).join("，");
 
   useEffect(() => { if (!user) router.replace("/login?next=%2Faccount"); }, [user, router]);
 
@@ -103,6 +107,8 @@ export default function AccountProfile() {
 
   const signOut = async () => {
     if (busy) return;
+    // The workspace sync queue does not include unsubmitted account forms.
+    if (formWarning && !window.confirm(`${formWarning}。确定放弃修改并退出登录吗？取消后可继续编辑。`)) return;
     setLoggingOut(true);
     setLogoutError("");
     try {
@@ -206,10 +212,10 @@ export default function AccountProfile() {
           <section className={`${styles.accountCard} ${styles.signOutCard}`} aria-labelledby="sign-out-heading">
             <div>
               <h2 id="sign-out-heading">退出登录</h2>
-              <p>退出前会保存待同步的数据，之后仍可查询股票。</p>
+              <p>{formWarning && !busy ? `${formWarning}。如需保留，请先在上方表单中提交。` : "退出前会保存待同步的工作台数据，之后仍可查询股票。"}</p>
               {logoutError && <p className={styles.error} role="alert">{logoutError}</p>}
             </div>
-            <button className={styles.secondaryButton} type="button" onClick={() => void signOut()} disabled={busy}>{loggingOut ? "正在保存并退出…" : "退出登录"}</button>
+            <button className={styles.secondaryButton} type="button" onClick={() => void signOut()} disabled={busy}>{loggingOut ? "正在退出登录…" : "退出登录"}</button>
           </section>
         </div>
       </div>

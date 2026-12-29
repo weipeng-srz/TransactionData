@@ -94,6 +94,64 @@ test("expired non-US prices are retained for snapshots but identified outside op
   assert.deepEqual([...staleOpenIds], ["tsx"]);
 });
 
+test("open breadth drops a 20-minute lag at the exact boundary while retaining the latest snapshot", () => {
+  const collected = new Date("2026-12-15T02:00:00.000Z");
+  const quotes = parseGlobalIndexResponse([
+    line("s_sh000001", ["Shanghai", 100, 1, 1, "", "", "2026-12-15", "09:40:00"]),
+    line("s_sz399001", ["Shenzhen", 100, 0, 0, "", "", "2026-12-15", "09:40:01"]),
+    line("b_HSI", ["Hong Kong", 100, -1, -1, "", "", "2026-12-15", "10:00:01"]),
+    line("b_KOSPI", ["Seoul", 100, 1, 1, "", "", "2026-12-15", "10:59:00"]),
+  ].join("\n"), collected);
+  const initial = summarizeIndexBreadth(quotes, [], collected);
+  assert.deepEqual([...initial.staleOpenIds], ["shanghai", "hsi"]);
+  assert.equal(initial.open.available, 2);
+  assert.equal(initial.open.risingPct, 50);
+  assert.equal(initial.open.flat, 1);
+  assert.equal(initial.snapshot.available, 4);
+  assert.equal(initial.nextCheckAt, collected.getTime() + 1000);
+  const after = summarizeIndexBreadth(quotes, [], collected, new Date(collected.getTime() + 1000));
+  assert.equal(after.open.available, 1);
+  assert.deepEqual([...after.staleOpenIds], ["shanghai", "szse", "hsi"]);
+  assert.deepEqual(after.snapshot, initial.snapshot);
+  // The exchange was open when the observation was made. A held snapshot cannot keep it open.
+  const lunch = summarizeIndexBreadth(quotes, [], collected, new Date("2026-12-15T03:30:00Z"));
+  assert.equal(lunch.statuses.get("shanghai"), "午间休市");
+  assert.equal(lunch.open.available, 0);
+});
+
+test("both venue and Beijing clocks must pass the same age limit, including Beijing midnight", () => {
+  for (const [symbol, date, time, expected] of [
+    ["b_GSPTSE", "2026-12-14", "12:40", 0],
+    ["b_GSPTSE", "2026-12-14", "12:41", 1],
+    ["b_GSPTSE", "2026-12-15", "01:40:00", 0],
+    ["b_GSPTSE", "2026-12-15", "01:40:01", 1],
+  ]) {
+    const quotes = parseGlobalIndexResponse(line(symbol, ["index", 100, 1, 1, "", "", date, time]), at);
+    assert.equal(summarizeIndexBreadth(quotes, [], at).open.available, expected, date + " " + time);
+  }
+});
+
+test("cash index freshness is stricter than US sentiment eligibility, including EST and EDT", () => {
+  for (const [day, timezone, stamp] of [
+    ["Dec 14", "EST", "2026-12-14T18:00:00Z"],
+    ["Jul 14", "EDT", "2026-07-14T17:00:00Z"],
+  ]) {
+    const collected = new Date(stamp);
+    const us = parseUSMarketResponse([
+      usLine("gb_inx", day + " 12:40PM " + timezone),
+      usLine("gb_ixic", day + " 12:41PM " + timezone),
+      usLine("gb_ndx", day + " 01:01PM " + timezone),
+    ].join("\n"), collected);
+    const result = summarizeIndexBreadth([], us, collected);
+    assert.equal(result.open.available, 1);
+    assert.equal(result.snapshot.available, 3);
+    assert.deepEqual([...result.staleOpenIds], ["sp500", "nasdaq100"]);
+    assert.equal(usIndexEvidence(us[0], "SPX").input, 1);
+    const later = new Date(collected.getTime() + 60_000);
+    assert.equal(summarizeIndexBreadth([], us, collected, later).open.available, 0);
+  }
+});
+
 test("the open snapshot requires a source clock within this venue's current session, including lunch boundaries", () => {
   for (const [symbol, date, time, sampled, available] of [
     ["b_GSPTSE", "2026-12-15", "05:00:00", "2026-12-15T15:00:00Z", 0],

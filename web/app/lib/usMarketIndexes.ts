@@ -170,9 +170,16 @@ function checkPhaseQuote(phase: USMarketPhase, proxy: boolean, updatedAt: string
   return undefined;
 }
 
-export function hasCurrentUSCashQuote(quote: USIndexSessionQuote | undefined, collected: Date | null): boolean {
+// Open breadth compares simultaneous cash observations. The separate, more
+// permissive sentiment/proxy thresholds in checkPhaseQuote do not apply here.
+export const openBreadthMaxAgeMs = 20 * 60_000;
+
+export function hasCurrentUSCashQuote(quote: USIndexSessionQuote | undefined, collected: Date | null, asOf = collected): boolean {
   if (!quote || quote.phase !== "盘中" || quote.phaseIsProxy || quote.phaseIssue) return false;
-  return !collected || !checkPhaseQuote("盘中", false, quote.cashUpdatedAt, quote.cashChangePct, collected);
+  if (!collected) return true;
+  const epoch = usCashEpoch(quote.cashUpdatedAt, exchangeClock("US", collected).date.slice(0, 4));
+  return epoch <= collected.getTime() && (asOf ?? collected).getTime() - epoch < openBreadthMaxAgeMs
+    && resolveUSMarketPhase(new Date(epoch)) === "盘中";
 }
 
 export function usIndexEvidence(quote: USIndexSessionQuote | undefined, name: string) {

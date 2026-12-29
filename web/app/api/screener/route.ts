@@ -4,6 +4,7 @@ import { createRequestDeadline } from "../../lib/requestDeadline.ts";
 import type { ScreenerMarket } from "../../lib/screenerTypes.ts";
 import { parseScanBatch, type ScanMessage } from "../../lib/screenerScan.ts";
 import { ExpiredScan } from "../../lib/screenerCheckpoint.ts";
+import { usScoreDate } from "../../lib/screenerSession.ts";
 
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
@@ -26,10 +27,15 @@ export async function GET(request: Request) {
   const deadline = createRequestDeadline(request.signal, screenerRequestTimeoutMs);
   try {
     const feed = await deadline.run(() => fetchScreenerFeed(market, deadline.signal, force, undefined, undefined, request));
+    // The shared cache can serve this response for 60 s + 300 s. Do not let
+    // that window cross a US regular close, including early-closing sessions.
+    const now = Date.now();
+    const dateSensitive = market === "US" && (feed.tradeDate !== usScoreDate(new Date(now))
+      || feed.tradeDate !== usScoreDate(new Date(now + 360_000)));
     return Response.json(feed, {
       headers: {
         Vary: "Accept, X-TrendSight-Resume",
-        "Cache-Control": force || feed.diagnostics.incomplete || feed.diagnostics.resumedFrom || feed.delivery === "fallback" ? "no-store" : "public, max-age=15, s-maxage=60, stale-while-revalidate=300",
+        "Cache-Control": force || dateSensitive || feed.diagnostics.incomplete || feed.diagnostics.resumedFrom || feed.delivery === "fallback" ? "no-store" : "public, max-age=15, s-maxage=60, stale-while-revalidate=300",
         "X-TrendSight-Source": market === "CN" ? "sina-eastmoney-public-market" : "sina-cboe-public-market",
       },
     });

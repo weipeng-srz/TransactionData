@@ -5,6 +5,7 @@ import { equitySessionClose } from "../../lib/equitySessions.ts";
 import { exchangeClock, rechecksCnClose, unresolvedQuoteConflict, type QuoteCheckStamp } from "../../lib/quoteEvidence.ts";
 import type { QuoteCrossCheck } from "../../lib/quoteCrossCheck.ts";
 import { isUSStockSymbol, normalizeUSSymbol } from "../../lib/security.ts";
+import { freshObservationClock } from "../../lib/tradingJournal.ts";
 
 export type ReviewQuoteEntry = { market: "CN" | "US"; code: string };
 export type ReviewQuote = { price: number; updatedAt: string; asOfDate: string; asOfTime?: string; dailyClose?: true; stale?: true };
@@ -83,11 +84,11 @@ export function reviewQuoteFromResponse(entry: ReviewQuoteEntry, snapshot: Quote
   return quote;
 }
 
-/** Auto-fill only a successful, timed quote from the current exchange day. */
-export function currentObservationQuote(quote: ReviewQuote | undefined, market: "CN" | "US", now = new Date()) {
-  if (!quote?.asOfTime || quote.stale) return undefined;
-  const clock = exchangeClock(market, now);
-  return quote.asOfDate === clock.date && quote.asOfTime <= clock.time ? quote : undefined;
+/** Check again at the instant of adoption, even if a refresh has not fired. */
+export function currentObservationQuote(quote: ReviewQuote | undefined, market: "CN" | "US", now = new Date(), journalDate?: string) {
+  if (!quote?.asOfTime || quote.stale || quote.dailyClose || !(quote.price > 0 && Number.isFinite(quote.price))) return undefined;
+  if (journalDate !== undefined && exchangeClock("CN", now).date !== journalDate) return undefined;
+  return freshObservationClock(market, quote.asOfDate, quote.asOfTime, now) ? quote : undefined;
 }
 
 export async function loadReviewQuotes(

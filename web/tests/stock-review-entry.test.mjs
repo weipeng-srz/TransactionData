@@ -136,7 +136,7 @@ test("individual-stock research uses the review entry while preserving legacy ro
 });
 
 test("stock reviews preserve sub-cent prices and distinguish observation time from latest quote time", () => {
-  const original = entry({ code: "SAMP", market: "US", operationPrice: 0.1234, quoteTime: "2026-10-01 09:38 美东时间" });
+  const original = entry({ code: "SAMP", market: "US", operationPrice: 0.1234, createdAt: "2026-10-01T13:38:10.000Z", quoteTime: "2026-10-01 09:38 美东时间" });
   const quote = { price: 0.1239, asOfDate: "2026-10-02", updatedAt: "2026-10-02 15:45 美东时间" };
   const tree = stockReviews([original], { "US:SAMP": quote }).render({ code: "SAMP", market: "US" });
   assert.match(text(tree), /\$0\.1234/);

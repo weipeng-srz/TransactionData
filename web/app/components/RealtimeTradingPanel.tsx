@@ -294,6 +294,7 @@ export default function RealtimeTradingPanel({
       )}
       {snapshot && market === "CN" && <LevelOneFlow
         key={snapshotKey} metadata={exportMetadata} loading={exportLoading} stale={exportStale}
+        code={snapshot.code} csv={sameExport ? download.csv : undefined}
         reload={reloadTrades}
         message={sameExport && (download.phase === "error" || exportStale)
           ? `${exportStale ? "过期快照 · " : ""}${download.detail}` : ""}

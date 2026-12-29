@@ -2,6 +2,7 @@ import { holdingsStorageKey, readPositionBook } from "./holdings.ts";
 import { describeSignalCoverage, signalTradeDates, type StoredSignalCoverage } from "./holdingSignalCoverage.ts";
 import { currencyOf, marketOf, stockStorageKey } from "./security.ts";
 import { monitorCadence } from "./monitorMarket.ts";
+import { usScoreEvidence } from "./screenerSession.ts";
 import type { MonitorRow, PositionRow } from "./monitorStore.ts";
 import type { TimelineSignal } from "./holdingSignalTimeline.ts";
 
@@ -85,8 +86,11 @@ export async function monitorBrief(db: D1Database, user: string, now: Date, afte
     const row = stored.get("scan-" + market);
     const result = row && JSON.parse(row.payload);
     const age = now.getTime() - Date.parse(result?.batch?.fetchedAt);
+    const dates = market === "US" ? usScoreEvidence(result?.batch?.tradeDate, now) : null;
     return { market, capturedAt: row?.captured_at ?? null, status: result?.status ?? "not-collected",
+      ...dates,
       stale: !Number.isFinite(age) || age < 0 || age >= 300_000 || result?.status === "unavailable"
+        || (dates && dates.scoreDateStatus !== "aligned")
         || result?.batch?.resumed || result?.batch?.snapshotKind === "post-close"
         || result?.batch?.tradeDate !== monitorCadence(market, now).date, batch: result?.batch ?? null };
   });

@@ -12,6 +12,9 @@ export function WorkspaceTabs<T extends string>({ label, id, tabs, value, onChan
 }) {
   const { scrollRef, trackRef, indicatorRef } = useWorkspaceTabIndicator(value);
   const [overflow, setOverflow] = useState(false);
+  // Counts may arrive after the first layout, adding badges the observer
+  // couldn't see at mount. Ignore unrelated renders of a fresh tabs array.
+  const tabContent = JSON.stringify(tabs.map(({ id, label, count }) => [id, label, count]));
   const selectTab = (next: T) => {
     // Only a deliberate tab switch should reveal the start of a scrolled workspace.
     // History, links with anchors, nested tabs and portfolio returns own their scroll.
@@ -31,17 +34,40 @@ export function WorkspaceTabs<T extends string>({ label, id, tabs, value, onChan
     const track = trackRef.current;
     const scroller = scrollRef.current;
     if (!track || !scroller) return;
+    const mobile = window.matchMedia("(max-width: 820px)");
     const measure = () => {
       if (!scroller.clientWidth) return;
       const total = scroller.parentElement?.clientWidth ?? scroller.clientWidth;
-      setOverflow(track.scrollWidth > total + 1);
+      // Test the natural widths against the whole rail, before reserving the
+      // menu. Otherwise the menu itself can keep an expanded rail overflowing.
+      track.style.removeProperty("--tab-column");
+      if (!mobile.matches) {
+        setOverflow(track.scrollWidth > total + 1);
+        return;
+      }
+      const buttons = Array.from(track.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+      const last = buttons.at(-1);
+      const inset = buttons[0]?.offsetLeft ?? 0;
+      const clipped = !!last && last.offsetLeft + last.offsetWidth + inset > total + 1;
+      setOverflow(clipped);
+      if (!clipped) return;
+      // During overflow show a whole number of tabs, including the badges.
+      const gap = parseFloat(getComputedStyle(track).columnGap);
+      const widest = Math.max(...buttons.map(button => button.offsetWidth));
+      const fit = Math.max(1, Math.floor((scroller.clientWidth - 2 * inset + gap) / (widest + gap)));
+      track.style.setProperty("--tab-column", `calc((100% + ${gap}px) / ${fit} - ${gap}px)`);
     };
     const observer = new ResizeObserver(measure);
     observer.observe(track);
     observer.observe(scroller);
+    track.querySelectorAll('[role="tab"] span').forEach(span => observer.observe(span));
+    mobile.addEventListener("change", measure);
     measure();
-    return () => observer.disconnect();
-  }, [scrollRef, trackRef]);
+    return () => {
+      observer.disconnect();
+      mobile.removeEventListener("change", measure);
+    };
+  }, [scrollRef, trackRef, tabContent]);
   return <nav className={`${styles.navigation} ${sticky ? "" : styles.inline}`} aria-label={label}>
     <div className={styles.tabs} ref={scrollRef}>
     <div className={styles.track} ref={trackRef} role="tablist" aria-label={label}>

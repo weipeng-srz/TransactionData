@@ -253,18 +253,84 @@ test("first screen distinguishes quotes read, completed scores and the filtered 
   assert.doesNotMatch(first.reasons.join(" "), /收盘承接/);
   const page = pageHarness();
   page.set("market", "US");
-  page.set("feeds", { US: { ...feed, opportunities: [first], diagnostics: { ...feed.diagnostics, scannedCount: 5579, analyzedCount: 36 } } });
+  page.set("feeds", { US: { ...feed, opportunities: [first], diagnostics: { ...feed.diagnostics, scannedCount: 5579, analyzedCount: 36, sampling: undefined } } });
   const tree = page.render();
   const coverage = findElement(tree, (item) => item.props?.["aria-label"] === "选股覆盖");
   assert.ok(coverage);
   const summary = findElement(coverage, (item) => item.type === "summary");
-  assert.match(elementText(summary), /美股涨幅榜 5,579.*已评分 36.*未评分 5,543/);
+  assert.match(elementText(summary), /美股涨幅榜 5,579.*已评分 36.*待评 未知/);
+  assert.doesNotMatch(elementText(summary), /5,543/);
   assert.ok(findElement(tree, item => item.type === "button" && elementText(item).includes("查看 1 只候选")));
   assert.equal(findElement(tree, item => item.props?.id === "candidate-results").props.tabIndex, -1);
   assert.match(elementText(coverage), /读取报价 5,579 → 实际日 K 评分 36 → 当前筛后候选 1/);
   assert.match(elementText(coverage), /涨幅榜.*分钟信号未覆盖.*样本限额.*快照采集.*页面刷新/);
   const footer = findElement(tree, item => item.type === "footer" && elementText(item).includes("行情来自"));
   assert.match(elementText(footer), /采集时间 .*美东时间/);
+});
+
+test("US coverage counts the five queued symbols, not all 266 quotes without a score", async context => {
+  const { fetchScreenerFeed } = await import(`../app/lib/screenerData.ts?pending-page=${Date.now()}`);
+  // Four standard quotes, 15 expanded-only (ten fit in the first sample), 261 below the threshold.
+  const quotes = Array.from({ length: 280 }, (_, i) => ({
+    ...quote, symbol: "Z" + String.fromCharCode(65 + Math.floor(i / 26), 65 + i % 26),
+    mktcap: i < 4 ? 800_000_000 : i < 19 ? 200_000_000 : 50_000_000,
+  }));
+  context.mock.method(globalThis, "fetch", async input => {
+    const url = new URL(input);
+    if (!url.pathname.includes("US_CategoryService.getList")) return fixture(input);
+    const start = (Number(url.searchParams.get("page")) - 1) * 20;
+    return new Response(`var x=(${JSON.stringify({ count: 280, data: quotes.slice(start, start + 20) })})`);
+  });
+  const sample = await fetchScreenerFeed("US");
+  const round = { ...scanPoint(), completedPages: 14, totalPages: 14 };
+  const first = { ...sample, diagnostics: { ...sample.diagnostics, round } };
+  const page = pageHarness();
+  page.set("market", "US");
+  page.set("feeds", { US: first });
+  const summary = () => elementText(findElement(findElement(page.render(), node => node.props?.["aria-label"] === "选股覆盖"),
+    node => node.type === "summary"));
+  assert.equal(sample.diagnostics.scannedCount - sample.diagnostics.analyzedCount, 266);
+  assert.equal(ranking.scoringCoverage(first, false).pending.length, 5);
+  assert.match(summary(), /美股涨幅榜 280.*已评分 14.*待评 5.*门槛排除 261.*有效证券 14\/19/);
+  assert.doesNotMatch(summary(), /266/);
+  const pending = ranking.scoreQueue(first, false);
+  const sampling = { ...first.diagnostics.sampling, requested: pending,
+    shortHistory: [pending[1]], failedHistory: [pending[2]], basisExcluded: [pending[3]] };
+  const next = { ...first, opportunities: [pending[0], pending[4]].map(symbol => ({ ...first.opportunities[0], symbol })),
+    diagnostics: { ...first.diagnostics, sampling } };
+  const result = ranking.mergeRound(first, next);
+  findElement(page.render(), node => node.type === "RoundScan").props.onResult(result, 1);
+  assert.match(summary(), /已评分 16.*待评 0.*门槛排除 261.*有效证券 16\/19/);
+  const details = elementText(findElement(page.render(), node => node.props?.["aria-label"] === "选股覆盖"));
+  assert.match(details, /失败 1.*样本或口径不足 2/);
+  page.set("feeds", { US: scanRecovery.publicSnapshot(first) });
+  assert.match(summary(), /快照待评 5/);
+  page.set("feeds", { US: { ...first, diagnostics: { ...first.diagnostics, round: { ...round, expiresAt: new Date(0).toISOString() } } } });
+  assert.match(summary(), /截止剩余 5/);
+  page.set("feeds", { US: { ...first, diagnostics: { ...first.diagnostics, expandedQualityCount: 18 } } });
+  assert.match(summary(), /待评 未知/);
+  assert.doesNotMatch(summary(), /门槛排除/);
+});
+
+test("CN summary follows the round scope even for quotes outside the first prefilter", async context => {
+  const sample = await pagePayload(context, "CN");
+  const sampling = { cap: 36, groups: [], shortHistory: [], failedHistory: [], basisExcluded: [],
+    excluded: [{ symbols: ["600000", "300001"], label: "不符合趋势或平台条件", eligible: false, count: 2 },
+      { symbols: ["000001"], label: "样本限额", eligible: true, count: 1 }] };
+  const first = { ...sample, diagnostics: { ...sample.diagnostics, scannedCount: 3, sampling, round: scanPoint() } };
+  const page = pageHarness();
+  page.set("feeds", { CN: first });
+  page.set("loadingMarket", null);
+  for (const scope of ["all", "main", "close"]) {
+    page.set("scope", scope);
+    const tree = page.render();
+    const scanner = findElement(tree, node => node.type === "RoundScan");
+    const pending = ranking.scoreQueue(first, scanner.props.mainOnly);
+    const coverage = findElement(tree, node => node.props?.["aria-label"] === "选股覆盖");
+    assert.equal(pending.length, scope === "all" ? 3 : 2);
+    assert.match(elementText(coverage), scope === "all" ? /待评 3/ : /主板待评 2/);
+    assert.deepEqual(findElement(coverage, node => node.props?.pending).props.pending, pending);
+  }
 });
 
 test("category badges use the same default 60-point filter as their lists", async (context) => {
