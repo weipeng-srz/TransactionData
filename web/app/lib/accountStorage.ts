@@ -32,7 +32,8 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
   let status: AccountStorageStatus = { userId: null, phase: "idle", pending: 0, error: null };
   let generation = 0;
   let hydrated = false;
-  let reads = new AbortController();
+  // The SSR Worker imports this singleton before a request context exists.
+  let reads: AbortController | undefined;
   let entries = new Map<string, AccountDataEntry>();
   let pending = new Map<string, QueuedChange>();
   let active: Promise<void> | null = null;
@@ -49,8 +50,8 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
   function clear() {
     generation += 1;
     hydrated = false;
-    reads.abort();
-    reads = new AbortController();
+    reads?.abort();
+    reads = undefined;
     entries = new Map(); pending = new Map(); active = null; scheduled = false;
     unresolved.clear(); keyErrors.clear(); conflicts.clear();
     status = { userId: null, phase: "idle", pending: 0, error: null };
@@ -61,7 +62,8 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
   async function request(path: string, init: RequestInit, timeoutMs = 20_000): Promise<AccountResponse> {
     // Reads from a previous session can stop immediately. A dispatched PUT
     // may already have committed and still follows the receipt protocol.
-    const deadline = createRequestDeadline(init.method === "PUT" ? undefined : reads.signal, timeoutMs);
+    const readSignal = init.method === "PUT" ? undefined : (reads ??= new AbortController()).signal;
+    const deadline = createRequestDeadline(readSignal, timeoutMs);
     try {
       const transport = fetcher(path, { ...init, credentials: "same-origin", cache: "no-store", signal: deadline.signal });
       return await deadline.run(async () => {

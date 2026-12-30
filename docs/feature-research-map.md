@@ -388,6 +388,7 @@
 
 ## F13 账户与状态同步
 
+- **Worker 启动失败**　若服务已监听端口，日志却在 `createAccountStorageClient` 报 `Disallowed operation called within global scope`，检查[账户模块](../web/app/lib/accountStorage.ts)导入时是否提前创建了请求对象。读取用的 `AbortController` 在会话首次读取时创建，清理会话时取消并释放。已发出的 PUT 仍按回执确认。
 - **登录后同步失败**　先确认初次加载已完整通过校验。切换用户后旧读取应终止，初次同步失败时写入应被拦截，见[账号切换与失败恢复](../web/tests/data-reliability.test.mjs)。
 - **资料并发与退出**　[资料原值](data-formats.md#个人数据同步契约)冲突保留输入并显示服务器值，采用冲突项不丢独立修改，覆盖需确认。邮箱改动密码错误时聚焦当前密码。队列恢复只清除同步引起的退出错误。两页同主题可出现版本冲突与零项内容差异，收起对照仍保留冲突和退出保护。
 

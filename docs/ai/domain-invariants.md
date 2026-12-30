@@ -172,7 +172,8 @@
 - [读取限制](../data-formats.md#请求正文与参数)针对字节和实际流。账户值按解码后 UTF-8 另计 2 MiB，JSON 外层另计 4 KiB。写入前校验登录账户、键和版本。时间线游标与版本要成对，查询参数不能重复，写操作不能混用标记已读和信号观察。
 - 复盘编辑草稿与已保存正文分别校验和确认。失去账户或原草稿所有权时不得覆盖、删除其他窗口的新输入。带 `quoteTime` 的记录必须能证明后续行情不早于观察时点。同号规则内容不同应保留历史，不归入当前版本执行率。
 
-- [accountStorage.ts](../../web/app/lib/accountStorage.ts) 只提供页面内存接口，个人数据持久化唯一入口是账户数据库。不得新增共享 `localStorage` 旁路。[公共 Cache API](../../web/app/lib/browserCache.ts) 仅供公共数据回退，同页同键写入依次完成，年龄从发起写入算起。只读成功、时间有效且未超期或超前的缓存，不能代替报价时效核验或跨窗口版本控制。
+- [accountStorage.ts](../../web/app/lib/accountStorage.ts) 只提供页面内存接口，个人数据持久化唯一入口是账户数据库。不得新增共享 `localStorage` 旁路。服务端渲染会在 Worker 全局作用域导入账户单例，读取用的 `AbortController` 只能在实际读取时创建，按会话复用并在清理时释放。
+- [公共 Cache API](../../web/app/lib/browserCache.ts) 仅供公共数据回退，同页同键写入依次完成，年龄从发起写入算起。只读成功、时间有效且未超期或超前的缓存，不能代替报价时效核验或跨窗口版本控制。
 - 身份来自数据库会话。请求中的 userId 仅用来校验当前账号，不能授予访问权限。先确认会话并 hydrate，再挂载个人功能。切号/退出清理状态，旧异步响应不得污染新账号。
 - [account-data/route.ts](../../web/app/api/account-data/route.ts) 按 `user_key + key` 隔离，更新再匹配 `revision`。新建 revision=0，删除写入 `value=null` 并保留版本，不能删掉版本约束。
 - 首载和每次 PUT 各限 20 秒，单键读取 10 秒，均含正文。首载遇重复键拒绝整份。返回行须有非空 `mutationId`，如有 `updatedAt` 须可解析。单键核对已确认数据时，缺行、版本倒退或同版本异值、异 `mutationId` 都不能更新核验结果。写入回执须匹配账户、键、值和 `mutationId`，且版本恰为提交的 `revision + 1`。
