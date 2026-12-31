@@ -139,6 +139,21 @@
 .snapshot strong { font-size: 16px; line-height: 1.4; }
 .snapshot > span + span { margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--portfolio-border); color: var(--portfolio-text); }
 .snapshot > .caution { color: var(--portfolio-amber); font-weight: 600; }
+.checks { font-size: 13px; overflow-wrap: anywhere; }
+.checks > p { color: var(--portfolio-secondary); margin-top: 8px; }
+.checks > ul { margin: 6px 0; padding: 0; list-style: none; max-height: 18rem; overflow: auto; }
+.checks li { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 12px; padding: 5px 2px; }
+.checks li + li { border-top: 1px solid var(--portfolio-border); }
+.checks li > span { flex: 1 1 165px; }
+.checks li > button {
+  min-height: 44px;
+  color: var(--portfolio-blue);
+  font-weight: 600;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.checks li > button:hover { text-decoration: underline; }
 .caption { margin: 12px 0 0; font-size: 13px; line-height: 1.65; color: var(--portfolio-secondary); }
 
 .scale { margin: 5px 0 0; color: var(--portfolio-secondary); font-size: 13px; overflow-wrap: anywhere; }

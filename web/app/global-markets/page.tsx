@@ -23,7 +23,7 @@ import {
 } from "../lib/klineViewport";
 import { createRequestDeadline } from "../lib/requestDeadline";
 import { parseStockRoute, stockRouteKey } from "../lib/security";
-import { US_INDEXES, type USIndexSessionQuote, type USMarketPhase } from "../lib/usMarketIndexes";
+import { currentProxyIssue, US_INDEXES, type USIndexSessionQuote, type USMarketPhase } from "../lib/usMarketIndexes";
 import { WorkspacePanel, WorkspaceTabs } from "../components/WorkspaceTabs";
 import { useWorkspaceView } from "../hooks/useWorkspaceView";
 import { workspaceAnchor } from "../lib/workspaceNavigation";
@@ -31,7 +31,7 @@ import MarketMap from "../features/global-markets/MarketMap";
 import USIndexTrend from "../features/global-markets/USIndexTrend";
 import IndexMacd from "../features/global-markets/IndexMacd";
 import MarketOverview from "../features/global-markets/MarketOverview";
-import { fearTone, formatPrice, localCollectionTime, quoteClock, shanghaiHistorySource, shanghaiSource, signedPercent, tone } from "../features/global-markets/format";
+import { cashEvidence, type CashEvidence, fearTone, formatPrice, localCollectionTime, shanghaiHistorySource, shanghaiSource, signedPercent, tone } from "../features/global-markets/format";
 import styles from "../features/global-markets/GlobalWorkspace.module.css";
 import "./global-markets.css";
 
@@ -137,6 +137,7 @@ export default function GlobalMarketsPage() {
       setFeedState("live");
     } catch (reason) {
       if (controller.signal.aborted || requestRef.current !== controller) return;
+      setCheckedAt(Date.now());
       setError(reason instanceof Error ? reason.message : "全球指数刷新失败");
       setFeedState("error");
     } finally {
@@ -173,10 +174,11 @@ export default function GlobalMarketsPage() {
 
   const quoteById = useMemo(() => new Map(quotes.map((quote) => [quote.id, quote])), [quotes]);
   const usQuoteById = useMemo(() => new Map(usQuotes.map((quote) => [quote.id, quote])), [usQuotes]);
-  const { open: openMarketMoves, snapshot, venues, statuses, staleOpenIds, nextCheckAt, pressure } = useMemo(
+  const breadth = useMemo(
     () => summarizeIndexBreadth(quotes, usQuotes, fetchedAt ? new Date(fetchedAt) : null, new Date(checkedAt)),
     [quotes, usQuotes, fetchedAt, checkedAt],
   );
+  const { open: openMarketMoves, snapshot, venues, statuses, staleOpenIds, includedIds, nextCheckAt, pressure } = breadth;
   // Re-evaluate a retained snapshot at the next quote or session boundary,
   // even when fetching is slow or failing. Never refresh its collection time.
   useEffect(() => {
@@ -186,45 +188,41 @@ export default function GlobalMarketsPage() {
     }, Math.max(0, nextCheckAt - Date.now()));
     return () => window.clearTimeout(timer);
   }, [nextCheckAt, checkedAt]);
-  const cashStamp = (id: string) => {
-    const us = usQuoteById.get(id);
-    if (us) return us.cashUpdatedAt ? `现货 ${us.cashUpdatedAt}` : "现货源时间未知";
-    const quote = quoteById.get(id);
-    if (!quote) return "";
-    return quote.timestampKind === "quote" ? `现货 ${quote.date.slice(5)} ${quote.time.slice(0, 5)}` : "现货源时间未知";
-  };
-  // The rankings and the gap list partition the same set of cash indices.
-  const cashMoves = [
-    ...GLOBAL_INDEXES.map(({ id, name }) => ({ id, name, changePct: quoteById.get(id)?.changePct })),
-    ...US_INDEXES.map(({ id, name }) => ({ id, name, changePct: usQuoteById.get(id)?.cashChangePct })),
-  ];
-  const rankedMoves = cashMoves.flatMap(({ id, name, changePct }) => {
-    if (changePct == null || !Number.isFinite(changePct)) return [];
-    const status = staleOpenIds.has(id) ? "报价待核验" : statuses.get(id);
-    return [{ id, name, changePct, status, stamp: cashStamp(id) }];
-  }).sort((left, right) => Math.abs(right.changePct) - Math.abs(left.changePct));
-  const missingMoves = cashMoves.filter(({ changePct }) => !Number.isFinite(changePct));
-  const staleMoves = cashMoves.filter(({ id }) => staleOpenIds.has(id));
-  const shanghaiQuote = quoteById.get("shanghai");
-  const usFearGauge = fearGauges.find((quote) => quote.id === "us-vix");
   const hasMarketData = quotes.length + usQuotes.length > 0;
   const loading = feedState === "loading" || feedState === "refreshing";
   const pendingStatus = loading ? "等待行情" : "暂无行情";
+  const retained = Boolean(error && hasMarketData);
+  // The rankings and the gap list partition the same set of cash indices.
+  const cashMoves = [
+    ...GLOBAL_INDEXES.map(({ id, name, city, timezone }) => ({ id, name, city, timezone, changePct: quoteById.get(id)?.changePct })),
+    ...US_INDEXES.map(({ id, name }) => ({ id, name, city: "纽约", timezone: "America/New_York", changePct: usQuoteById.get(id)?.cashChangePct })),
+  ].map(({ id, name, city, timezone, changePct }) => {
+    const evidence = cashEvidence(id, timezone, quoteById.get(id) ?? usQuoteById.get(id), breadth, fetchedAt, checkedAt, retained, pendingStatus);
+    return { id, name, city, changePct, evidence };
+  });
+  const evidenceById = new Map(cashMoves.map(({ id, evidence }) => [id, evidence]));
+  const rankedMoves = cashMoves.flatMap(({ id, name, changePct }) => {
+    if (changePct == null || !Number.isFinite(changePct)) return [];
+    const status = staleOpenIds.has(id) ? "报价待核验" : statuses.get(id);
+    return [{ id, name, changePct, status, stamp: evidenceById.get(id)!.stamp }];
+  }).sort((left, right) => Math.abs(right.changePct) - Math.abs(left.changePct));
+  const missingMoves = cashMoves.filter(({ changePct }) => !Number.isFinite(changePct));
+  const staleMoves = cashMoves.filter(({ id }) => staleOpenIds.has(id));
+  const includedMoves = cashMoves.filter(({ id }) => includedIds.has(id));
+  const closedMoves = cashMoves.filter(({ id, changePct }) => Number.isFinite(changePct) && !staleOpenIds.has(id) && !includedIds.has(id));
+  const shanghaiQuote = quoteById.get("shanghai");
+  const usFearGauge = fearGauges.find((quote) => quote.id === "us-vix");
   const mappedMarkets = [
     ...GLOBAL_INDEXES.filter((item) => item.map && ["bovespa", "ftse", "shanghai", "asx"].includes(item.id)).map((definition) => {
       const quote = quoteById.get(definition.id);
       return {
         id: definition.id, city: definition.city, name: definition.name, ...definition.map!,
-        issue: staleOpenIds.has(definition.id) ? "报价时刻待核验" : undefined,
-        changePct: quote?.changePct, status: statuses.get(definition.id) ?? pendingStatus,
-        stamp: cashStamp(definition.id), time: fetchedAt && localCollectionTime(fetchedAt, definition.timezone),
+        changePct: quote?.changePct, ...evidenceById.get(definition.id)!,
       };
     }),
     ...US_INDEXES.filter((item) => item.map).map((definition) => ({
       id: definition.id, city: "纽约", name: definition.name, ...definition.map!,
-      stamp: cashStamp(definition.id), changePct: usQuoteById.get(definition.id)?.cashChangePct ?? undefined,
-      issue: staleOpenIds.has(definition.id) ? usQuoteById.get(definition.id)?.phaseIssue ?? "报价待核验" : undefined,
-      status: statuses.get(definition.id) ?? pendingStatus, time: fetchedAt && localCollectionTime(fetchedAt, "America/New_York"),
+      changePct: usQuoteById.get(definition.id)?.cashChangePct ?? undefined, ...evidenceById.get(definition.id)!,
     })),
   ];
   const coverageIssue = [
@@ -278,16 +276,17 @@ export default function GlobalMarketsPage() {
           <MarketOverview loading={loading} hasMarketData={hasMarketData} open={openMarketMoves} snapshot={snapshot}
             pendingCalendars={[...statuses.values()].filter((status) => status === "日历待核验").length}
             venues={venues} rankedMoves={rankedMoves} missingMoves={missingMoves} staleMoves={staleMoves}
-            retained={Boolean(error && hasMarketData)} shanghaiQuote={shanghaiQuote} shanghaiHistory={shanghaiHistory} usFearGauge={usFearGauge} />
+            includedMoves={includedMoves} closedMoves={closedMoves}
+            retained={retained} shanghaiQuote={shanghaiQuote} shanghaiHistory={shanghaiHistory} usFearGauge={usFearGauge} />
         </WorkspacePanel>
 
         <WorkspacePanel id="global" view="regions" active={globalView}>
         <section id="global-regions" className={`global-region-board ${styles.regions}`} aria-label="全球指数行情列表" tabIndex={-1}>
           <nav className="global-region-jumps" aria-label="选择市场区域"><span>按区域查看</span><a href="#a-share-indexes">A 股</a><a href="#us-indexes">美股核心</a><a href="#americas-indexes">美洲</a><a href="#europe-indexes">欧洲</a><a href="#asia-indexes">亚太</a></nav>
           <section id="a-share-indexes" className="global-a-share-board" aria-label="A股核心指数行情" tabIndex={-1}>
-            <RegionPanel fetchedAt={fetchedAt} statuses={statuses} staleOpenIds={staleOpenIds} region="A股" definitions={GLOBAL_INDEXES.filter((item) => item.region === "A股")} quoteById={quoteById} pressure={pressure} feedState={feedState} onRetry={() => void refresh()} />
+            <RegionPanel evidenceById={evidenceById} statuses={statuses} region="A股" definitions={GLOBAL_INDEXES.filter((item) => item.region === "A股")} quoteById={quoteById} pressure={pressure} feedState={feedState} onRetry={() => void refresh()} />
           </section>
-          <USMarketPanel fetchedAt={fetchedAt} currentPhase={statuses.get("dow")} quotes={usQuotes} staleOpenIds={staleOpenIds} fearGauge={usFearGauge} feedState={feedState} onRetry={() => void refresh()}
+          <USMarketPanel fetchedAt={fetchedAt} currentPhase={statuses.get("dow")} quotes={usQuotes} evidenceById={evidenceById} checkedAt={checkedAt} fearGauge={usFearGauge} feedState={feedState} onRetry={() => void refresh()}
             stockKey={preservedStock && stockRouteKey(preservedStock)}
             onOpenTrend={(id) => {
               setTrend(id);
@@ -300,7 +299,7 @@ export default function GlobalMarketsPage() {
               });
             }} />
           {(["美洲", "欧洲", "亚太"] as GlobalRegion[]).map((region) => (
-            <RegionPanel fetchedAt={fetchedAt} statuses={statuses} staleOpenIds={staleOpenIds} key={region} region={region} definitions={GLOBAL_INDEXES.filter((item) => item.region === region)} quoteById={quoteById} feedState={feedState} onRetry={() => void refresh()} />
+            <RegionPanel evidenceById={evidenceById} statuses={statuses} key={region} region={region} definitions={GLOBAL_INDEXES.filter((item) => item.region === region)} quoteById={quoteById} feedState={feedState} onRetry={() => void refresh()} />
           ))}
         </section>
         </WorkspacePanel>
@@ -685,14 +684,15 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
   );
 }
 
-function USMarketPanel({ quotes, staleOpenIds, fearGauge, feedState, onRetry, fetchedAt, currentPhase, stockKey, onOpenTrend }: {
-  fetchedAt: string; currentPhase?: string; quotes: USIndexSessionQuote[]; staleOpenIds: Set<string>;
+function USMarketPanel({ quotes, evidenceById, checkedAt, fearGauge, feedState, onRetry, fetchedAt, currentPhase, stockKey, onOpenTrend }: {
+  fetchedAt: string; currentPhase?: string; quotes: USIndexSessionQuote[]; evidenceById: Map<string, CashEvidence>; checkedAt: number;
   fearGauge?: FearGaugeQuote; feedState: FeedState; onRetry: () => void;
   stockKey: string | null; onOpenTrend: (id: typeof trendKeys[number]) => void;
 }) {
   const quoteById = new Map(quotes.map((quote) => [quote.id, quote]));
   const phase = quotes[0]?.phase;
   const shifted = phase && currentPhase && phase !== currentPhase;
+  const asOf = new Date(Math.max(checkedAt, Date.parse(fetchedAt)));
   return (
     <section id="us-indexes" className="global-region-card is-us-market" tabIndex={-1}>
       <header>
@@ -711,8 +711,9 @@ function USMarketPanel({ quotes, staleOpenIds, fearGauge, feedState, onRetry, fe
           const spotValue = quote?.cashPrice;
           const spotChangePct = quote?.cashChangePct;
           const spotLabel = quote?.phase === "盘中" ? "现货指数" : quote?.closeLabel;
-          const stale = staleOpenIds.has(definition.id);
-          const issue = stale ? quote?.phaseIssue ?? "报价待核验" : quote?.phaseIssue === "休市" ? null : quote?.phaseIssue;
+          const evidence = evidenceById.get(definition.id)!;
+          const issue = usesProxy && quote ? currentProxyIssue(quote, asOf)
+            : shifted || quote?.phaseIssue === "休市" ? null : quote?.phaseIssue;
           return (
             <article id={`quote-${definition.id}`} tabIndex={-1} key={definition.id}>
               <div className="global-us-index-head">
@@ -723,7 +724,11 @@ function USMarketPanel({ quotes, staleOpenIds, fearGauge, feedState, onRetry, fe
                 <div><small>{spotLabel ?? "最近现货指数"}</small><strong>{spotValue == null ? "—" : formatPrice(spotValue)}</strong></div>
                 <span className={tone(spotChangePct ?? undefined)}>{spotChangePct == null ? "—" : signedPercent(spotChangePct)}</span>
               </div>
-              <small className="global-us-quote-time">{quote ? `现货时间 ${quote.cashUpdatedAt || "未知"}` : feedState === "loading" || feedState === "refreshing" ? "正在获取行情" : "本次未获取到此指数行情"}</small>
+              {evidence.stamp && <small className="global-us-quote-time">{evidence.stamp}</small>}
+              {evidence.collection && <small className="global-us-quote-time">{evidence.collection}</small>}
+              <small className="global-us-quote-time">{evidence.status}</small>
+              {evidence.age && <small className="global-quote-warning">{evidence.age}</small>}
+              {evidence.issue && <small className="global-quote-warning">{evidence.issue}</small>}
               {usesProxy ? <div className="global-us-close-row is-proxy">
                 <span>方向代理 · {quote?.phaseInstrument}</span>
                 <strong className={issue ? "is-flat" : tone(quote?.phaseChangePct ?? undefined)}>{quote?.phaseChangePct == null ? "—" : signedPercent(quote.phaseChangePct)}</strong>
@@ -732,7 +737,7 @@ function USMarketPanel({ quotes, staleOpenIds, fearGauge, feedState, onRetry, fe
                 <strong>{quote.closePrice == null ? "—" : formatPrice(quote.closePrice)}</strong>
               </div> : null}
               {usesProxy && <small className="global-us-quote-time">代理时间 {quote?.phaseUpdatedAt || "未知"}{quote?.phase === "夜盘" && quote.phaseUpdatedAt ? " 北京时间" : ""}</small>}
-              {issue && <small className="global-quote-warning">{issue}{stale ? "，未计入开市广度" : ""}</small>}
+              {issue && <small className="global-quote-warning">{usesProxy && "代理 · "}{issue}</small>}
               {trendId && <a className={styles.trendLink} aria-label={`查看${definition.name}日 K 与 MACD`}
                 href={`/global-markets?view=trend&index=${trendId}${stockKey ? "&stock=" + encodeURIComponent(stockKey) : ""}`}
                 onClick={(event) => {
@@ -749,7 +754,7 @@ function USMarketPanel({ quotes, staleOpenIds, fearGauge, feedState, onRetry, fe
   );
 }
 
-function RegionPanel({ region, definitions, statuses, staleOpenIds, quoteById, pressure, feedState, onRetry, fetchedAt }: { fetchedAt: string; region: GlobalRegion; definitions: typeof GLOBAL_INDEXES; statuses: Map<string, string>; staleOpenIds: Set<string>; quoteById: Map<string, GlobalIndexQuote>; pressure?: ASharePressure; feedState: FeedState; onRetry: () => void }) {
+function RegionPanel({ region, definitions, statuses, evidenceById, quoteById, pressure, feedState, onRetry }: { region: GlobalRegion; definitions: typeof GLOBAL_INDEXES; statuses: Map<string, string>; evidenceById: Map<string, CashEvidence>; quoteById: Map<string, GlobalIndexQuote>; pressure?: ASharePressure; feedState: FeedState; onRetry: () => void }) {
   const phases = definitions.map((definition) => statuses.get(definition.id));
   const open = phases.filter((phase) => phase === "交易中").length;
   const waiting = feedState === "loading" || feedState === "refreshing";
@@ -764,14 +769,16 @@ function RegionPanel({ region, definitions, statuses, staleOpenIds, quoteById, p
       <div className="global-index-list">
         {definitions.map((definition) => {
           const quote = quoteById.get(definition.id);
+          const evidence = evidenceById.get(definition.id)!;
           return (
             <article id={`quote-${definition.id}`} tabIndex={-1} key={definition.id}>
               <div>
                 <span className="global-country-code">{definition.code}</span><strong>{definition.name}</strong>
-                <small>{definition.city} · {statuses.get(definition.id) ?? (waiting ? "等待行情" : "暂无行情")} · 现货</small>
-                {quote ? <small>新浪财经 · {quoteClock(quote)}{quote.timestampKind === "quote" ? ` · 当地采集 ${localCollectionTime(fetchedAt, quote.timezone)}` : " · 源时间未知"}</small>
-                  : !waiting && <small className="global-quote-warning">本次未取得现货报价</small>}
-                {staleOpenIds.has(definition.id) && <small className="global-quote-warning">报价时刻待核验，未计入开市广度</small>}
+                <small>{definition.city} · {evidence.status}</small>
+                {evidence.stamp && <small>新浪财经 · {evidence.stamp}</small>}
+                {evidence.collection && <small>{evidence.collection}</small>}
+                {evidence.age && <small className="global-quote-warning">{evidence.age}</small>}
+                {evidence.issue && <small className="global-quote-warning">{evidence.issue}</small>}
               </div>
               <div className="global-index-value"><strong>{quote ? formatPrice(quote.price) : "—"}</strong><span className={tone(quote?.changePct)}>{quote ? signedPercent(quote.changePct) : "—"}</span></div>
             </article>

@@ -3,12 +3,14 @@
 import Link from "next/link";
 import { stockRouteKey } from "../../lib/security";
 import { isBeijingListing } from "../../lib/screenerAssessment";
-import type { ScreenerOpportunity } from "../../lib/screenerTypes";
+import type { ScreenerFeed, ScreenerOpportunity } from "../../lib/screenerTypes";
+import { capturePoolEvidence, poolEvidenceDetails, poolEvidenceLabel, poolReviewContext, poolScoreChange, type PoolScoreEvidence } from "./researchPoolEvidence";
 import ReviewEvents from "../review/ReviewEvents";
 import styles from "../../screener/screener.module.css";
 
 export type ResearchPoolEntry = Pick<ScreenerOpportunity, "market" | "symbol" | "name" | "sector" | "risk" | "score"> & {
   addedAt: string;
+  scoreEvidence?: PoolScoreEvidence;
   renewedAt?: string;
   hypothesis?: string;
   invalidation?: string;
@@ -17,7 +19,7 @@ export type ResearchPoolEntry = Pick<ScreenerOpportunity, "market" | "symbol" | 
 };
 
 /** Stored observations remain usable even when the latest market feed fails. */
-export default function ResearchPoolView({ entries, averageRisk, sector, dateLabel, onOpen, onEdit, onRemove, onRenew, onDiscover, latest, previous }: {
+export default function ResearchPoolView({ entries, averageRisk, sector, dateLabel, onOpen, onEdit, onRemove, onRenew, onDiscover, latest, previous, feed, scope }: {
   entries: ResearchPoolEntry[];
   averageRisk: number;
   sector: string;
@@ -28,6 +30,8 @@ export default function ResearchPoolView({ entries, averageRisk, sector, dateLab
   onRenew?: (entry: ResearchPoolEntry) => void;
   onDiscover?: () => void;
   latest?: Map<string, ScreenerOpportunity>;
+  feed?: ScreenerFeed;
+  scope?: string;
   previous?: boolean;
 }) {
   const scored = entries.filter(item => Number.isFinite(latest?.get(item.symbol)?.score)).length;
@@ -40,19 +44,20 @@ export default function ResearchPoolView({ entries, averageRisk, sector, dateLab
         <div><dt>入池平均风险</dt><dd>{Number.isFinite(averageRisk) && entries.every(item => Number.isFinite(item.risk)) ? averageRisk : "—"}</dd></div>
         <div><dt>集中方向</dt><dd>{sector}</dd></div>
       </dl>
-      <p className={styles.poolRetention}>线索保留 30 天，续期从当天起重算。分数变化以入池机会分为准。{entries.some(isBeijingListing) && "北交所仅支持观察记录和已有评分详情。"}</p>
+      <p className={styles.poolRetention}>线索保留 30 天，续期不改变入池评分。仅比较日期可核验、模型和来源一致的机会分。{entries.some(isBeijingListing) && "北交所仅支持观察记录和已有评分详情。"}</p>
     </> : null}
     <div className={styles.researchPoolList}>
       {entries.map((item) => {
         const routeKey = stockRouteKey({ code: item.symbol, market: item.market });
         const researchOnly = isBeijingListing(item);
         const stock = latest?.get(item.symbol);
-        const change = stock && Number.isFinite(stock.score) && Number.isFinite(item.score) ? stock.score - item.score : null;
+        const current = stock && capturePoolEvidence(stock, feed, scope);
+        const change = poolScoreChange(item, stock, current);
         const expires = Date.parse(item.renewedAt || item.addedAt) + 30 * 86_400_000;
         const title = <>
             <span><strong>{item.name}</strong><small>{item.symbol} · {researchOnly && "北交所 · "}{item.sector} · {dateLabel(item.addedAt)} 入池</small></span>
-            <em>入池 {Number.isFinite(item.score) ? item.score : "—"} → {snapshot} {Number.isFinite(stock?.score) ? stock?.score : "—"}
-              <small>{change == null ? "变化待核验" : `变化 ${change > 0 ? "+" : ""}${change} 分`} · 入池风险 {Number.isFinite(item.risk) ? item.risk : "—"}</small>
+            <em>入池 {Number.isFinite(item.score) ? item.score : "—"} · {snapshot} {Number.isFinite(stock?.score) ? stock?.score : "—"}
+              <small>{change}</small>
             </em>
         </>;
         return <article key={routeKey} className={styles.poolEntry}>
@@ -62,7 +67,14 @@ export default function ResearchPoolView({ entries, averageRisk, sector, dateLab
             : <Link className={styles.poolIdentity} href={`/?stock=${encodeURIComponent(routeKey)}`} onClick={(event) => {
               if (onOpen(item)) event.preventDefault();
             }}>{title}</Link>}
+          <details className={styles.poolEvidence}>
+            <summary>入池{poolEvidenceLabel(item.scoreEvidence)}{!item.scoreEvidence && " · 来源未知"}
+              {typeof item.scoreEvidence?.quoteStatus === "string" && item.scoreEvidence.quoteStatus.includes("滞后") && " · 日 K 滞后"}</summary>
+            <p>{poolReviewContext(item)}</p>
+            {current && <p>{snapshot}{poolEvidenceLabel(current)} · {poolEvidenceDetails(current)}</p>}
+          </details>
           <dl className={styles.observationNotes}>
+            <div><dt>风险</dt><dd>入池 {Number.isFinite(item.risk) ? item.risk : "—"}</dd></div>
             <div><dt>假设</dt><dd>{item.hypothesis || "未填写"}</dd></div>
             <div><dt>失效</dt><dd>{item.invalidation || "未填写"}</dd></div>
             {item.outcome && <div><dt>回看</dt><dd>{item.outcome}</dd></div>}

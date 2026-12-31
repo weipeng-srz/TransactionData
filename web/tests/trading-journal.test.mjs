@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   JOURNAL_STORAGE_KEY,
+  canCompareReviewQuote,
   createReviewEntry,
   createTradingRule,
   createTradingStrategy,
   emptyJournal,
+  followUpReview,
   journalStats,
   mergeJournal,
   parseJournal,
@@ -15,11 +17,45 @@ import {
   ruleStats,
   saveJournal,
   snapshotTradingRule,
+  tradeGroup,
   tradeMetrics,
   validateReviewEntry,
   validateTradingRule,
   validateTradingStrategy,
 } from "../app/lib/tradingJournal.ts";
+
+test("a qualitative review keeps its stock and follow-up history without changing v1 prices or trade results", () => {
+  const original = { ...createReviewEntry("2026-01-12", { code: "AAPL", market: "US", name: "苹果" }),
+    kind: "observation", title: "公告", thesis: "核实披露", lesson: "对照原文", nextAction: "查看更正", reviewDate: "2026-01-13" };
+  const parse = entry => parseJournal(JSON.stringify({ ...emptyJournal(), entries: [entry] })).entries[0];
+  assert.deepEqual(parse(original), original);
+  assert.throws(() => parse({ ...original, status: "complete" }), /操作时价格/);
+  const priced = { ...original, status: "complete", operationPrice: 180 };
+  assert.deepEqual(parse(priced), priced);
+  const draft = { ...original, qualitativeReason: "" };
+  assert.deepEqual(parse(draft), draft);
+  assert.deepEqual(parseEditingReviewEntry({ ...draft, status: "complete" }).qualitativeReason, "");
+  assert.throws(() => parse({ ...draft, status: "complete" }), /说明不记录价格的原因/);
+  const reviewed = followUpReview(draft, "done", "已核实原文", "");
+  const completed = { ...reviewed, status: "complete", qualitativeReason: "仅核查公告，不跟踪价格" };
+  const note = parse(completed);
+  assert.deepEqual(note, completed);
+  assert.equal(canCompareReviewQuote(note, { asOfDate: "2026-01-14" }, "2026-01-14"), false);
+  assert.equal(priceChange(note.operationPrice, 202), null);
+  assert.equal(tradeGroup(note), null);
+  assert.equal(tradeMetrics(note).netPnl, null);
+  const stats = journalStats([note]);
+  assert.equal(stats.completed, 1);
+  assert.equal(stats.closedTrades, 0);
+  assert.equal(stats.netPnl, null);
+  assert.equal(stats.winRate, null);
+  for (const patch of [{ code: "" }, { kind: "trade" }, { operation: "sell" }, { operationPrice: 100 }, { entryPrice: 99 },
+    { exitPrice: 105 }, { quantity: 1 }, { fees: 0 }, { entryDate: note.date }, { exitDate: note.date }, { quoteTime: "旧报价" },
+    { quoteRecordedAt: note.createdAt }, { qualitativeReason: false }, { qualitativeReason: "x".repeat(301) }]) {
+    assert.throws(() => parse({ ...note, ...patch }), /仅定性复核|缺价原因/);
+    assert.throws(() => parseEditingReviewEntry({ ...note, ...patch }), /仅定性复核|缺价原因/);
+  }
+});
 
 function completedTrade(overrides = {}) {
   return {

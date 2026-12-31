@@ -7,6 +7,16 @@
 3. 按北京时间进入「到期复核」，查看原假设、失效条件和相关原文。可以分次改变查询窗口，最多勾选 3 条引用。确认「已复核」时，有假设的记录可判为「已兑现」「已证伪」或「尚无定论」。如需继续跟踪，选「需要再观察」或「延期」，另选晚于当天的复核日。每种操作都需填写理由。
 4. 展开[复核历史](../web/app/features/review/ReviewFollowUp.tsx)查看每次的计划日、复核日、判定、理由、当时的假设与下一步、引用原文和时间。判定由用户填写。事件和判定不产生买卖信号，不改写价格、持仓或原假设。
 
+## 入池评分依据
+
+在[选股页](../web/app/screener/page.tsx)打开观察编辑框时固定候选机会分、风险和[评分依据](../web/app/features/screener/researchPoolEvidence.ts)，确认保存时记录入池时间。榜单刷新、编辑备忘录和续期均保留原依据。展开「入池评分日」可分别查看入池和当前快照。采集及入池时刻按北京时间展示，评分日、快照交易日和报价日按各自市场理解。
+
+账户键 `ticklens.screener-research-pool.v1` 的单条观察记录增加可选 `scoreEvidence`。其中 `evaluationDate`、`modelVersion` 取自个股机会分审计，`quoteDate` 取自个股报价，`tradeDate`、`snapshotModel`、`fetchedAt`、`source` 和 `quoteStatus` 来自快照，`scope` 保存当时的回看提示。不存续扫令牌。旧记录缺少这组依据时显示来源未知，不能用入池日或今天的模型补写。
+
+仅当同一证券的模型、来源一致，两份快照各自的评分日、快照交易日与报价日一致且可核实，评分日不倒退、采集时刻向前推进时，才显示机会分差。采集时刻也相同且日期和分数一致时标记「同一快照」。缺少评分、时间冲突、版本不同或来源未知时暂停比较。分差不表示投资收益。
+
+转复盘后，在完整表单「市场背景」中查看入池证券、时间、评分、风险及当时依据，包括日 K 滞后提示。此处为可编辑文本，保存后不依赖原榜单或研究池。链接不携带假设和评分依据。
+
 ## 取数与时间口径
 
 [事件面板](../web/app/features/review/ReviewEvents.tsx)在首次展开时请求数据，也可主动刷新。关闭会取消正在进行的请求。行业、标题筛选词和私人研究内容不随行情请求发送。[加载器](../web/app/lib/reviewEvents.ts)只发送证券代码、查询日期和数量限制。两类来源独立限时 20 秒，一类失败时仍可查看另一类。
@@ -32,7 +42,7 @@
 在 `web/` 使用 Node 22 运行以下离线用例。数据源测试使用可控样本，账户测试覆盖本地数据库往返，不依赖外部接口当日可用。
 
 ```bash
-node --experimental-strip-types --test tests/{review-events,review-workspace,screener-views,review-account-database,trading-journal,holding-announcements,news-events}.test.mjs
+node --experimental-strip-types --test tests/{review-events,review-workspace,screener-views,screener-request-lifecycle,review-account-database,trading-journal,holding-announcements,news-events}.test.mjs
 ```
 
-[事件用例](../web/tests/review-events.test.mjs)覆盖跨市场日期、公告修订、截断、来源降级、取消请求、引用快照及恶意导入。[复盘中心](../web/tests/review-workspace.test.mjs)、[研究池](../web/tests/screener-views.test.mjs)和[账户数据库](../web/tests/review-account-database.test.mjs)覆盖交接与持久化。
+[事件用例](../web/tests/review-events.test.mjs)覆盖跨市场日期、公告修订、截断、来源降级、取消请求、引用快照及恶意导入。[选股刷新与续期](../web/tests/screener-request-lifecycle.test.mjs)、[复盘中心](../web/tests/review-workspace.test.mjs)、[研究池](../web/tests/screener-views.test.mjs)和[账户数据库](../web/tests/review-account-database.test.mjs)覆盖评分比较、交接与持久化。

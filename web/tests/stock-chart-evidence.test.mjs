@@ -94,6 +94,45 @@ test("US daily fallback is never presented as a regular-session print and US quo
   assert.doesNotMatch(minuteOnly, /暂无与报价同日的常规盘分钟 K/);
 });
 
+test("US quote age, daily finality and the last regular minute remain separate from the extended quote", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-24T06:00:00Z") });
+  const date = snapshot.date;
+  const candles = [{ time: "16:00", open: 10, high: 10, low: 9, close: 9.99, volume: 10, amount: 99.9 }];
+  const input = { code: "TEST", time: "16:00:00", quoteKind: "delayed", fetchedAt: "2026-12-24T05:59:59Z",
+    usExtended: { date: "2026-12-24", time: "00:58:00", session: "夜盘时段", price: 20, source: "夜盘来源" } };
+  const minuteSignals = { date, lastTime: "16:00", count: 1, candles, source: "常规盘分钟源", closed: false, analysis: { guidePoints: [] } };
+  const history = { source: "日线来源", covered: true, observedAt: date + " 16:15:00" };
+  const close = { date, verified: true, postClose: true, reason: "日线已交叉核验", evidence: { date, minuteDiffers: true } };
+  const props = { market: "US", usDailyReview: { history, close }, minuteSignals };
+  const html = show(input, props);
+  assert.match(html, /此前交易日 · 暂停分钟 B\/S 判断/);
+  assert.match(html, /常规报价（此前交易日） · 日 K 已定稿 · 1 分钟末根异价 · 夜盘时段仅观察/);
+  assert.match(html, /末分钟与收盘价不同，末根未确认/);
+  assert.match(html, /日线来源 · 2026-12-23 16:15:00 美东 · 日线已交叉核验/);
+  assert.match(html, /常规盘分钟源 · 截至 2026-12-23 16:00 美东/);
+  assert.match(html, /夜盘时段 · 2026-12-24 00:58:00 美东 夜盘来源/);
+  assert.match(html, /5 分钟 K 仅供观察，不能补齐常规盘 1 分钟 K/);
+  assert.match(html, /从美东 09:31 起连续的单源分钟 K/);
+  assert.doesNotMatch(html, /分钟 K 有缺口/);
+  const other = show(input, { ...props, minuteSignals: { ...minuteSignals, date: "2026-12-22" } });
+  assert.doesNotMatch(other, /末根异价/);
+  assert.match(other, /1 分钟仅供查看/);
+  const gap = show(input, { ...props, minuteIssue: "gap",
+    usDailyReview: { history, close: { ...close, verified: false, evidence: undefined, reason: "等待收盘核验" } } });
+  assert.match(gap, /日 K 未定稿 · 1 分钟有缺口/);
+  assert.match(gap, /缺失时段是否成交未知.*暂停分钟 B\/S 判断/);
+  assert.doesNotMatch(gap, /末根异价/);
+  assert.doesNotMatch(show(), /四时段图按起点标注/);
+});
+
+test("US minute evidence distinguishes an absent regular quote from a daily substitute", () => {
+  const missing = show({}, { market: "US", snapshot: null, load: { phase: "error" } });
+  assert.match(missing, /常规报价（未取得） · 日 K 待核验 · 1 分钟未取得/);
+  const fallback = show({ quoteKind: "daily-bar", time: "" }, { market: "US" });
+  assert.match(fallback, /常规报价（未覆盖，使用日 K 备用价）/);
+  assert.doesNotMatch(fallback, /日 K 已定稿/);
+});
+
 function find(tree, match) {
   if (Array.isArray(tree)) return tree.map(child => find(child, match)).find(Boolean);
   if (!tree?.props) return undefined;

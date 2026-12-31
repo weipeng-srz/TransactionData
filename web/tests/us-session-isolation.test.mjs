@@ -91,6 +91,24 @@ test("postmarket bars beginning at the bell cannot replace the missing regular c
   }
 });
 
+test("a complete five-minute display bar cannot fill a same-price regular minute at either closing bell", () => {
+  for (const [at, clock, count] of [
+    ["2026-12-22T21:00:00Z", "Dec 22 04:00PM EST", 390],
+    ["2026-12-24T18:00:00Z", "Dec 24 01:00PM EST", 210],
+  ]) {
+    const observed = new Date(Date.parse(at) + 300_000);
+    const quote = sessionQuote(clock, observed);
+    const display = { ...displayCandle(at, quote.price, observed), minutes: 5, amount: 70 * quote.price };
+    assert.ok(validSessionBar(display, observed, code));
+    assert.equal(display.time, regularMinutes[count - 1].time);
+    const series = inspectMinuteSignals({ ...quote, minuteSource: usMinuteSources.sina, minuteStatus: "ready",
+      minuteCandles: [...regularMinutes.slice(0, count - 1), display] }, "US");
+    assert.equal(series.count, count - 1);
+    assert.equal(series.closed, false);
+    assert.equal(buildSignalObservation(key, "1m", series), undefined);
+  }
+});
+
 test("extreme extended prices leave regular marks, close earnings and signal bars unchanged", t => {
   t.mock.timers.enable({ apis: ["Date"], now: now.valueOf() });
   const base = sessionQuote("Dec 22 04:00PM EST");

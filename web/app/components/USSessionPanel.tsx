@@ -87,7 +87,8 @@ export default function USSessionPanel({ code }: { code: string }) {
         <summary>数据来源与缺口 · {snapshot.issues.length} 项</summary>
         <ul>{snapshot.issues.map((issue, i) => <li key={i}>{issue}</li>)}</ul>
       </details>}
-      <p className={styles.note}>各时段取最近一场，可能跨日。美东时间标注每根 K 线的起点，仅展示已结束且有量的区间，缺口不补价。数据源可能修订历史值。仅供查看，不参与估值、收益或交易信号。</p>
+      <p className={styles.note}>各时段取最近一场，可能跨日。美东时间标注每根 K 线的起点，只展示已结束且有量的区间，缺口不补价。数据源可能修订历史值。
+        5 分钟 K 仅供查看，不参与估值、收益或交易信号。常规盘 1 分钟 K 按结束时间标注，不能用本图补缺或确认收盘。</p>
     </div>}
   </section>;
 }

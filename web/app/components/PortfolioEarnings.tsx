@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { EarningsCheck } from "../features/portfolio/earningsChecks";
 import type { EarningsRecorderState } from "../hooks/usePortfolioEarningsRecorder";
 import type { StockHoldings } from "../lib/holdings";
 import { currencyOf, type StockCurrency } from "../lib/security";
@@ -10,9 +11,15 @@ import {
 } from "../lib/portfolioEarnings";
 import styles from "./PortfolioEarnings.module.css";
 
-export default function PortfolioEarnings({ holdings, recorder }: {
+export default function PortfolioEarnings({ holdings, recorder, review }: {
   holdings: StockHoldings;
   recorder: EarningsRecorderState;
+  review?: {
+    checksFor: (day: EarningsDay) => EarningsCheck[];
+    openHolding: (key: string) => void;
+    openPrice: (key: string) => void;
+    executions: (day: EarningsDay) => ReactNode;
+  };
 }) {
   const { history: observed, now, storageError } = recorder;
   const [selectedCurrency, setSelectedCurrency] = useState<StockCurrency | null>(null);
@@ -47,6 +54,7 @@ export default function PortfolioEarnings({ holdings, recorder }: {
   const magnitude = Math.max(0, ...months.map(item => Math.abs(item.profit ?? 0)));
   const rows = new Map(summary.rows.map((row) => [row.date, row]));
   const selected = rows.get(selection?.date ?? "") ?? rows.get(today) ?? summary.rows.at(-1);
+  const checks = review && selected?.profit === null ? review.checksFor(selected) : [];
   const latestIssue = observed.days.reduce<EarningsDay | undefined>((latest, row) =>
     row.priceIssue && (!latest || Date.parse(row.observedAt) >= Date.parse(latest.observedAt)) ? row : latest, undefined);
 
@@ -166,6 +174,22 @@ export default function PortfolioEarnings({ holdings, recorder }: {
                 （{selected.attribution.fills} 笔，买 {selected.attribution.bought} 股，卖 {selected.attribution.sold} 股）</span>}
             {selected.priceIssueReason && <span className={styles.caution}>核验原因 · {selected.priceIssueReason}</span>}
           </div>}
+          {review && selected?.profit === null && <section className={styles.checks} aria-label={`${selected.date} 收益待核事项`}>
+            {checks.length > 0 && <ul>
+              {checks.map(({ key, kind, reason }) => <li key={`${key}-${kind}`}>
+                <span><b>{key}</b> · {kind === "price" && "核价待确认 · "}{reason}</span>
+                {kind !== "exit" && <button type="button"
+                  onClick={() => kind === "price" ? review.openPrice(key) : review.openHolding(key)}>
+                  {kind === "price" ? "查看行情" : "核对持仓"}
+                </button>}
+              </li>)}
+            </ul>}
+            {selected.date !== today && <p>历史快照仅供核对，不用当前持仓回填当日收益。</p>}
+            {selected.status === "holdings_changed" && <>
+              <p>余额已含的成交请在持仓中核对。只有尚未记账的成交才需导入。</p>
+              {review.executions(selected)}
+            </>}
+          </section>}
           <p className={styles.caption}>选择有记录的日期查看快照。空白表示未记录，✓ 表示已记录持仓版本、收益归因和全部收盘核验，估表示盘中或待核，留表示沿用完整快照。正式收盘仍为税费前账本收益，未核对券商结算。</p>
         </div>
         <div className={styles.monthPanel}>

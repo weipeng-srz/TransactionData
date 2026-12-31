@@ -22,15 +22,28 @@
 
 例如，测试持仓有 100 股，昨收 10 元，收盘报价和原始日 K 都为 11 元。周五首次观察的收益为 100 元。如果周六或周一盘前才收到 10.90 元的修订日 K，而收盘报价仍为 11 元，周五收益应为空。冲突未解决时不能用其中一个价格推算 90 元，也不能用 0 元占位。
 
+## 从待核日期对账
+
+选择标为「待核验」的日期。[收益日历](../web/app/components/PortfolioEarnings.tsx)只在本轮观察与快照的交易日、币种和持仓签名一致时，按证券列出[期初、成交和核价缺口](../web/app/features/portfolio/earningsChecks.ts)。旧日快照沿用原有记录，当前余额不能解释过去的交易。
+
+- 期初股数缺少依据，或持仓余额已含一笔成交时，点「核对持仓」查看该证券的账本。已有增量成交仍可能缺期初，不能用重复导入来补齐。
+- 当日持仓变动缺少流水时，在日期下直接展开[成交对账](../web/app/features/portfolio/ExecutionPreview.tsx)。只导入尚未记账的成交。所选日期和币种供对照，预览仍包含文件中的其他日期和市场。逐只勾选、复核持仓版本并确认后才写入。清仓记录缺少卖出流水时，先查券商成交单，归档本身不算卖出。
+- 核价未通过时，点「查看行情」核对相应证券。待核金额保留为空，少一项依据仍暂停合计。只打开日历、持仓编辑或对账预览均不会生成成交。
+
+## 刷新和重试
+
+[工作台](../web/app/components/PortfolioHome.tsx)按本次证券列表和刷新轮次判断整批行情是否仍在请求中。刷新时保留符合核价条件的价格及原报价日期。「更新中」期间不能重复发起整批刷新。所有任务结束后，即使部分失败也可重试。已取消的旧批次不能提前解锁新批次。单只报价、日 K 重试和自动轮询仍按各自条件执行。
+
 ## 实现与验证
 
 - [收盘证据](../web/app/lib/dailyCloseReview.ts)与[持仓价格核验](../web/app/features/portfolio/reviewPrices.ts)区分价格可用、收益可用和收盘核验。美股获独立证据支持的估值也可能没有可用的日收益。
 - [收益记录](../web/app/lib/portfolioEarnings.ts)按币种、交易日和持仓签名匹配。单只持仓出现有效冲突即可撤销当天组合金额。收盘报价和日 K 分别保存采集或接收时间。处理价格或权益争议时，两条证据均不能倒退，受争议证券至少要有一条更新，且必须有可核验的收盘。多源报价冲突另按交易所报价时刻检查，不能用同刻单源结果恢复。
 - [录制器](../web/app/hooks/usePortfolioEarningsRecorder.ts)在工作台运行时处理已取得的证据。没有新证据时不会自动重建丢失的历史。持久化格式见[收益日历快照](data-formats.md#收益日历快照)与[容量说明](earnings-capacity.md)。
+- [工作台刷新](../web/tests/portfolio-home-ui.test.mjs)覆盖同刻快照、交错失败、取消旧请求和新批次解锁。[日期对账](../web/tests/portfolio-detail-experience.test.mjs)覆盖仅导入余额、追加成交、分证券核对、历史快照与未知金额。
 - 在 `web/` 运行以下离线回归。用例包括周末首次冲突、不同交易日混合、旧窗口重试和美股提前收盘。
 
 ```sh
-node --experimental-strip-types --test tests/portfolio-earnings-conflict.test.mjs tests/portfolio-earnings.test.mjs tests/portfolio-earnings-recorder.test.mjs tests/close-continuity.test.mjs tests/holding-reconciliation.test.mjs
+node --experimental-strip-types --test tests/portfolio-earnings-conflict.test.mjs tests/portfolio-earnings.test.mjs tests/portfolio-earnings-recorder.test.mjs tests/close-continuity.test.mjs tests/holding-reconciliation.test.mjs tests/portfolio-home-ui.test.mjs tests/portfolio-detail-experience.test.mjs
 ```
 
 ## 同额复核与跨午夜更新

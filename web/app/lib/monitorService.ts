@@ -63,6 +63,10 @@ export async function monitorService(request: Request, env: MonitorEnv) {
       return await signalArchive(db, user, params.get("cursor"));
     }
     if (read) {
+      if (params.size === 1 && params.get("quality") === "1") {
+        const { readMonitorQuality } = await import("./monitorQuality.ts");
+        return reply(await readMonitorQuality(db, user, now));
+      }
       const after = params.get("after");
       if (params.size !== Number(after !== null) || (after !== null && !validCursor(after))) return bad();
       return reply(await monitorBrief(db, user, now, after));

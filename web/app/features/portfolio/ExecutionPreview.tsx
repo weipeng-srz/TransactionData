@@ -5,12 +5,15 @@ import type { HoldingsSync } from "../../hooks/useHoldingsSync";
 import { executionHeader, previewExecutions } from "../../lib/executionReconciliation";
 import { submitExecutions } from "../../lib/holdingReconciliation";
 import { currencyOf } from "../../lib/security";
+import type { EarningsDay } from "../../lib/portfolioEarnings";
 import styles from "./PortfolioChecks.module.css";
 import layout from "./HoldingImportPreview.module.css";
 
 type Plan = { rows: ReturnType<typeof previewExecutions>; base: string; revision: number };
 
-export default function ExecutionPreview({ userId, sync, busy }: { userId: string; sync: HoldingsSync; busy: boolean }) {
+export default function ExecutionPreview({ userId, sync, busy, selectedDay }: {
+  userId: string; sync: HoldingsSync; busy: boolean; selectedDay?: Pick<EarningsDay, "date" | "currency">;
+}) {
   const [text, setText] = useState(executionHeader + "\n");
   const [filename, setFilename] = useState("");
   const [plan, setPlan] = useState<Plan>();
@@ -70,7 +73,7 @@ export default function ExecutionPreview({ userId, sync, busy }: { userId: strin
     } finally { setSaving(false); }
   }
 
-  return <details className={styles.check} onToggle={event => { if (!event.currentTarget.open) setSelected([]); }}
+  return <details className={styles.check} data-execution-preview="" onToggle={event => { if (!event.currentTarget.open) setSelected([]); }}
     onKeyDown={event => {
       if (event.key === "Escape" && plan && !saving && !event.nativeEvent.isComposing) {
         event.preventDefault();
@@ -79,6 +82,7 @@ export default function ExecutionPreview({ userId, sync, busy }: { userId: strin
       }
     }}>
     <summary>成交对账 · 持仓 v{sync.revision}　{Object.keys(sync.holdings).length} 只</summary>
+    {selectedDay && <p>正在核对 {selectedDay.date} · {selectedDay.currency}。预览包含文件内所有市场和日期，请逐只确认。</p>}
     <p>按成交顺序粘贴或选择 CSV，仅录入尚未记账的建仓、加仓和部分减仓。使用交易所当地日期 YYYY-MM-DD，市场填 CN / US，方向填买入或卖出，成本填每股成本。</p>
     <textarea aria-label="成交 CSV" rows={4} spellCheck={false} value={text} disabled={saving} onChange={event => edit(event.target.value)} />
     <div className={`${styles.actions} ${layout.executionControls}`}>

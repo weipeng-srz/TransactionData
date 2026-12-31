@@ -14,6 +14,7 @@ import { WorkspacePanel, WorkspaceTabs } from "../components/WorkspaceTabs";
 import { useWorkspaceView } from "../hooks/useWorkspaceView";
 import { workspaceAnchor, workspaceNavigationEvent } from "../lib/workspaceNavigation";
 import ResearchPoolView, { type ResearchPoolEntry } from "../features/screener/ResearchPoolView";
+import { capturePoolEvidence, poolEvidenceLabel } from "../features/screener/researchPoolEvidence";
 import CandidateValidation from "../features/screener/CandidateValidation";
 import FinalistQuotes from "../features/screener/FinalistQuotes";
 import { roundStatus } from "../lib/candidateValidation";
@@ -446,6 +447,7 @@ export default function ScreenerPage() {
   const quoteScope = mixedTimes ? "断点续扫 · 报价跨时点，仅供回看" : isRefreshing ? "刷新中 · 保留上次快照"
     : stale ? "历史版本 · 报价已过期" : showingPrevious ? "历史快照"
     : feed?.diagnostics.roundUnavailable ? "本轮报价保存不完整，仅供回看" : undefined;
+  const poolScope = quoteScope ?? (postClose ? "盘后快照，仅供回看" : undefined);
   const featuredLabel = historicalQuotes ? "快照精选" : activeBatch ? "本轮精选" : feed?.tradeDate !== localDate ? "快照精选" : "今日精选";
   const checks = useCandidateQuotes(feed, selected, historicalQuotes);
   const marketStocks = useMemo(() => feed?.opportunities.map(stock => checks?.[stock.symbol]
@@ -765,7 +767,8 @@ export default function ScreenerPage() {
 
   const saveObservation = (entry: ResearchPoolEntry) => {
     const index = researchPool.findIndex((item) => item.market === entry.market && item.symbol === entry.symbol);
-    const next = index < 0 ? [entry, ...researchPool] : researchPool.map((item, i) => i === index ? entry : item);
+    const next = index < 0 ? [{ ...entry, addedAt: new Date().toISOString() }, ...researchPool]
+      : researchPool.map((item, i) => i === index ? entry : item);
     persistResearch(next, index < 0 ? `${entry.name} 已加入研究观察池` : `${entry.name} 已更新观察记录`);
   };
 
@@ -777,7 +780,9 @@ export default function ScreenerPage() {
     if (existing) return removeObservation(existing);
     if (researchPool.length >= 30) return setToast("观察池已满 30 只，请先移出一条记录");
     const { market, symbol, name, sector, risk, score } = stock;
-    setPoolEditor({ market, symbol, name, sector, risk, score, addedAt: new Date().toISOString() });
+    // Freeze the candidate that opened the editor, even if a refresh finishes before save.
+    setPoolEditor({ market, symbol, name, sector, risk, score, addedAt: new Date().toISOString(),
+      scoreEvidence: capturePoolEvidence(stock, feed, poolScope) });
   };
 
   const undoResearchChange = () => {
@@ -942,7 +947,7 @@ export default function ScreenerPage() {
         <WorkspacePanel id="screener" view="pool" active={screenerView}>
           <ResearchPoolView entries={marketResearchPool} latest={new Map(marketStocks.map((item) => [item.symbol, item]))}
             onDiscover={() => goToChapter("candidates", "stock-pool-title")}
-            previous={historicalQuotes} onEdit={setPoolEditor} onRemove={removeObservation}
+            feed={feed} scope={poolScope} previous={historicalQuotes} onEdit={setPoolEditor} onRemove={removeObservation}
             onRenew={(entry) => saveObservation({ ...entry, renewedAt: new Date().toISOString() })} averageRisk={Math.round(averageNumber(marketResearchPool.map((item) => item.risk)))} sector={dominantSector(marketResearchPool)} dateLabel={researchDateLabel} onOpen={(item) => {
             const stock = marketStocks.find((candidate) => candidate.symbol === item.symbol);
             if (!stock) return false;
@@ -1617,6 +1622,8 @@ function PoolEditor({ entry, onSave, onCancel }: {
         const fields = new FormData(event.currentTarget);
         onSave({ ...entry, ...Object.fromEntries(fields.entries()) });
       }}>
+        <small>入池机会分 {Number.isFinite(entry.score) ? entry.score : "—"} · {poolEvidenceLabel(entry.scoreEvidence)}
+          {entry.scoreEvidence?.quoteStatus && typeof entry.scoreEvidence.quoteStatus === "string" && ` · ${entry.scoreEvidence.quoteStatus}`}</small>
         <small>以下均为选填，每项文字最多 200 字。</small>
         <label>研究假设<textarea name="hypothesis" rows={2} maxLength={200} defaultValue={entry.hypothesis} placeholder="想验证什么变化？" /></label>
         <label>失效条件<textarea name="invalidation" rows={2} maxLength={200} defaultValue={entry.invalidation} placeholder="哪些情况会推翻假设？" /></label>

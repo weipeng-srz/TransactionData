@@ -51,6 +51,15 @@ function entry(overrides = {}) {
   return { ...journal.createReviewEntry("2026-10-01", { code: "600519", name: "贵州茅台" }), title: "等待确认再入场", operationPrice: 100, lesson: "先确认再执行", ...overrides };
 }
 
+test("the stock card keeps a completed qualitative observation linked without showing a price comparison", () => {
+  const note = entry({ kind: "observation", status: "complete", operationPrice: null, qualitativeReason: "核查原文",
+    thesis: "验证公告", nextAction: "跟进更正" });
+  const harness = stockReviews([note], { "CN:600519": { price: 110, asOfDate: "2026-10-02", updatedAt: "2026-10-02" } });
+  const card = nodes(harness.render(), node => node.type === "article")[0];
+  assert.match(text(card), /已完成.*仅定性复核.*核查原文/);
+  assert.doesNotMatch(text(card), /操作后标的涨跌|操作时价格|行情日期不足|最新行情价/);
+});
+
 test("stock journal isolates both market and symbol and sorts the newest operation first", () => {
   const first = entry({ id: "first" });
   const recent = entry({ id: "recent", date: "2026-10-02", title: "最新复盘" });

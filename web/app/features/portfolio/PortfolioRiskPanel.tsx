@@ -23,7 +23,7 @@ export function PortfolioRiskGroup({ group, open }: { group: Group; open: OpenSt
   return <section className={styles.group} aria-label={label + " 组合风险"}>
     <header>
       <h3>{label}</h3>
-      <span>有效报价 {priced}/{total} 只</span>
+      <span>风险有效报价 {priced}/{total} 只</span>
       <span>纳入 {rows.length}/{total} 只</span>
       <span>占有效报价市值 {percent(coverage)}</span>
       {group.sampleDailyVolatility !== null && <span className={styles.volatility} data-partial={excluded.length > 0}>
@@ -46,7 +46,8 @@ export function PortfolioRiskGroup({ group, open }: { group: Group; open: OpenSt
       <summary>未纳入 {excluded.length} 只 · 按市值查看原因</summary>
       <ul>{excluded.map(row => <li key={row.key}>
         <button type="button" onClick={() => open(row.key)}>{row.name}{row.code !== row.name && " · " + row.code}</button>
-        <span>{row.pricedWeight === null ? "市值未知" : "占有效报价市值 " + percent(row.pricedWeight)}</span>
+        <span>{row.valuationOnly ? "可估值，风险权重待核验" : row.pricedWeight === null ? "市值未知" : "占有效报价市值 " + percent(row.pricedWeight)}
+          {row.quotedAt && ` · ${row.quotedAt} ${currency === "USD" ? "美东" : "北京"}时间`}</span>
         <span>{row.reason}</span>
       </li>)}</ul>
     </details>}

@@ -57,6 +57,7 @@ import PortfolioStockList from "../features/portfolio/PortfolioStockList";
 import HoldingSignals from "../features/portfolio/HoldingSignals";
 import RiskCoverage from "../features/portfolio/RiskCoverage";
 import ExecutionPreview from "../features/portfolio/ExecutionPreview";
+import { earningsChecks } from "../features/portfolio/earningsChecks";
 import HoldingImportPreview from "../features/portfolio/HoldingImportPreview";
 import { confirmCsvCoverage, submitHoldingChanges, type HoldingChanges } from "../lib/holdingReconciliation";
 import HoldingSyncReceipt from "../features/portfolio/HoldingSyncReceipt";
@@ -276,7 +277,8 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
   const latestQuotes = useRef(quotes);
   const [hydrated, setHydrated] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
-  const [pageRefreshAt, setPageRefreshAt] = useState("");
+  const [completedBatch, setCompletedBatch] = useState<{ stocks: typeof portfolioStocks; version: number; at: string }>();
+  const pageRefreshAt = completedBatch?.at;
   const [editor, setEditor] = useState<PositionEditor | null>(null);
   const [csv, setCsv] = useState<{ data: HoldingsCsvImport; filename: string; id: string; userId: string } | null>(null);
   const [csvReceipt, setCsvReceipt] = useState<Awaited<ReturnType<typeof confirmCsvCoverage>> | null>(null);
@@ -709,7 +711,9 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
     }));
     const loadInBatches = async () => {
       await runPortfolioLoads(portfolioStocks, controller.signal, (stock) => loadQuote(stock, controller.signal));
-      if (!controller.signal.aborted) setPageRefreshAt(new Date().toISOString());
+      if (!controller.signal.aborted) {
+        setCompletedBatch({ stocks: portfolioStocks, version: refreshVersion, at: new Date().toISOString() });
+      }
     };
     void loadInBatches();
     return () => {
@@ -1115,6 +1119,10 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
     const quote = quotes[stockStorageKey(stock)];
     return quote?.status === "loading" || quote?.dailyFetch === "loading";
   }).length;
+  // A retained, reviewed close can look ready throughout a refresh. Only the
+  // current stock list and batch can release the button, including on failure.
+  const refreshing = portfolioStocks.length > 0 && (completedBatch?.stocks !== portfolioStocks
+    || completedBatch.version !== refreshVersion || loadingCount > 0);
   const holdingStocks = useMemo(() => portfolioStocks.filter((stock) => Object.hasOwn(holdings, stockStorageKey(stock))), [portfolioStocks, holdings]);
   const observations = useMemo(() => portfolioStocks.flatMap((stock) => {
     const key = stockStorageKey(stock);
@@ -1210,7 +1218,17 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
         </div>}
 
         <WorkspacePanel id="portfolio" view="earnings" active={workspaceView}>
-          <PortfolioEarnings holdings={holdings} recorder={earningsRecorder} />
+          <PortfolioEarnings holdings={holdings} recorder={earningsRecorder}
+            review={hydrated && active && user && workspaceView === "earnings" && !holdingsSync.invalidBook ? {
+              checksFor: day => earningsChecks(day, earningsRecorder.current[day.currency], holdings, earningsQuotes, holdingsSync.closed),
+              openHolding: key => {
+                const stock = holdingStocks.find(item => stockStorageKey(item) === key);
+                if (stock) openEditor(stock);
+              },
+              openPrice: key => onOpenStock(key, "market"),
+              executions: day => <ExecutionPreview key={`${user.id}-${day.date}-${day.currency}`} selectedDay={day}
+                userId={user.id} sync={holdingsSync} busy={reconciling || !!csv} />,
+            } : undefined} />
         </WorkspacePanel>
         <WorkspacePanel id="portfolio" view="review" active={workspaceView}>
           <div id="portfolio-decisions" tabIndex={-1}>
@@ -1267,8 +1285,9 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
               <input ref={holdingsFileRef} className={styles.srOnly} type="file" accept=".csv,text/csv" aria-label="导入持仓 CSV" disabled={holdingsSync.invalidBook || workspaceView !== "holdings"} onChange={(event) => { const file = event.target.files?.[0]; if (file) void importPositions(file); }} />
               {workspaceView === "holdings" ? <><button type="button" disabled={reconciling || holdingsSync.invalidBook} onClick={() => holdingsFileRef.current?.click()} title="导入持仓 CSV"><ImportIcon />导入持仓</button>
               <button type="button" onClick={exportPositions} disabled={holdingsSync.invalidBook} title={holdingStocks.length ? "导出可编辑的持仓 CSV" : "下载空白持仓 CSV 模板"}><ExportIcon />{holdingStocks.length ? "导出持仓" : "下载模板"}</button></> : null}
-              <button type="button" className={styles.refreshQuotes} onClick={() => setRefreshVersion((value) => value + 1)} disabled={!portfolioStocks.length || loadingCount > 0}>
-                <RefreshIcon />{loadingCount ? "更新中" : "刷新行情"}
+              <button type="button" className={styles.refreshQuotes} data-portfolio-refresh="" aria-busy={refreshing}
+                onClick={() => setRefreshVersion(refreshVersion + 1)} disabled={!portfolioStocks.length || refreshing}>
+                <RefreshIcon />{refreshing ? "更新中" : "刷新行情"}
               </button>
             </div>
           </header>

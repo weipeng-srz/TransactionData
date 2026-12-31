@@ -2000,6 +2000,9 @@
 .poolEntry { min-width: 0; padding: 16px; display: flex; flex-direction: column; border: 1px solid var(--apple-border); border-radius: 12px; background: var(--apple-surface); font-size: 13px; }
 .poolIdentity > em { flex: 0 0 auto; max-width: 55%; font-size: 13px; }
 .poolEntry p { overflow-wrap: anywhere; margin: 6px 0; line-height: 1.6; }
+.poolEvidence { color: var(--apple-secondary); overflow-wrap: anywhere; line-height: 1.5; }
+.poolEvidence summary { padding-block: 12px; cursor: pointer; color: var(--apple-accent); }
+.poolEvidence p { margin: 0 0 8px; }
 .poolEntry > div { display: flex; gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 10px; }
 .poolEntry > div > *, .poolForm button, .compareDock button, .compareTable button,
 .methodDialog.compareSheet header button {

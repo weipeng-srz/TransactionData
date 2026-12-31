@@ -3,9 +3,9 @@
 import { AppSelect, SelectOption } from "./AppSelect";
 import Link from "next/link";
 import { useAuth } from "./AuthProvider";
-import { accountStorage } from "../lib/accountStorage";
+import { saveWatchlistStock, useWatchlistPosition } from "../hooks/useWatchlistPosition";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { prepareWatchlistAddition, type WatchlistStock } from "../lib/watchlist";
+import type { WatchlistStock } from "../lib/watchlist";
 import { isUSStockSymbol, marketLabel, marketOf, normalizeUSSymbol, stockRouteKey, stockStorageKey, type StockIdentity, type StockMarket } from "../lib/security";
 import { publicStockLookupError } from "../lib/stockLookupError";
 import { createRequestDeadline } from "../lib/requestDeadline";
@@ -21,8 +21,6 @@ type MarketChoice = StockMarket | "all";
 type BannerPage = "portfolio" | "stock" | "global" | "screener" | "review" | "account";
 type Appearance = "light" | "dark";
 type SearchPhase = "idle" | "opening" | "adding";
-
-const watchlistStorageKey = "ticklens.watchlist.v1";
 
 // Some browsers blur the input without focusing the clicked button. Keep the
 // candidates mounted until the button's own click has selected or opened one.
@@ -61,6 +59,7 @@ export default function SiteBanner({
   const matches = results?.matches ?? [];
   const selectedIndex = cursor >= 0 ? cursor : (results?.preferred ?? -1);
   const suggestion = matches[selectedIndex];
+  const watchlistPosition = useWatchlistPosition(user ? suggestion : undefined);
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
   const [phase, setPhase] = useState<SearchPhase>("idle");
@@ -261,7 +260,7 @@ export default function SiteBanner({
     }
   };
 
-  const addStock = async () => {
+  const addStock = async (action: "add" | "pin" = "add") => {
     if (!user) { window.location.assign(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`); return; }
     if (!query.trim() || operationRef.current) return;
     const controller = new AbortController();
@@ -274,12 +273,11 @@ export default function SiteBanner({
     try {
       const stock = await resolveStock(controller.signal);
       if (!stock || controller.signal.aborted) return;
-      const { updated, existed } = prepareWatchlistAddition(accountStorage.getItem(watchlistStorageKey), stock);
-      accountStorage.setItem(watchlistStorageKey, JSON.stringify(updated));
-      window.dispatchEvent(new CustomEvent("ticklens:watchlist-change", { detail: stock }));
-      onAddStock?.(stock, existed);
+      const saved = saveWatchlistStock(stock, action);
+      if (saved !== "unchanged") onAddStock?.(stock, saved === "pin");
       setQuery("");
-      setMessage(existed ? `${stock.name} 已在自选中，并已置顶。` : `${stock.name} 已加入自选。`);
+      setMessage(saved === "pin" ? `${stock.name} 已置顶。`
+        : saved === "unchanged" ? `${stock.name} 已在自选中。` : `${stock.name} 已加入自选。`);
     } catch (reason) {
       if (controller.signal.aborted) return;
       setMessage(reason instanceof Error ? reason.message : "没有找到匹配的 A 股或美股");
@@ -433,7 +431,7 @@ export default function SiteBanner({
             <div id={resultsId} className={styles.suggestion} role="dialog" aria-label="股票搜索结果与操作">
               <div className={styles.selection} id={resultsId + "-selection"} role="status" aria-atomic="true">
                 {results.unavailable && <span className={styles.partial}>{marketLabel(results.unavailable)}检索暂不可用，请核对候选。</span>}
-                <span>{matches.length} 只 · {suggestion ? "已选 " + suggestion.code : matches.length === 1 && !results.unavailable ? "请核对代码后选择" : "请选择证券"}</span>
+                <span>{matches.length} 只 · {suggestion ? "已选 " + suggestion.code : matches.length === 1 && !results.unavailable ? "请核对代码后选择" : "请选择证券"}{watchlistPosition >= 0 && " · 已自选"}</span>
                 <span className={styles.keys}>↑↓ 选择 · 回车查看</span>
               </div>
               <div className={styles.candidates} role="group" aria-label="候选证券">
@@ -449,7 +447,11 @@ export default function SiteBanner({
               </div>
               <div className={styles.suggestionActions}>
                 <button type="button" disabled={blocked} onMouseDown={keepSearchFocus} onClick={() => void openStock()}>查看个股</button>
-                {user && <button type="button" disabled={blocked} onMouseDown={keepSearchFocus} onClick={() => void addStock()}>＋ 添加自选</button>}
+                {user && (watchlistPosition < 0 ?
+                  <button type="button" disabled={blocked} onMouseDown={keepSearchFocus} onClick={() => void addStock()}>＋ 添加自选</button> :
+                  <button type="button" disabled={blocked || watchlistPosition === 0} onMouseDown={keepSearchFocus} onClick={() => void addStock("pin")}>
+                    {watchlistPosition === 0 ? "已在自选首位" : "置顶"}
+                  </button>)}
               </div>
             </div>
           ) : null}

@@ -2,7 +2,7 @@
 
 import { cloneElement, useId, useRef, useState, type AriaAttributes, type ReactElement } from "react";
 import { AppSelect, SelectOption } from "../../components/AppSelect";
-import { tradeMetrics, type ReviewEntry, type TradingRule, type TradingStrategy } from "../../lib/tradingJournal";
+import { canUseQualitativeReview, tradeMetrics, type ReviewEntry, type TradingRule, type TradingStrategy } from "../../lib/tradingJournal";
 import { stockRouteKey } from "../../lib/security";
 import { focusReviewError, reviewValidation, type ReviewFieldErrors } from "./reviewValidation";
 import { prepareReviewTags, type ReviewTagInputs } from "./reviewTags";
@@ -74,6 +74,7 @@ export default function ReviewEditor({ entry, tagInputs, onTagInputsChange, quic
   const [previousTrade, setPreviousTrade] = useState<ReviewEntry | null>(null);
   const [selectedRule, setSelectedRule] = useState("");
   const metrics = tradeMetrics(entry);
+  const qualitative = entry.qualitativeReason !== undefined;
   const currency = entry.market === "US" ? "美元" : "元";
   const availableRules = rules.filter((rule) => rule.status !== "retired" && !entry.ruleChecks.some((check) => check.ruleId === rule.id));
   const reviewedRules = entry.ruleChecks.filter((check) => check.result !== "pending").length;
@@ -117,6 +118,7 @@ export default function ReviewEditor({ entry, tagInputs, onTagInputsChange, quic
     if (stockChanged && entry.code) next.name = "";
     if (stockChanged || entry.date !== next.date || key === "operationPrice") {
       clearObservationQuote(next, key === "operationPrice");
+      delete next.qualitativeReason;
     }
     onChange(next);
   }
@@ -136,6 +138,7 @@ export default function ReviewEditor({ entry, tagInputs, onTagInputsChange, quic
       Object.assign(next, { quantity, fees, entryPrice, exitPrice, entryDate, exitDate });
     }
     clearObservationQuote(next);
+    delete next.qualitativeReason;
     setPreviousTrade(null);
     onChange(next);
   }
@@ -267,9 +270,10 @@ export default function ReviewEditor({ entry, tagInputs, onTagInputsChange, quic
             </>}
             <label className={styles.field}>{observation ? "观察日期" : "操作日期"}<input required type="date" value={entry.date} onChange={(event) => update("date", event.target.value)} /></label>
             {observation ? <>
-              {entry.code && <p className={styles.hint} role="status">{entry.date !== observationDate ? "非今日的记录请在完整表单手动填写当时价格。" :
+              {entry.code && <p className={styles.hint} role="status">{entry.date !== observationDate ? "非今日的记录不会自动填价。" :
                 quote ? `参考价 ${quote.price} ${currency} · ${quote.updatedAt}。保存时只带入当前交易时段内最近 2 分钟的报价。` :
-                unavailableQuoteTime ? `未取得当前交易时段内最近 2 分钟的有效报价，暂不填价。上次行情 · ${unavailableQuoteTime}` : "暂无报价，可先保存观察，稍后补价。"}</p>}
+                unavailableQuoteTime ? `未取得当前交易时段内最近 2 分钟的有效报价，暂不填价。上次行情 · ${unavailableQuoteTime}` : "暂无报价。"}</p>}
+              {entry.code && <p className={`${styles.hint} ${styles.wide}`}>无价格也能保存草稿。完成时可补填观察价，或在「完整填写」中选择「仅定性复核」并说明原因。定性复核保留证券，不计算涨跌和盈亏。</p>}
               <label className={`${styles.field} ${styles.wide}`}>一句话观察<textarea required rows={3} maxLength={20000} value={entry.thesis} onChange={(event) => update("thesis", event.target.value)} placeholder="我看到了什么，接下来验证什么？" /></label>
             </> : <>
               <label className={styles.field}>成交类型<AppSelect value={entry.operation} disabled={entry.kind === "observation"} onChange={(event) => update("operation", event.target.value as ReviewEntry["operation"])}>
@@ -326,7 +330,26 @@ export default function ReviewEditor({ entry, tagInputs, onTagInputsChange, quic
         <EditorField {...field("name")} label="股票名称"><input value={entry.name} onChange={(event) => update("name", event.target.value)} placeholder="便于日后查找" maxLength={80} /></EditorField>
         <div className={styles.researchLink}>{entry.code.trim() ? <a href={`/?stock=${encodeURIComponent(stockRouteKey(entry))}&tab=overview`} target="_blank" rel="noreferrer">打开 {entry.name || entry.code} 股票研究 <span aria-hidden="true">↗</span></a> : <p>输入代码后可查看行情</p>}</div>
         <EditorField {...field("operation")} label="本次操作" required><AppSelect value={entry.operation} disabled={entry.kind === "observation"} onChange={(event) => update("operation", event.target.value as ReviewEntry["operation"])}><SelectOption value="buy">买入</SelectOption><SelectOption value="sell">卖出</SelectOption><SelectOption value="add">加仓</SelectOption><SelectOption value="reduce">减仓</SelectOption>{(entry.kind === "observation" || entry.operation === "observe") && <SelectOption value="observe">观察</SelectOption>}</AppSelect></EditorField>
-        <EditorField {...field("operationPrice")} label={`操作时价格（${currency}）`} required={entry.kind === "trade" || Boolean(entry.code.trim())} hint={entry.quoteTime ? `观察报价时点 · ${entry.quoteTime}` : "仅用于比较标的涨跌，盈亏按实际成交计算。"}><input type="number" min="0" step="any" inputMode="decimal" value={entry.operationPrice ?? ""} onChange={(event) => update("operationPrice", numberValue(event.target.value))} placeholder="记录当时成交价或观察价" /></EditorField>
+        <div className={styles.field}>
+          {qualitative
+            ? <EditorField {...field("qualitativeReason")} label="不记录价格的原因" required hint="保留证券和复核记录，不计算涨跌和盈亏。">
+                <input maxLength={300} value={entry.qualitativeReason} onChange={(event) => update("qualitativeReason", event.target.value)} placeholder="例如，仅核实公告内容，缺少当时报价" />
+              </EditorField>
+            : <EditorField {...field("operationPrice")} label={`操作时价格（${currency}）`} required={entry.kind === "trade" || Boolean(entry.code.trim())}
+                hint={entry.quoteTime ? `观察报价时点 · ${entry.quoteTime}` : "仅用于比较标的涨跌，盈亏按实际成交计算。"}>
+                <input type="number" min="0" step="any" inputMode="decimal" value={entry.operationPrice ?? ""} onChange={(event) => update("operationPrice", numberValue(event.target.value))} placeholder="记录当时成交价或观察价" />
+              </EditorField>}
+          {canUseQualitativeReview(entry) && <label className={styles.qualitative}>
+            <input type="checkbox" checked={qualitative} onChange={(event) => {
+              const next = { ...entry };
+              if (event.target.checked) next.qualitativeReason = "";
+              else delete next.qualitativeReason;
+              onChange(next);
+            }} />
+            仅定性复核
+          </label>}
+          {entry.kind === "observation" && entry.code && entry.operationPrice !== null && <span className={styles.hint}>仅定性复核请先清空操作时价格。</span>}
+        </div>
         <EditorField {...field("marketContext")} label="市场背景" wide><textarea rows={3} value={entry.marketContext} onChange={(event) => update("marketContext", event.target.value)} placeholder="记录当时的市场走势、事件和风险" /></EditorField>
         <div className={`${styles.field} ${styles.wide}`}>
           <label className={styles.label} htmlFor={`${id}-tag`}>复盘标签<small>选填</small></label>

@@ -9,7 +9,7 @@ pnpm lint
 pnpm test
 ```
 
-[package.json](../../web/package.json) 的 `pnpm test` 已包含 `pnpm run build`，随后执行 `node --experimental-strip-types --test tests/*.test.mjs`。[CI](../../.github/workflows/ci.yml) 使用同样的 lint + test 路径。Node 需 22.13+，pnpm 版本跟随 `packageManager`；构建会生成 `dist/` 和 `.wrangler/` 日志/状态。
+[package.json](../../web/package.json) 的 `pnpm test` 已包含 `pnpm run build`，随后执行 Node 测试。[CI](../../.github/workflows/ci.yml) 在 lint 和测试之后再执行离线浏览器回归。Node 需 22.13+，pnpm 版本跟随 `packageManager`。构建会生成 `dist/` 和 `.wrangler/` 日志或状态。
 
 开发中可以直接运行选定文件，避免每次都构建；完整回归时再运行 `pnpm test`。测试类型应从源码确认，不能仅按文件名推断：
 
@@ -22,6 +22,18 @@ pnpm test
 | 构建产物 | `rendered-html` | 导入 `dist/server/index.js`，调用 Worker `fetch` 验证 HTML/重定向/访客拒绝；**必须先构建**，也不是完整浏览器 E2E |
 
 部分文件混合静态断言与运行时测试。模拟网络验证解析、重试与降级。另做[公开数据源](../data-sources.md)抽样时，逐项记录市场、证券、交易日、时区、报价与采集时间、主备来源、请求耗时、有效行数和错误。区分未请求、请求失败、有效空结果与部分成功。单次成功不能证明持续可用。
+
+## 离线浏览器回归
+
+在 `web/` 按锁文件运行 `pnpm install --frozen-lockfile`。代码变动后先运行 `pnpm test` 或 `pnpm build` 生成当前 Worker。在本机已安装 Chrome 时执行以下命令。
+
+```bash
+TRENDSIGHT_E2E_CHROME=1 pnpm test:e2e
+```
+
+CI 使用 `pnpm exec playwright install --with-deps chromium` 准备浏览器，然后运行 `pnpm test:e2e`。首次安装依赖或浏览器可能联网。[测试夹具](../../web/e2e/worker.mjs)独立启动回环地址的 Worker，迁移临时 D1，用合成账户与[固定响应](../../web/e2e/fixtures.mjs)隔离外部行情。测试结束清理临时目录，不启动常驻监控。失败时查看 `web/outputs/e2e/` 内的脱敏截图、视口和请求顺序。
+
+[工作流用例](../../web/e2e/workbench.spec.mjs)覆盖两市刷新期间的估值与按钮、财报结论依据、双标签同值偏好冲突、历史日 K 退出选点、伦敦行情时间和观察池跨模型比较。接口矩阵额外检查[本机路由](../../web/worker/monitorRoutes.ts)与[代码地图](../code-map.md#跨页面与-api-核对)的数量，请保留仓库根目录的 `docs/`。
 
 ## 按功能选组
 

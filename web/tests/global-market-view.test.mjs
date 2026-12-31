@@ -323,6 +323,94 @@ test("cash rankings and map markers report the original cash timestamp during ov
   assert.doesNotMatch(map, /纽约 · 夜盘/);
 });
 
+test("three open venues can leave just one valid index, then none when a failed refresh crosses its deadline", async context => {
+  const fetchedAt = "2026-12-31T08:16:05Z";
+  const app = mount(context, Date.parse(fetchedAt));
+  const quotes = indexes.parseGlobalIndexResponse([
+    'var hq_str_b_FTSE="FTSE,100,1,1,,,2026-12-31,16:15:00";',
+    'var hq_str_b_CAC="CAC,100,-1,-1,,,2026-12-31,16:00:45";',
+    'var hq_str_b_SENSEX="SENSEX,100,-1,-1,,,2026-12-31,16:00:07";',
+    'var hq_str_b_DAX="DAX,100,0,0,,,2026-12-30,16:00:07";',
+  ].join("\n"), new Date(fetchedAt));
+  await setImmediate();
+  app.pending[0].resolve(Response.json({ ...feed, fetchedAt, quotes }));
+  await setImmediate();
+  assert.match(app.render(), /上涨 33%（1\/3）.*伦敦、巴黎、孟买/);
+  const failAt = async time => {
+    app.tick();
+    await setImmediate();
+    app.advance(Date.parse(time) - clock);
+    clock = Date.parse(time);
+    app.pending.at(-1).resolve(Response.json({ error: "模拟失败" }, { status: 504 }));
+    await setImmediate();
+  };
+  let clock = Date.parse(fetchedAt);
+  await failAt("2026-12-31T08:20:46Z");
+  const overview = app.render();
+  assert.match(overview, /仅 1 个有效指数.*伦敦 · 富时 100 上涨.*上涨 100%（1\/1） · 未计入 2.*跨市场最近快照.*上涨 25%（1\/4）/);
+  assert.match(overview, /巴黎 · CAC 40.*已过期.*孟买 · SENSEX.*已过期.*法兰克福 · DAX.*节假日休市/);
+  for (const view of ["map", "regions"]) {
+    const html = app.render(view);
+    assert.match(html, /当前交易中 · 计入开市广度/);
+    assert.match(html, /现货源时间 2026-12-31 16:15:00 · 源时区未提供/);
+    assert.match(html, /当地采集 12\/31 08:16 · 采集时交易中/);
+    assert.match(html, /沿用快照 · 距采集 4 分钟 · 源延迟未知/);
+    assert.doesNotMatch(html, /16:15:00 UTC|距源时间/);
+  }
+  await failAt("2026-12-31T08:34:59Z");
+  assert.match(app.render(), /仅 1 个有效指数/);
+  await failAt("2026-12-31T08:35:00Z");
+  assert.match(app.render(), /无有效样本 · 未计入 3.*跨市场最近快照.*上涨 25%（1\/4）/);
+  assert.doesNotMatch(app.render(), /仅 1 个有效指数|上涨 0%/);
+  assert.match(app.render("map"), /报价时刻待核验，未计入开市广度 · 已过期/);
+});
+
+test("an offset source retains its original date while the venue date and age stay comparable", async context => {
+  const fetchedAt = "2026-12-14T18:00:00Z";
+  const app = mount(context, Date.parse(fetchedAt));
+  const quotes = indexes.parseGlobalIndexResponse('var hq_str_b_GSPTSE="TSX,100,0,0,,,2026-12-15,01:59:00+08:00";', new Date(fetchedAt));
+  await setImmediate();
+  app.pending[0].resolve(Response.json({ ...feed, fetchedAt, quotes }));
+  await setImmediate();
+  app.tick();
+  await setImmediate();
+  app.advance(120_000);
+  app.pending[1].resolve(Response.json({ error: "模拟失败" }, { status: 502 }));
+  await setImmediate();
+  assert.match(app.render(), /仅 1 个有效指数.*多伦多 · S&amp;P\/TSX 平盘.*上涨 0%（0\/1）/);
+  const toronto = app.render("regions").split('id="quote-tsx"')[1].split("</article>")[0];
+  assert.match(toronto, /01:59:00\+08:00.*当地采集 12\/14 13:00.*距源时间 3 分钟/);
+  assert.doesNotMatch(toronto, /源时区未提供/);
+});
+
+test("retained overnight proxies time out, then disappear on premarket while map and detail keep the collection phase", async context => {
+  const fetchedAt = "2026-12-31T08:16:05Z";
+  const app = mount(context, Date.parse(fetchedAt));
+  const future = Object.assign(Array(13).fill(""), { 0: "98", 6: "16:16:02", 7: "100", 12: "2026-12-31" });
+  const usQuotes = usIndexes.parseUSMarketResponse(`var hq_str_gb_$dji="DJI,100,1,Dec 30 04:32PM EST";var hq_str_hf_YM="${future}";`, new Date(fetchedAt));
+  await setImmediate();
+  app.pending[0].resolve(Response.json({ ...feed, fetchedAt, quotes: [], usQuotes }));
+  await setImmediate();
+  assert.match(app.render("regions"), /方向代理 · YM.*-2.00%/);
+  assert.doesNotMatch(app.render("map"), /-2.00%|YM/);
+  app.advance(31 * 60_000);
+  app.resume();
+  await setImmediate();
+  app.pending[1].resolve(Response.json({ error: "模拟失败" }, { status: 504 }));
+  await setImmediate();
+  assert.match(app.render("regions"), /代理 · 报价超时或跨时段/);
+  app.advance(13 * 60_000);
+  app.resume();
+  await setImmediate();
+  for (const view of ["map", "regions"]) {
+    const html = app.render(view);
+    assert.match(html, /当地采集 12\/31 03:16 · 采集时夜盘/);
+    assert.match(html, /当前盘前 · 未计入开市广度/);
+    assert.match(html, /现货 Dec 30 04:32PM EST/);
+    assert.doesNotMatch(html, /-2.00%|YM/);
+  }
+});
+
 test("duplicate IDs, unrenderable prices and broken inactive charts cannot replace a prior snapshot", async context => {
   const app = mount(context);
   await setImmediate();

@@ -1,14 +1,41 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import Link from "next/link";
+import { saveWatchlistStock, useWatchlistPosition } from "../hooks/useWatchlistPosition";
+import { stockStorageKey, type StockIdentity } from "../lib/security";
 import ViewModeSwitch from "./ViewModeSwitch";
 import type { ViewMode } from "../lib/viewMode";
 import type { currentExtendedQuote } from "../lib/usMinuteSession";
 import styles from "./StockWorkspace.module.css";
 
 type QuoteStat = { label: string; value: string; title?: string; unit?: string };
+type WatchlistTarget = { stock: StockIdentity; loginHref?: string };
 
-export default function StockWorkspaceHeader({ name, code, market, status, quoteStamp, quoteUnavailable, navigation, price, change, direction, extended, dayRange, stats, viewMode, onViewModeChange, onBack, backLabel, onRefresh, onShare, busy, selection }: {
+function StockWatchlistAction({ stock, loginHref }: WatchlistTarget) {
+  const position = useWatchlistPosition(loginHref ? undefined : stock);
+  const [error, setError] = useState("");
+  const save = () => {
+    try {
+      saveWatchlistStock({ ...stock, addedAt: new Date().toISOString() }, position > 0 ? "pin" : "add");
+      setError("");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "自选保存失败，请重试。");
+    }
+  };
+  return <>
+    <div className={styles.watchlist}>
+      {loginHref ? <Link href={loginHref}>登录后加入自选</Link> : <>
+        <span role="status">{position >= 0 && "已自选"}</span>
+        {position !== 0 && <button type="button" onClick={save}>{position > 0 ? "置顶" : "加入自选"}</button>}
+      </>}
+    </div>
+    {error && <small className={styles.watchlistError} role="alert">{error}</small>}
+  </>;
+}
+
+export default function StockWorkspaceHeader({ name, code, market, status, quoteStamp, quoteUnavailable, navigation, price, change, direction, extended, dayRange, stats, viewMode, onViewModeChange, onBack, backLabel, onRefresh, onShare, busy, selection, watchlist }: {
+  watchlist?: WatchlistTarget;
   extended?: ReturnType<typeof currentExtendedQuote>;
   quoteUnavailable?: boolean;
   name: string; code: string; market: string; status: string; price: string; change: string; direction: string;
@@ -29,6 +56,7 @@ export default function StockWorkspaceHeader({ name, code, market, status, quote
     <div className={styles.heading}>
       <div className={styles.identity}>
         <h1>{name}</h1><span>{code} · {market}</span>{selection}
+        {watchlist && <StockWatchlistAction key={stockStorageKey(watchlist.stock)} {...watchlist} />}
         <small>{status}</small>
       </div>
       <div className={styles.prices} aria-label="个股实时汇总">

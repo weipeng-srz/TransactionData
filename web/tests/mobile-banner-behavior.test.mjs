@@ -16,6 +16,9 @@ import * as workspaceNavigation from "../app/lib/workspaceNavigation.ts";
 const compiled = ts.transpileModule(readFileSync(new URL("../app/components/SiteBanner.tsx", import.meta.url), "utf8"), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
+const watchlistHook = ts.transpileModule(readFileSync(new URL("../app/hooks/useWatchlistPosition.ts", import.meta.url), "utf8"), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText;
 
 function bannerHarness({ mobile = true, scrollY = 0, user = { displayName: "测试", email: "test@example.test" }, syncStatus = "ready", fetchStock } = {}) {
   const slots = [];
@@ -67,6 +70,8 @@ function bannerHarness({ mobile = true, scrollY = 0, user = { displayName: "测�
   document.querySelectorAll = selector => modalOpen && selector.includes(modalOpen) ? [{ getClientRects: () => [1] }] : [];
   const changed = (previous, deps) => !previous || deps.some((value, index) => !Object.is(value, previous.deps[index]));
   const hooks = {
+    useMemo: callback => callback(),
+    useSyncExternalStore: (_, snapshot) => snapshot(),
     useState(initial) {
       const index = cursor++;
       if (!(index in slots)) slots[index] = typeof initial === "function" ? initial() : initial;
@@ -91,7 +96,8 @@ function bannerHarness({ mobile = true, scrollY = 0, user = { displayName: "测�
     },
   };
   const exports = {};
-  vm.runInNewContext(compiled, {
+  const watchlistActions = {};
+  const context = {
     exports, window, document, Node: FakeNode, AbortController, Error, Date,
     CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options?.detail; } },
     async fetch(url, options) {
@@ -108,6 +114,7 @@ function bannerHarness({ mobile = true, scrollY = 0, user = { displayName: "测�
       if (name === "../lib/accountStorage") return { accountStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: (key) => storage.delete(key) } };
       if (name === "../lib/security") return security;
       if (name === "../lib/watchlist") return watchlist;
+      if (name === "../hooks/useWatchlistPosition") return watchlistActions;
       if (name === "../lib/stockLookupError") return lookupError;
       if (name === "../lib/requestDeadline") return requestDeadline;
       if (name === "../lib/cnMarketValidation") return cnMarketValidation;
@@ -116,7 +123,9 @@ function bannerHarness({ mobile = true, scrollY = 0, user = { displayName: "测�
       if (name === "../lib/mobileNavigation") return mobileNavigation;
       throw new Error(`Unexpected dependency ${name}`);
     },
-  });
+  };
+  vm.runInNewContext(watchlistHook, { ...context, exports: watchlistActions });
+  vm.runInNewContext(compiled, context);
   function elements(root) {
     if (!root || typeof root !== "object") return [];
     if (Array.isArray(root)) return root.flatMap((child) => elements(child));
@@ -300,6 +309,30 @@ test("authenticated search retains adding a suggestion to account watchlist", as
   assert.equal(saved[0].code, "AAPL");
   assert.equal(saved[0].market, "US");
   assert.equal(harness.header()["data-search-open"], true);
+  harness.unmount();
+});
+
+test("a duplicate lookup is a no-op until an existing candidate is explicitly pinned", async () => {
+  const harness = bannerHarness();
+  const key = "ticklens.watchlist.v1";
+  const addedAt = "2026-01-01T00:00:00.000Z";
+  const first = { code: "600519", name: "贵州茅台", addedAt };
+  const apple = { code: "AAPL", name: "苹果", market: "US", currency: "USD", addedAt };
+  const original = JSON.stringify([first, apple]);
+  harness.storage.set(key, original);
+  harness.click("搜索股票");
+  harness.change("AAPL");
+  harness.click("添加自选股");
+  await harness.complete();
+  assert.equal(harness.storage.get(key), original);
+  harness.change("AAPL");
+  await harness.suggest();
+  harness.find(node => node.props?.children === "置顶").props.onClick();
+  await harness.complete();
+  assert.deepEqual(JSON.parse(harness.storage.get(key)), [apple, first]);
+  harness.change("AAPL");
+  await harness.suggest();
+  assert.equal(harness.find(node => node.props?.children === "已在自选首位").props.disabled, true);
   harness.unmount();
 });
 

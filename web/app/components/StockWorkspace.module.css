@@ -20,6 +20,34 @@
 .identity > span { font-weight: 600; white-space: nowrap; padding: 3px 7px; border-radius: 5px; background: var(--accent-soft); color: var(--apple-accent); font-variant-numeric: tabular-nums; }
 .identity small { flex-basis: 100%; line-height: 1.5; }
 .identity [data-select] { max-width: 100%; }
+.watchlist {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--apple-secondary);
+}
+.watchlist span:empty { display: none; }
+.watchlist :is(button, a) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 34px;
+  padding-inline: 10px;
+  border: 1px solid var(--apple-border);
+  border-radius: var(--platform-control-radius);
+  color: var(--apple-accent);
+  background: var(--accent-soft);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.watchlist :is(button, a):hover { border-color: var(--apple-accent); }
+.watchlist :is(button, a):focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 2px; }
+.identity .watchlistError { color: var(--apple-warning); }
 .price { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
 .price strong { font-size: clamp(28px, 2.4vw, 34px); line-height: 1.15; font-weight: 700; letter-spacing: -.025em; }
 .price span { font-size: 14px; font-weight: 600; }
@@ -379,7 +407,7 @@
 .printing :global([role="tabpanel"][hidden]) { display: block !important; }
 @media print {
   .workspace :global([role="tabpanel"][hidden]) { display: block !important; }
-  .actions, .breadcrumb, .sources { display: none; }
+  .actions, .breadcrumb, .sources, .watchlist, .watchlistError { display: none; }
   .printSource { display: block; font-size: 11px; }
   .header { break-after: avoid; }
   .workspace { color: #111; background: #fff; }
@@ -456,6 +484,7 @@
   .market :global(.study-toolbar .study-presets) button { min-height: 42px; }
   .market :global(.study-toolbar .study-actions) a { padding-block: 8px; }
   .breadcrumb button { min-height: 44px; }
+  .watchlist, .watchlist :is(button, a) { min-height: 44px; }
   .actions > button { min-height: 44px; border-radius: 9px; }
   .actions > [role="group"] button { min-height: 44px; }
   .heading { padding: 12px; }

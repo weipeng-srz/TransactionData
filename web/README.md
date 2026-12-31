@@ -46,16 +46,17 @@ pnpm dev
 | `pnpm start` | 预览已有构建；先运行 `pnpm build` |
 | `pnpm lint` | ESLint，忽略 `dist/` 和 `.next/` |
 | `pnpm test` | 先构建，再执行全部 `tests/*.test.mjs`，限制 3 个并行测试文件以减少与常驻服务争用内存 |
+| `pnpm test:e2e` | 使用已构建的 Worker、隔离 D1 和固定响应执行 [Playwright 浏览器回归](e2e/workbench.spec.mjs) |
 | `node --experimental-strip-types --test tests/network-integrity.test.mjs` | 只跑公共缓存与共享行情测试，不自动构建 |
 | `pnpm exec tsc --noEmit --incremental false` | 单独做 TypeScript 类型检查 |
 | `pnpm db:generate` | 从 `db/*.ts` 生成 Drizzle 迁移文件；不会应用迁移 |
 | `pnpm db:migrate:local` | 幂等应用本地 D1 迁移；不修改远端 D1 |
 
-[CI](../.github/workflows/ci.yml) 执行依赖安装、lint 和 `pnpm test`。单跑 `rendered-html` 须先构建。验证范围与研究脚本副作用见[验证指南](../docs/ai/verification.md)。
+[CI](../.github/workflows/ci.yml) 执行依赖安装、lint、`pnpm test`，再安装 Chromium 并运行 `pnpm test:e2e`。已有 Chrome 的本机可运行 `TRENDSIGHT_E2E_CHROME=1 pnpm test:e2e`。单跑 `rendered-html` 或浏览器用例须先构建。见[浏览器验收](../docs/ai/verification.md#离线浏览器回归)。
 
 ## 路由与数据完整性检查
 
-从 `web/` 运行 `pnpm test` 即可构建并执行所有用例。单独验收入口时先执行 `pnpm build`，然后运行以下命令。入口矩阵导入 `dist/server/index.js`，只执行测试命令可能误测旧构建。
+从 `web/` 运行 `pnpm test` 即可构建并执行 Node 用例。单独验收入口时先执行 `pnpm build`，然后运行以下命令。入口矩阵导入 `dist/server/index.js`，对照[路由清单](worker/monitorRoutes.ts)和[代码地图](../docs/code-map.md#跨页面与-api-核对)中的数量。
 
 ```sh
 node --experimental-strip-types --test tests/api-endpoint-matrix.test.mjs tests/api-request-integrity.test.mjs tests/api-route-contracts.test.mjs

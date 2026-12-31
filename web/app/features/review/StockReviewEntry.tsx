@@ -79,7 +79,9 @@ export default function StockReviewEntry({ code, name, market, active, researchT
         return <article className={styles.record} key={entry.id}>
           <div className={styles.recordHeading}><div className={styles.meta}><time dateTime={entry.date}>{entry.date}</time><span>{operationLabels[entry.operation]}</span><span data-complete={entry.status === "complete"}>{entry.status === "complete" ? "已完成" : "草稿"}</span></div><a aria-label={`编辑${entry.title || "未命名复盘"}`} href={`/review?entry=${encodeURIComponent(entry.id)}`}>编辑</a></div>
           <h3><a href={`/review?entry=${encodeURIComponent(entry.id)}`}>{entry.title || "未命名复盘"}</a></h3>
-          <dl className={styles.prices}>
+          {entry.qualitativeReason !== undefined
+            ? <p className={styles.lesson}>仅定性复核，不计算涨跌和盈亏。{entry.qualitativeReason.trim() || "待补充缺价原因"}</p>
+            : <dl className={styles.prices}>
             <div><dt>{entry.quoteTime ? "观察参考价" : "操作时价格"}</dt><dd>{money(entry.operationPrice, market)}</dd></div>
             <div><dt>{quote?.stale ? "上次行情价" : "最新行情价"}</dt><dd>{money(quote?.price ?? null, market)}</dd></div>
             <div>
@@ -89,9 +91,9 @@ export default function StockReviewEntry({ code, name, market, active, researchT
                 {change && <small>{signed(change.amount, 4)} {market === "US" ? "USD" : "CNY"}</small>}
               </dd>
             </div>
-          </dl>
+          </dl>}
           {entry.quoteTime && <p className={styles.quoteTime}>观察报价 · {entry.quoteTime}</p>}
-          {quote && !comparable && <p className={styles.quoteTime}>{entry.quoteTime ? "行情时点不足或原观察报价过期，暂不计算涨跌" : "行情日期不足以计算操作后涨跌"}</p>}
+          {entry.qualitativeReason === undefined && quote && !comparable && <p className={styles.quoteTime}>{entry.quoteTime ? "行情时点不足或原观察报价过期，暂不计算涨跌" : "行情日期不足以计算操作后涨跌"}</p>}
           {entry.lesson ? <p className={styles.lesson}><span>复盘结论</span>{entry.lesson}</p> :
             entry.thesis && entry.thesis !== entry.title && <p className={styles.lesson}><span>决策依据</span>{entry.thesis}</p>}
           {entry.nextAction && <p className={styles.next}><span>下一步</span>{entry.nextAction}</p>}

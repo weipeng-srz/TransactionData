@@ -59,6 +59,8 @@ pnpm --dir web dev
 
 ### 个人工作台 · 需要登录
 
+个股页可直接加入自选，已收藏的证券可手动置顶。观察池保留[入池评分日、模型和来源](docs/research-event-review.md#入池评分依据)，模型变化时暂停展示分差。全球市场可核对现货时间、时区、采集时段和计入开市广度的指数。
+
 - **自选与持仓**　导入 [CSV 持仓](./docs/data-formats.md#持仓余额-csv)，预览差异后逐项确认。也可用[成交对账](./docs/data-formats.md#成交对账-csv)逐笔核对股数和成本。工作台顶部提示未纳入的风险，收益日历分列收盘和估算，展示隔夜与成交贡献。按币种比较 [20、60 与 120 日风险贡献、相关性和缺失样本](./docs/portfolio-risk-contribution.md)。
 - **智能选股**　单只可预览，两到三只可对比。切换市场后可复制当前市场地址，从个股返回可继续查看原筛选和对比名单。查看实际评分数量和排除原因，将需要复核的股票加入研究观察池。按标题查看[产业线索与公司事件](./docs/research-event-review.md)，复核时可保存判定与原文。
 - **全球市场**　在「指数趋势」切换上证、标普 500、纳斯达克综合或道琼斯工业指数，查看日 K 与 MACD。在「区域行情」查看 VIX，区分现货与盘前盘后代理。
@@ -86,7 +88,7 @@ pnpm --dir web dev
 
 应用位于 [`web/`](./web/)。[页面](./web/app/)使用 TypeScript 和 React，遵循 Next.js App Router 路由约定。vinext 和 Vite 将应用构建为 [Cloudflare Worker](./web/worker/index.ts)。浏览器通过[同域 API](./web/app/api/)查询公开数据，服务端通过 [Drizzle ORM](./web/db/) 读写 D1。
 
-仓库根目录的 [Makefile](./Makefile) 提供以下命令。没有安装 Make 时，可进入 `web/` 运行 `pnpm lint && pnpm test` 完成与 [CI](./.github/workflows/ci.yml) 一致的核心检查。
+仓库根目录的 [Makefile](./Makefile) 提供以下命令。没有安装 Make 时，可进入 `web/` 运行 `pnpm lint && pnpm test` 完成构建和 Node 检查。[CI](./.github/workflows/ci.yml) 还会执行[离线浏览器回归](docs/ai/verification.md#离线浏览器回归)。
 
 | 命令 | 用途 |
 | --- | --- |

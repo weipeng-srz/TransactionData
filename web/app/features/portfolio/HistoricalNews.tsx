@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { groupRelatedNews, parseNewsCsv, type NewsItem, type NewsSentiment } from "../../lib/news";
-import { groupNewsEvents } from "../../lib/newsEvents";
+import { groupNewsEvents, historicalNewsLimit, newsCoverage, newsWindowRange } from "../../lib/newsEvents";
 import { publicationTime } from "../../lib/predictionNews";
 import { createRequestDeadline } from "../../lib/requestDeadline";
 import { newsAgeDays } from "../../lib/researchWindows";
@@ -20,7 +20,9 @@ export default function HistoricalNews({ code, cutoff }: { code: string; cutoff:
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
   const ready = result && typeof result === "object" ? result : null;
-  const events = useMemo(() => ready ? groupNewsEvents(ready.items, filter) : [], [ready, filter]);
+  const coverage = useMemo(() => ready && newsCoverage(ready.items), [ready]);
+  const allEvents = useMemo(() => ready ? groupNewsEvents(ready.items) : [], [ready]);
+  const events = useMemo(() => ready && filter !== "全部" ? groupNewsEvents(ready.items, filter) : allEvents, [ready, filter, allEvents]);
   const keyword = term.trim().toLowerCase();
   const matches = events.filter(({ item, sources }) => !keyword || [item, ...sources].some(article =>
     [article.title, article.media, article.portal].some(value => value.toLowerCase().includes(keyword))));
@@ -40,7 +42,7 @@ export default function HistoricalNews({ code, cutoff }: { code: string; cutoff:
       const csv = await deadline.run(async () => {
         const response = await fetch("/api/local-stock-news", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code, through, limit: 100 }),
+          body: JSON.stringify({ code, through, limit: historicalNewsLimit }),
           signal: deadline.signal,
         });
         if (!response.ok) throw new Error();
@@ -69,8 +71,8 @@ export default function HistoricalNews({ code, cutoff }: { code: string; cutoff:
   }
 
   return <details className={styles.disclosure}>
-    <summary>单独查询历史新闻</summary>
-    <p>按北京时间查询截止日及此前 14 天，最多返回 100 篇。来源覆盖未知，结果不参与评分。</p>
+    <summary>单独查询历史新闻 <span>· 新浪搜索 · 15 天 · 不参与评分</span></summary>
+    <p>{newsWindowRange(through)}（北京时间）· 最多 {historicalNewsLimit} 篇，来源覆盖可能不完整。</p>
     <form className={styles.controls} onSubmit={event => { event.preventDefault(); void search(); }}>
       <label>截止日 <input type="date" required value={through} min="2000-01-01" max={cutoff} disabled={result === "loading"}
         onChange={event => { setThrough(event.target.value); setResult(null); }} /></label>
@@ -78,7 +80,8 @@ export default function HistoricalNews({ code, cutoff }: { code: string; cutoff:
     </form>
     {!validDate && <p role="status">请选择 <time>2000-01-01</time> 至 <time>{cutoff}</time> 的日期。</p>}
     {result === "error" && <p role="alert">历史查询失败或数据未通过核验，请重试。未使用最新资讯替代。</p>}
-    {ready && <>
+    {ready && coverage && <>
+      <p>窗口内 {coverage.articles} 篇，归并 {allEvents.length} 个事件 · 最新发布 {coverage.last ? `${coverage.last} 北京时间` : "未取得"}</p>
       {ready.skipped > 0 && <p className={styles.warning}>已跳过 {ready.skipped} 条异常或窗口外报道，结果可能不完整。</p>}
       {ready.items.length ? <>
         <div className={styles.controls}>
@@ -93,7 +96,7 @@ export default function HistoricalNews({ code, cutoff }: { code: string; cutoff:
             {oldestFirst ? "最早优先 ↑" : "最新优先 ↓"}
           </button>
         </div>
-        <p role="status">历史窗口匹配 {matches.length} 个事件 · 按发布时间排序</p>
+        <p role="status">历史筛选后 {matches.length} 个事件 · 按发布时间排序</p>
         {!matches.length ? <button type="button" onClick={() => { setFilter("全部"); setTerm(""); }}>清除历史筛选</button> :
           <ul>{matches.slice(0, limit).map(({ key, item, sources }) => <li key={key}>
             <a href={item.url} target="_blank" rel="noreferrer">{item.title}</a>

@@ -18,6 +18,7 @@ function StockScoreCard({ report, stockName, notice }: { report: StockScoreRepor
         </div>
         <div className="stock-score-meta">
           <span>评分证据覆盖 <strong>{report.coverage}%</strong></span>
+          <small>覆盖率按八个维度的可用指标占比取平均，不代表上涨概率。</small>
           <small>分数用于比较证据强弱，不预测收益</small>
         </div>
       </header>
@@ -67,8 +68,8 @@ function StockScoreCard({ report, stockName, notice }: { report: StockScoreRepor
           {report.dimensions.map((dimension) => (
             <article className={`stock-score-dimension ${dimensionTone(dimension.score)}`} key={dimension.key}>
               <div className="stock-score-dimension-head">
-                <div><span>{dimension.label}</span><small>{dimension.summary} · 覆盖 {dimension.coverage}%</small></div>
-                <strong>{dimension.score}</strong>
+                <div><span>{dimension.label}</span><small>{dimension.coverage ? dimension.summary : "暂无证据"} · 覆盖 {dimension.coverage}%</small></div>
+                <strong>{dimension.coverage ? dimension.score : "—"}</strong>
               </div>
               <details className="dimension-reasons">
                 <summary>查看依据 · {dimension.reasons.length} 项</summary>
@@ -93,16 +94,19 @@ export default memo(StockScoreCard);
 
 function RadarChart({ dimensions }: { dimensions: StockScoreDimension[] }) {
   const rings = [25, 50, 75, 100];
-  const scorePoints = dimensions.map((dimension, index) => radarPoint(index, dimensions.length, radarRadius * (dimension.score / 100)));
+  const scorePoints = dimensions.map((dimension, index) => dimension.coverage
+    ? radarPoint(index, dimensions.length, radarRadius * (dimension.score / 100)) : null);
+  const complete = scorePoints.every(point => point !== null);
   const outerPoints = dimensions.map((_, index) => radarPoint(index, dimensions.length, radarRadius));
 
   return (
     <figure className="stock-score-radar">
       <figcaption>
         <strong>能力轮廓</strong>
-        <span>同心环为 25 分刻度</span>
+        <span>同心环为 25 分刻度{!complete && " · 缺少证据的维度留空"}</span>
       </figcaption>
-      <svg viewBox={`0 0 ${radarSize} ${radarSize}`} role="img" aria-label={dimensions.map((dimension) => `${dimension.label} ${dimension.score} 分`).join("，")}>
+      <svg viewBox={`0 0 ${radarSize} ${radarSize}`} role="img" aria-label={dimensions.map(item =>
+        item.coverage ? `${item.label} ${item.score} 分` : `${item.label} 暂无证据`).join("，")}>
         <title>八维研究评分雷达图</title>
         {rings.map((ring) => (
           <polygon
@@ -117,9 +121,13 @@ function RadarChart({ dimensions }: { dimensions: StockScoreDimension[] }) {
         {outerPoints.map((point, index) => (
           <line className="stock-score-radar-axis" key={dimensions[index].key} x1={radarCenter} y1={radarCenter} x2={point.x} y2={point.y} />
         ))}
-        <polygon className="stock-score-radar-area" points={scorePoints.map((point) => `${point.x},${point.y}`).join(" ")} />
-        <polyline className="stock-score-radar-line" points={`${scorePoints.map((point) => `${point.x},${point.y}`).join(" ")} ${scorePoints[0]?.x},${scorePoints[0]?.y}`} />
-        {scorePoints.map((point, index) => (
+        {complete && <polygon className="stock-score-radar-area" points={scorePoints.map(point => `${point.x},${point.y}`).join(" ")} />}
+        {scorePoints.map((point, index) => {
+          const next = scorePoints[(index + 1) % scorePoints.length];
+          return point && next && <line key={dimensions[index].key} className="stock-score-radar-line"
+            x1={point.x} y1={point.y} x2={next.x} y2={next.y} />;
+        })}
+        {scorePoints.map((point, index) => point && (
           <g key={dimensions[index].key}>
             <circle className="stock-score-radar-point" cx={point.x} cy={point.y} r={3.5} />
             <title>{`${dimensions[index].label}：${dimensions[index].score} 分`}</title>
@@ -131,7 +139,7 @@ function RadarChart({ dimensions }: { dimensions: StockScoreDimension[] }) {
           return (
             <g className="stock-score-radar-label" key={dimension.key}>
               <text x={point.x} y={point.y - 2} textAnchor={anchor}>{dimension.shortLabel}</text>
-              <text className="is-score" x={point.x} y={point.y + 12} textAnchor={anchor}>{dimension.score}</text>
+              <text className="is-score" x={point.x} y={point.y + 12} textAnchor={anchor}>{dimension.coverage ? dimension.score : "—"}</text>
             </g>
           );
         })}

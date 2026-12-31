@@ -12,11 +12,12 @@ import { parseStockRoute } from "../../lib/security";
 import { appendTradeIntel } from "../../lib/tradeIntel";
 import {
   nextReviewDate, followUpReview, JOURNAL_STORAGE_KEY, createReviewEntry, createTradingRule, emptyJournal, journalStats,
-  canCompareReviewQuote, mergeJournal, parseJournal, parseEditingReviewEntry, priceChange, readJournal, saveJournal, snapshotTradingRule, tradeGroup, tradeGroupLabels, tradeMetrics,
+  canCompareReviewQuote, mergeJournal, parseJournalBackup, parseEditingReviewEntry, priceChange, readJournal, saveJournal, snapshotTradingRule, tradeGroup, tradeGroupLabels, tradeMetrics,
   validateReviewEntry, validateTradingRule, type JournalState, type ReviewEntry, type TradingRule, type TradingStrategy,
 } from "../../lib/tradingJournal";
 import { AccountConflicts, AccountDifference } from "../../components/AccountSync";
 import { useJournalCheck } from "./useJournalCheck";
+import { poolReviewContext } from "../screener/researchPoolEvidence";
 import ReviewFollowUp from "./ReviewFollowUp";
 import { MarketSamples, RuleScores, evaluationFilter, type SampleFilter } from "./ReviewInsights";
 import ReviewEditor from "./ReviewEditor";
@@ -33,11 +34,10 @@ const operationLabels = { buy: "买入", sell: "卖出", add: "加仓", reduce: 
 const categoryLabels = { entry: "入场", exit: "离场", risk: "风险", discipline: "纪律" };
 const ruleStatusLabels = { testing: "待验证", active: "使用中", retired: "已停用" };
 const kindLabels = { all: "全部", trade: "交易", observation: "观察" } as const;
-type BackupPreview = {
+type BackupPreview = ReturnType<typeof parseJournalBackup> & {
   name: string;
   userId: string;
   submitted?: boolean;
-  incoming: JournalState;
   base: JournalState;
   addedEntries: number;
   addedRules: number;
@@ -47,12 +47,12 @@ type BackupPreview = {
   duplicates: number;
 };
 
-function previewBackup(name: string, incoming: JournalState, base: JournalState, userId: string): BackupPreview {
+function previewBackup(name: string, { incoming, archiveRevision }: ReturnType<typeof parseJournalBackup>, base: JournalState, userId: string): BackupPreview {
   const { addedEntries, addedRules, addedStrategies, conflicts, divergentChecks, overLimit } = mergeJournal(base, incoming);
   if (overLimit) throw new Error("合并后的复盘超过账户 2 MiB 保存上限，请减少导入记录后重试。尚未提交更改。");
   const total = incoming.entries.length + incoming.rules.length + incoming.strategies.length;
   const duplicates = total - addedEntries - addedRules - addedStrategies - conflicts.length;
-  return { name, userId, incoming, base, addedEntries, addedRules, addedStrategies, conflicts, duplicates, divergentChecks };
+  return { name, userId, incoming, archiveRevision, base, addedEntries, addedRules, addedStrategies, conflicts, duplicates, divergentChecks };
 }
 
 function decodeDraft(raw: string) {
@@ -101,7 +101,8 @@ function prefillFromPool(entry: ReviewEntry): ReviewEntry {
       thesis: typeof row.hypothesis === "string" ? row.hypothesis.slice(0, 20000) : "",
       nextAction: typeof row.invalidation === "string" && row.invalidation.trim() ? `失效条件 · ${row.invalidation}`.slice(0, 20000) : "",
       reviewDate: reviewDate >= entry.date ? reviewDate : "",
-      marketContext: reviewDate && reviewDate < entry.date ? `研究池原复核日 ${reviewDate} 已过，请重新安排复核。` : "",
+      marketContext: [reviewDate && reviewDate < entry.date ? `研究池原复核日 ${reviewDate} 已过，请重新安排复核。` : "",
+        poolReviewContext(row)].filter(Boolean).join("\n"),
     };
   } catch { return entry; }
 }
@@ -402,9 +403,10 @@ export default function ReviewWorkspace() {
     });
     if (!saved) return null;
     setQuickStart(false); clearDraft(); if (!keepOpen) clearEntryRoute(); setBaseEntry(JSON.stringify(next)); setEntry(keepOpen ? next : null);
-    const message = complete ? "复盘已完成。下一次记录时，继续检查你的交易规则。"
+    const message = complete && next.qualitativeReason !== undefined ? "定性复核已完成。已保留证券和缺价原因，不计算涨跌和盈亏。"
+      : complete ? "复盘已完成。下一次记录时，继续检查你的交易规则。"
       : next.kind === "observation" && next.code && next.operationPrice == null
-        ? "观察草稿已保存，未带入价格。可在编辑中补填观察时的价格。"
+        ? "观察草稿已保存，未带入价格。完成时可补填观察价，或选择「仅定性复核」并说明原因。"
         : "草稿已保存到个人数据库，可以随时继续。";
     setNotice({ message, entryId: next.id });
     return next;
@@ -481,7 +483,7 @@ export default function ReviewWorkspace() {
     setImported(null);
     setImportError("");
     try {
-      if (file.size > 8 * 1024 * 1024) throw new Error("备份文件不能超过 8 MB。");
+      if (file.size > 8 * 1024 * 1024) throw new Error("备份文件不能超过 8 MiB。整包过大时，请在个人中心单独备份「复盘、规则与策略」。");
       const content = await file.text();
       if (selection !== importSelection.current) return;
       if (!userId || getAccountStorageStatus().userId !== userId) throw new Error("登录账户已变化，请重新选择文件。");
@@ -489,10 +491,10 @@ export default function ReviewWorkspace() {
       try {
         parsed = JSON.parse(content);
       } catch (reason) {
-        if (reason instanceof SyntaxError) throw new Error("备份文件不是有效的 JSON，请重新选择从复盘页导出的文件。");
+        if (reason instanceof SyntaxError) throw new Error("备份文件不是有效的 JSON，请重新选择从复盘页或个人中心导出的文件。");
         throw reason;
       }
-      setImported(previewBackup(file.name, parseJournal(parsed), readJournal(accountStorage), userId));
+      setImported(previewBackup(file.name, parseJournalBackup(parsed, userId), readJournal(accountStorage), userId));
     } catch (reason) {
       if (selection === importSelection.current) setImportError(`导入失败：${reason instanceof Error ? reason.message : "无效的备份文件"}`);
     }
@@ -511,7 +513,7 @@ export default function ReviewWorkspace() {
       // An unacknowledged write may already be queued. Only retry its exact content.
       if (imported.submitted && current === JSON.stringify(merged)) return latest;
       if (current !== JSON.stringify(imported.base)) {
-        setImported(previewBackup(imported.name, imported.incoming, latest, imported.userId));
+        setImported(previewBackup(imported.name, imported, latest, imported.userId));
         throw new Error("复盘数据已更新，已重新计算差异。请核对后再合并。");
       }
       setImported({ ...imported, submitted: true });
@@ -576,6 +578,9 @@ export default function ReviewWorkspace() {
       {imported && readable && <section className={styles.importBox} aria-label="复盘备份预览">
         <div>
           <strong>合并预览 · {imported.name}</strong>
+          <p>{imported.archiveRevision === null
+            ? "复盘单项备份 · 文件未标明来源账户，请核对后再合并。"
+            : `账户存档 · 账户标识匹配 · 复盘版本 ${imported.archiveRevision}。仅提取复盘、规则与策略，不改动持仓、独立编辑草稿或其他数据。`}</p>
           <p role="status">{hasAdditions ? `新增 ${imported.addedEntries} 篇复盘、${imported.addedRules} 条规则、${imported.addedStrategies} 个策略` : "没有可新增的内容"} · {imported.duplicates} 项重复 · {imported.conflicts.length} 项冲突</p>
           {imported.divergentChecks > 0 && <p role="status">{imported.divergentChecks} 项检查的规则内容与当前同版本规则不同，保留原文，仅计入全部版本。</p>}
           {imported.submitted && <p role="status">合并已提交。同步中断时会重试，关闭预览不会撤回已提交的更改。</p>}
@@ -690,7 +695,9 @@ export default function ReviewWorkspace() {
                     </details>}
                     {item.setup && <span>{item.setup}</span>}
                   </div>
-                  {(item.code || item.kind === "trade" || item.operationPrice != null) && <div className={styles.priceStrip}>
+                  {item.qualitativeReason !== undefined
+                    ? <p className={styles.lesson}>仅定性复核，不计算涨跌和盈亏。{item.qualitativeReason.trim() || "待补充缺价原因"}</p>
+                    : (item.code || item.kind === "trade" || item.operationPrice != null) && <div className={styles.priceStrip}>
                     <div><span>{item.quoteTime ? "观察参考价" : "操作时价格"}</span><strong>{money(item.operationPrice, item.market)}</strong></div>
                     <div><span>{quote?.stale ? "上次行情价" : "最新行情价"}</span><strong>{money(quote?.price ?? null, item.market)}</strong></div>
                     <div><span>{item.quoteTime ? "观察报价后涨跌" : "操作后标的涨跌"}</span><strong data-direction={change && change.percent > 0 ? "up" : change && change.percent < 0 ? "down" : ""}>{change ? `${signed(change.percent)}%` : "—"}</strong>{change && <small>{signed(change.amount, 4)} {item.market === "US" ? "USD" : "CNY"}</small>}</div>
@@ -700,7 +707,7 @@ export default function ReviewWorkspace() {
                       <small>{group === "closed" ? "按手动录入成交计算" : group === "draft" ? "草稿 · 未计入统计" : tradeGroupLabels[group]}</small>
                     </div>}
                   </div>}
-                  {(item.code || item.quoteTime || quote) && <p className={styles.quoteTime}>{item.quoteTime && <span>观察报价 · {item.quoteTime}</span>}{quote ? `${quote.stale ? "上次行情" : "行情时点"} · ${quote.updatedAt || "数据源未提供"}${!comparable ? " · 行情时点不足或原观察报价过期，暂不计算涨跌" : ""}` : item.code && (quotesLoading ? "正在获取最新行情…" : "暂无可用行情，可稍后刷新")}</p>}
+                  {item.qualitativeReason === undefined && (item.code || item.quoteTime || quote) && <p className={styles.quoteTime}>{item.quoteTime && <span>观察报价 · {item.quoteTime}</span>}{quote ? `${quote.stale ? "上次行情" : "行情时点"} · ${quote.updatedAt || "数据源未提供"}${!comparable ? " · 行情时点不足或原观察报价过期，暂不计算涨跌" : ""}` : item.code && (quotesLoading ? "正在获取最新行情…" : "暂无可用行情，可稍后刷新")}</p>}
                   {item.thesis && item.thesis !== item.title && <details className={styles.thesis}><summary>{item.kind === "observation" ? "观察依据" : "决策依据"}</summary><p>{item.thesis}</p></details>}
                   {item.lesson && (item.lesson.length > 120 || item.lesson.includes("\n")
                     ? <details className={styles.thesis}><summary>核心经验</summary><p>{item.lesson}</p></details>
@@ -791,7 +798,10 @@ export default function ReviewWorkspace() {
       </ReviewDialog>
       <footer className={styles.footer}>
         <span>离开前请确认顶部保存状态。行情可能延迟。</span>
-        <details className={styles.guide}><summary>同步与备份说明</summary><p>复盘、草稿、规则与策略同步到当前账户。备份包含本页已载入的全部记录、规则和策略，不含独立编辑草稿。导入遇到冲突时保留账户版本。</p></details>
+        <details className={styles.guide}><summary>同步与备份说明</summary>
+          <p>本页导出复盘单项备份（v1），含已载入的全部复盘、已保存草稿、规则和策略，不含独立编辑草稿或来源账户标识。</p>
+          <p>可导入单项备份或同一账户的已确认数据整包。只合并预览中的新增项，冲突保留账户版本，不会删除记录。</p>
+        </details>
       </footer>
     </main>
   </div>;

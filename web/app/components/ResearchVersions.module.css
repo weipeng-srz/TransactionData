@@ -25,6 +25,9 @@
 }
 .panel p[data-failed="true"] { color: var(--apple-warning); border-color: currentColor; }
 .panel p:empty { display: none; }
+.retention { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; font-size: 13px; }
+.panel .retention dt { color: var(--apple-text); font-size: inherit; font-weight: 600; }
+.retention dd { color: var(--apple-secondary); }
 .toolbar, .toolbar > div, .changes {
   display: flex;
   flex-wrap: wrap;
@@ -87,6 +90,8 @@
   .origin summary { padding-block: 12px; }
 }
 @container (max-width: 460px) {
+  .retention { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .retention dd + dt { margin-top: 5px; }
   .toolbar > div, .toolbar button[data-select] { width: 100%; }
   .toolbar > div > button { flex: 1; padding-inline: 4px; }
   .scroll th, .scroll td { padding: 6px 3px; line-height: 1.5; }

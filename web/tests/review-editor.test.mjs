@@ -450,6 +450,48 @@ test("rule creation preserves completion requirements when editing a completed r
 const freshQuote = { price: 1500, updatedAt: "2026-10-13 14:59:00 北京时间", asOfDate: "2026-10-13", asOfTime: "14:59:00" };
 class AtClose extends Date { constructor() { super("2026-10-13T07:00:00.000Z"); } }
 
+test("quick observations explain qualitative completion and require an explicit choice and a reason", () => {
+  const entry = { ...journal.createReviewEntry("2026-10-13", { market: "US", code: "AAPL", name: "苹果" }),
+    thesis: "核实公告原文", lesson: "先核对时点", nextAction: "回看披露" };
+  const h = editor(entry);
+  h.props.quickStart = true;
+  const toggle = (tree) => nodes(tree, node => node.type === "input" && node.props.type === "checkbox")[0];
+  button(h.render(), "快速观察").props.onClick();
+  assert.match(text(h.render()), /无价格也能保存草稿.*仅定性复核.*说明原因/);
+  button(h.render(), "完整填写").props.onClick();
+  h.render().props.onSubmit({ preventDefault() {} });
+  assert.equal(h.focused.at(-1).field, "operationPrice");
+  assert.equal(toggle(h.render()).props.checked, false);
+  toggle(h.render()).props.onChange({ target: { checked: true } });
+  assert.equal(h.props.entry.qualitativeReason, "");
+  button(h.render(), "保存草稿").props.onClick();
+  h.render().props.onSubmit({ preventDefault() {} });
+  assert.deepEqual(h.saved, [false]);
+  assert.equal(h.focused.at(-1).field, "qualitativeReason");
+  field(h.render(), "不记录价格的原因").props.onChange({ target: { value: "观察时无可靠报价" } });
+  h.render().props.onSubmit({ preventDefault() {} });
+  assert.deepEqual(h.saved, [false, true]);
+  assert.equal(h.props.entry.code, "AAPL");
+  assert.equal(h.props.entry.operationPrice, null);
+  const saved = journal.parseJournal({ ...journal.emptyJournal(), entries: [{ ...h.props.entry, status: "complete" }] }).entries[0];
+  const reopened = editor(saved);
+  assert.equal(toggle(reopened.render()).props.checked, true);
+  assert.equal(field(reopened.render(), "不记录价格的原因").props.value, "观察时无可靠报价");
+  toggle(reopened.render()).props.onChange({ target: { checked: false } });
+  field(reopened.render(), "操作时价格（美元）").props.onChange({ target: { value: "102.25" } });
+  assert.equal(reopened.props.entry.operationPrice, 102.25);
+  assert.equal("qualitativeReason" in reopened.props.entry, false);
+  assert.equal(toggle(reopened.render()), undefined);
+  for (const [label, value] of [["股票代码", "NVDA"], ["操作 / 观察日期", "2026-10-12"], ["记录类型", "trade"]]) {
+    const changed = editor(saved);
+    field(changed.render(), label).props.onChange({ target: { value } });
+    assert.equal("qualitativeReason" in changed.props.entry, false);
+    changed.render().props.onSubmit({ preventDefault() {} });
+    assert.equal(changed.focused.at(-1).field, "operationPrice");
+    assert.deepEqual(changed.saved, []);
+  }
+});
+
 test("quick observation carries quote time and text into the very same draft, but never into a fill", () => {
   const stock = journal.createReviewEntry("2026-10-13", { code: "600519", name: "贵州茅台", market: "CN" });
   const quick = editor(stock, [], AtClose);

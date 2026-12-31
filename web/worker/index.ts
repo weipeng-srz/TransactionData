@@ -2,6 +2,7 @@
 import { handleImageOptimization, DEFAULT_DEVICE_SIZES, DEFAULT_IMAGE_SIZES } from "vinext/server/image-optimization";
 import handler from "vinext/server/app-router-entry";
 import { monitorService } from "../app/lib/monitorService";
+import { monitorServicePaths } from "./monitorRoutes";
 
 interface Env {
   ASSETS: Fetcher;
@@ -29,7 +30,7 @@ interface ExecutionContext {
 const worker = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
-    if (["/api/ai/candidates", "/api/ai/history", "/api/ai/brief", "/api/ai/research", "/api/monitor/tick"].includes(url.pathname)) {
+    if (monitorServicePaths.includes(url.pathname)) {
       return monitorService(request, env);
     }
 

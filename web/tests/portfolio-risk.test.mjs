@@ -297,6 +297,33 @@ test("the workbench exposes excluded capital, unknown values and damaged minutes
   assert.ok(page.indexOf("<RiskCoverage ") > 0 && page.indexOf("<RiskCoverage ") < page.indexOf("<WorkspaceTabs "));
 });
 
+test("a reviewed after-hours valuation is distinct from both missing value and eligible risk capital", () => {
+  const late = { ...quote("000002"), time: "15:28:00", fetchedAt: day + "T07:28:30Z",
+    dailyHistory: undefined, dailyFetch: "loading" };
+  const feeds = { "000001": quote("000001"), "000002": late };
+  const reviewed = reviewPortfolioPrices(feeds, holdings, now);
+  const [summary] = buildRiskCoverage(holdings, reviewed, feeds, now);
+  assert.deepEqual([summary.count, summary.priced, summary.total, summary.coverage, summary.valuationOnly], [1, 1, 2, 1, 1]);
+  assert.equal(summary.excluded[0].quotedAt, day + " 15:28:00");
+  assert.equal(summary.excluded[0].pricedWeight, null);
+  for (const days of [20, 60, 120]) {
+    const [group] = buildPortfolioRisk(holdings, reviewed, feeds, days, now);
+    assert.equal(group.dailyVolatility, null);
+    assert.match(group.warning, /1 只可估值，风险权重待核验/);
+    assert.doesNotMatch(group.warning, /市值未知/);
+    assert.match(group.excluded[0].reason, /报价时点不在沪深成交时段/);
+  }
+  const [mixed] = analyze(feeds, { ...holdings, "000003": holding("000003") });
+  assert.match(mixed.warning, /1 只可估值.*1 只市值未知/);
+  const [blocked] = buildRiskCoverage(holdings, { ...reviewed, "000002": {
+    ...reviewed["000002"], priceReview: { valuationBlocked: true },
+  } }, feeds, now);
+  assert.equal(blocked.valuationOnly, 0);
+  const [restored] = analyze({ ...feeds, "000002": quote("000002") });
+  assert.equal(restored.scope, "full");
+  assert.equal(restored.warning, null);
+});
+
 test("session-ineligible prints cannot skew priced capital, including US half days and CN lunch", () => {
   const book = { "US:QQQ": holding("QQQ", 10, "US"), "US:SOXL": holding("SOXL", 90, "US") };
   const feeds = { "US:QQQ": quote("QQQ", alternating, "US"), "US:SOXL": { ...quote("SOXL", alternating, "US"),

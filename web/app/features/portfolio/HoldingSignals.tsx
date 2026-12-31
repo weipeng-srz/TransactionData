@@ -280,6 +280,13 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
         </details>
       </div>}
       {updating && <p role="status">账户与列表版本不同，当前显示列表快照。同步后可标记已读。</p>}
+      <details className={styles.latency}>
+        <summary>本机盯盘质量 · 按市场日核对覆盖与送达</summary>
+        <p>已配置本机盯盘的用户可在项目根目录运行 <code>node web/scripts/monitor.mjs --quality</code>。
+          只读概览按北京和美东日期统计，隐藏证券与金额，不改变已读状态。</p>
+        <p>分钟覆盖按当前持仓核对，含页面与后台采集。送达按全账户当天分钟记录核对，含自选，不受这里的筛选和分页影响。
+          账户接收和系统通知分别计时，缺回执时送达未知。展开下方采集覆盖和分钟时效可核对明细。</p>
+      </details>
       {timelineOpen && userId ? <TimelineReplay key={userId} userId={userId} /> : null}
       <div className={styles.controls} role="group" aria-label="时间线范围">
         <button type="button" aria-pressed={filters.scope === "today"} onClick={() => filter("scope", "today")}>仅看当日</button>

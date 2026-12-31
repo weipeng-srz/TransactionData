@@ -34,6 +34,16 @@
 
 **核对 16:00**　普通交易日，标为 15:55 的 5 分钟 K 线到 16:00 才完整。标为 16:00 的下一根覆盖盘后最初五分钟。原有[常规盘分钟](../web/app/lib/usMinuteSession.ts)按结束时间标记，16:00 仍对应常规盘末分钟。[扩展时段末笔](../web/app/lib/usSessionTrade.ts)则按实际成交时间单列，不能用它拼出一整根 K 线。
 
+## 怎样核对分钟信号
+
+在[分时行情](../web/app/components/RealtimeTradingPanel.tsx)的分钟信号旁查看常规报价、日 K、常规盘 1 分钟 K 和扩展报价各自的状态。展开这行可查看来源、时点、[收盘核验](../web/app/lib/dailyCloseReview.ts)说明和下一次确认条件。此处沿用个股页的核验结果，不会为了显示摘要请求四时段图。
+
+- 「此前交易日」指常规报价的交易日已过。即使上一日的分钟根数齐全，也不能用于当前交易日的实时 B/S。
+- 「有缺口」提示常规盘分钟缺失。当天从美东 09:31 开始的单源分钟须连续有效，不能用 5 分钟观察图或扩展报价补齐。双源补缺仍只供查看。
+- 「末根异价」表示同日核验发现末分钟收价与收盘价不同。日 K 可以独立定稿，分钟末根仍须核验。收盘后要取得有成交的常规末分钟和对应收盘时刻的常规报价，两者须按美元四位小数相符。提前收盘时按交易日历调整。
+
+暂停原因以分钟 B/S 旁的提示为准。单看 5 分钟图末根与页头报价的差异，无法判定 1 分钟证据是否存在缺口或异价。
+
 ## 接口与核验
 
 同域请求 [`GET /api/us-sessions?code=TSLA`](../web/app/api/us-sessions/route.ts) 只接受一个 `code` 参数。使用大写美股代码，如 `TSLA`，无需持仓键前缀。响应为 `Cache-Control: no-store`，只传输公开行情。字段以[数据类型](../web/app/lib/usSessionTypes.ts)为准。
@@ -57,6 +67,8 @@
 - [服务端](../web/app/lib/usSessionService.ts)采集总时限 8 秒。在同一分钟内，Worker 可按证券复用不足 10 秒的已完成结果，保留原 `asOf`。当正在交易的时段已有数据、最后一根的结束时间落后至少 20 分钟时，在 `issues` 中单列提醒。
 
 ### 验证
+
+在 `web/` 运行 `node --experimental-strip-types --test tests/{stock-chart-evidence,us-session-isolation}.test.mjs`。用[分时面板回归](../web/tests/stock-chart-evidence.test.mjs)核对前一交易日、异价、缺口和日 K 备用价，用[隔离回归](../web/tests/us-session-isolation.test.mjs)验证正常及提前收盘时，与常规末分钟同价且时间标签相同的 5 分钟盘后 K 仍不能确认分钟信号。
 
 在 `web/` 运行 `node --experimental-strip-types --test tests/us-session-*.test.mjs`。重点复查[时段边界与夏令时](../web/tests/us-session-clock.test.mjs)、[Robinhood 非插值记录](../web/tests/us-session-robinhood.test.mjs)、[Yahoo Finance 身份和时段](../web/tests/us-session-yahoo.test.mjs)、[跨日分组与去重](../web/tests/us-session-service.test.mjs)、[请求与重试](../web/tests/us-session-client.test.mjs)、[接口输入](../web/tests/us-session-api.test.mjs)和[信号隔离](../web/tests/us-session-isolation.test.mjs)。
 

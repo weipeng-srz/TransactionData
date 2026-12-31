@@ -141,6 +141,27 @@ test("daily export marks estimates and never uses a filtered or nonexistent prev
   assert.match(page.text(), /元 · 估算/);
 });
 
+test("stock header offers the resolved market identity and a public guest return path without auto-adding", async context => {
+  for (const user of [null, { id: "signed-in" }]) {
+    const page = harness({ user, query: "?stock=US:AAPL&tab=financials&finance=details&private=omit" });
+    context.after(page.unmount);
+    assert.equal(page.find("./components/StockWorkspaceHeader"), undefined);
+    await page.settle();
+    const target = page.find("./components/StockWorkspaceHeader").props.watchlist;
+    assert.equal(target.stock.code, "AAPL");
+    assert.equal(target.stock.market, "US");
+    assert.equal(target.stock.currency, "USD");
+    assert.equal(target.stock.name, "Apple");
+    if (user) assert.equal(target.loginHref, undefined);
+    else {
+      const url = new URL(target.loginHref, "https://example.test/");
+      assert.equal(url.pathname, "/login");
+      assert.equal(url.searchParams.get("next"), "/?stock=US%3AAAPL&tab=financials&finance=details");
+    }
+    assert.equal(page.writes.some(item => item.key === "ticklens.watchlist.v1"), false);
+  }
+});
+
 test("recent queries persist after render and ordinary stock links do not announce shared restoration", async (context) => {
   const page = harness(); context.after(page.unmount);
   await page.settle();
@@ -574,6 +595,35 @@ const articlesFor = (code) => [
   code + ",Test,入口,财经,来源,2026-10-20 14:00:00,1,中性,0,,,产品公告,报道,https://example.test/news,2026-10-20",
 ].join("\n");
 
+test("近期新闻按篇检索、按事件计分，筛选不改变来源、最新时间或评分窗口", async context => {
+  const code = "600519";
+  const newsCsv = [
+    "股票代码,检索入口,情绪倾向,新闻标题,原文链接,发布时间",
+    "600519,新浪搜索,中性,年度报告发布,https://example.test/news1,2026-10-20 09:01:00",
+    "600519,新浪搜索,中性,年度报告发布,https://example.test/copy,2026-10-20 10:15:00",
+    "600519,新浪搜索,中性,渠道调研,https://example.test/news2,2026-10-05",
+  ].join("\n");
+  const page = harness({
+    query: "?stock=600519&tab=news", user: null,
+    fetchImpl(endpoint) {
+      if (endpoint.includes("financials")) return jsonResponse({ ...libraries["./lib/financials"].emptyFinancialDataset(), code });
+      return textResponse(endpoint.includes("news") ? newsCsv : csv.replaceAll("AAPL", code));
+    },
+  });
+  context.after(page.unmount);
+  const tree = await page.settle();
+  const heading = /检索 3 篇，归并 2 个事件，日线评分窗口内 1 个事件/;
+  assert.match(page.text(), heading);
+  assert.match(page.text(), /近期 · .*新浪搜索.*最多 .*30.*篇.*最新发布 .*2026-10-20 10:15:00 北京时间.*2026-10-06 至 2026-10-20/);
+  assert.match(page.text(), /登录后核验巨潮公告原文/);
+  const search = page.nodes(tree).find(node => node.props?.["aria-label"] === "搜索新闻标题或来源");
+  search.props.onChange({ target: { value: "无匹配样本" } });
+  await page.settle();
+  assert.match(page.text(), heading);
+  assert.match(page.text(), /当前筛选条件下没有新闻/);
+  assert.equal(page.requests.filter(request => request.endpoint.includes("news")).length, 1);
+});
+
 function initialScreen(page) {
   const shell = page.find("StockInitialLoading");
   assert.ok(shell);
@@ -801,6 +851,33 @@ test("retrying failed sources keeps successful CN/US history, news and the resol
       assert.ok(page.requests.slice(full).some(item => item.endpoint.endsWith(suffix)));
     }
   }
+});
+
+test("guide retry restores growth evidence without reloading history or news", async context => {
+  let ready = false;
+  const page = harness({ fetchImpl(endpoint) {
+    if (endpoint.includes("lookup")) return jsonResponse({ code: "AAPL", name: "Apple", market: "US" });
+    if (endpoint.includes("news")) return textResponse(articlesFor("AAPL"));
+    if (!endpoint.includes("financials")) return textResponse(csv);
+    if (!ready) return { ...jsonResponse({ error: "财务超时" }), ok: false };
+    const financials = libraries["./lib/financials"].emptyFinancialDataset();
+    financials.analysis.periods = [{ reportDate: "2026-06-30", ttm: {}, ttmYoY: { revenue: 30 } }];
+    return jsonResponse({ ...financials, code: "AAPL", reports: [{ reportDate: "2026-06-30" }] });
+  } });
+  context.after(page.unmount);
+  await page.settle();
+  const guide = () => page.find("./components/BeginnerGuideCard").props;
+  const growth = () => guide().report.dimensions.find(item => item.key === "growth");
+  assert.equal(guide().financialState, "error");
+  assert.equal(growth().coverage, 0);
+  const start = page.requests.length;
+  ready = true;
+  guide().onRetry();
+  await page.settle();
+  assert.deepEqual(page.requests.slice(start).map(item => item.endpoint), ["/api/us-stock-financials"]);
+  assert.equal(guide().financialState, "success");
+  assert.equal(growth().coverage, 33);
+  assert.match(page.text(), /产品公告/);
 });
 
 test("研究评分在财务延迟或失败时注明暂评，取得同一证券财务后去掉提示", async context => {

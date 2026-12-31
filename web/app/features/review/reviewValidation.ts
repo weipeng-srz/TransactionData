@@ -17,6 +17,9 @@ export function reviewValidation(entry: ReviewEntry, completing: boolean): { err
   mark("code", "A 股代码须为 6 位数字且不含空格");
   mark("code", "美股代码须为最多 10 位的大写代码且不含空格");
   mark("title", "标题不能超过 300 字");
+  mark("qualitativeReason", "仅定性复核须关联证券，且不能包含报价或成交信息");
+  mark("qualitativeReason", "缺价原因须为 300 字以内的文字");
+  mark("qualitativeReason", "完成前请说明不记录价格的原因");
   for (const field of ["marketContext", "setup", "thesis", "wentWell", "lesson", "nextAction"] as const) {
     if (entry[field].length > 20000) mark(field, "单个文本字段不能超过 20000 字");
   }

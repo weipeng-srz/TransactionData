@@ -272,6 +272,55 @@ test("single source, another source, all and deselection retain the same session
   assert.equal(page.stats()[3], "486");
 });
 
+test("only a successful demo handoff warns about inherited filters and reset restores the audited file", async () => {
+  const page = pivotPage();
+  page.click("查看双股模拟样本");
+  page.select(0, "连续竞价");
+  page.select(1, "500 万及以上");
+  page.click("样本乙");
+  await page.upload(new File(["bad"], "错误.csv"));
+  assert.doesNotMatch(page.summary(), /沿用演示筛选/);
+  assert.match(page.summary(), /13 \/ 243 条/);
+  // The file shares its security and date with the selected demo.
+  await page.upload(new File([fixture()], "实际.csv"));
+  assert.match(page.summary(), /沿用演示筛选 · 时段、金额/);
+  assert.match(page.summary(), /连续竞价 · 500 万及以上.*1 \/ 4 条/);
+  assert.match(page.summary(), /金额核验 · 常规段金额相符/);
+  assert.equal(page.stats()[1], "-500.00");
+  page.click("重置筛选");
+  assert.deepEqual(page.filters(), ["", ""]);
+  assert.doesNotMatch(page.summary(), /沿用演示筛选/);
+  assert.match(page.summary(), /全部时段 · 全部金额.*4 \/ 4 条/);
+  assert.match(page.summary(), /金额核验 · 常规段金额相符/);
+  assert.equal(page.stats()[1], "-250.00");
+});
+
+test("the denominator follows the selected sources and each changed filter loses its demo label", async () => {
+  const page = pivotPage();
+  page.click("查看双股模拟样本");
+  page.select(0, "连续竞价");
+  page.select(1, "500 万及以上");
+  const a = new File([fixture()], "甲.csv");
+  const b = new File([fixture({ code: "600519" })], "乙.csv");
+  await page.upload(a, b);
+  assert.match(page.summary(), /2 \/ 8 条/);
+  page.click("测试,证券 600519");
+  assert.match(page.summary(), /1 \/ 4 条/);
+  page.select(0, "开盘集合竞价");
+  await page.upload(b);
+  assert.match(page.summary(), /沿用演示筛选 · 金额/);
+  assert.match(page.summary(), /0 \/ 4 条.*没有匹配的切片/);
+  page.select(1, "不足 50 万");
+  assert.doesNotMatch(page.summary(), /沿用演示筛选/);
+  page.click("全部明细");
+  assert.match(page.summary(), /开盘集合竞价 · 不足 50 万.*2 \/ 8 条/);
+  page.click("清空");
+  page.click("查看双股模拟样本");
+  await page.upload(a);
+  assert.doesNotMatch(page.summary(), /沿用演示筛选/);
+  assert.match(page.summary(), /4 \/ 4 条/);
+});
+
 test("raw slices return to the first row on each page change without moving the horizontal scroll position", () => {
   const page = pivotPage();
   page.click("查看双股模拟样本");

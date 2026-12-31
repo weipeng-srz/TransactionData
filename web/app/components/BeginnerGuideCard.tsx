@@ -34,23 +34,35 @@ export default function BeginnerGuideCard({
   dataWarnings,
   newsCount,
   drawdown,
+  financialState,
+  onRetry,
+  busy,
 }: {
   report: StockScoreReport;
   stockName: string;
   dataWarnings: number;
   newsCount: number;
   drawdown?: number | null;
+  financialState: "idle" | "loading" | "error" | "success" | "fund";
+  onRetry: () => void;
+  busy: boolean;
 }) {
   const riskProfile = useSyncExternalStore(subscribeRiskProfile, readRiskProfile, () => "balanced");
-  const strongest = useMemo(() => [...report.dimensions].sort((left, right) => right.score - left.score)[0], [report.dimensions]);
-  const weakest = useMemo(() => [...report.dimensions].sort((left, right) => left.score - right.score)[0], [report.dimensions]);
+  const covered = useMemo(() => report.dimensions.filter(item => item.coverage > 0)
+    .sort((left, right) => left.score - right.score), [report.dimensions]);
+  const weakest = covered[0];
+  const strongest = covered.at(-1);
 
   const updateRiskProfile = (value: RiskProfile) => {
     try { accountStorage.setItem(riskProfileStorageKey, value); } catch { /* The selection remains available for this page. */ }
     window.dispatchEvent(new Event(riskProfileEvent));
   };
 
-  const growth = report.dimensions.find((item) => item.key === "growth");
+  const growth = covered.find((item) => item.key === "growth");
+  const growthGap = financialState === "fund" ? "基金不适用公司财报。"
+    : financialState === "loading" ? "正在读取财务数据，暂不判断增长趋势。"
+    : financialState === "error" ? "未取得财务数据，暂不判断增长趋势。"
+    : "缺少可比的增长指标，暂不判断增长趋势。";
   const topics = {
     risk: {
       label: "回撤与证据缺口",
@@ -58,12 +70,13 @@ export default function BeginnerGuideCard({
       detail: `评分证据覆盖 ${report.coverage}% · ${dataWarnings} 条质量提示 · 本期可用新闻 ${newsCount} 条`,
     },
     growth: {
-      label: "增长与失效条件", value: growth?.summary || "增长证据待补",
-      detail: `若增长放缓或${weakest?.label || "主要指标"}进一步走弱，当前判断可能失效。`,
+      label: "增长与失效条件", value: growth ? `${growth.summary} · 覆盖 ${growth.coverage}%` : "暂无增长证据",
+      detail: growth ? `若增长放缓或${weakest.label}进一步走弱，当前判断可能失效。` : growthGap,
     },
     evidence: {
       label: "证据与最大短板",
-      value: `${strongest?.label ?? "综合证据"}相对较强 · ${weakest?.label ?? "风险数据"}需要核验`,
+      value: !strongest ? "暂无可比较的证据" : strongest.score === weakest.score
+        ? "现有证据不足以区分强弱" : `${strongest.label}相对较强 · ${weakest.label}需要核验`,
       detail: report.signal.headline,
     },
   };
@@ -93,6 +106,8 @@ export default function BeginnerGuideCard({
           <span><b>{index + 1}</b>{topic.label}</span>
           <strong>{topic.value}</strong>
           <p>{topic.detail}</p>
+            {topic === topics.growth && !growth && financialState === "error" &&
+              <button type="button" className={styles.retry} disabled={busy} onClick={onRetry}>重试财务数据</button>}
         </article>)}
       </div>
       <footer className={styles.foot}>

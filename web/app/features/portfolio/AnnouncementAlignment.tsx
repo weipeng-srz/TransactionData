@@ -56,12 +56,14 @@ export default function AnnouncementAlignment({ stockKey, date, time }: { stockK
     setOpen(event.currentTarget.open);
     if (!event.currentTarget.open) setResult(null);
   }}>
-    <summary>{time === undefined ? <>核验 <time>{date}</time> <span>前后公告原文与进展</span></> : "公告与信号时间对照"}</summary>
+    <summary>{time === undefined ? <>核验 <time>{date}</time> <span>前后公告原文与进展</span> <span>· 巨潮资讯网 · 不参与评分</span></> : "公告与信号时间对照"}</summary>
+    {time === undefined && <p>行情日前后各一天，最晚到今天。仅查询首批 30 份，新闻报道不能代替原始披露。</p>}
     {!covered || feed?.state === "not-covered" ? <p>该市场或证券暂无可核验的公告源。</p>
       : !current ? <p role="status">正在查询巨潮资讯网公告。</p>
       : !feed ? <p role="status">公告源暂不可用。<button type="button" onClick={() => { setResult(null); setRetry((attempt) => attempt + 1); }}>重试</button></p>
       : <>
         <p>巨潮资讯网披露原文 · <time>{feed.from}</time> 至 <time>{feed.to}</time>。阶段和最早时间以本查询窗口为准。</p>
+        {time === undefined && feed.items.length > 0 && <p>{disclosureCoverage(feed)}</p>}
         {feed.truncated && <p className={styles.warning}>部分公告未返回或未通过核验，当前列表可能不完整。</p>}
         {feed.items.length ? <ul>
           {feed.items.map((item) => {
@@ -85,7 +87,18 @@ export default function AnnouncementAlignment({ stockKey, date, time }: { stockK
               </details> : null}
             </li>;
           })}
-        </ul> : !feed.truncated && <p>巨潮在该日期范围内暂无可展示的原始公告。</p>}
+        </ul> : !feed.truncated && <p role="status">巨潮在该日期范围内暂无可展示的原始公告，不能据此确认没有披露。</p>}
       </>}
   </details>;
+}
+
+function disclosureCoverage(feed: HoldingAnnouncementFeed) {
+  // Group timestamps identify the earliest disclosure. Inspect every document
+  // before reporting the latest, preserving day-only precision when needed.
+  const documents = feed.items.flatMap(item => item.disclosures ?? [item]);
+  const date = documents.reduce((last, doc) => doc.disclosureDate > last ? doc.disclosureDate : last, "");
+  const stamps = documents.filter(doc => doc.disclosureDate === date).map(doc => doc.publishedAt ?? "");
+  const stamp = stamps.includes("") ? "" : stamps.sort().at(-1);
+  const time = stamp ? ` ${exchangeClock("CN", new Date(stamp)).time} 北京时间` : "（时刻不全）";
+  return `匹配 ${documents.length} 份原文，归并 ${feed.items.length} 个事件 · 最新披露 ${date}${time}`;
 }

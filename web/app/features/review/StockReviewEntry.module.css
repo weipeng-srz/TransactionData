@@ -44,6 +44,7 @@
 .legacy > summary::marker, .legacy > summary:hover, .legacy[open] > summary { color: var(--apple-accent); }
 .legacy[open] { padding-bottom: 16px; }
 .researchTools { padding-top: 12px; border-top: 1px solid var(--apple-border); }
+.researchTools > small { flex-basis: 100%; grid-column: 1 / -1; color: var(--apple-secondary); line-height: 1.6; }
 .researchTools > [role="status"] { flex-basis: 100%; margin: 0; color: var(--apple-secondary); line-height: 1.7; }
 .legacyNotes { margin-top: 16px; color: var(--apple-secondary); font-size: 13px; line-height: 1.75; min-width: 0; overflow-wrap: anywhere; }
 .legacyNotes > div { padding: 12px 0; border-top: 1px solid var(--apple-border); font-variant-numeric: tabular-nums; }

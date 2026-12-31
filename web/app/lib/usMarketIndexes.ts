@@ -170,6 +170,20 @@ function checkPhaseQuote(phase: USMarketPhase, proxy: boolean, updatedAt: string
   return undefined;
 }
 
+/** A retained proxy must also age out on screen, independently of cash breadth. */
+export function currentProxyIssue(quote: USIndexSessionQuote, now: Date) {
+  return quote.phaseIssue ?? checkPhaseQuote(quote.phase, quote.phaseIsProxy, quote.phaseUpdatedAt, quote.phaseChangePct, now);
+}
+
+/** Don't infer a year from an unverified close remaining on screen over New Year. */
+export function knownUSCashTime(quote: USIndexSessionQuote, collected: Date) {
+  const date = quote.phase === "盘中" ? exchangeClock("US", collected).date
+    : quote.closeLabel === "最近现货收盘" ? latestCashSession(collected) : undefined;
+  if (!date) return undefined;
+  const epoch = usCashEpoch(quote.cashUpdatedAt, date.slice(0, 4));
+  return epoch <= collected.getTime() && exchangeClock("US", new Date(epoch)).date === date ? epoch : undefined;
+}
+
 // Open breadth compares simultaneous cash observations. The separate, more
 // permissive sentiment/proxy thresholds in checkPhaseQuote do not apply here.
 export const openBreadthMaxAgeMs = 20 * 60_000;

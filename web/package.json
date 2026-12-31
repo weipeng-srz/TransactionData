@@ -24,6 +24,7 @@
     "build": "WRANGLER_LOG_PATH=.wrangler/wrangler.log vinext build",
     "start": "WRANGLER_LOG_PATH=.wrangler/wrangler.log vinext start",
     "test": "pnpm run build && node --experimental-strip-types --test --test-concurrency=3 tests/*.test.mjs",
+    "test:e2e": "playwright test --config e2e/playwright.config.mjs",
     "backtest:main-force-intent": "node --experimental-strip-types scripts/backtest-main-force-intent.mjs",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "monitor": "node scripts/monitor.mjs",
@@ -43,6 +44,7 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "1.37.1",
+    "@playwright/test": "1.62.1",
     "@tailwindcss/postcss": "4.2.1",
     "@types/node": "26.1.1",
     "@types/react": "19.2.14",

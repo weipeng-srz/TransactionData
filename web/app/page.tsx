@@ -77,7 +77,7 @@ import {
   type NewsSentiment,
   type ParsedNewsDataset,
 } from "./lib/news";
-import { groupNewsEvents, type NewsEvent } from "./lib/newsEvents";
+import { groupNewsEvents, newsCoverage, newsWindowRange, recentNewsLimit, type NewsEvent } from "./lib/newsEvents";
 import {
   emptyFinancialDataset,
   type FinancialDataset,
@@ -838,11 +838,11 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
   const newsWindow = useMemo(() => {
     const cutoff = latestDaily?.date ?? "";
     const eligible = selectedNews.filter((item) => newsAgeDays(item.publishedAt, cutoff) != null);
-    const reports = selectedNews.flatMap((item) => item.reports ?? [item]);
-    const last = reports.reduce((date, item) => item.publishedAt > date ? item.publishedAt : date, "");
+    const coverage = newsCoverage(selectedNews);
     const zone = selectedMarket === "US" ? "美东时间" : "北京时间";
-    const summary = `检索 ${reports.length} 条 · 最新 ${last ? last + " " + zone : "无"} · 日线评分窗口内 ${eligible.length} 条`;
-    return { cutoff, count: eligible.length, summary, last, zone };
+    const windowLabel = cutoff ? `日线评分窗口内 ${eligible.length} 个事件` : "日线评分窗口待核验";
+    const summary = `检索 ${coverage.articles} 篇，归并 ${selectedNews.length} 个事件，${windowLabel}`;
+    return { ...coverage, cutoff, count: eligible.length, summary, windowLabel, zone };
   }, [latestDaily?.date, selectedNews, selectedMarket]);
   const visibleNews = useMemo(() => {
     const events = groupNewsEvents(selectedNews, newsFilter);
@@ -1144,7 +1144,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
           throw new Error(`行情：${message}`);
         });
 
-      const newsPayload = { code: normalizedCode, limit: 30 };
+      const newsPayload = { code: normalizedCode, limit: recentNewsLimit };
       const newsTask = !needNews ? Promise.resolve() : requestCsv(endpoints.news, newsPayload, "获取新闻数据失败")
         .then(({ csv, cachedAt }) => {
           if (requestVersion !== requestVersionRef.current) return;
@@ -1156,7 +1156,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
           rememberRecentStock(resultCode, resultName, market);
           setNewsLoad({
             phase: "success", cachedAt,
-            detail: `${parsed.items.length.toLocaleString("zh-CN")} 条新闻已加载，舆情已更新`,
+            detail: `已加载 ${parsed.items.length.toLocaleString("zh-CN")} 个新闻事件，舆情已更新`,
           });
           setFreshness((current) => ({ ...current, news: cachedAt ?? new Date().toISOString() }));
           reportTelemetry("news_success", performance.now() - sourceStartedAt);
@@ -1577,6 +1577,10 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
       <div className={workspaceStyles.content}>
       <StockWorkspaceHeader
         backLabel={user ? "我的工作台" : "股票查询"}
+        watchlist={!isDemo && resolvedStock && stockRouteKey(resolvedStock) === stockRouteKey(selectedIdentity) ? {
+          stock: { ...selectedIdentity, name: selectedName || resolvedStock.name || selectedCode },
+          loginHref: user ? undefined : `/login?next=${encodeURIComponent(authReturnPath)}`,
+        } : undefined}
         extended={selectedMarket === "US" && !backupQuote && displaySnapshot ? currentExtendedQuote(displaySnapshot, Boolean(staleQuote)) : null}
         name={selectedName || selectedCode} code={selectedCode} market={marketLabel(selectedMarket)}
         status={`${closeQuoteLabel} · ${sidebarMarketStatus}`} quoteStamp={quoteEvidence.stamp} navigation={navigation}
@@ -1656,7 +1660,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
             {dataset.priceBasis && <span>{dataset.priceBasis}</span>}
           </summary>
           <div className={workspaceStyles.metadata}>
-            {newsLoad.phase === "success" && <span>评分窗口内新闻 {newsWindow.count} 条</span>}
+            {newsLoad.phase === "success" && <span>{newsWindow.windowLabel}</span>}
             <span>报价 · {displaySnapshot?.source ?? marketSourceLabel}</span><span>{dataset.dataLevel}</span>
             <span>历史区间 · {firstRow?.date ?? "—"} → {lastRow?.date ?? "—"}</span>
           </div>
@@ -1738,6 +1742,9 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
           <BeginnerGuideCard
             report={stockScore}
             stockName={selectedName || selectedCode}
+            financialState={showFund ? "fund" : financialLoad.phase}
+            onRetry={retrySources}
+            busy={busy}
             dataWarnings={dataset.quality.warnings.length}
             newsCount={newsWindow.count} drawdown={riskMetrics.maxDrawdown}
           />
@@ -2096,6 +2103,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
             {dailySignalSeries.records.map((signal) => <SignalInspection key={signal.key} signal={signal} currency={selectedIdentity.currency} source={dailySignalSeries.source} />)}
           </details> : null}
           <RealtimeTradingPanel appearance={appearance} userId={user?.id} snapshot={displaySnapshot} priceReview={priceReview} minuteSignals={activeRealtime?.minutes} minutesStale={activeRealtime?.view.minutesStale} lastDailyDate={latestDaily?.date}
+            usDailyReview={selectedMarket === "US" ? { close: closeReview, history: retainedClose?.history ?? dataset.dailyHistory, retained: Boolean(retainedClose) } : undefined}
             minuteIssue={activeRealtime?.view.minuteIssue}
             signalPauseReason={quoteConflict ? "多源报价冲突" : closeReview.conflict ? "收盘价冲突"
               : closeReview.pendingUSClose ? "等待收盘价核验" : undefined}
@@ -2129,7 +2137,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
         <SignalBacktestCard backtest={signalBacktest} benchmarkName={benchmarkPending ? benchmarkName + "（复权待核验，已排除）" : benchmarkName} market={selectedMarket}
           stockStatus={stockStatus} benchmarkStatus={benchmarkStatus} benchmarkDetail={benchmarkDetail}
           trendStudy={!pricePending && dailyCandles.length ? <TrendStudy key={selectedHoldingKey}
-            candles={dailyCandles} benchmark={benchmarkCandles} market={selectedMarket}
+            candles={dailyCandles} benchmark={benchmarkCandles} benchmarkCode={benchmarkCode} market={selectedMarket}
             code={selectedCode} name={dataset.stockNames[selectedCode] ?? ""} fee={roundTripCostPct} /> : null}
           dailyCandles={dailyCandles} dailyGuides={dailyIndicators.guidePoints}
           priceBasis={dataset.priceBasis ?? ""} onCostChange={setRoundTripCostPct}>
@@ -2168,6 +2176,7 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
             {hasSavedView && <AppSelect aria-label="已保存的研究视图" value={viewIndex} onChange={(event) => setViewIndex(Number(event.target.value))}>
               {savedViews.map((item, index) => <SelectOption key={item.savedAt} value={index}>{item.title || item.code} · {item.rule || "旧版"}</SelectOption>)}
             </AppSelect>}
+            <small>账户保存图表视图与参数。要保留日 K 版本或趋势实验参数，请在「模型与风险」中分别导出。</small>
           </>}
         /> : <MemberNotice next={authReturnPath} feature="交易复盘" />}
       </WorkspacePanel>
@@ -2177,7 +2186,11 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
         <div className="section-heading news-heading">
           <div>
             <h3>舆情资讯</h3>
-            <p className="study-note">{newsWindow.summary} · 评分截至 {newsWindow.cutoff || "行情日待核验"}</p>
+            {newsLoad.phase === "success" ? <>
+              <p className="study-note">{newsWindow.summary}</p>
+              <p className="study-note">近期 · {newsWindow.source} · 最多 {recentNewsLimit} 篇 · 最新发布 {newsWindow.last ? `${newsWindow.last} ${newsWindow.zone}` : "未取得"}</p>
+              <p className="study-note">仅窗口内事件参与日线评分 · {newsWindowRange(newsWindow.cutoff)}{newsLoad.cachedAt && " · 只读缓存"}</p>
+            </> : <p className="study-note">{newsLoad.detail}</p>}
           </div>
           <div className="news-heading-actions">
             {selectedNews.length > 0 && <input className="news-search" type="search" aria-label="搜索新闻标题或来源" placeholder="搜索标题或来源"
@@ -2199,8 +2212,9 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
         </div>
         {selectedMarket === "CN" && /^[036]\d{5}$/.test(selectedCode) && newsWindow.cutoff
           ? <HistoricalNews key={selectedCode + newsWindow.cutoff} code={selectedCode} cutoff={newsWindow.cutoff} /> : null}
-        {user && selectedMarket === "CN" && /^[036]\d{5}$/.test(selectedCode) && newsWindow.cutoff
-          ? <AnnouncementAlignment stockKey={selectedCode} date={newsWindow.cutoff} /> : null}
+        {selectedMarket === "CN" && /^[036]\d{5}$/.test(selectedCode) && newsWindow.cutoff &&
+          (user ? <AnnouncementAlignment stockKey={selectedCode} date={newsWindow.cutoff} /> :
+            <p className="study-note"><a href={`/login?next=${encodeURIComponent(authReturnPath)}`}>登录后核验巨潮公告原文</a> · 行情日前后各一天，最晚到今天。报道不能代替原始披露，公告查询不参与评分。</p>)}
         {newsDataset.items.length > 0 ? (
           <div className="news-layout">
             <aside className="news-summary-panel">
@@ -2208,24 +2222,23 @@ function StockAnalysisPage({ initialStockCode, order, onBackHome, onOpenStock, l
               <strong className={sentimentClass(newsDataset.summary.tone)}>{newsDataset.summary.tone}舆情</strong>
               <span className="news-score">综合分 {newsDataset.summary.averageScore >= 0 ? "+" : ""}{newsDataset.summary.averageScore.toFixed(3)}</span>
               <dl>
-                <Detail label="归并后新闻" value={String(newsDataset.summary.total)} />
-                <Detail label="检索入口" value={String(newsDataset.summary.portals)} />
-                <Detail label={`最新发布 · ${newsWindow.zone}`} value={newsWindow.last || "—"} />
+                <Detail label="综合分样本" value={`近期 ${newsDataset.summary.total} 个事件`} />
+                <Detail label="检索入口" value={`${newsDataset.summary.portals} 个`} />
                 <Detail label="跳过异常记录" value={String(newsDataset.skipped)} />
               </dl>
               <div className={workspaceStyles.newsSummary}><span>正面 {newsDataset.summary.positive}</span><span>中性 {newsDataset.summary.neutral}</span><span>负面 {newsDataset.summary.negative}</span></div>
-              <p>筛选后 {visibleNews.length} 个事件 · 观点以原文为准</p>
+              <p>筛选后 {visibleNews.length} 组相关报道 · 观点以原文为准</p>
               <details className={workspaceStyles.newsSources}>
                 <summary>新闻归并与评分范围</summary>
                 <p>同一原文、公告或可核对的交易和人事变动归为一个事件。中性表示未识别出明确情绪，消息仍可能有重要影响。</p>
-                <p>日线评分参考行情日及此前 14 天。更新的报道仍在列表展示，历史预测只取当时已发布的报道。</p>
+                <p>综合分涵盖全部近期事件，日线评分参考行情日及此前 14 天。列表可合并同一事件的多次进展，筛选不改变评分。历史预测只取当时已发布的报道。</p>
               </details>
             </aside>
             <div className="news-feed" aria-live="polite">
               {visibleNews.length > 0 ? (viewMode === "basic" && !newsExpanded ? visibleNews.slice(0, 3) : visibleNews).map((event) => (
                 <NewsArticle key={event.key} event={event} market={selectedMarket} />
               )) : <div className="news-empty-filter"><p>当前筛选条件下没有新闻。</p><button className="retry-button" type="button" onClick={() => { setNewsFilter("全部"); setNewsQuery(""); }}>查看全部新闻</button></div>}
-              {viewMode === "basic" && visibleNews.length > 3 ? <button className="basic-news-more" type="button" onClick={() => setNewsExpanded((value) => !value)}>{newsExpanded ? "收起新闻列表" : `查看全部 ${visibleNews.length} 个事件`}</button> : null}
+              {viewMode === "basic" && visibleNews.length > 3 ? <button className="basic-news-more" type="button" onClick={() => setNewsExpanded((value) => !value)}>{newsExpanded ? "收起新闻列表" : `查看全部 ${visibleNews.length} 组相关报道`}</button> : null}
             </div>
           </div>
         ) : (

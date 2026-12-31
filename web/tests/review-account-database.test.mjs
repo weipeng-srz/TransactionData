@@ -92,6 +92,28 @@ const write = (userId, value, overrides = {}) => ({
 });
 const put = (fetcher, body) => fetcher("/api/account-data", { method: "PUT", body: JSON.stringify(body) });
 
+test("qualitative reviews survive a database reopen while conflicting prices and fills cannot replace them", async t => {
+  const api = database(t);
+  const account = await api.register("qualitative");
+  const note = {
+    ...createReviewEntry("2026-01-12", { market: "US", code: "AAPL", name: "苹果" }),
+    status: "complete", kind: "observation", title: "核查公告", thesis: "等待披露", lesson: "明确范围",
+    nextAction: "回看披露", qualitativeReason: "未取得观察时点报价",
+  };
+  const state = journal();
+  state.entries.push(note);
+  const save = (entries, revision) => put(account.fetch, write(account.user.id, { ...state, entries }, { revision }));
+  assert.equal((await save(state.entries, 0)).status, 200);
+  api.reopen();
+  for (const patch of [{ operationPrice: 120 }, { quantity: 1 }, { qualitativeReason: " " }, { kind: "trade" }]) {
+    assert.equal((await save([{ ...note, ...patch }], 1)).status, 400);
+  }
+  const reloaded = createAccountStorageClient(account.fetch);
+  await reloaded.hydrate(account.user.id);
+  assert.deepEqual(readJournal(reloaded.storage), state);
+  assert.equal(api.rows()[0].revision, 1);
+});
+
 test("complete reviews, operation prices, rule snapshots and strategies survive database reopening", async (t) => {
   const api = database(t);
   const alice = await api.register("alice");

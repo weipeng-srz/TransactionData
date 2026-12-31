@@ -10,6 +10,7 @@ import { roundStatus } from "../app/lib/candidateValidation.ts";
 import * as ranking from "../app/lib/scanRanking.ts";
 import * as assessment from "../app/lib/screenerAssessment.ts";
 import * as scanRecovery from "../app/features/screener/scanRecovery.ts";
+import * as poolEvidence from "../app/features/screener/researchPoolEvidence.ts";
 import { GET } from "../app/api/screener/route.ts";
 import { fetchText } from "../app/lib/screenerData.ts";
 import { fetchUSDailyRows } from "../app/lib/usStockMarket.ts";
@@ -210,6 +211,7 @@ function pageHarness({ cache, view = "candidates", browser, storage, account } =
       if (name.includes("browserCache")) return cache ?? { readCachedText: async () => null, writeCachedText: async () => {} };
       if (name.endsWith("useCandidateQuotes")) return { useCandidateQuotes: () => undefined };
       if (name.endsWith("scanRecovery")) return scanRecovery;
+      if (name.endsWith("researchPoolEvidence")) return poolEvidence;
       if (name.endsWith("screenerScan")) return { readScanStream };
       if (name.endsWith("scanRanking")) return ranking;
       if (name.endsWith("screenerAssessment")) return assessment;
@@ -579,6 +581,48 @@ test("Beijing quotes remain visible while unsupported watchlist and stock-detail
   const details = drawer.type(drawer.props);
   assert.match(elementText(details), /北交所.*暂未覆盖.*加入研究观察池/);
   assert.doesNotMatch(elementText(details), /加入自选|查看完整个股分析|核验中/);
+});
+
+test("pool captures the selected score before refresh and preserves its evidence through save, edit, renewal and reload", async context => {
+  const key = "ticklens.screener-research-pool.v1";
+  const values = new Map();
+  const storage = { getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v) };
+  const feed = await pagePayload(context, "US");
+  feed.quoteStatus = "日 K 滞后 · 最近已收盘交易日 2026-12-30";
+  feed.diagnostics.round = { token: "private-token", startedAt: feed.fetchedAt, expiresAt: "2026-12-30T12:00:00Z" };
+  const stock = feed.opportunities[0];
+  const page = pageHarness({ storage });
+  page.set("market", "US");
+  page.set("feeds", { US: feed });
+  page.set("loadingMarket", null);
+  const component = name => findElement(page.render(), item => item.type === name || item.type?.name === name).props;
+  component("MobileOpportunityCard").onObserve();
+  const later = { ...feed, quoteStatus: "新批次", tradeDate: "2026-12-30", opportunities: [] };
+  page.set("feeds", { US: later });
+  const editor = component("PoolEditor");
+  editor.onSave({ ...editor.entry, hypothesis: "观察成交量" });
+  const first = JSON.parse(values.get(key))[0];
+  assert.equal(first.score, stock.score);
+  assert.equal(first.scoreEvidence.evaluationDate, stock.audit.evaluationDate);
+  assert.equal(first.scoreEvidence.modelVersion, stock.audit.modelVersion);
+  assert.equal(first.scoreEvidence.quoteStatus, feed.quoteStatus);
+  assert.equal(first.scoreEvidence.source, feed.source);
+  assert.equal(first.scoreEvidence.fetchedAt, feed.fetchedAt);
+  assert.doesNotMatch(values.get(key), /private-token|新批次/);
+  component("ResearchPoolView").onEdit(page.get("researchPool")[0]);
+  const editing = component("PoolEditor");
+  editing.onSave({ ...editing.entry, hypothesis: "复核成交量" });
+  component("ResearchPoolView").onRenew(page.get("researchPool")[0]);
+  const page2 = pageHarness({ storage, browser: {} });
+  page2.render();
+  const cleanup = page2.initStorage();
+  await setImmediate();
+  const [reopened] = page2.get("researchPool");
+  assert.ok(reopened.renewedAt);
+  assert.equal(reopened.addedAt, first.addedAt);
+  assert.equal(reopened.hypothesis, "复核成交量");
+  assert.deepEqual(JSON.parse(JSON.stringify(reopened.scoreEvidence)), first.scoreEvidence);
+  cleanup?.();
 });
 
 test("named presets restore the full selection and new notifications never reuse a pool undo", async context => {

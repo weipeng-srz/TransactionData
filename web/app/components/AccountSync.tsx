@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import Link from "next/link";
 import {
   accountStorage, combineAccountJournal, compareAccountStorageKey, getAccountStorageStatus, getConfirmedAccountEntry,
   listAccountStorageKeys, subscribeAccountStorage, type AccountComparison,
@@ -142,7 +143,10 @@ export function AccountSyncHistory() {
   return <section className={styles.accountCard} aria-labelledby="data-heading">
     <div className={styles.cardHeading}>
       <h2 id="data-heading">数据同步与备份</h2>
-      {!!rows.length && <p>仅备份本窗口已确认的服务器版本。文件含个人数据，请妥善保管。</p>}
+      {!!rows.length && <>
+        <p>整包仅含本窗口已确认的服务器版本，保留删除标记，不含完整信号库。文件含个人数据，请妥善保管。</p>
+        <p>在<Link href="/review">复盘中心</Link>选择「导入备份」，可从同账户整包中提取复盘、规则与策略，其他类别不会导入。整包超过 8 MiB 时请单独备份该项（v1，不含账户标识）。</p>
+      </>}
     </div>
     {status.userId && <PositionRecovery key={status.userId} userId={status.userId} entries={entries} pending={status.pending > 0} />}
     {!rows.length ? <p className={styles.emptyHistory}>暂无同步记录。保存自选、持仓或复盘后，可在这里查看版本和下载备份。</p> : <>

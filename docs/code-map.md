@@ -15,12 +15,25 @@
 
 | 任务 | 实现和验证 |
 | --- | --- |
-| 查 8 个页面、27 个应用 API、5 个本机服务路径 | [接口矩阵](../web/tests/api-endpoint-matrix.test.mjs)、[应用路由](../web/app/api)、[Worker](../web/worker/index.ts)、[监控接口](../web/app/lib/monitorService.ts) |
+| 查 8 个页面、29 个应用 API、5 个本机服务路径 | [接口矩阵](../web/tests/api-endpoint-matrix.test.mjs)、[应用路由](../web/app/api)、[Worker](../web/worker/index.ts)、[服务路径清单](../web/worker/monitorRoutes.ts)、[监控接口](../web/app/lib/monitorService.ts) |
+| 离线浏览器回归 | [六条工作流](../web/e2e/workbench.spec.mjs)、[固定响应](../web/e2e/fixtures.mjs)、[本地 Worker 与临时 D1](../web/e2e/worker.mjs)、[Playwright 配置](../web/e2e/playwright.config.mjs)、[执行说明](ai/verification.md#离线浏览器回归) |
 | 请求限制、非 UTF-8 输入、重复参数、读取超时 | [requestBody.ts](../web/app/lib/requestBody.ts) → [boundedText.ts](../web/app/lib/boundedText.ts) 和 [requestDeadline.ts](../web/app/lib/requestDeadline.ts) → [输入回归](../web/tests/api-request-integrity.test.mjs) |
 | 上游来源、降级和复用 | [数据来源](data-sources.md)、[沪深适配器回归](../web/tests/cn-provider-integrity.test.mjs)、[美股适配器回归](../web/tests/us-provider-integrity.test.mjs)、[财报回归](../web/tests/financial-integrity.test.mjs) |
 | 两市行情异常与恢复 | [Worker 复用](../web/app/lib/marketSnapshotCache.ts)、[美股分钟归档](../web/app/lib/usMinuteArchive.ts) → [上游超时与恢复](../web/tests/market-upstream-resilience.test.mjs)。[共享行情](../web/app/lib/realtimeFeed.ts) → [分钟隔离和缓存淘汰](../web/tests/realtime-resilience.test.mjs)。[个股页](../web/app/page.tsx) → [分支重试与收盘复核](../web/tests/stock-page-lifecycle.test.mjs) |
 | 导航、按钮与表单 | [全站导航](../web/app/components/SiteBanner.tsx)、[工作区页签](../web/app/components/WorkspaceTabs.module.css)、[共享控件与交互状态](../web/app/apple-refinement.css)、[个股布局](../web/app/experience.css)、[个股页头](../web/app/components/StockWorkspaceHeader.tsx)、[概览](../web/app/components/BeginnerGuideCard.tsx)、[交易输入](../web/app/components/TradeFields.tsx)、[动效回归](../web/tests/hover-motion.test.mjs) |
 | 页面状态、恢复、请求延迟 | [2026-12-28 验收记录](review-2026-12-28.md)含分场景方法、实源异常、接口覆盖和验证边界 |
+
+## 跨页面工作流与回归
+
+| 场景 | 入口与验证 |
+| --- | --- |
+| F01 / F06 / F08 收藏与资料缺口 | [自选位置与显式置顶](../web/app/hooks/useWatchlistPosition.ts)由个股头部和搜索面板共用。[新手提示](../web/app/components/BeginnerGuideCard.tsx)与[八维评分](../web/app/components/StockScoreCard.tsx)核对缺项。见[组件回归](../web/tests/stock-entry-guidance.test.mjs)和[搜索交互](../web/tests/mobile-banner-behavior.test.mjs)。 |
+| F03 / F08 行情到实验 | [成交透视](../web/app/trade-pivot/page.tsx)与[筛选测试](../web/tests/trade-pivot.test.mjs)。[分钟信号](../web/app/components/RealtimeTradingPanel.tsx)与[时段隔离](../web/tests/us-session-isolation.test.mjs)。[实验参数](../web/app/components/TrendStudy.tsx)与[独立摘要测试](../web/tests/trend-study.test.mjs)。 |
+| F04 / F05 原始证据 | [财报依据](../web/app/components/FinancialDashboard.tsx)及[交互用例](../web/tests/financial-dashboard.test.mjs)。[新闻统计](../web/app/lib/newsEvents.ts)中的 `newsCoverage` 和 `newsWindowRange`、[展示与评分范围测试](../web/tests/news-coverage.test.mjs)。 |
+| F06 / F07 工作台 | [刷新批次](../web/app/components/PortfolioHome.tsx)、[日历待核原因](../web/app/features/portfolio/earningsChecks.ts)与[原位对账](../web/app/features/portfolio/ExecutionPreview.tsx)。见[工作台交互](../web/tests/portfolio-home-ui.test.mjs)、[收益明细](../web/tests/portfolio-detail-experience.test.mjs)和[风险覆盖](../web/tests/portfolio-risk.test.mjs)。 |
+| F08 本机采集 | [只读入口](../web/scripts/monitor.mjs) → [按市场日聚合](../web/app/lib/monitorQuality.ts) → [命令测试](../web/tests/monitor-health.test.mjs)和[只读服务测试](../web/tests/monitor-service.test.mjs)。 |
+| F10 / F11 比较条件 | [入池证据](../web/app/features/screener/researchPoolEvidence.ts) → [研究池展示](../web/app/features/screener/ResearchPoolView.tsx)与[对照测试](../web/tests/screener-views.test.mjs)。[全球报价展示](../web/app/features/global-markets/format.ts)的 `cashEvidence` 供地图和区域共用。见[页面回归](../web/tests/global-market-view.test.mjs)。 |
+| F12 / F13 定性复核和整包提取 | [记录与解析](../web/app/lib/tradingJournal.ts)、[编辑器](../web/app/features/review/ReviewEditor.tsx)、[导入预览](../web/app/features/review/ReviewWorkspace.tsx)。见[账户重开](../web/tests/review-account-database.test.mjs)和[备份、筛选与预填](../web/tests/review-workspace.test.mjs)。 |
 
 ## 目录与职责
 
@@ -280,7 +293,8 @@ ReviewWorkspace → readJournal(accountStorage) → 记录/策略/规则视图
   → 到期复核时由 ReviewFollowUp 选择引用与判定 → followUpReview 追加历史
   → saveJournal / 草稿键 → accountStorage → account-data API
   → API 再次 parseJournal 校验 → D1
-备份 JSON → parseJournal → previewBackup / mergeJournal → 预览新增、重复与冲突
+备份 JSON → parseJournalBackup（整包校验账户与确认信息，只提取未删除的复盘项）
+  → parseJournal → previewBackup / mergeJournal → 预览新增、重复与冲突 → 确认后保存
   → confirmBackup 复查账户和当前记录 → 重新预览或提交合并结果
 ```
 

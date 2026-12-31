@@ -23,7 +23,9 @@ import { calculateMacd, formatGuide, guideSymbol } from "../lib/market";
 import { inspectMinuteSignals, type MinuteSignalSeries } from "../lib/signalEvidence";
 import { describeUSMinuteCoverage, minuteIssueText, realtimePollDelay, type MinuteIssue } from "../lib/minuteQuality";
 import { describeQuote, exchangeClock } from "../lib/quoteEvidence";
-import { usDataAge } from "../lib/usMinuteSession";
+import { currentExtendedQuote, usDataAge } from "../lib/usMinuteSession";
+import type { reviewDailyClose } from "../lib/dailyCloseReview";
+import type { HoldingDailyHistory } from "../lib/holdingDailyLevels";
 import USSessionQuotes from "./USSessionQuotes";
 import { loadLevelOneFile, staleLevelOneFile, type LevelOneFile } from "../lib/levelOneFlow";
 import { hasNewTradeEvidence } from "../lib/tradeIntegrity";
@@ -46,6 +48,11 @@ import {
 } from "../lib/cnTradingSession";
 
 type LoadState = { phase: "idle" | "loading" | "success" | "error"; detail: string };
+type USDailyReview = {
+  close: ReturnType<typeof reviewDailyClose>;
+  history?: Pick<HoldingDailyHistory, "source" | "observedAt" | "covered">;
+  retained: boolean;
+};
 type HoverPoint = { time: string; pointerY?: number };
 type DownloadState = { phase: "idle" | "loading" | "ready" | "success" | "error"; detail: string; requestKey: string; csv?: string };
 type RealtimeChartQuote = {
@@ -73,6 +80,7 @@ export default function RealtimeTradingPanel({
   minutesStale = false,
   minuteIssue,
   signalPauseReason,
+  usDailyReview,
   minuteDaily,
   priceReview,
   lastDailyDate,
@@ -87,6 +95,7 @@ export default function RealtimeTradingPanel({
   minutesStale?: boolean;
   minuteIssue?: MinuteIssue;
   signalPauseReason?: string;
+  usDailyReview?: USDailyReview;
   minuteDaily?: MinuteDailyInput;
   priceReview?: import("../lib/corporateActions").PriceReview;
   lastDailyDate?: string;
@@ -126,6 +135,9 @@ export default function RealtimeTradingPanel({
   const lastMinute = series?.candles.at(-1);
   // A verified historical auction remains readable when it is no longer a live signal.
   const closed = Boolean(series?.closed && !sourcePaused && lastMinute && lastMinute.volume > 0);
+  const usEvidence = market === "US" && <USMinuteEvidence daily={usDailyReview} snapshot={snapshot} series={series}
+    regular={dailyFallback ? "未覆盖，使用日 K 备用价" : quoteStale && snapshot ? "过期" : quote?.label ?? "未取得"}
+    issue={issue} paused={paused} closed={closed} stale={quoteStale} />;
   const minuteStamp = series?.minuteFetchedAt || snapshot?.minuteFetchedAt || snapshot?.fetchedAt;
   const clock = minuteStamp && Number.isFinite(Date.parse(minuteStamp))
     ? exchangeClock(market, new Date(minuteStamp)) : undefined;
@@ -257,6 +269,7 @@ export default function RealtimeTradingPanel({
               <RealtimeMetric label="成交额" unit={market === "US" ? "美元" : "元"} value={(snapshot.amountEstimated ? "估算 " : "") + compact(snapshot.amount)} />
             </div>
             {pauseNotice}
+            {usEvidence}
             {series?.count ? <>
               <div className="realtime-signal-bar">
                 <span>分钟信号 · {series.date} {series.lastTime}</span>
@@ -305,6 +318,7 @@ export default function RealtimeTradingPanel({
           <strong>{load.phase === "loading" ? "正在获取当前交易日实时行情" : load.phase === "error" ? "实时行情暂不可用" : "查询股票后显示实时行情"}</strong>
           <p>{load.detail}</p>
           {pauseNotice}
+          {usEvidence}
           {series?.count ? <p>{minutesStale ? "过期分时快照" : "已单独取得分钟 K"} · {series.source} · 截至 {series.date} {series.lastTime}
             · {series.count} 根 · 末根收价 {quotePrice(lastMinute?.close ?? 0, market)}，独立报价待核验</p> : null}
           {market === "US" ? <p>{!series?.count && coverage + " · "}最后一根有效日 K {lastDailyDate || "待取得"}</p> : null}
@@ -324,6 +338,38 @@ export default function RealtimeTradingPanel({
       />}
     </section>
   );
+}
+
+function USMinuteEvidence({ daily, snapshot, series, regular, issue, paused, closed, stale }: {
+  daily?: USDailyReview;
+  snapshot: RealtimeSnapshot | null;
+  series: MinuteSignalSeries | null;
+  regular: string;
+  issue?: MinuteIssue;
+  paused: boolean;
+  closed: boolean;
+  stale: boolean;
+}) {
+  const { close, history } = daily ?? {};
+  const day = close?.conflict ? "收盘冲突" : !history?.covered || !close?.date ? "待核验"
+    : close.verified ? "已定稿" : close.postClose ? "未定稿" : "待收盘";
+  const differs = close?.evidence?.minuteDiffers && close.evidence.date === series?.date && !series.closed;
+  const minutes = issue === "gap" ? "有缺口" : !series?.count ? "未取得" : differs ? "末根异价"
+    : paused || issue ? "仅供查看" : closed ? "收盘已核对" : "末根待确认";
+  const extended = currentExtendedQuote(snapshot ?? {}, stale);
+  const extension = !extended ? "扩展时段仅观察" : extended.session + (extended.price == null ? "未覆盖" : "仅观察");
+  return <details className="realtime-export-info">
+    <summary>常规报价（{regular}） · 日 K {day} · 1 分钟{minutes} · {extension}</summary>
+    <p>四时段图按起点标注。5 分钟 K 仅供观察，不能补齐常规盘 1 分钟 K 或确认 B/S。</p>
+    {snapshot && <p>{snapshot.source} · {snapshot.date} {snapshot.time} 美东 · 采集于 {formatFetchedAt(snapshot.fetchedAt, "US")}</p>}
+    {close && <p>{daily?.retained && "沿用上次核验 · "}{close.date} 日 K · {history?.source || "来源待取得"}
+      {history?.observedAt && " · " + history.observedAt + " 美东"} · {close.reason}</p>}
+    {series?.count ? <p>{series.source} · 截至 {series.date} {series.lastTime} 美东 · {series.count} 根
+      {differs && " · 末分钟与收盘价不同，末根未确认"}</p> : null}
+    {extended && <p>{extended.session} · {extended.stamp} {extended.note}</p>}
+    <p>分钟信号需当日常规报价和从美东 09:31 起连续的单源分钟 K。收盘后还需核验日 K。
+      末根须有成交，收盘后取得的常规收盘报价与末分钟收价须按美元四位小数一致。</p>
+  </details>;
 }
 
 function MinuteCandlestickChart({

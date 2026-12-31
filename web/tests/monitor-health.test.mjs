@@ -104,3 +104,54 @@ test("capture metrics only count accepted feed failures and never store untruste
   assert.deepEqual(counters, { stored: 2, superseded: 1, quoteMissing: 1, valuationBlocked: 1, dailyMissing: 1 });
   assert.doesNotMatch(readFileSync(join(directory, "requests.jsonl"), "utf8"), /PRIVATE/);
 });
+
+test("quality CLI is reader-only, reports an outage and recovery, and never prints private diagnostic fields", async t => {
+  const directory = home(t);
+  const run = async (port, ...flags) => {
+    const proc = spawn(process.execPath, [fileURLToPath(new URL("../scripts/monitor.mjs", import.meta.url)), "--quality", ...flags],
+      { env: { MONITOR_HOME: directory, MONITOR_PORT: String(port) } });
+    let text = "";
+    for (const stream of [proc.stdout, proc.stderr]) stream.on("data", data => { text += data; });
+    const [code] = await once(proc, "close");
+    assert.doesNotMatch(text, /PRIVATE|private-test-token|reader-secret|Bearer/);
+    return { code, text };
+  };
+  assert.match((await run(3000)).text, /只读凭据未配置/);
+  writeFileSync(join(directory, "reader"), "reader-secret");
+  writeFileSync(join(directory, "writer"), "private-test-token");
+  const health = monitorHealth(directory);
+  health.degraded(Object.assign(new Error("PRIVATE"), { name: "PRIVATE" }));
+  let requested = 0;
+  const server = createServer((request, response) => {
+    requested++;
+    assert.equal(request.method, "GET");
+    assert.equal(request.url, "/api/ai/brief?quality=1");
+    assert.equal(request.headers.authorization, "Bearer reader-secret");
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify(requested === 1 ? { holdings: ["PRIVATE"] } :
+      { format: "trendsight-monitor-quality-v1", markets: [], scope: [] }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  const port = server.address().port;
+  assert.equal((await run(port, "--once")).code, 1);
+  assert.equal(requested, 0);
+  const outage = await run(port);
+  assert.equal(outage.code, 1);
+  const unavailable = JSON.parse(outage.text);
+  assert.equal(unavailable.markets, null);
+  assert.equal(unavailable.scheduler.state, "degraded");
+  health.recovering(1);
+  health.capture({ stored: true, dailyMissing: true, quoteMissing: true, valuationBlocked: true });
+  health.ready();
+  const current = await run(port);
+  assert.equal(current.code, 0);
+  const result = JSON.parse(current.text);
+  assert.equal(result.scheduler.state, "running");
+  assert.ok(result.scheduler.lastSuccess);
+  assert.ok(result.scheduler.lastRecovery.through);
+  assert.equal(result.scheduler.lastInterval.quoteMissing, 1);
+  assert.equal(result.scheduler.lastInterval.failed, 0);
+  assert.equal(requested, 2);
+});

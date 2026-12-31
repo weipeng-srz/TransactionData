@@ -131,6 +131,33 @@ test("both venue and Beijing clocks must pass the same age limit, including Beij
   }
 });
 
+test("an explicit overseas offset identifies exactly one instant even over midnight or a session break", () => {
+  for (const [symbol, date, time, collected, available] of [
+    ["b_FTSE", "2026-12-31", "16:15:00+08:00", "2026-12-31T08:16:05Z", 1],
+    ["b_FTSE", "2026-12-31", "08:15:00Z", "2026-12-31T08:16:05Z", 1],
+    ["b_FTSE", "2026-12-31", "16:15:00Z", "2026-12-31T08:16:05Z", 0],
+    ["b_FTSE", "2026-12-31", "07:59:59Z", "2026-12-31T08:00:01Z", 0],
+    ["b_FTSE", "2026-12-31", "08:00:00Z", "2026-12-31T08:20:00Z", 0],
+    ["b_GSPTSE", "2026-12-15", "01:59+08:00", "2026-12-14T18:00:00Z", 1],
+    ["b_GSPTSE", "2026-12-14", "12:59:00-05:00", "2026-12-14T18:00:00Z", 1],
+    ["b_NKY", "2026-12-15", "12:29+09:00", "2026-12-15T03:31:00Z", 0],
+  ]) {
+    const now = new Date(collected);
+    const quotes = parseGlobalIndexResponse(line(symbol, ["index", 100, 1, 1, "", "", date, time]), now);
+    assert.equal(quotes[0].timestampKind, "quote");
+    assert.equal(quotes[0].time, time);
+    const result = summarizeIndexBreadth(quotes, [], now);
+    assert.equal(result.open.available, available, time);
+    assert.equal(result.includedIds.size, result.open.available);
+    assert.equal(result.snapshot.available, 1);
+  }
+  for (const time of ["12:59+15:00", "12:59+08:60", "12:59-00:00", "24:01Z"]) {
+    const quotes = parseGlobalIndexResponse(line("b_GSPTSE", ["index", 100, 1, 1, "", "", "2026-12-14", time]), at);
+    assert.equal(quotes[0].timestampKind, "collection");
+    assert.equal(summarizeIndexBreadth(quotes, [], at).open.available, 0);
+  }
+});
+
 test("cash index freshness is stricter than US sentiment eligibility, including EST and EDT", () => {
   for (const [day, timezone, stamp] of [
     ["Dec 14", "EST", "2026-12-14T18:00:00Z"],

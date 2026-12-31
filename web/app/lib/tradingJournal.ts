@@ -2,7 +2,7 @@
 import { cnStockCodePattern, usStockSymbolPattern } from "./security.ts";
 import { equitySessionClose } from "./equitySessions.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
-import { accountDataMaxBytes } from "./accountData.ts";
+import { accountDataMaxBytes, isAccountDataKey } from "./accountData.ts";
 import { maxReviewCitations, reviewCitationId, validReviewCitation, type ReviewCitation } from "./reviewCitation.ts";
 
 export const JOURNAL_STORAGE_KEY = "trendsight.trading-journal.v1";
@@ -56,6 +56,8 @@ export type ReviewEntry = {
   kind: "trade" | "observation";
   operation: ReviewOperation;
   operationPrice: number | null;
+  /** Present only when the author chose a qualitative review. Drafts may still lack a reason. */
+  qualitativeReason?: string;
   quoteTime?: string;
   /** When the user adopted the automatic quote, independent of later edits. */
   quoteRecordedAt?: string;
@@ -198,8 +200,21 @@ const numericFields = {
   exitPrice: "实际出场价", quantity: "数量", fees: "总费用",
 } as const;
 
+export function canUseQualitativeReview(entry: ReviewEntry): boolean {
+  return entry.kind === "observation" && entry.operation === "observe" && Boolean(entry.code.trim())
+    && entry.operationPrice === null && !entry.quoteTime && !entry.quoteRecordedAt
+    && entry.entryPrice === null && entry.exitPrice === null && entry.quantity === null && entry.fees === null
+    && !entry.entryDate && !entry.exitDate;
+}
+
 export function validateReviewEntry(entry: ReviewEntry, completing = entry.status === "complete"): string[] {
   const errors: string[] = [];
+  const qualitative = entry.qualitativeReason !== undefined;
+  if (qualitative) {
+    if (!canUseQualitativeReview(entry)) errors.push("仅定性复核须关联证券，且不能包含报价或成交信息");
+    if (typeof entry.qualitativeReason !== "string" || entry.qualitativeReason.length > 300) errors.push("缺价原因须为 300 字以内的文字");
+    else if (completing && !entry.qualitativeReason.trim()) errors.push("完成前请说明不记录价格的原因");
+  }
   if (!validDate(entry.date)) errors.push("请填写有效的复盘日期");
   for (const [key, label] of Object.entries(numericFields)) {
     const value = entry[key as keyof typeof numericFields];
@@ -228,7 +243,7 @@ export function validateReviewEntry(entry: ReviewEntry, completing = entry.statu
     if (!entry.thesis.trim()) errors.push("完成前请记录交易或观察逻辑");
     if (!entry.lesson.trim()) errors.push("完成前请写下复盘结论");
     if (!entry.nextAction.trim()) errors.push("完成前请明确下一次的行动");
-    if ((entry.code.trim() || entry.kind === "trade") && !positive(entry.operationPrice)) errors.push("完成前请记录操作时价格");
+    if ((entry.kind === "trade" || (entry.code.trim() && !qualitative)) && !positive(entry.operationPrice)) errors.push("完成前请记录操作时价格");
     if (entry.kind === "trade") {
       if (!entry.code.trim()) errors.push("交易复盘需要股票代码");
       if (!positive(entry.entryPrice)) errors.push("交易复盘需要实际入场价");
@@ -381,7 +396,7 @@ function parseEntry(value: unknown, validate = true): ReviewEntry {
   // Version 1 predates strategy assignment. Add only that missing field, never normalize existing values.
   const compatible = value && typeof value === "object" && !Array.isArray(value) && !Object.prototype.hasOwnProperty.call(value, "strategyId")
     ? { ...value, strategyId: "" } : value;
-  const optional = ["followUps", "quoteTime", "quoteRecordedAt"].filter((key) => compatible && Object.hasOwn(compatible, key));
+  const optional = ["followUps", "quoteTime", "quoteRecordedAt", "qualitativeReason"].filter((key) => compatible && Object.hasOwn(compatible, key));
   const entry = object(compatible, optional.length ? [...entryKeys, ...optional] : entryKeys, "复盘记录");
   string(entry.id, "复盘 ID", 200, true);
   string(entry.strategyId, "策略 ID", 200);
@@ -409,6 +424,10 @@ function parseEntry(value: unknown, validate = true): ReviewEntry {
   timestamp(entry.createdAt, "创建时间");
   timestamp(entry.updatedAt, "更新时间");
   const result = { ...entry, tags: [...entry.tags as string[]], mistakes: [...entry.mistakes as string[]], ruleChecks } as ReviewEntry;
+  if ("qualitativeReason" in entry) {
+    string(entry.qualitativeReason, "缺价原因", 300);
+    if (!canUseQualitativeReview(result)) throw new Error("仅定性复核须关联证券，且不能包含报价或成交信息");
+  }
   if ("followUps" in entry) result.followUps = parseFollowUps(entry.followUps, result);
   if ("quoteTime" in entry) string(entry.quoteTime, "行情时点", 120, true);
   if ("quoteRecordedAt" in entry) {
@@ -481,6 +500,43 @@ export function parseJournal(value: unknown): JournalState {
   return result;
 }
 
+/** File import only. Never accept the archive wrapper as a stored journal or restore other keys. */
+export function parseJournalBackup(value: unknown, userId: string) {
+  if (!value || typeof value !== "object" || !("userId" in value)) {
+    return { incoming: parseJournal(value), archiveRevision: null };
+  }
+  const archive = object(value, ["userId", "entries"], "账户存档");
+  if (!userId || archive.userId !== userId) throw new Error("账户存档与当前登录账户不符，请切换到导出时的账户。");
+  if (!Array.isArray(archive.entries)) throw new Error("账户存档的记录列表格式无效。");
+  const seen = new Set<string>();
+  let journal: { value: string | null; revision: number } | undefined;
+  for (const item of archive.entries) {
+    // A pending-changes export has the same outer shape but no confirmed revision or receipt.
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("账户存档的记录格式无效。");
+    if (!("revision" in item) || !("mutationId" in item)) {
+      throw new Error("缺少服务器确认信息，请选择个人中心的已确认数据备份。");
+    }
+    const fields = ["key", "value", "revision", "mutationId"];
+    if ("updatedAt" in item) fields.push("updatedAt");
+    const { key, value: raw, revision, mutationId, updatedAt } = object(item, fields, "账户存档记录");
+    if (!isAccountDataKey(key) || (raw !== null && typeof raw !== "string") ||
+      typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1 ||
+      typeof mutationId !== "string" || !mutationId.trim() ||
+      (updatedAt !== undefined && (typeof updatedAt !== "string" || !Number.isFinite(Date.parse(updatedAt))))) {
+      throw new Error("账户存档的记录或服务器版本无效。");
+    }
+    if (seen.has(key)) throw new Error("账户存档包含重复的数据项，无法确定应恢复的版本。");
+    seen.add(key);
+    if (key === JOURNAL_STORAGE_KEY) journal = { value: raw, revision };
+  }
+  if (!journal) throw new Error("账户存档中没有复盘、规则与策略。");
+  if (journal.value === null) throw new Error(`存档中的复盘已删除（版本 ${journal.revision}），请选用删除前的备份。`);
+  if (new TextEncoder().encode(journal.value).byteLength > accountDataMaxBytes) {
+    throw new Error("存档中的复盘超过账户 2 MiB 保存上限。");
+  }
+  return { incoming: parseJournal(journal.value), archiveRevision: journal.revision };
+}
+
 export function readJournal(storage: Pick<JournalStorage, "getItem">): JournalState {
   const value = storage.getItem(JOURNAL_STORAGE_KEY);
   return value === null ? emptyJournal() : parseJournal(value);
@@ -510,9 +566,9 @@ export function freshObservationClock(market: JournalMarket, date: string, time:
 
 // Journal dates use Beijing time. A timed observation records the original
 // exchange clock, which can still be on the preceding day in New York.
-export function canCompareReviewQuote(entry: Pick<ReviewEntry, "date" | "market" | "quoteTime" | "quoteRecordedAt" | "createdAt">,
+export function canCompareReviewQuote(entry: Pick<ReviewEntry, "date" | "market" | "quoteTime" | "quoteRecordedAt" | "createdAt" | "qualitativeReason">,
   quote: { asOfDate: string; asOfTime?: string; dailyClose?: boolean } | undefined, today: string) {
-  if (!quote?.asOfDate || entry.date > today) return false;
+  if (entry.qualitativeReason !== undefined || !quote?.asOfDate || entry.date > today) return false;
   if (!entry.quoteTime) return quote.asOfDate >= entry.date;
   const source = entry.quoteTime.match(/^(\d{4}-\d{2}-\d{2}) ((?:[01]\d|2[0-3]):[0-5]\d)(?::([0-5]\d))? (北京时间|美东时间)(?: · 延时报价)?$/);
   if (!source || !validDate(source[1]) || source[4] !== (entry.market === "US" ? "美东时间" : "北京时间")) return false;

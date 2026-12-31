@@ -7,6 +7,7 @@ import * as jsx from "react/jsx-runtime";
 import ts from "typescript";
 import * as auth from "../app/lib/authClient.ts";
 import { accountCategory, differingFields } from "../app/lib/accountComparison.ts";
+import { JOURNAL_STORAGE_KEY, createReviewEntry, emptyJournal, parseJournal, parseJournalBackup } from "../app/lib/tradingJournal.ts";
 
 const user = { id: "test", email: "test@example.org", displayName: "测试", bio: "", createdAt: "2026-01-01T00:00:00Z" };
 const nodes = tree => Array.isArray(tree) ? tree.flatMap(nodes) : tree?.props ? [tree, ...nodes(tree.props.children)] : [];
@@ -281,6 +282,23 @@ test("account history prioritizes pending changes and backs up only confirmed ve
   const pendingOnly = screen("AccountSync", { rows: [rows[2]] });
   assert.equal(pendingOnly.button("备份全部已确认数据").disabled, true);
   assert.equal(pendingOnly.button("备份已确认版").disabled, true);
+});
+
+test("account exports distinguish a confirmed archive from a journal-only file without changing either format", async () => {
+  const state = { ...emptyJournal(), entries: [createReviewEntry("2026-12-31")] };
+  const entry = { key: JOURNAL_STORAGE_KEY, value: JSON.stringify(state), revision: 4,
+    mutationId: "confirmed-journal", updatedAt: "2026-12-31T08:00:00.000Z" };
+  const ui = screen("AccountSync", { rows: [{ key: entry.key, savedAt: entry.updatedAt }], entries: [entry] });
+  assert.match(ui.html(), /href="\/review".*同账户整包.*其他类别不会导入.*不含账户标识/);
+  ui.button("备份全部已确认数据").onClick();
+  const archive = JSON.parse(await ui.download().text());
+  assert.deepEqual(archive, { userId: user.id, entries: [entry] });
+  assert.throws(() => parseJournal(archive), /不支持的字段/);
+  assert.deepEqual(parseJournalBackup(archive, user.id), { incoming: state, archiveRevision: 4 });
+  ui.button("备份").onClick();
+  const single = JSON.parse(await ui.download().text());
+  assert.deepEqual(single, state);
+  assert.deepEqual(parseJournalBackup(single, user.id), { incoming: state, archiveRevision: null });
 });
 
 test("registration and password changes guide confirmation without submitting credentials", () => {

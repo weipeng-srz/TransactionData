@@ -1,6 +1,7 @@
 import { equitySessionClose, equitySessionLabel, previousEquitySessions } from "../../lib/equitySessions.ts";
 import { dailyReviewSession } from "../../lib/holdingDailyLevels.ts";
 import { portfolioIdentity, type StockHoldings } from "../../lib/holdings.ts";
+import { valuationPrice } from "../../lib/portfolioPresentation.ts";
 import { hasQuotePrice, provisionalProfitReason, staleTradingQuote, wasQuoteObserved } from "../../lib/quoteEvidence.ts";
 import { marketOf, stockStorageKey, type StockMarket } from "../../lib/security.ts";
 import { disputedUSClose } from "../../lib/usCloseEvidence.ts";
@@ -12,7 +13,8 @@ export type RiskWindow = 20 | 60 | 120;
 export type RiskQuote = Pick<PortfolioQuote, "code" | "date" | "time" | "previousClose" | "source" | "price" |
   "open" | "high" | "low" | "volume" |
   "fetchedAt" | "crossCheck" | "quoteKind" | "priceReview" | "profitPending" | "realtimeFetch" |
-  "quoteRefreshFailed" | "verifiedCloseDate" | "retainedClose" | "dailyFetch" | "dailyHistory" | "dailyHistoryRetained">;
+  "quoteRefreshFailed" | "verifiedCloseDate" | "retainedClose" | "dailyFetch" | "dailyHistory" | "dailyHistoryRetained">
+  & Partial<Pick<PortfolioQuote, "status">>;
 type Session = ReturnType<typeof dailyReviewSession>;
 type Position = { code: string; name: string; key: string };
 type RiskInput = Position & { value: number; deviations: number[]; retained: boolean; proof?: RiskProof };
@@ -152,6 +154,7 @@ export function buildRiskCoverage(
   return reviewedGroups(holdings, quotes, feedQuotes, 60, now).map(
     ({ market, total, priced, unpriced, excluded, coverage, inputs }) =>
       ({ market, total, priced, unpriced, excluded, coverage, count: inputs.length,
+        valuationOnly: excluded.filter(row => row.valuationOnly).length,
         independent: inputs.filter(input => input.proof?.kind === "regular-close").map(input => input.code) }),
   );
 }
@@ -163,7 +166,7 @@ function reviewedGroups(holdings: StockHoldings, quotes: Record<string, RiskQuot
     if (!group.length) return [];
     const session = dailyReviewSession(market, now);
     const dates = sampleDates(session, market, days);
-    const excluded: (Position & { reason: string; value: number | null })[] = [];
+    const excluded: (Position & { reason: string; value: number | null; valuationOnly?: true; quotedAt?: string })[] = [];
     const inputs: RiskInput[] = [];
     let priced = 0, known = 0, included = 0;
     for (const [key, holding] of group) {
@@ -172,11 +175,17 @@ function reviewedGroups(holdings: StockHoldings, quotes: Record<string, RiskQuot
       const view = quotes[key];
       const checked = market === "US" && view ? verifiedRiskCloses(holding, view, now) : undefined;
       const quote = checked?.quote ?? view;
-      const issue = !portfolioIdentity(holding) || stockStorageKey(holding) !== key || !Number.isSafeInteger(shares) || shares <= 0
-        ? "持仓身份或股数待核验" : markIssue(quote, code, market, session, now);
+      const validHolding = portfolioIdentity(holding) && stockStorageKey(holding) === key && Number.isSafeInteger(shares) && shares > 0;
+      const issue = validHolding ? markIssue(quote, code, market, session, now) : "持仓身份或股数待核验";
       const value = shares * (quote?.price ?? 0);
       if (issue || !session || !Number.isFinite(value) || value <= 0) {
-        excluded.push({ ...position, reason: issue || "市值待核验", value: null });
+        // Only the workbench supplies the reviewed account status. Never infer
+        // account valuation from the independent risk close or a raw mark.
+        const valued = validHolding && view?.code === code && view.status === "ready"
+          && valuationPrice({ status: view.status, price: view.price, priceReview: view.priceReview }) !== null
+          && Number.isFinite(shares * (view.price ?? 0));
+        excluded.push({ ...position, reason: issue || "市值待核验", value: null,
+          ...(valued ? { valuationOnly: true, quotedAt: [view.date, view.time].filter(Boolean).join(" ") } : {}) });
         continue;
       }
       known += value;
@@ -201,11 +210,14 @@ function reviewedGroups(holdings: StockHoldings, quotes: Record<string, RiskQuot
       .map(({ value, ...item }) => ({ ...item, pricedWeight: value === null ? null : value / known }));
     const scope = !gaps.length ? "full" : inputs.length ? "partial" : "none";
     const unpriced = group.length - priced;
+    const valuationOnly = gaps.filter(row => row.valuationOnly).length;
+    const unknown = unpriced - valuationOnly;
     const largest = gaps[0];
     const warning = scope === "full" ? null : [
       scope === "none" ? "暂无可比样本" : "仅分析已纳入持仓，样本波动率和贡献不能代表全仓",
       largest?.pricedWeight != null && `有报价但未纳入的持仓中，${largest.code} 市值最大，占有效报价市值 ${(100 * largest.pricedWeight).toFixed(2)}%`,
-      unpriced > 0 && `${unpriced} 只市值未知，未计入覆盖率分母`,
+      valuationOnly > 0 && `${valuationOnly} 只可估值，风险权重待核验，未计入覆盖率分母`,
+      unknown > 0 && `${unknown} 只市值未知，未计入覆盖率分母`,
     ].filter(Boolean).join(" · ");
     return [{
       market, currency: market === "US" ? "USD" as const : "CNY" as const,

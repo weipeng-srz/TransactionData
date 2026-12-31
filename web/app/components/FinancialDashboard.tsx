@@ -81,6 +81,7 @@ function FinancialDashboard({ dataset, load, currency = "CNY" }: { dataset: Fina
   const [displayMode, setDisplayMode] = useState<DisplayMode>("absolute");
   const [expandedMetric, setExpandedMetric] = useState<MetricSelection | null>(null);
   const [detailExpanded, setDetailExpanded] = useState(false);
+  const [evidenceTarget, setEvidenceTarget] = useState<ConclusionTarget | null>(null);
   const [financialView, setFinancialView] = useWorkspaceView(financialViews, "summary", "finance", financialAnchors, financialContext);
   const hasAnalysis = dataset.analysis.periods.length > 0;
   useEffect(() => {
@@ -111,6 +112,12 @@ function FinancialDashboard({ dataset, load, currency = "CNY" }: { dataset: Fina
   const deductAvailable = visiblePeriods.some((period) => period[effectiveMode].deductNetProfit != null);
   const profitKey = deductAvailable ? preferredProfit : "parentNetProfit";
   const conclusions = latest ? buildConclusions(latest, dataset, diagnosticPeriods, effectiveMode, profitKey) : [];
+  const evidence = conclusions.find(item => item.target === evidenceTarget);
+  const showSupportingView = (item: { target: ConclusionTarget }) => {
+    if (item.target === "finance-income") setDisplayMode("yoy");
+    setFinancialView(item.target === "finance-valuation" ? "summary" : "trends");
+    focusFinancialEvidence(item.target);
+  };
   const missingProfit = load.phase === "error" ? "加载失败，请刷新" : currency === "USD" ? "SEC 来源不提供 A 股扣非口径" : "所选期间尚无扣非披露";
   const selectedProfitLabel = profitKey === "parentNetProfit" ? "归母净利润" : "扣非净利润";
   const advancedQuality = latest ? calculateAdvancedQuality(latest, dataset) : null;
@@ -225,6 +232,7 @@ function FinancialDashboard({ dataset, load, currency = "CNY" }: { dataset: Fina
             <div className="valuation-support-strip" id="finance-valuation">
             <div className="valuation-support-copy">
               <span>业绩与估值匹配</span>
+              <small>{valuationDates(latest, dataset)}</small>
               <strong>{valuationVerdict(latest, dataset)}</strong>
               <small>{dataset.snapshot.valuationHistoryCount >= 20 ? `分位基于 ${dataset.snapshot.valuationHistoryFrom} 至今 ${dataset.snapshot.valuationHistoryCount} 个交易日` : "仅作历史财务与当前估值对照，不构成目标价判断"}</small>
             </div>
@@ -350,16 +358,34 @@ function FinancialDashboard({ dataset, load, currency = "CNY" }: { dataset: Fina
             </header>
             <div className="finance-conclusion-grid">
               {conclusions.map((item, index) => (
-                <article key={item.title}><span>{index + 1}</span><div><strong>{item.title}</strong><p>{item.body}</p><button type="button" onClick={() => {
-                  if (item.target === "finance-income") setDisplayMode("yoy");
-                  setFinancialView(item.target === "finance-valuation" ? "summary" : "trends");
-                  requestAnimationFrame(() => {
-                    const target = document.getElementById(item.target);
-                    if (target) { target.tabIndex = -1; target.focus({ preventScroll: true }); target.scrollIntoView({ block: "center" }); }
-                  });
-                }}>查看依据</button></div></article>
+                <article key={item.title}><span>{index + 1}</span><div>
+                  <strong>{item.title}</strong>
+                  {item.target === "finance-valuation" && <p>{valuationDates(latest, dataset)}</p>}
+                  <p>{item.body}</p>
+                  <button type="button" id={`${item.target}-proof`} aria-expanded={evidenceTarget === item.target}
+                    aria-controls="finance-conclusion-evidence" onClick={() => {
+                      setEvidenceTarget(item.target);
+                      focusFinancialEvidence("finance-conclusion-evidence");
+                    }}>查看依据</button>
+                </div></article>
               ))}
             </div>
+            <section id="finance-conclusion-evidence" className={styles.evidence} hidden={!evidence}
+              tabIndex={-1} aria-label={evidence && `${evidence.title}依据`}>
+              {evidence && <>
+                <h5>{evidence.title}依据</h5>
+                {renderConclusionEvidence(evidence.target, latest, dataset, diagnosticPeriods, effectiveMode, profitKey, currency)}
+                <div className={styles.evidenceActions}>
+                  <button type="button" onClick={() => showSupportingView(evidence)}>
+                    {evidence.target === "finance-valuation" ? "查看估值快照" : "查看趋势图"}
+                  </button>
+                  <button type="button" onClick={() => {
+                    setEvidenceTarget(null);
+                    focusFinancialEvidence(`${evidence.target}-proof`);
+                  }}>收起依据</button>
+                </div>
+              </>}
+            </section>
             </section>
           </WorkspacePanel>
           <details className={styles.basisNotes}>
@@ -843,9 +869,79 @@ function buildConclusions(latest: FinancialAnalysisPeriod, dataset: FinancialDat
   return [
     { title: "业绩表现", target: "finance-income", body: `${latest.periodLabel} ${modeLabel(mode)}营收同比 ${formatPercent(revenueGrowth)}，${profitLabel}净利润同比 ${formatPercent(profitGrowth)}，${relativeGrowthText(revenueGrowth, profitGrowth)}。${streak ? `${streak}。` : ""}` },
     { title: "盈利质量", target: "finance-cash", body: `毛利率同比 ${formatDelta(grossMarginChange, "个百分点")}。经营现金流／归母净利润为 ${formatRatio(coverage)}，${cashCoverageNote(coverage, latest[mode].parentNetProfit)}。` },
-    { title: "资产变化", target: "finance-assets", body: `应收账款同比 ${formatPercent(receivableGrowth)}，合同负债同比 ${formatPercent(contractGrowth)}；结合存货与周转天数判断回款和订单兑现。` },
+    { title: "资产变化", target: "finance-assets", body: `应收账款同比 ${formatPercent(receivableGrowth)}，合同负债同比 ${formatPercent(contractGrowth)}。结合存货与周转天数判断回款和订单兑现。` },
     { title: "估值与后续关注", target: "finance-valuation", body: `${valuationVerdict(latest, dataset)} 后续重点跟踪经营现金流、${profitLabel}利润和资产周转能否延续。` },
-  ];
+  ] as const;
+}
+
+type ConclusionTarget = ReturnType<typeof buildConclusions>[number]["target"];
+
+function focusFinancialEvidence(id: string) {
+  requestAnimationFrame(() => {
+    const target = document.getElementById(id);
+    if (!target || target.hidden) return;
+    if (target.tabIndex < 0) target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "center" });
+  });
+}
+
+function valuationDates(latest: FinancialAnalysisPeriod, dataset: FinancialDataset) {
+  return <><span>估值快照 <time>{dataset.snapshot.asOfDate || "日期未提供"}</time></span> · <span>TTM 盈利截至 <time>{latest.reportDate}</time></span></>;
+}
+
+function renderConclusionEvidence(target: ConclusionTarget, latest: FinancialAnalysisPeriod, dataset: FinancialDataset,
+  periods: FinancialAnalysisPeriod[], mode: FinancialViewMode, profitKey: ProfitKey, currency: StockCurrency) {
+  // Use the same fiscal quarter, even when an annual view hides intervening quarters.
+  const prior = periods.find(p => p.fiscalYear === latest.fiscalYear - 1 && p.quarter === latest.quarter);
+  const basis = target === "finance-assets" ? "期末余额" : target === "finance-valuation" ? "TTM" : modeLabel(mode);
+  const flow = latest[mode];
+  const base = prior?.[mode];
+  const yoy = comparisonFor(latest, mode, "yoy");
+  const money = (value: number | null | undefined) => value == null ? "缺失" :
+    `${formatNumber(value, 2)} ${currency === "USD" ? "美元" : "元"}`;
+  const amountChange = (label: string, current: number | null, previous: number | null | undefined, change: number | null) =>
+    <div>
+      <dt>{label}同比 <strong>{formatPercent(change)}</strong></dt>
+      <dd>本期 {money(current)}</dd><dd>上年同期 {money(previous)}</dd>
+      {change == null && <dd>{previous === 0 ? "同期基数为零" : "可比数据不足"}，无法计算同比。</dd>}
+    </div>;
+  return <>
+    <p>{latest.periodLabel} · {basis} · <span>本期 <time>{latest.reportDate}</time></span> · <span>上年同期 {prior ? <time>{prior.reportDate}</time> : "缺少同季报告"}</span></p>
+    <dl>
+      {target === "finance-income" && <>
+        {amountChange("营业收入", flow.revenue, base?.revenue, yoy.revenue)}
+        {amountChange(profitKey === "parentNetProfit" ? "归母净利润" : "扣非净利润", flow[profitKey], base?.[profitKey], yoy[profitKey])}
+      </>}
+      {target === "finance-cash" && <>
+        <div>
+          <dt>毛利率同比 <strong>{formatDelta(yoy.grossMargin, "个百分点")}</strong></dt>
+          <dd>本期 {formatPercent(flow.grossMargin, false)} − 上年同期 {formatPercent(base?.grossMargin ?? null, false)}</dd>
+          {yoy.grossMargin == null && <dd>缺少可比毛利率，无法计算差值。</dd>}
+        </div>
+        <div>
+          <dt>现金含量 <strong>{formatRatio(flow.cashCoverage)}</strong></dt>
+          <dd>分子 · 经营现金流 {money(flow.operatingCashFlow)}</dd>
+          <dd>分母 · 归母净利润 {money(flow.parentNetProfit)}</dd>
+          {flow.cashCoverage == null && <dd>{cashCoverageNote(flow.cashCoverage, flow.parentNetProfit)}</dd>}
+        </div>
+      </>}
+      {target === "finance-assets" && <>
+        {amountChange("应收账款", latest.balance.accountsReceivable, prior?.balance.accountsReceivable, latest.balanceYoY.accountsReceivable)}
+        {amountChange("合同负债", latest.balance.contractLiabilities, prior?.balance.contractLiabilities, latest.balanceYoY.contractLiabilities)}
+      </>}
+      {target === "finance-valuation" && <>
+        <div>
+          <dt>PE TTM <strong>{formatMultiple(dataset.snapshot.peTtm)}</strong></dt>
+          <dd>{valuationDates(latest, dataset)}</dd>
+          <dd>{dataset.snapshot.peTtm == null ? "缺少可比 PE" : "PE 取估值快照，切换财报期不会改变快照。"}</dd>
+        </div>
+        {amountChange("TTM 归母净利润", latest.ttm.parentNetProfit, prior?.ttm.parentNetProfit, latest.ttmYoY.parentNetProfit)}
+      </>}
+    </dl>
+    <p>{target === "finance-cash" ? "毛利率同比取百分点差。现金含量取本期经营现金流除以归母净利润。" :
+      "金额同比取本期与上年同期的差额除以上年同期绝对值。"}按未舍入原值计算。</p>
+  </>;
 }
 
 function positiveGrowthStreak(periods: FinancialAnalysisPeriod[], key: "revenue" | "deductNetProfit" | "parentNetProfit"): number {

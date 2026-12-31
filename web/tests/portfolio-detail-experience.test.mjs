@@ -294,3 +294,69 @@ test("timeline exports keep exchange dates separate and an absent US series has 
   assert.match(rendered, /存在覆盖未知.*0\/1 组有采集记录.*未取得采集记录/);
   assert.doesNotMatch(rendered, /有未采集时段|分钟 K 未覆盖/);
 });
+
+test("a pending earnings date offers balance review and execution preview without creating a trade", async () => {
+  const { earningsChecks } = await import("../app/features/portfolio/earningsChecks.ts");
+  const executionReconciliation = await import("../app/lib/executionReconciliation.ts");
+  const preview = fixture("features/portfolio/ExecutionPreview", "", { executionReconciliation });
+  const date = "2026-12-31";
+  const now = new Date(date + "T08:00:00Z");
+  const balances = {
+    [cn.code]: { ...cn, updatedAt: date + "T04:00:00Z", origin: "csv" },
+    "600519": { ...cn, code: "600519" }, "US:ABC": us,
+  };
+  const price = { status: "ready", date, time: "15:00:00", price: 12, previousClose: 11 };
+  const quotes = { [cn.code]: price, "600519": { ...price, dailyFetch: "error" } };
+  const recorder = { ...earnings.observePortfolioEarnings({ version: 1, days: [] }, balances, quotes, now, 1), now };
+  const day = recorder.current.CNY;
+  assert.equal(day.profit, null);
+  const original = JSON.stringify([balances, recorder]);
+  const calendar = fixture("components/PortfolioEarnings");
+  const actions = [];
+  const review = {
+    checksFor: selected => earningsChecks(selected, day, balances, quotes, []),
+    openHolding: key => actions.push(["holding", key]),
+    openPrice: key => actions.push(["price", key]),
+    executions: selectedDay => preview.render({ sync: { revision: 1, holdings: balances, commit: assert.fail }, selectedDay }),
+  };
+  const render = () => calendar.render({ holdings: balances, recorder, review });
+  const tree = render();
+  const markup = html(tree);
+  assert.match(markup, /000001.*期初股数待核.*核对持仓/);
+  assert.match(markup, /600519.*日 K 拉取失败.*查看行情/);
+  assert.doesNotMatch(markup, /US:ABC/);
+  assert.match(markup, /成交对账.*正在核对 2026-12-31 · CNY/);
+  assert.equal(control(tree, "成交 CSV").value, executionReconciliation.executionHeader + "\n");
+  for (const label of ["核对持仓", "查看行情"]) nodes(tree).find(node => node.props.children === label).props.onClick();
+  assert.deepEqual(actions, [["holding", "000001"], ["price", "600519"]]);
+  assert.equal(JSON.stringify([balances, recorder]), original);
+  assert.doesNotMatch(html(calendar.render({ holdings: balances, recorder })), /成交对账|核对持仓/);
+  assert.deepEqual(review.checksFor({ ...day, signature: "another version" }), []);
+  assert.deepEqual(review.checksFor({ ...day, date: "2026-12-30" }), []);
+  assert.deepEqual(review.checksFor({ ...day, profit: 0 }), []);
+});
+
+test("an incremental fill leaves opening evidence unresolved and other securities keep independent checks", async () => {
+  const { earningsChecks } = await import("../app/features/portfolio/earningsChecks.ts");
+  const date = "2026-12-31";
+  const now = new Date(date + "T08:00:00Z");
+  const before = { ...cn, origin: "csv", updatedAt: date + "T04:00:00Z" };
+  const fill = { mode: "buy", date };
+  const position = { ...before, ...holdingTrades.recordTrade(before, fill, 100, 14, "CN", now) };
+  const gap = { ...cn, code: "600519", shares: 200, updatedAt: before.updatedAt,
+    balanceChanges: [{ date, before: 100, shares: 200, afterTrades: 0, priorCost: 10, cost: 10 }] };
+  const positions = { [position.code]: position, [gap.code]: gap };
+  const quote = { status: "ready", date, time: "15:00:00", price: 12, previousClose: 11 };
+  const quotes = { [position.code]: quote, [gap.code]: quote };
+  const { current: { CNY: day } } = earnings.observePortfolioEarnings({ version: 1, days: [] }, positions, quotes, now, 2);
+  assert.equal(day.profit, null);
+  const checks = earningsChecks(day, day, positions, quotes, []);
+  assert.deepEqual(checks.map(item => item.kind).sort(), ["opening", "trade"]);
+  assert.match(checks.find(item => item.key === position.code).reason, /已录成交不能证明原有余额/);
+  assert.match(checks.find(item => item.key === gap.code).reason, /净差 \+100 股/);
+  const confirmed = { ...position, trades: [{ ...position.trades[0], openingUnverified: undefined, priorBalanceDate: "2026-12-30" }] };
+  const next = { ...positions, [position.code]: confirmed };
+  const { current: { CNY: revised } } = earnings.observePortfolioEarnings({ version: 1, days: [] }, next, quotes, now, 3);
+  assert.equal(revised.profit, null);
+  assert.deepEqual(earningsChecks(revised, revised, next, quotes, []).map(item => item.kind), ["trade"]);
+});

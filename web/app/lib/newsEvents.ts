@@ -11,6 +11,31 @@ export type NewsEvent = {
   disclosure?: EventSource;
 };
 
+export const recentNewsLimit = 30;
+export const historicalNewsLimit = 100;
+
+// A representative article may be the first publication of an event. Report the
+// latest publication and actual search providers across all of its copies.
+export function newsCoverage(items: NewsItem[]) {
+  const reports = items.flatMap(item => item.reports ?? [item]);
+  const portals = new Set(reports.flatMap(report => report.portal.split("；").map(name => name.trim()).filter(Boolean)));
+  const latest = reports.reduce((last, report) => {
+    const stamp = publicationStamp(report.publishedAt);
+    return stamp > last ? stamp : last;
+  }, "");
+  return {
+    articles: reports.length,
+    source: [...portals].join("、") || "检索来源未标注",
+    last: latest.replace("T", " "),
+  };
+}
+
+export function newsWindowRange(cutoff: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cutoff) || !publicationStamp(cutoff)) return "截止日待核验";
+  const start = new Date(Date.parse(cutoff) - 14 * 86_400_000).toISOString().slice(0, 10);
+  return `${start} 至 ${cutoff}`;
+}
+
 function sourceKey(value: string): string {
   try {
     const url = new URL(value);

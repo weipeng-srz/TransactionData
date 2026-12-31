@@ -55,6 +55,60 @@
   background: var(--accent-soft);
 }
 
+.dashboard :global(.finance-conclusion-card) article > div {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  align-self: stretch;
+}
+
+.dashboard :global(.finance-conclusion-card) article p { min-height: 0; }
+.dashboard :global(.finance-conclusion-card) article button { margin-top: auto; }
+.dashboard :global(.finance-conclusion-card) span:has(time) { display: inline-block; }
+.dashboard :global(.finance-conclusion-card) time { white-space: nowrap; }
+
+.dashboard :global(.finance-conclusion-card) article button,
+.evidenceActions button {
+  min-height: 38px;
+  padding: 6px 12px;
+  font-size: 13px;
+  color: var(--apple-accent);
+  background: var(--apple-surface);
+  border: 1px solid var(--apple-border);
+  border-radius: var(--apple-radius-sm);
+  cursor: pointer;
+}
+
+.dashboard :global(.finance-conclusion-card) article button[aria-expanded="true"] {
+  background: var(--accent-soft);
+  border-color: var(--apple-accent);
+}
+
+.evidence {
+  padding: 14px 16px;
+  border-top: 1px solid var(--apple-border);
+  background: var(--apple-surface-soft);
+  scroll-margin-block-start: var(--mobile-banner-offset, var(--desktop-banner-offset, 88px));
+  color: var(--apple-secondary);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.evidence:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: -2px; }
+.evidence h5 { margin: 0; color: var(--apple-text); font-size: 15px; }
+.evidence p { margin: 4px 0; }
+.evidence dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+  margin: 12px 0;
+  gap: 10px 24px;
+}
+.evidence dt { font-size: 14px; color: var(--apple-text); }
+.evidence dt strong { margin-left: 6px; font-size: 16px; }
+.evidence dd { margin: 2px 0; }
+.evidenceActions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+
 .dashboard :global(.finance-detail-card) > header button[aria-expanded] {
   background: var(--action-fill);
   color: #fff;
@@ -360,6 +414,8 @@
   }
   .dashboard :global(.finance-detail-card) > header button[aria-expanded] { grid-column: 1 / -1; }
   .dashboard :global(.finance-filter-group) button,
+  .dashboard :global(.finance-conclusion-card) article button,
+  .evidenceActions button,
   .dashboard .periodJumps button,
   .dashboard :global(.finance-detail-card) > header button,
   .dashboard :global(.expanded-metric-chart) > div:first-child button,

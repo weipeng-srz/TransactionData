@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import { stockRouteKey } from "../app/lib/security.ts";
 import * as assessment from "../app/lib/screenerAssessment.ts";
+import * as poolEvidence from "../app/features/screener/researchPoolEvidence.ts";
 
 // Render the actual presentation components without bundler-specific CSS loading.
 function loadView(name) {
@@ -23,6 +24,7 @@ function loadView(name) {
       if (module === "next/link") return { default: (props) => React.createElement("a", props) };
       if (module.endsWith("security")) return { stockRouteKey };
       if (module.endsWith("screenerAssessment")) return assessment;
+      if (module.endsWith("researchPoolEvidence")) return poolEvidence;
       if (module.endsWith("ReviewEvents")) return { default: ({ code, market, sector }) =>
         React.createElement("span", { "data-event-key": market + ":" + code }, sector) };
       if (module.endsWith(".css")) return { default: new Proxy({}, { get: (_, key) => key }) };
@@ -78,16 +80,56 @@ test("Beijing listings stay in the research pool without unsupported stock or re
   assert.equal(opened, saved[0]);
 });
 
-test("pool distinguishes missing observations from zero and shows the snapshot score change", () => {
-  const latest = new Map([[entries[0].symbol, { score: 0 }], [entries[1].symbol, { score: 81 }]]);
+const poolFeed = (day, version = "rules-a") => ({ market: "CN", tradeDate: day, fetchedAt: day + "T07:00:00.000Z",
+  quoteStatus: "收盘待核验", source: "测试行情", diagnostics: { modelVersion: version } });
+const candidate = (entry, feed, score) => ({ ...entry, score, quoteEvidence: { tradeDate: feed.tradeDate },
+  audit: { evaluationDate: feed.tradeDate, modelVersion: feed.diagnostics.modelVersion } });
+const original = poolFeed("2026-10-09");
+const savedEntries = entries.slice(0, 3).map(entry => ({
+  ...entry, scoreEvidence: poolEvidence.capturePoolEvidence(candidate(entry, original, entry.score), original),
+}));
+
+test("pool distinguishes missing observations from zero and compares later snapshots with the same model", () => {
+  const feed = poolFeed("2026-10-12");
+  const latest = new Map([[entries[0].symbol, candidate(entries[0], feed, 0)], [entries[1].symbol, candidate(entries[1], feed, 81)]]);
   const html = renderToStaticMarkup(React.createElement(ResearchPoolView, {
-    ...poolProps, entries: entries.slice(0, 3), latest, previous: true,
+    ...poolProps, entries: savedEntries, latest, feed, previous: true,
   }));
   assert.match(html, /旧快照有评分<\/dt><dd>2 \/ 3 只/);
-  assert.match(html, /入池 70 → 旧快照 0<small>变化 -70 分/);
-  assert.match(html, /入池 70 → 旧快照 81<small>变化 \+11 分/);
-  assert.match(html, /入池 70 → 旧快照 —<small>变化待核验/);
+  assert.match(html, /入池 70 · 旧快照 0<small>变化 -70 分/);
+  assert.match(html, /入池 70 · 旧快照 81<small>变化 \+11 分/);
+  assert.match(html, /入池 70 · 旧快照 —<small>变化待核验/);
   assert.doesNotMatch(html, /NaN|undefined/);
+});
+
+test("pool shows original provenance and withholds deltas on repeated, incompatible or unknown snapshots", () => {
+  const saved = savedEntries[0];
+  const current = poolFeed("2026-10-12");
+  const render = (feed, entry = saved, stock = candidate(saved, feed, 88)) => renderToStaticMarkup(React.createElement(
+    ResearchPoolView, { ...poolProps, entries: [entry], latest: new Map([[entry.symbol, stock]]), feed },
+  ));
+  for (const [html, reason] of [
+    [render(original, saved, candidate(saved, original, 70)), /同一快照/],
+    [render(original), /快照冲突/],
+    [render(poolFeed("2026-10-12", "rules-b")), /模型版本不同，暂停比较/],
+    [render(poolFeed("2026-10-08")), /日期不可比/],
+    [render(poolFeed("2026-10-11")), /日期不可比/],
+    [render({ ...current, fetchedAt: "2026-10-08T07:00:00Z" }), /日期不可比/],
+    [render({ ...current, fetchedAt: "2026-11-31T07:00:00Z" }), /日期不可比/],
+    [render(current, { ...saved, scoreEvidence: { ...saved.scoreEvidence, evaluationDate: "2026-02-30" } }), /入池评分日未知/],
+    [render(current, { ...saved, score: -1 }), /变化待核验/],
+    [render(current, saved, { ...candidate(saved, current, 88), quoteEvidence: { tradeDate: "" } }), /日期不可比/],
+    [render({ ...current, source: "其他来源" }), /来源不同/],
+    [render(current, entries[0]), /入池评分日未知 · 来源未知/],
+    [render(current, { ...saved, scoreEvidence: { ...saved.scoreEvidence, modelVersion: {} } }), /模型未知/],
+  ]) {
+    assert.match(html, reason);
+    assert.doesNotMatch(html, /变化 [+-]?\d+ 分|NaN|undefined/);
+  }
+  const html = render(poolFeed("2026-10-12", "rules-b"));
+  assert.match(html, /入池评分日 2026-10-09 · rules-a/);
+  assert.match(html, /本批评分日 2026-10-12 · rules-b/);
+  assert.match(html, /收盘待核验 · 来源 测试行情/);
 });
 
 test("pool opens a current-feed drawer when available and otherwise leaves its direct link usable", () => {

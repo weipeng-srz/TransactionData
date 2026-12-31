@@ -21,7 +21,9 @@ if (flags.length === 1 && flags[0] === "--health") {
 const archive = flags.includes("--archive");
 const history = flags.includes("--history") || archive;
 const research = flags.includes("--research");
-const reader = research || history || flags.includes("--brief");
+const quality = flags.includes("--quality");
+if (quality && flags.length !== 1) throw new Error("盯盘质量概览请单独运行 --quality");
+const reader = quality || research || history || flags.includes("--brief");
 // A misspelled read command must never drop into the long-running writer.
 if (!reader && flags.some(flag => !["--init", "--install", "--notify", "--once"].includes(flag))
   || reader && flags.some(flag => ["--init", "--install", "--notify", "--once"].includes(flag))) {
@@ -291,7 +293,35 @@ async function researchReport() {
   console.log(JSON.stringify(result));
 }
 
-if (research) await researchReport();
+async function qualityReport() {
+  const health = readMonitorHealth(directory);
+  const stamp = value => typeof value === "string" && Number.isFinite(Date.parse(value))
+    && new Date(value).toISOString() === value ? value : null;
+  const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+  const scheduler = {
+    state: ["running", "degraded", "recovering", "stale"].includes(health.state) ? health.state : "unknown",
+    at: stamp(health.at), since: stamp(health.since), lastSuccess: stamp(health.lastSuccess),
+    lastRecovery: health.lastRecovery ? { since: stamp(health.lastRecovery.since), through: stamp(health.lastRecovery.through) } : null,
+    lastInterval: { requests: count(health.requests), failed: count(health.failed),
+      stored: count(health.captures?.stored), dailyMissing: count(health.captures?.dailyMissing),
+      quoteMissing: count(health.captures?.quoteMissing), valuationBlocked: count(health.captures?.valuationBlocked) },
+    scope: "本机调度状态，跨市场。lastSuccess 为调度成功时间，lastInterval 仅为最近一次记录间隔。null 表示未采集。",
+  };
+  try {
+    const report = await call({ quality: 1 });
+    if (report?.format !== "trendsight-monitor-quality-v1") throw new Error("unsupported");
+    console.log(JSON.stringify({ ...report, scheduler }, null, 2));
+  } catch (error) {
+    const status = error.code === "ENOENT" ? "本机只读凭据未配置" : error.message === "HTTP 401" ? "只读凭据无效"
+      : error.message === "HTTP 404" ? "本机服务未启用" : error.cause?.code === "ECONNREFUSED" ? "本机服务未连接"
+        : "未取得质量概览，请检查本机服务版本和读取状态";
+    console.log(JSON.stringify({ status, markets: null, scheduler }, null, 2));
+    process.exitCode = 1;
+  }
+}
+
+if (quality) await qualityReport();
+else if (research) await researchReport();
 else if (flags.includes("--init")) init();
 else if (flags.includes("--install")) {
   await call({});

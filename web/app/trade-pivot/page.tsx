@@ -17,7 +17,7 @@ import {
 } from "../lib/tradePivot";
 import styles from "./page.module.css";
 
-const emptyFilters = { id: "", band: "", session: "" };
+const emptyFilters = { id: "", band: "", session: "", demoBand: false, demoSession: false };
 const presets = [
   { label: "时段分布", rows: ["交易时段", "方向"], columns: [] },
   { label: "金额分档", rows: ["金额区间", "方向"], columns: ["证券"] },
@@ -66,11 +66,18 @@ export default function TradePivotPage() {
   const example = files[0]?.origin === "模拟样本";
 
   const apply = useCallback((list: PivotFile[]) => {
+    const leavingDemo = latest.current[0]?.origin === "模拟样本" && list[0]?.origin !== "模拟样本";
     const sameSelection = list.length === latest.current.length && list.every((file, index) =>
       file.id === latest.current[index].id && (file.origin === "模拟样本") === (latest.current[index].origin === "模拟样本"));
     latest.current = list;
     setFiles(list);
-    setFilters(previous => !list.length ? emptyFilters : sameSelection ? previous : { ...previous, id: "" });
+    setFilters(previous => {
+      if (!list.length) return emptyFilters;
+      if (sameSelection) return previous;
+      return { ...previous, id: "",
+        demoSession: leavingDemo ? Boolean(previous.session) : previous.demoSession,
+        demoBand: leavingDemo ? Boolean(previous.band) : previous.demoBand };
+    });
     setError("");
   }, []);
 
@@ -150,6 +157,8 @@ export default function TradePivotPage() {
   const sessions = useMemo(() => Array.from(new Set(files.flatMap(f => f.rows.map(row => row.交易时段)))), [files]);
   const hasFiles = files.length > 0;
   const active = files.find(f => f.id === filters.id) ?? (files.length === 1 ? files[0] : null);
+  const sourceCount = active?.totals.count ?? files.reduce((total, file) => total + file.totals.count, 0);
+  const inherited = [filters.demoSession && "时段", filters.demoBand && "金额"].filter(Boolean).join("、");
   const observing = files.some(f => (!active || active === f) && f.status === "仅观察");
 
   return <>
@@ -222,16 +231,21 @@ export default function TradePivotPage() {
         <section className={styles.panel} aria-label="成交概览">
           <div className={styles.filters}>
             <h2>{active ? active.name : "全部明细"}<small>金额单位 · 万元</small></h2>
-            <label>时段<AppSelect value={filters.session} onChange={e => setFilters({ ...filters, session: e.target.value })}>
+            <label>时段<AppSelect value={filters.session} onChange={e => setFilters({ ...filters, session: e.target.value, demoSession: false })}>
               <SelectOption value="">全部时段</SelectOption>{sessions.map(v => <SelectOption key={v} value={v}>{v}</SelectOption>)}
               {filters.session && !sessions.includes(filters.session) && <SelectOption value={filters.session}>{filters.session}</SelectOption>}
             </AppSelect></label>
-            <label>金额<AppSelect value={filters.band} onChange={e => setFilters({ ...filters, band: e.target.value })}>
+            <label>金额<AppSelect value={filters.band} onChange={e => setFilters({ ...filters, band: e.target.value, demoBand: false })}>
               <SelectOption value="">全部金额</SelectOption>{pivotBands.map(v => <SelectOption key={v} value={v}>{v}</SelectOption>)}
             </AppSelect></label>
-            <button type="button" onClick={() => setFilters(emptyFilters)}>重置筛选</button>
+            {inherited && <span className={styles.mock} role="status">沿用演示筛选 · {inherited}</span>}
+            <button type="button" className={inherited ? styles.primary : undefined} onClick={() => setFilters(emptyFilters)}>重置筛选</button>
             {active && !example && <a href={"/?stock=" + active.code}>返回个股 ↗</a>}
           </div>
+          <p className={styles.scope} aria-live="polite" aria-atomic="true">
+            <span>{filters.session || "全部时段"} · {filters.band || "全部金额"}</span>
+            <span>所选明细 {count.format(totals.count)} / {count.format(sourceCount)} 条</span>
+          </p>
           <div className={styles.stats}>
             <div><span>成交额（万元）</span><strong title={money.format(totals.amount) + " 元"}>{rows.length ? format(totals.amount) : "—"}</strong></div>
             <div><span>{observing ? "已取净差" : "主动净差"}（万元）</span><strong className={net ? net > 0 ? "is-up" : "is-down" : ""}>

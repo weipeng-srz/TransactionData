@@ -151,7 +151,15 @@ export default function ResearchVersions({ study }: { study: DailyStudy }) {
           }} />
       </div>
     </div>
-    <p>保存为 JSON。可导入同一证券的 JSON 或附带版本的报告（.md），单份上限 3 MiB。本页最多保留 {limit} 份，离开个股或刷新后请从文件恢复。</p>
+    <dl className={styles.retention}>
+      <dt>随账户保留</dt>
+      <dd>在「交易复盘」保存研究视图，恢复图表范围、基准和费用，行情按打开时重新加载。</dd>
+      <dt>随文件保留</dt>
+      <dd>「保存当前版本」下载定稿日 K 与回测参数。可导入同一证券的 JSON 或附带版本的报告（.md）复算，单份上限 3 MiB。</dd>
+      <dt>本次临时选择</dt>
+      <dd>趋势实验的观察期和限仓仅用于上方比较，可单独导出参数。账户视图与日 K 版本都不含这两项选择。</dd>
+    </dl>
+    <p>本页最多保留 {limit} 份不同输入，切股或刷新后请从文件恢复。导入仅供对比，当前回测参数保持不变。</p>
     {(!study.ready || !study.result.throughDate) && <p>暂无可保存的定稿数据。</p>}
     <p role="status" data-failed={notice?.failed}>{busy ? "正在核验定稿数据并复算…" : notice?.text}</p>
     {selected && <>

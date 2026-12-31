@@ -136,6 +136,17 @@ function countBreadth(moves: Array<number | null>): IndexBreadth {
 // Freeze the possible interpretations at collection. A future stamp must not
 // become credible merely because the page retained the snapshot long enough.
 function cashExpiry(definition: GlobalIndexDefinition, quote: GlobalIndexQuote, collected: Date) {
+  const offset = overseasOffsetClock(definition, quote.date, quote.time);
+  if (offset) {
+    // An explicit offset identifies one instant. Never retry a rejected
+    // instant as an unzoned venue or Beijing reading.
+    const instant = new Date(offset.epoch);
+    const date = zonedDate(collected, definition.timezone);
+    const session = indexSession(definition, date);
+    if (typeof session === "string" || instant > collected || zonedDate(instant, definition.timezone) !== date) return NaN;
+    const start = session.breakEnd && zonedTime(collected, definition.timezone) >= session.breakEnd ? session.breakEnd : session.open;
+    return zonedTime(instant, definition.timezone) >= start ? offset.epoch + openBreadthMaxAgeMs : NaN;
+  }
   if (!sourceClock([quote.date, quote.time], 0) || !inOpenSession(definition, quote, collected)) return NaN;
   const date = zonedDate(collected, definition.timezone);
   const time = zonedTime(collected, definition.timezone);
@@ -157,12 +168,15 @@ export function summarizeIndexBreadth(quotes: GlobalIndexQuote[], usQuotes: USIn
   const venues = new Set<string>();
   const statuses = new Map<string, string>();
   const staleOpenIds = new Set<string>();
+  const includedIds = new Set<string>();
+  const expiredIds = new Set<string>();
   const snapshot: Array<number | null> = [];
   const open: Array<number | null> = [];
   const record = (id: string, pct: number | null | undefined, trading: boolean, exchanges: string[], current: boolean) => {
     const change = pct != null && Number.isFinite(pct) ? pct : null;
     snapshot.push(change);
     if (!trading) return;
+    if (change != null && current) includedIds.add(id);
     if (change != null && !current) staleOpenIds.add(id);
     open.push(current ? change : null);
     for (const exchange of exchanges) venues.add(exchange);
@@ -176,6 +190,7 @@ export function summarizeIndexBreadth(quotes: GlobalIndexQuote[], usQuotes: USIn
     if (current && quote && collected && now) {
       const expiresAt = cashExpiry(definition, quote, collected);
       current = now.getTime() < expiresAt;
+      if (now.getTime() >= expiresAt) expiredIds.add(definition.id);
       if (current && nextCheckAt != null) nextCheckAt = Math.min(nextCheckAt, expiresAt);
     }
     record(definition.id, quote?.changePct, status === "交易中", definition.city === "沪深" ? ["上海", "深圳"] : [definition.city], current);
@@ -187,7 +202,7 @@ export function summarizeIndexBreadth(quotes: GlobalIndexQuote[], usQuotes: USIn
     record(definition.id, quote?.cashChangePct, phase === "盘中", ["纽交所", "纳斯达克"], hasCurrentUSCashQuote(quote, collected, now));
   }
   const pressure = collected ? aSharePressure(global, collected, statuses, staleOpenIds) : undefined;
-  return { venues: [...venues], open: countBreadth(open), snapshot: countBreadth(snapshot), statuses, staleOpenIds, nextCheckAt, pressure };
+  return { venues: [...venues], open: countBreadth(open), snapshot: countBreadth(snapshot), statuses, staleOpenIds, includedIds, expiredIds, nextCheckAt, pressure };
 }
 
 // Adopt the snapshot atomically. A broken refresh must leave both the previous
@@ -657,6 +672,24 @@ function sourceClock(fields: string[], start = 6) {
   return date && time && isCalendarDate(date) ? { date, time } : null;
 }
 
+// The compact overseas feed may carry its own UTC offset. Preserve it in
+// the original time field. Mainland and HSI quote selection stays on UTC+8.
+function overseasOffsetClock(index: Pick<GlobalIndexDefinition, "region" | "id">, date: string, time?: string) {
+  if (index.region === "A股" || index.id === "hsi" || !time) return null;
+  const match = time.match(/^(.+?)(Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/);
+  if (!match || match[2] === "-00:00") return null;
+  const clock = sourceClock([date, match[1]], 0);
+  if (!clock) return null;
+  return { date: clock.date, time, epoch: Date.parse(`${clock.date}T${time}`) };
+}
+
+/** Only an unambiguous source time can support a displayed quote age. */
+export function knownIndexSourceTime(quote: GlobalIndexQuote) {
+  if (quote.timestampKind !== "quote") return undefined;
+  if (quote.region === "A股" || quote.id === "hsi") return Date.parse(`${quote.date}T${quote.time}+08:00`);
+  return overseasOffsetClock(quote, quote.date, quote.time)?.epoch;
+}
+
 // Sina's compact index rows omit time. Prefer a complete, timestamped row
 // in the same request, never attach one row's clock to the other row's price.
 function detailedSymbol(definition: GlobalIndexDefinition) {
@@ -706,7 +739,8 @@ function compactIndexQuote(definition: GlobalIndexDefinition, payloads: Map<stri
   const changePct = finiteNumber(fields[3]);
   if (price == null || price <= 0 || change == null || changePct == null || !plausibleMove(price, change, changePct)) return null;
   const priceDigits = fields[1].split(".")[1]?.length ?? 0;
-  return { symbol: definition.symbol, price, priceDigits, change, changePct, clock: sourceClock(fields) };
+  const clock = sourceClock(fields) ?? overseasOffsetClock(definition, fields[6], fields[7]);
+  return { symbol: definition.symbol, price, priceDigits, change, changePct, clock };
 }
 
 function inOpenSession(definition: GlobalIndexDefinition, quote: Pick<GlobalIndexQuote, "date" | "time">, collected: Date | null) {

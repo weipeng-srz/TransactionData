@@ -1,6 +1,8 @@
 import type { FearGaugeCandle, FearGaugeQuote, GlobalIndexQuote, IndexBreadth, ShanghaiIndexCandle } from "../../lib/globalIndexes";
-import { fearTone, formatPrice, shanghaiSource, signedPercent, tone } from "./format";
+import { type CashEvidence, compactIndexName, fearTone, formatPrice, shanghaiSource, signedPercent, tone } from "./format";
 import styles from "./GlobalWorkspace.module.css";
+
+type BreadthRow = { id: string; name: string; city: string; changePct?: number | null; evidence: CashEvidence };
 
 type Props = {
   loading: boolean;
@@ -11,23 +13,31 @@ type Props = {
   pendingCalendars?: number;
   retained: boolean;
   rankedMoves: { id: string; name: string; changePct: number; stamp: string; status?: string }[];
-  missingMoves: { id: string; name: string }[];
-  staleMoves: { id: string; name: string }[];
+  missingMoves: BreadthRow[];
+  staleMoves: BreadthRow[];
+  includedMoves: BreadthRow[];
+  closedMoves: BreadthRow[];
   shanghaiQuote?: GlobalIndexQuote;
   shanghaiHistory?: ShanghaiIndexCandle[];
   usFearGauge?: FearGaugeQuote;
 };
 
-function Breadth({ label, values, empty, excluded = false }: { label: string; values: IndexBreadth; empty?: string; excluded?: boolean }) {
+function Breadth({ label, values, empty, samples }: { label: string; values: IndexBreadth; empty?: string; samples?: BreadthRow[] }) {
   return <article>
     <span>{label} · 涨 / 平 / 跌</span>
+    {samples && samples.length > 0 && samples.length <= 2 && <small className={styles.sample}>
+      仅 {samples.length} 个有效指数
+      {samples.map(({ id, city, name, changePct }) => <a key={id} href={`#quote-${id}`}>
+        {city} · {compactIndexName(name)}{changePct === 0 ? " 平盘" : (changePct ?? 0) > 0 ? " 上涨" : " 下跌"}
+      </a>)}
+    </small>}
     <strong>{values.available ? <><em className="is-up">{values.rising}</em><b>/</b><em>{values.flat}</em><b>/</b><em className="is-down">{values.falling}</em></> : "—"}</strong>
     {values.available > 0 && <div className={styles.breadth} aria-hidden="true">
       <i className="is-up" style={{ flexGrow: values.rising }} />
       <i style={{ flexGrow: values.flat }} />
       <i className="is-down" style={{ flexGrow: values.falling }} />
     </div>}
-    <small>{empty ?? <>{values.risingPct == null ? "无有效样本" : `上涨 ${values.risingPct}%（${values.rising}/${values.available}）`} · {excluded ? "未计入" : "缺失"} {values.missing}</>}</small>
+    <small>{empty ?? <>{values.risingPct == null ? "无有效样本" : `上涨 ${values.risingPct}%（${values.rising}/${values.available}）`} · {samples ? "未计入" : "缺失"} {values.missing}</>}</small>
   </article>;
 }
 
@@ -86,17 +96,19 @@ function DailyPreview({ candles = [] }: { candles?: FearGaugeCandle[] }) {
   </div>;
 }
 
-export default function MarketOverview({ loading, hasMarketData, open, snapshot, venues, pendingCalendars = 0, retained, rankedMoves = [], missingMoves = [], staleMoves = [], shanghaiQuote, shanghaiHistory, usFearGauge }: Props) {
+export default function MarketOverview({ loading, hasMarketData, open, snapshot, venues, pendingCalendars = 0, retained, rankedMoves = [], missingMoves = [], staleMoves = [], includedMoves = [], closedMoves = [], shanghaiQuote, shanghaiHistory, usFearGauge }: Props) {
   const leader = rankedMoves[0];
   const unavailable = loading && !hasMarketData ? "正在获取行情" : "暂无报价";
   const empty = hasMarketData ? undefined : unavailable;
-  const issues = [
-    { label: "个指数缺少现货涨跌幅", rows: missingMoves },
+  const groups = [
+    { label: "个指数计入开市广度", rows: includedMoves },
     { label: "个开市报价待核验", rows: staleMoves },
+    { label: "个指数不在已核实的常规交易时段", rows: closedMoves },
+    { label: "个指数缺少现货涨跌幅", rows: missingMoves },
   ].filter(({ rows }) => rows.length);
   return <section id="global-overview" aria-label="全球市场概览" tabIndex={-1} aria-busy={loading}>
     <div className="global-summary" aria-label="全球股指实时汇总">
-      <Breadth label={retained ? "开市广度（沿用报价）" : "当前开市广度"} values={open} excluded={staleMoves.length > 0}
+      <Breadth label={retained ? "开市广度（沿用报价）" : "当前开市广度"} values={open} samples={includedMoves}
         empty={empty ?? (venues.length ? undefined : pendingCalendars ? "暂无已核实开市的交易所" : "暂无开市交易所")} />
       <Breadth label="跨市场最近快照" values={snapshot} empty={empty} />
       <article><span>开市交易所 · 去重</span><strong>{hasMarketData ? venues.length : "—"}</strong><small>{empty ?? (venues.join("、") || (pendingCalendars ? "部分日历待核验" : "常规时段内暂无开市"))}</small></article>
@@ -110,12 +122,18 @@ export default function MarketOverview({ loading, hasMarketData, open, snapshot,
       </article>
       <article><span>覆盖指数 · 可用 / 全部</span><strong>{hasMarketData ? snapshot.available : "—"} / {snapshot.available + snapshot.missing}</strong><small>仅计现货 · 不含延长时段代理</small></article>
     </div>
-    {hasMarketData && issues.length > 0 && <details className={styles.gaps}>
-      <summary>{issues.map(({ label, rows }) => `${rows.length} ${label}`).join(" · ")}<span>查看明细</span></summary>
-      {issues.map(({ label, rows }) => <div key={label}>
-        {issues.length > 1 && <p>{rows.length} {label}</p>}
+    {hasMarketData && groups.length > 0 && <details className={styles.gaps} data-warning={!!(missingMoves.length || staleMoves.length)}>
+      <summary>开市广度明细 · 有效 {open.available}
+        {staleMoves.length > 0 && ` · 开市待核验 ${staleMoves.length}`}
+        {missingMoves.length > 0 && ` · 快照缺失 ${missingMoves.length}`}
+        <span>查看指数与排除原因</span></summary>
+      {groups.map(({ label, rows }) => <div key={label}>
+        <p>{rows.length} {label}</p>
         <nav aria-label={`${rows.length} ${label}`}>
-          {rows.map(({ id, name }) => <a key={id} href={`#quote-${id}`}>{name}<span aria-hidden="true">›</span></a>)}
+          {rows.map(({ id, name, city, evidence, changePct }) => <a key={id} href={`#quote-${id}`}>
+            <div>{city} · {compactIndexName(name)}
+              <small>{evidence.reason}{changePct != null && ` · ${signedPercent(changePct)}`}</small>
+            </div><span aria-hidden="true">›</span></a>)}
         </nav>
       </div>)}
     </details>}
@@ -143,6 +161,7 @@ export default function MarketOverview({ loading, hasMarketData, open, snapshot,
       <summary>广度、快照与场所口径</summary>
       <dl>
         <div><dt>开市广度</dt><dd>按当地日历和常规时段统计，计入平盘。仅纳入当前交易时段内、距今不足 20 分钟的现货报价。缺失、时刻待核验及过期报价均排除。</dd></div>
+        <div><dt>现货时区</dt><dd>海外源时区未提供时，按当地和北京时间分别核验，至少一种解释须符合时段与时效要求。此时只显示采集距今的时间，无法确定报价延迟。</dd></div>
         <div><dt>快照与榜单</dt><dd>各指数按最近现货比较，沿用行情源时刻。日 K 小图仅展示已取得的历史数据。</dd></div>
         <div><dt>交易所</dt><dd>沪深跨市指数覆盖上海与深圳，美股覆盖纽交所与纳斯达克。临时停市与特殊时段以交易所公告为准。</dd></div>
       </dl>

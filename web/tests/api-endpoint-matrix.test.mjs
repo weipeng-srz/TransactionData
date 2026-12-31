@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { requiresAccount } from "../app/lib/accessPolicy.ts";
 import { authHandlers } from "../app/lib/authServer.ts";
 import worker from "../dist/server/index.js";
+import { monitorServicePaths } from "../worker/monitorRoutes.ts";
 
 const publicPages = ["/", "/login", "/register", "/trade-pivot"];
 const privatePages = ["/account", "/global-markets", "/review", "/screener"];
@@ -24,6 +25,16 @@ const handlers = {
   ...personal, "us-sessions": "GET", telemetry: "POST",
 };
 const service = { "ai/brief": "GET", "ai/history": "GET", "ai/candidates": "GET", "ai/research": "GET", "monitor/tick": "POST" };
+
+test("worker dispatch, independent access policy and the documented route inventory agree", () => {
+  const paths = Object.keys(service).map(route => "/api/" + route);
+  assert.deepEqual([...monitorServicePaths].sort(), paths.sort(), "update the local-only route policy and its permission tests");
+  const pageCount = publicPages.length + privatePages.length;
+  const inventory = `${pageCount} 个页面、${Object.keys(handlers).length} 个应用 API、${paths.length} 个本机服务路径`;
+  const map = readFileSync(new URL("../../docs/code-map.md", import.meta.url), "utf8");
+  const row = map.split("\n").find(line => line.includes("](../web/tests/api-endpoint-matrix.test.mjs)"));
+  assert.ok(row?.includes(inventory), "更新 docs/code-map.md 的接口矩阵行，应为 " + inventory);
+});
 
 function request(path, method = "GET", env = {}) {
   return worker.fetch(new Request("http://127.0.0.1/api/" + path, {

@@ -88,7 +88,7 @@ flowchart LR
 
 ### API 请求与上游读取
 
-1. Worker 先识别本机服务路径。应用路由按访问策略和身份检查放行，业务写入独立校验用户、版本和请求来源。[入口矩阵](../web/tests/api-endpoint-matrix.test.mjs)枚举 8 个页面与 27 个应用路由，并调用构建产物验证访客权限及 5 个本机服务入口。
+1. Worker 先识别[本机服务路径](../web/worker/monitorRoutes.ts)。应用路由按访问策略和身份检查放行，业务写入独立校验用户、版本和请求来源。页面、应用 API 和本机服务的数量统一维护在[代码地图](code-map.md#跨页面与-api-核对)。[入口矩阵](../web/tests/api-endpoint-matrix.test.mjs)对照目录、Worker 分发表和文档，调用构建产物验证访客权限与本机服务开关。
 2. [requestBody.ts](../web/app/lib/requestBody.ts) 负责输入流限制、股票参数类型和重复查询参数检测。[boundedText.ts](../web/app/lib/boundedText.ts) 负责受限的流式读取。请求或上游超时、取消、超限时停止读流，非成功上游响应主动释放正文。价格、交易所、日历、公告主体等校验仍在对应适配器中。各类限额见[请求契约](data-formats.md#请求正文与参数)。
 3. 若 HTTP/1.1 请求已声明超限且不超过 1 MiB，最多用 100 毫秒丢弃正文，避免本地 Worker 在响应后重置复用连接。丢弃期间不解码、不写库。更大或未知长度的超限流直接取消，客户端可能需要重连。
 4. 查询作用域统一覆盖连接及正文。沪深日 K 取消会传到备用数据源，行业镜像成功后停止其他读取。选股进度流经 [screenerScan.ts](../web/app/lib/screenerScan.ts) 和 [scanRecovery.ts](../web/app/features/screener/scanRecovery.ts) 校验后才替换页面结果。全球市场先验证整份快照，刷新失败保留上一份可用快照并显示错误。

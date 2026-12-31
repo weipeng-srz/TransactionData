@@ -366,3 +366,60 @@ test("refresh preserves a reviewed quote when the same snapshot returns before a
   assert.equal(valuationPrice(state[bank.code]), appleQuote.price);
   assert.equal(valuationPrice({ ...state[bank.code], priceReview: { valuationBlocked: true } }), null);
 });
+
+test("a retained close cannot unlock the refresh button until the current batch settles", async () => {
+  const { runPortfolioLoads } = await import("../app/features/portfolio/portfolioLoads.ts");
+  const effect = body.statements.find(node => ts.isExpressionStatement(node) && node.getText(home).includes("const loadInBatches"));
+  const refreshing = body.statements.find(node => ts.isVariableStatement(node)
+    && node.declarationList.declarations[0].name.getText(home) === "refreshing");
+  let button;
+  function find(node) {
+    if (ts.isJsxElement(node) && node.openingElement.getText(home).includes("data-portfolio-refresh")) button = node;
+    ts.forEachChild(node, find);
+  }
+  find(body);
+  const source = `${effect.getText(home)}
+    globalThis.button = () => { ${refreshing.getText(home)} return (${button.getText(home)}); };`;
+  const code = ts.transpileModule(source, { compilerOptions: options }).outputText;
+  let completedBatch, cleanup, refreshVersion = 0;
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const calls = [];
+  const start = portfolioStocks => {
+    const state = {
+      require, exports: {}, styles, ...security, AbortController, runPortfolioLoads, RefreshIcon: () => null,
+      hydrated: true, refreshVersion, portfolioStocks, loadSession: { current: null }, loadingCount: 0,
+      readCachedPortfolioDailyHistory: async () => null, useEffect: fn => { cleanup = fn(); },
+      get completedBatch() { return completedBatch; }, setCompletedBatch: batch => { completedBatch = batch; },
+      setRefreshVersion: version => { refreshVersion = version; },
+      loadQuote: () => new Promise((resolve, reject) => calls.push({ resolve, reject })),
+    };
+    vm.runInNewContext(code, state);
+    return () => state.button().props;
+  };
+  const first = start(stocks);
+  assert.equal(first().disabled, true);
+  calls[1].resolve();
+  await flush();
+  assert.equal(first().disabled, true);
+  calls[0].reject(new Error("HTTP 503"));
+  await flush();
+  assert.equal(first().disabled, false);
+  first().onClick();
+  first().onClick();
+  assert.equal(refreshVersion, 1);
+  cleanup();
+  const pending = start(stocks);
+  assert.equal(pending().disabled, true);
+  assert.equal(calls.length, 4);
+  cleanup();
+  const next = start([bank]);
+  calls[2].resolve();
+  calls[3].resolve();
+  await flush();
+  assert.equal(completedBatch.version, 0);
+  assert.equal(next().disabled, true);
+  calls[4].resolve();
+  await flush();
+  assert.equal(next().disabled, false);
+  cleanup();
+});

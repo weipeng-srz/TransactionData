@@ -43,3 +43,21 @@ jobs:
 
       - name: Build and test
         run: pnpm test
+
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Check browser workflows on an isolated local Worker
+        run: pnpm run test:e2e
+        timeout-minutes: 10
+
+      - name: Save browser failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: browser-failures
+          path: |
+            web/outputs/e2e/**/*.png
+            web/outputs/e2e/**/requests.json
+          if-no-files-found: ignore
+          retention-days: 7

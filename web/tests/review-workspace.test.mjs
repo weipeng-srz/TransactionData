@@ -10,6 +10,7 @@ import * as tradeIntel from "../app/lib/tradeIntel.ts";
 import * as security from "../app/lib/security.ts";
 import { currentObservationQuote } from "../app/features/review/useReviewQuotes.ts";
 import * as reviewTags from "../app/features/review/reviewTags.ts";
+import * as poolEvidence from "../app/features/screener/researchPoolEvidence.ts";
 
 const compiled = ts.transpileModule(readFileSync(new URL("../app/features/review/ReviewWorkspace.tsx", import.meta.url), "utf8"), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
@@ -105,6 +106,7 @@ function workspace(accountStorage = memoryStorage(), href = "https://example.tes
       if (name === "../../components/AccountSync") return { AccountConflicts: () => null, AccountDifference: () => null };
       if (name === "./ReviewEditor") return { default: ReviewEditor };
       if (name === "./reviewTags") return reviewTags;
+      if (name === "../screener/researchPoolEvidence") return poolEvidence;
       if (name === "./ReviewDialog") return { default: ReviewDialog };
       if (name === "./StrategyLibrary") return { default: StrategyLibrary };
       if (name === "./useReviewQuotes") return { currentObservationQuote, useReviewQuotes: () => ({ quotes, loading: false, error: "", refresh() {} }) };
@@ -420,7 +422,27 @@ test("a research pool handoff reads the signed-in account and does not leak the 
   assert.equal(props.entry.thesis, "利润率修复");
   assert.match(props.entry.nextAction, /毛利率下滑/);
   assert.equal(props.entry.reviewDate, "2099-01-01");
+  assert.match(props.entry.marketContext, /评分日未知 · 来源未知/);
   assert.doesNotMatch(decodeURIComponent(harness.location.href), /利润率/);
+});
+
+test("pool handoff keeps score provenance in the account draft, including stale status and overdue review date", async () => {
+  const storage = memoryStorage();
+  const observation = { symbol: "AAPL", market: "US", hypothesis: "利润率修复", score: 62, risk: 36, addedAt: "2026-12-31T08:00:00Z",
+    reviewDate: "2025-04-01", scoreEvidence: { evaluationDate: "2026-09-30", modelVersion: "rules-a", snapshotModel: "rules-a",
+      tradeDate: "2026-09-30", quoteDate: "2026-09-30", fetchedAt: "2026-12-31T07:30:00Z", source: "测试来源", quoteStatus: "日 K 滞后" } };
+  storage.setItem("ticklens.screener-research-pool.v1", JSON.stringify([{ ...observation, market: "CN", score: 1 }, observation]));
+  const harness = workspace(storage, "https://example.test/review?stock=US%3AAAPL&name=Apple&from=pool&compose=1");
+  const { entry } = editor(harness).props;
+  assert.equal(entry.thesis, observation.hypothesis);
+  assert.match(entry.marketContext, /原复核日 2025-04-01 已过/);
+  assert.match(entry.marketContext, /入池 2026-12-31 16:00:00 北京时间 · 机会分 62 · 风险 36 · 评分日 2026-09-30 · rules-a/);
+  assert.match(entry.marketContext, /采集 2026-12-31 15:30:00 北京时间 · 日 K 滞后 · 来源 测试来源/);
+  assert.doesNotMatch(decodeURIComponent(harness.location.href), /利润率|rules-a|测试来源|2026-09-30/);
+  editor(harness).props.onChange({ ...entry, kind: "observation" });
+  await harness.flushDraft();
+  assert.equal(JSON.parse(storage.getItem("trendsight.review-draft.v1")).entry.marketContext, entry.marketContext);
+  harness.unmount();
 });
 
 test("completing a scheduled follow-up clears the due view without rewriting the original date", async () => {
@@ -542,6 +564,24 @@ test("the completed shortcut and empty result recovery change filters without ed
   assert.equal(storage.getItem(journal.JOURNAL_STORAGE_KEY), saved);
 });
 
+test("finishing an unpriced observation keeps the active stock filter and the reason after a reload", async () => {
+  const storage = memoryStorage();
+  const note = { ...journal.createReviewEntry("2026-01-12", { market: "US", code: "AAPL", name: "苹果" }),
+    kind: "observation", title: "核查公告", thesis: "等待披露", lesson: "查原文", nextAction: "回看更正" };
+  journal.saveJournal(storage, { ...journal.emptyJournal(), entries: [note] });
+  const url = "https://example.test/review?stock=US:AAPL";
+  const harness = workspace(storage, url);
+  button(harness.render(), "编辑").props.onClick();
+  editor(harness).props.onChange({ ...note, qualitativeReason: "没有当时报价" });
+  await editor(harness).props.onSave(true);
+  assert.match(text(harness.render()), /定性复核已完成/);
+  const tree = workspace(storage, url, true, { "US:AAPL": { price: 100, asOfDate: "2026-01-13" } }).render();
+  const [card] = nodes(tree, node => node.type === "article");
+  assert.match(text(card), /已完成.*AAPL.*仅定性复核.*没有当时报价/);
+  assert.doesNotMatch(text(card), /操作后标的涨跌|净盈亏|行情时点不足|最新行情价/);
+  assert.equal(journal.readJournal(storage).entries[0].code, "AAPL");
+});
+
 test("market observations avoid empty price strips while stock observations keep their price context", () => {
   const storage = memoryStorage();
   const note = { ...journal.createReviewEntry("2026-10-13"), id: "note", kind: "observation", operation: "observe", title: "观察市场" };
@@ -638,6 +678,76 @@ test("backup preview shows actual additions, skips duplicate records, and keeps 
   assert.equal(after.entries.length, 3);
   assert.equal(after.entries.find(row => row.id === original.id).title, original.title);
   assert.match(text(harness.render()), /已导入 1 篇复盘/);
+});
+
+test("an account archive previews only the journal, preserves its source after a recheck and writes only additions", async () => {
+  const storage = memoryStorage();
+  const current = validEntry({ id: "current" });
+  const conflicting = validEntry({ id: "conflict" });
+  const addition = validEntry({ id: "restored" });
+  const base = { ...journal.emptyJournal(), entries: [current, conflicting] };
+  journal.saveJournal(storage, base);
+  const holdingsKey = "ticklens.holdings.v1";
+  storage.setItem(holdingsKey, "existing account positions");
+  const harness = workspace(storage);
+  const writes = [];
+  const save = storage.setItem;
+  storage.setItem = (key, value) => { writes.push(key); save(key, value); };
+  const select = nodes(harness.render(), node => node.props?.["aria-label"] === "导入复盘备份文件")[0].props.onChange;
+  const archive = { userId: "alice", entries: [
+    { key: holdingsKey, value: "private archive positions", revision: 5, mutationId: "holdings-history" },
+    { key: "trendsight.review-draft.v1", value: null, revision: 1, mutationId: "deleted-draft" },
+    { key: journal.JOURNAL_STORAGE_KEY, revision: 7, mutationId: "journal-history", updatedAt: "2026-12-31T11:00:00Z",
+      value: JSON.stringify({ ...base, entries: [current, { ...conflicting, title: "文件版本" }, addition] }) },
+  ] };
+  await select({ target: { files: [{ name: "archive.json", size: 5000, text: async () => JSON.stringify(archive) }] } });
+  assert.match(text(harness.render()), /账户标识匹配.*复盘版本 7.*新增 1 篇复盘.*1 项重复.*1 项冲突/);
+  assert.doesNotMatch(text(harness.render()), /private archive positions/);
+  assert.deepEqual(writes, []);
+  const newer = { ...base, entries: [...base.entries, validEntry({ id: "from-other-window" })] };
+  save(journal.JOURNAL_STORAGE_KEY, JSON.stringify(newer));
+  await button(harness.render(), "确认合并").props.onClick();
+  assert.match(text(harness.render()), /已重新计算差异.*复盘版本 7/);
+  assert.deepEqual(writes, []);
+  await button(harness.render(), "确认合并").props.onClick();
+  assert.deepEqual(writes, [journal.JOURNAL_STORAGE_KEY]);
+  assert.equal(storage.getItem(holdingsKey), "existing account positions");
+  assert.deepEqual(journal.readJournal(storage).entries, [...newer.entries, addition]);
+});
+
+test("a mismatched, deleted, pending or malformed archive clears the previous preview without writing", async () => {
+  const harness = workspace();
+  const file = nodes(harness.render(), node => node.props?.["aria-label"] === "导入复盘备份文件")[0];
+  const select = (value, size = 4096) => file.props.onChange({ target: { files: [
+    { name: "backup.json", size, text: async () => JSON.stringify(value) },
+  ] } });
+  const single = { ...journal.emptyJournal(), entries: [validEntry()] };
+  const row = { key: journal.JOURNAL_STORAGE_KEY, value: JSON.stringify(single), revision: 7, mutationId: "receipt" };
+  const archive = { userId: "alice", entries: [row] };
+  for (const [payload, message] of [
+    [{ ...archive, userId: "bob", entries: [{ ...row, value: "invalid" }] }, /当前登录账户不符/],
+    [{ ...archive, entries: [] }, /没有复盘/],
+    [{ ...archive, entries: [{ ...row, value: null }] }, /复盘已删除.*版本 7/],
+    [{ ...archive, entries: [row, { ...row, revision: 8, value: null }] }, /重复的数据项/],
+    [{ ...archive, entries: [{ key: row.key, value: row.value }] }, /缺少服务器确认信息/],
+    [{ ...archive, entries: [{ ...row, revision: 0 }] }, /服务器版本无效/],
+    [{ ...archive, entries: [{ ...row, mutationId: "" }] }, /服务器版本无效/],
+    [{ ...archive, entries: [{ ...row, value: "broken" }] }, /不是有效的 JSON/],
+    [{ ...archive, entries: [{ ...row, value: JSON.stringify({ ...single, version: 2 }) }] }, /不支持的复盘数据版本/],
+    [{ ...archive, entries: [{ ...row, value: "字".repeat(700000) }] }, /2 MiB/],
+    [{ ...archive, version: 2 }, /不支持的字段/],
+  ]) {
+    await select(archive);
+    assert.ok(button(harness.render(), "确认合并"));
+    await select(payload);
+    assert.match(text(harness.render()), message);
+    assert.equal(nodes(harness.render(), node => node.props?.["aria-label"] === "复盘备份预览").length, 0);
+  }
+  await select(archive, 8 * 1024 * 1024 + 1);
+  assert.match(text(harness.render()), /8 MiB.*单独备份/);
+  await select(single);
+  assert.match(text(harness.render()), /未标明来源账户/);
+  assert.equal(harness.accountStorage.getItem(journal.JOURNAL_STORAGE_KEY), null);
 });
 
 test("an invalid or newer backup selection invalidates every earlier preview including late reads", async () => {

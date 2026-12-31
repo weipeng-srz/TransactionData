@@ -99,3 +99,60 @@ test("research panel renders comparisons on expansion only, with an explicit ben
   assert.match(html, /B4\+ 与趋势/);
   assert.match(html, /0.25%/);
 });
+
+test("collapsing a trend study retains its choices while the download stays independent of daily archives", () => {
+  const require = createRequire(import.meta.url);
+  const source = readFileSync(new URL("../app/components/TrendStudy.tsx", import.meta.url), "utf8");
+  let slot = 0;
+  const state = [];
+  const imports = {
+    react: { ...React, useMemo: run => run(), useState(initial) {
+      const index = slot++;
+      if (!(index in state)) state[index] = initial;
+      return [state[index], next => { state[index] = next; }];
+    } },
+    "../lib/trendStudy": trend, "../lib/researchVersions": versions, "./TrendStudy.module.css": { default: {} },
+  };
+  const exports = {};
+  vm.runInNewContext(ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText, { exports, require: name => imports[name] ?? require(name) });
+  const render = () => {
+    slot = 0;
+    return exports.default.type({ candles: bars, benchmark: bars, benchmarkCode: "SPY", fee: 0.4,
+      market: "US", code: "ABC", name: "PRIVATE" });
+  };
+  const toggle = open => render().props.onToggle({ currentTarget: { open } });
+  const controls = () => {
+    const results = render().props.children[1];
+    const content = results.type(results.props);
+    const visit = node => !React.isValidElement(node) ? [] : [node, ...React.Children.toArray(node.props.children).flatMap(visit)];
+    const nodes = visit(content);
+    const link = nodes.find(node => node.type === "a");
+    return { checkbox: nodes.find(node => node.type === "input"), periods: nodes.filter(node => node.type === "button"),
+      download: link.props.download, settings: JSON.parse(decodeURIComponent(link.props.href.split(",")[1])) };
+  };
+  toggle(true);
+  assert.equal(controls().settings.period, 10);
+  assert.equal(controls().settings.maxParticipationPct, null);
+  controls().periods[2].props.onClick();
+  controls().checkbox.props.onChange({ target: { checked: true } });
+  toggle(false);
+  assert.equal(render().props.children[1], false);
+  toggle(true);
+  const { checkbox, periods, download, settings } = controls();
+  assert.equal(checkbox.props.checked, true);
+  assert.equal(periods[2].props["aria-pressed"], true);
+  assert.match(download, /-trend-20-capped\.json$/);
+  assert.equal(settings.format, "trendsight-trend-settings-v1");
+  assert.equal(settings.period, 20);
+  assert.equal(settings.maxParticipationPct, 0.1);
+  assert.equal(settings.roundTripCostPct, 0.4);
+  assert.equal(settings.benchmarkCode, "SPY");
+  assert.equal(settings.through, bars.at(-1).date);
+  assert.equal(settings.currency, "USD");
+  assert.doesNotMatch(JSON.stringify(settings), /PRIVATE|candles|shares|daily-bs|adjustedAmount/);
+  assert.deepEqual(versions.dailyStudyPeriods, [5, 10, 20]);
+  const panel = readFileSync(new URL("../app/components/ResearchVersions.tsx", import.meta.url), "utf8");
+  for (const heading of ["随账户保留", "随文件保留", "本次临时选择"]) assert.ok(panel.includes(heading));
+});

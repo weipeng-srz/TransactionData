@@ -10,6 +10,7 @@ import styles from "./TrendStudy.module.css";
 type Props = {
   candles: Candle[];
   benchmark: Candle[];
+  benchmarkCode?: string;
   market: StockMarket;
   code: string;
   name: string;
@@ -20,14 +21,26 @@ function percentage(value?: number | null) {
   return value == null ? "—" : (value > 0 ? "+" : "") + value.toFixed(2) + "%";
 }
 
-function Results({ candles, benchmark, market, code, name, fee }: Props) {
-  const [period, setPeriod] = useState(10);
-  const [capacity, setCapacity] = useState(false);
+type Selection = { period: number; capacity: boolean };
+
+function Results({ candles, benchmark, benchmarkCode, market, code, name, fee, period, capacity, onChange }:
+  Props & Selection & { onChange: (selection: Selection) => void }) {
   const result = useMemo(() => compareDailyTrends(candles, benchmark, {
     ...dailyStudyExecution, market, code, name, roundTripCostPct: fee, maxParticipationPct: capacity ? 0.1 : undefined,
   }, period), [candles, benchmark, market, code, name, fee, period, capacity]);
   const { reading } = result;
   if (!reading || !result.start) return <p>需要 60 根有效的定稿日线预热和至少一根观察日线。</p>;
+  const settings = {
+    format: "trendsight-trend-settings-v1",
+    description: "趋势筛选实验参数摘要，仅供查阅。未附行情、持仓或回测结果，无法导入日 K 版本复算。",
+    market, code, benchmarkCode: benchmarkCode || null, benchmarkAvailable: !result.missing,
+    start: result.start, through: result.date, warmupBars: 60,
+    period, roundTripCostPct: fee, maxParticipationPct: capacity ? 0.1 : null,
+    ...dailyStudyExecution, currency: market === "US" ? "USD" : "CNY",
+    rules: result.rows.map(row => row.name),
+    filters: { minimumBuyScore: 4, kama: [10, 2, 30], adxPeriod: 14, minimumAdx: 25,
+      strongDown: "ADX ≥ 25、−DI 高于 +DI、KAMA 回落且收盘低于 KAMA" },
+  };
   return <>
     <p className={styles.description}>{result.date} · {reading.strongDown ? "符合强下行条件" : "未满足强下行全部条件"}</p>
     <dl className={styles.values}>
@@ -39,12 +52,17 @@ function Results({ candles, benchmark, market, code, name, fee }: Props) {
     <div className={styles.controls}>
       <div className={styles.periods} role="group" aria-label="观察期">
         {dailyStudyPeriods.map(n => <button key={n} type="button" aria-pressed={period === n}
-          onClick={() => setPeriod(n)}>{n} 根</button>)}
+          onClick={() => onChange({ period: n, capacity })}>{n} 根</button>)}
       </div>
-      <label><input type="checkbox" checked={capacity} onChange={event => setCapacity(event.target.checked)} />
+      <label><input type="checkbox" checked={capacity} onChange={event => onChange({ period, capacity: event.target.checked })} />
         限制名义仓位 ≤ 信号日成交额的 0.1%
       </label>
+      <a download={`${market}-${code}-${result.date}-trend-${period}-${capacity ? "capped" : "uncapped"}.json`}
+        href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(settings, null, 2))}`}>
+        导出实验参数摘要
+      </a>
     </div>
+    <p className={styles.description}>收起后保留选择。切股或刷新前可下载参数，供查阅，不能作为日 K 版本导入。</p>
     {result.missing && <p role="status">未取得同期基准，V3 无法确认 B。标准版仍可单独核对。</p>}
     <div className={styles.scroll} role="region" aria-label="研究筛选前后表现" tabIndex={0}>
       <table className="backtest-table">
@@ -68,9 +86,10 @@ function Results({ candles, benchmark, market, code, name, fee }: Props) {
 
 function TrendStudy(props: Props) {
   const [open, setOpen] = useState(false);
+  const [selection, setSelection] = useState<Selection>({ period: 10, capacity: false });
   return <details className={styles.study} onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>趋势筛选实验 · B4+、KAMA 与 ADX</summary>
-    {open && <Results {...props} />}
+    <summary>趋势筛选实验 · B4+、KAMA 与 ADX{!open && ` · ${selection.period} 根 · ${selection.capacity ? "限仓 0.1%" : "不限仓"}`}</summary>
+    {open && <Results {...props} {...selection} onChange={setSelection} />}
   </details>;
 }
 

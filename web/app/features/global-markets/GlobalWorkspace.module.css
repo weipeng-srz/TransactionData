@@ -19,6 +19,9 @@
 
 .breadth { display: flex; height: 6px; border-radius: 4px; overflow: hidden; color: var(--apple-tertiary); }
 .breadth i, .movers i { display: block; background: currentColor; }
+.sample { display: grid; gap: 3px; }
+.shell :global(.global-summary) .sample { color: var(--apple-text); font-size: 13px; font-weight: 600; }
+.sample a { width: fit-content; line-height: 1.65; }
 .gaps {
   margin: -8px 0 16px;
   padding: 0 14px;
@@ -29,6 +32,10 @@
   color: var(--apple-warning);
 }
 .gaps summary { min-height: 44px; padding-block: 11px; line-height: 1.6; cursor: pointer; font-weight: 580; }
+.gaps[data-warning="false"] { background: var(--apple-surface); border-color: var(--apple-border); color: var(--apple-secondary); }
+.gaps p { margin-block: 10px 6px; font-weight: 600; color: var(--apple-text); }
+.gaps a small { display: block; color: var(--apple-secondary); font-size: 12px; line-height: 1.5; }
+.gaps a div { padding-block: 8px; overflow-wrap: anywhere; }
 .gaps summary span { margin-inline-start: 12px; color: var(--apple-accent); font-weight: 500; }
 .gaps nav { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(156px, 100%), 1fr)); gap: 0 20px; }
 .gaps a {

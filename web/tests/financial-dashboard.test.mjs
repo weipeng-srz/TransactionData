@@ -93,6 +93,87 @@ test("a missing annual report cannot be replaced with a quarterly report", () =>
   assert.ok(!nodes(view).some(element => element.type === ui.PeerComparisonPanel));
 });
 
+test("all four conclusions disclose the same fiscal basis before opening a supporting chart or snapshot", () => {
+  const data = dataset("000001");
+  const reports = Array.from({ length: 11 }, (_, index) => {
+    const year = Math.floor(index / 4);
+    const q = index % 4 + 1;
+    return {
+      REPORT_DATE: (2023 + year) + "-" + ["03-31", "06-30", "09-30", "12-31"][q - 1],
+      TOTAL_OPERATE_INCOME: q * (100 + 10 * year), OPERATE_COST: q * 40,
+      PARENT_NETPROFIT: q * (30 + 2 * year), DEDUCT_PARENT_NETPROFIT: q * (20 + year),
+      NETCASH_OPERATE: q * 24, ACCOUNTS_RECE: year ? 20 : 40, CONTRACT_LIAB: year ? 120 : 100,
+    };
+  });
+  const sheet = { result: { data: reports } };
+  data.analysis = buildFinancialAnalysis({ income: sheet, cashflow: sheet, balance: sheet });
+  data.snapshot.asOfDate = "2025-12-22";
+  data.snapshot.peTtm = 23.86;
+  let focused;
+  const ui = harness({ browser: {
+    requestAnimationFrame: callback => callback(),
+    document: { getElementById: id => ({ focus() { focused = id; }, scrollIntoView() {} }) },
+  } });
+  const view = () => nodes(ui.render(ui.default, { dataset: data, load: { phase: "success" } }));
+  const select = (label, value) => view().find(node => node.props.label === label).props.onChange(value);
+  const panel = () => view().find(node => node.props.id === "finance-conclusion-evidence");
+  const click = label => nodes(panel()).find(node => node.type === "button" && text(node) === label).props.onClick();
+  const show = id => {
+    view().find(node => node.props.id === id + "-proof").props.onClick();
+    assert.equal(focused, "finance-conclusion-evidence");
+    assert.equal(panel().props.hidden, false);
+    return text(panel());
+  };
+  select("图表与明细", "qoq");
+  for (const period of ["5y", "10y"]) {
+    select("周期", period);
+    const income = show("finance-income");
+    assert.match(income, /累计.*2024-12-31.*2023-12-31.*营业收入同比 \+10\.00%.*440\.00 元.*400\.00 元.*扣非净利润同比 \+5\.00%/);
+    assert.match(show("finance-cash"), /毛利率同比 \+3\.64 个百分点.*现金含量 0\.75×.*经营现金流 96\.00 元.*归母净利润 128\.00 元/);
+    assert.match(show("finance-assets"), /期末余额.*应收账款同比 -50\.00%.*20\.00 元.*40\.00 元.*合同负债同比 \+20\.00%/);
+    assert.match(show("finance-valuation"), /PE TTM 23\.86×.*估值快照 2025-12-22.*TTM 盈利截至 2024-12-31.*TTM 归母净利润同比/);
+    assert.equal(view().find(node => node.props.label === "图表与明细").props.value, "qoq");
+    click("查看估值快照");
+    assert.equal(focused, "finance-valuation");
+  }
+  select("周期", "12q");
+  select("口径", "ttm");
+  assert.match(show("finance-income"), /TTM.*2025-09-30.*2024-09-30.*营业收入同比 \+9\.30%.*470\.00 元.*430\.00 元/);
+  click("查看趋势图");
+  assert.equal(focused, "finance-income");
+  assert.equal(view().find(node => node.props.label === "图表与明细").props.value, "yoy");
+  select("周期", "8q");
+  select("图表利润", "parentNetProfit");
+  select("口径", "single");
+  assert.match(text(panel()), /单季度.*120\.00 元.*110\.00 元.*归母净利润同比/);
+  select("口径", "cumulative");
+  assert.match(text(panel()), /累计.*360\.00 元.*330\.00 元/);
+  click("收起依据");
+  assert.equal(panel().props.hidden, true);
+  assert.equal(focused, "finance-income-proof");
+});
+
+test("conclusion details distinguish missing fiscal periods, zero bases and nonpositive profit", () => {
+  const data = dataset("000001");
+  const ui = harness({ browser: { requestAnimationFrame() {} } });
+  const view = () => nodes(ui.render(ui.default, { dataset: data, load: { phase: "success" }, currency: "USD" }));
+  const show = id => {
+    view().find(node => node.props.id === id + "-proof").props.onClick();
+    return text(view().find(node => node.props.id === "finance-conclusion-evidence"));
+  };
+  assert.match(show("finance-income"), /缺少同季报告.*可比数据不足/);
+  const current = data.analysis.periods[0];
+  current.single.parentNetProfit = -10;
+  current.balance.accountsReceivable = 22;
+  const prior = structuredClone(current);
+  prior.reportDate = "2025-09-30";
+  prior.fiscalYear--;
+  prior.balance.accountsReceivable = 0;
+  data.analysis.periods.push(prior);
+  assert.match(show("finance-assets"), /22\.00 美元.*0\.00 美元.*同期基数为零/);
+  assert.match(show("finance-cash"), /现金含量 —.*净利润不为正/);
+});
+
 test("incomplete debt shows the known subtotal, keeps exports blank and never triggers expansion", () => {
   const ui = harness();
   const wrap = data => ({ result: { data } });

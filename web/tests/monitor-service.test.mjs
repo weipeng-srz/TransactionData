@@ -1264,3 +1264,98 @@ test("a post-close CN quote missing its 15:00 proof gets one early retry and can
   assert.equal(calls, 3, "verified close retains ordinary cache duration");
   assert.deepEqual(await due(), []);
 });
+
+test("quality reads a complete market day, distinguishes arrival from notification and preserves account state", async t => {
+  const { db, sql } = fixture(t);
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(now) });
+  for (const user of ["alice", "bob"]) {
+    await deliverSignals(db, user, crypto.randomUUID(), [sample], time("01:33:12"));
+  }
+  sql.exec(`INSERT INTO signal_notices(user_key,event_id,notified_at)
+    SELECT user_key,timeline_key,'2026-12-21T01:33:15.000Z' FROM holding_signal_records WHERE user_key='bob'`);
+  // One market day spans more than the 100 latest changes exposed in the brief.
+  const copy = sql.prepare(`INSERT INTO holding_signal_records
+    (user_key, stock_key, period, trade_date, bar_time, timeline_key, payload, changes, updated_at, revision, first_confirmed_at, last_reviewed_at)
+    SELECT user_key, ?, period, trade_date, bar_time, ?, payload, json_set(changes,'$[0].backfill',?),
+      updated_at, revision, first_confirmed_at, last_reviewed_at FROM holding_signal_records WHERE user_key='alice' AND stock_key='600000'`);
+  for (let i = 1; i <= 105; i++) copy.run(String(600000 + i), "private-id-" + i, i === 1 ? "gap" : "initial");
+  sql.exec(`INSERT INTO signal_notices VALUES ('alice','private-id-1','2026-12-21T01:34:01.000Z')`);
+  await deliverSignals(db, "alice", crypto.randomUUID(), [{ ...sample, observedAt: time("01:33:42"), availableAt: time("01:33:43"),
+    bars: [bar("09:31", null), bar("09:32", null)] }], time("01:33:44"));
+  const state = () => sql.prepare("SELECT * FROM holding_signal_timelines WHERE user_key='alice'").get();
+  const before = state();
+  sql.exec("PRAGMA query_only=ON");
+  const hash = value => createHash("sha256").update(value).digest("hex");
+  const reader = "1".repeat(64), writer = "2".repeat(64);
+  const env = { DB: db, MONITOR_ACCOUNT: "alice", MONITOR_READER_SHA256: hash(reader), MONITOR_WRITER_SHA256: hash(writer) };
+  const read = (params = "quality=1", token = reader, extra = {}) => monitorService(
+    new Request("http://127.0.0.1/api/ai/brief?" + params, { headers: { Authorization: "Bearer " + token, ...extra } }), env);
+  const fetch = t.mock.method(globalThis, "fetch", () => { throw new Error("unexpected network"); });
+  for (const params of ["quality=0", "quality=1&quality=1", "quality=1&after=0", "quality=1&user=bob"]) {
+    assert.equal((await read(params)).status, 400);
+  }
+  assert.equal((await read(undefined, writer)).status, 401);
+  assert.equal((await read(undefined, reader, { Cookie: "test=1" })).status, 401);
+  assert.equal((await read(undefined, reader, { Origin: "http://127.0.0.1" })).status, 401);
+  const response = await read();
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  const result = await response.json();
+  const [cn, us] = result.markets;
+  assert.equal(result.monitor.state, "未记录心跳");
+  assert.equal(cn.status, "未采集");
+  assert.equal(cn.date, date);
+  assert.equal(us.date, "2026-12-20");
+  assert.equal(us.status, "休市");
+  assert.equal(us.minutes, null);
+  assert.deepEqual(cn.delivery, { records: 106, confirmed: 106, onTime: 1, late: 0, unknown: 0, gap: 1, initial: 104,
+    retried: 0, withdrawn: 1, recovered: 0, noticeOnTime: 0, noticeLate: 1, noticeUnknown: 105 });
+  assert.deepEqual(cn.minutes, { expected: 4, verified: 2, missing: 1, unknown: 1, withoutAudit: 0, lastVerifiedThrough: "09:32",
+    gaps: [{ from: "09:33", through: "09:33", state: "missing", count: 1 },
+      { from: "09:34", through: "09:34", state: "unknown", count: 1 }] });
+  assert.doesNotMatch(JSON.stringify(result), /alice|bob|600000|private-id|fixture|"cost"|"shares"|"price"/);
+  assert.deepEqual(state(), before);
+  assert.equal(fetch.mock.calls.length, 0);
+});
+
+test("quality separates heartbeat, feed failure, missing audits, old books and US half days", async t => {
+  const { db, sql } = fixture(t);
+  const { readMonitorQuality } = await import("../app/lib/monitorQuality.ts");
+  const inspect = stamp => readMonitorQuality(db, "alice", new Date(stamp));
+  const captured = time("01:34:00");
+  sql.prepare("INSERT INTO monitor_snapshots VALUES ('alice','heartbeat',0,?,'{}',NULL,NULL)").run(captured);
+  const failure = { quality: { valuation: "unavailable", minuteSignal: false }, risk: { dailyFetch: "error", realtimeFetch: "error" } };
+  sql.prepare(`INSERT INTO monitor_snapshots SELECT user_key,'600000',revision,?, ?, NULL,NULL
+    FROM account_data WHERE user_key='alice' AND key=?`).run(captured, JSON.stringify(failure), holdingsStorageKey);
+  const result = await inspect(now);
+  assert.equal(result.monitor.state, "心跳正常");
+  const [cn] = result.markets;
+  assert.equal(cn.status, "采集失败");
+  assert.equal(cn.capture.failed, 1);
+  assert.equal(cn.capture.dailyMissing, 1);
+  assert.equal(cn.capture.quoteMissing, 1);
+  assert.equal(cn.capture.valuationBlocked, 1);
+  assert.equal(cn.capture.lastEligibleAt, null);
+  assert.equal(cn.minutes.withoutAudit, 1);
+  assert.equal(cn.minutes.unknown, 4);
+  assert.equal(cn.minutes.missing, 0);
+  sql.prepare("UPDATE monitor_snapshots SET payload=? WHERE key='600000'").run(JSON.stringify({
+    date, quality: { minuteSignal: true, valuation: "verified" }, risk: { dailyFetch: "ready", realtimeFetch: "ready" },
+  }));
+  const [recovered] = (await inspect(now)).markets;
+  assert.equal(recovered.capture.lastEligibleAt, captured);
+  assert.equal(recovered.status, "覆盖有缺口");
+  sql.exec("UPDATE account_data SET revision=revision+1");
+  assert.equal((await inspect(now)).markets[0].capture.notCollected, 1);
+  const lunch = await inspect(time("04:00:00"));
+  assert.equal(lunch.monitor.state, "心跳过期或异常");
+  assert.equal(lunch.markets[0].minutes.expected, 120);
+  sql.prepare("UPDATE account_data SET value=? WHERE user_key='alice'").run(JSON.stringify([{ ...position, market: "US", code: "AAPL" }]));
+  const [empty, halfDay] = (await inspect("2026-12-24T18:05:00.000Z")).markets;
+  assert.equal(empty.status, "无在持样本");
+  assert.deepEqual(halfDay.sessions, ["09:30–13:00"]);
+  assert.equal(halfDay.minutes.expected, 210);
+  assert.equal(halfDay.minutes.unknown, 210);
+  assert.equal(halfDay.delivery.records, 0);
+  assert.equal((await inspect("2099-12-24T18:05:00.000Z")).markets[1].status, "日历未覆盖");
+});

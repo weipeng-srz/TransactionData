@@ -240,6 +240,8 @@ A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次�
 
 ### 全球指数与历史数据
 
+海外简版现货源的 `time` 可保留 `Z` 或明确的 `±HH:mm` 后缀。存在有效偏移时按唯一源时刻判断，保留原文。沪深及恒生源沿用 UTC+8。无时区的海外源继续按[时点兼容规则](data-sources.md#选股与跨市场报价)核验广度，界面标明源时区未提供，只计算采集年龄。地图与区域分别展示采集时段和当前时段。不得把采集时间冒充源时间。
+
 登录后可单独请求 `GET /api/global-indexes?history=sp500`。同一路径的 `history` 取 `sp500`、`nasdaq`、`dow`，分别对应标普 500、纳斯达克综合和道琼斯工业。返回 `{ id, candles, source, fetchedAt }`，每根为 `{ date, open, close, high, low }`，按美东交易日升序，数值为现货指数点。命中缓存保留原采集时间。空值、重复或未知指数返回 400，未登录 401，来源不可核验 502，超时 504。详见[来源与限制](data-sources.md#选股与跨市场报价)及[接口回归](../web/tests/us-index-history.test.mjs)。
 
 以下为不传 `history` 时的行情快照行为。
@@ -386,6 +388,11 @@ A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次�
 
 ## 研究参数与投资者导出
 
+- [趋势实验参数摘要](research-versions.md)的 `format` 为 `trendsight-trend-settings-v1`，记录证券和基准、观察范围、周期、成交额限制与费用等参数。文件不含行情或回测结果，不是日 K 版本导入格式。
+- [观察池](research-event-review.md#入池评分依据)沿用原键，条目可带 `scoreEvidence`。其中 `evaluationDate/modelVersion` 为评分日与模型，`tradeDate/quoteDate` 为快照交易日和证券报价日，`snapshotModel/fetchedAt/source/quoteStatus/scope` 记录快照版本、采集时刻、来源、状态和样本范围。不保存扫描令牌。旧条目缺依据时保留原分，暂停计算分差。
+- [复盘 v1](trading-review.md) 可选 `qualitativeReason` 最长 300 字，仅供有证券的未交易定性观察。完成须有原因，不能同时带操作价或自动报价。已有记录无此字段时按原规则校验。
+- [整包导入](trading-review.md#备份范围与合并导入)在浏览器核对 `userId`、`entries`、版本和确认信息，只提取未删除的 `trendsight.trading-journal.v1` 值走复盘预览。文件上限 8 MiB，合并后账户单键仍为 2 MiB。单项文件不含来源账户。服务端仍只接受原复盘值。
+
 - 两个 lookup 接口默认返回格式不变。多候选每个市场最多 10 项。沪深返回 `code/name`，美股另有 `market/currency` 及可选 `exchange`。查无候选可为空数组，缺交易所时保留未核验状态。
 - `ticklens.saved-workspace.v1` 兼容单份旧视图。顶层为最新视图，新增 `views[]` 存储命名项。`firstKey/lastKey` 表示实际时间边界，原 `range` 索引供旧版使用。公开参数见 [studyUrl](../web/app/lib/studyView.ts)，计算基准和叠图分别为 `benchmark/overlay`，`rule` 为 stable、v2、v3，`fee` 为往返百分数基础值（0 到 5）。公开参数不含视图名称。
 - 模型页的[公开参数](../web/app/lib/studyView.ts)与命名视图中的 `prediction` 对应。链接使用 `prediction=today|tomorrow`、`target`、`asOf`、`cutoff`、`window`、`neighbors`。日期为 YYYY-MM-DD，待核验目标用 `pending`，命名视图存 null。截止类型为 `close`、`check` 或 `partial-`、`live-` 加 HH:mm 或 HH:mm:ss。窗口取 60、126、250，相似日数量取 5、10、15、20、30。
@@ -420,6 +427,7 @@ A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次�
 - `rows[].proof` 的 `independent-history` 另列区间开始日 `first`、根数 `count` 与重点分歧日 `differences`，`date/price` 对应独立区间末日。
 - `rows[].proof` 仅在该窗口采用独立价格时出现。包含 `date`、`price`、`source`、可用时刻 `observedAt`（UTC）和 `kind`。历史收盘使用 `historical-close`，本期独立收盘使用 `regular-close` 并保留 `marketTime`（美东）。`quoteAt`、`fetchedAt` 沿用实际原始报价。风险快照可附带常规报价开高低与股数，旧快照缺字段时不满足补证条件，下一轮重新采集。
 - `section=replay` 可传 `stock`、`date`、`ruleVersion`，按首次变更的规则版本筛选，`unknown` 表示未编号。[回放](../web/app/lib/monitorReplay.ts)按 `window.offset`、`loaded`、`through`、`total` 标明进度，`stopReason` 指页数、盘口或变更预算。续读时保留筛选项并将 `window.next` 作为 `cursor` 传回，账户、修订或筛选改变后从首页重读。分页或筛选时 `simulation=null`，不得跨窗口累加成交或推算全量胜率。
+- `GET /api/ai/brief?quality=1` 为[按市场日核对盯盘质量](local-monitor.md#按市场日核对盯盘质量)的独立 reader 响应，参数不可重复或与 `after` 等组合。一次只读批查询返回 `format=trendsight-monitor-quality-v1`、`asOf`、`monitor`、`markets` 与 `scope`，不含账户或证券标识、价量、金额和逐笔消息。北京和美东各自取当天自然日，`time`、`sessions` 与缺口为当地时间，绝对时间戳为 UTC。休市或日历未知时 `minutes=null`。每个市场的 `capture` 只计匹配当前持仓版本的当日最新快照。`minutes.expected` 为当前持仓已到期常规分钟总数，等于 `verified + missing + unknown`，缺口按时间段和类型合并。`delivery` 覆盖当天全账户分钟记录，含自选，不限于最新 100 条。独立首确的 `onTime / late / initial / gap / unknown` 按账户接收分类，`noticeOnTime / noticeLate / noticeUnknown` 单列系统回执，均从触发分钟结束计 120 秒。CLI `--quality` 另附执行机器的 `scheduler`，缺证据为 null。
 - `GET /api/ai/brief` 只用 reader，通过一次 D1 批读取得 `asOf`、`tradeDates`、`monitor`、`holdingsRevision`、`counts`、`holdings`、`signals`、`notices`、`candidates`、`closeObservations`。不启动扫描、不写库、不标已读。每只持仓按当前版本返回原币价格、实际价格来源、逐通道质量、日 K 和分钟末价、已有盘口、当日盈亏及已存覆盖。未采集或版本不匹配时 `snapshot=null`。采集时间异常或超过两倍当前采集间隔（下限 60 秒）时 `captureStale=true`。`regularStale` 另查常规报价时点和交易日。
 - 美股 `holdings[].marketSession` 表示当前时段，`session` 说明 `snapshot.price` 来自常规盘或日 K 备用，缺数据时为空。[盘前、夜盘、盘后末笔](../web/app/lib/usSessionTrade.ts)单列 `sessionQuote`，用 `date/time`（美东）、`tradedAt`（实际成交）、`fetchedAt`（采集）、`ageSeconds`、`source`、`price` 核对。无可信成交时间或超出 120 秒均不能算新鲜。`stale` 优先取 `sessionQuote.stale`，无扩展时段对象时取 `regularStale`。
 - `closeObservations` 按交易日和日历修订倒序返回最多 20 条收盘观察，含 `market`、`tradeDate`、`currency`、`holdingsRevision`、`calendarRevision`、`observedAt`、`status`、`verified`（0/1）、`profit`、`priced`、`positions` 和 `issue`。同日同市场可能保留不同持仓版本，不可累加。
