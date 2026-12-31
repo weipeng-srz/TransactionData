@@ -187,6 +187,7 @@ function pageHarness({ cache, view = "candidates", browser, storage, account } =
   const exports = {};
   vm.runInNewContext(code, {
     exports, AbortController, DOMException, Error, Promise, Date, URL, URLSearchParams, Event, crypto: globalThis.crypto,
+    ResizeObserver: browser?.ResizeObserver,
     window: { location: new URL("http://localhost/screener"), history: { pushState() {} }, dispatchEvent() {}, ...browser }, document: browser,
     fetch: (...args) => globalThis.fetch(...args),
     require(name) {
@@ -238,6 +239,8 @@ function pageHarness({ cache, view = "candidates", browser, storage, account } =
     syncLocation() { return effects[6](); },
     positionRow() { return effects[7](); },
     positionChapter() { return effects[8](); },
+    savePausedView() { return effects[11](); },
+    mountDialog() { return effects.at(-1)(); },
     remount() { states.length = 0; refs.length = 0; },
     get(name) { assert.ok(names.includes(name)); return states[names.indexOf(name)]; },
     set(name, value) { assert.ok(names.includes(name)); states[names.indexOf(name)] = value; },
@@ -306,7 +309,7 @@ test("candidate lookup keeps the original ranks and full tracking list across ma
   const row = key => findElement(page.render(), item => item.props?.["data-candidate-key"] === key);
   search().props.onChange({ target: { value: "  ｂEtＡ " } });
   assert.equal(row("US:AAPL"), null);
-  assert.match(elementText(row("US:BETA")), /^#2/);
+  assert.match(elementText(row("US:BETA")), /^已评样本第 2/);
   const mobile = findElement(page.render(), item => item.type?.name === "MobileOpportunityCard");
   assert.equal(mobile.props.rank, 2);
   const validation = findElement(page.render(), item => item.type === "CandidateValidation" && item.props.feed);
@@ -1382,4 +1385,396 @@ test("one candidate opens a preview, two or three compare, and a fourth requires
   assert.equal(page.get("compareKeys").length, 3);
   findElement(page.render(), item => item.props?.["aria-label"] === "用AMZN替换NVDA").props.onClick();
   assert.deepEqual(Array.from(page.get("compareKeys")), ["US:AAPL", "US:AMZN", "US:MSFT"]);
+});
+
+test("the result header, page gaps and sample rank follow the displayed snapshot", async context => {
+  const stock = (await pagePayload(context, "US")).opportunities[0];
+  const base = await pagePayload(context, "CN");
+  const page = pageHarness();
+  page.set("loadingMarket", null);
+  for (const [scannedCount, analyzedCount, failedPageCount] of [[199, 34, 54], [5579, 36, 0]]) {
+    const opportunities = Array.from({ length: analyzedCount }, (_, i) => ({
+      ...stock, symbol: String(600000 + i), market: "CN", currency: "CNY", score: 85, strategies: i < 12 ? ["今日精选"] : [],
+    }));
+    page.set("feeds", { CN: { ...base, opportunities, diagnostics: { ...base.diagnostics,
+      universeCount: failedPageCount ? 5586 : 5579, requestedPageCount: 56, failedPageCount, scannedCount,
+      incomplete: Boolean(failedPageCount), analyzedCount, prefilterCount: 36,
+    } } });
+    const tree = page.render();
+    const header = findElement(tree, item => item.props?.["aria-label"] === "候选样本与排序");
+    const bar = findElement(header, node => node.type === "progress");
+    assert.equal(bar.props.max, scannedCount);
+    assert.equal(bar.props.value, analyzedCount);
+    if (failedPageCount) assert.match(elementText(header), /部分结果 · 报价 199\/5586 · 已评 34\/199 · 筛后候选 12 · 缺 54 页/);
+    else {
+      assert.match(elementText(header), /已评 36\/5579.*0\.6%/);
+      assert.doesNotMatch(elementText(header), /缺 \d+ 页/);
+      assert.match(elementText(tree), /✓ 报价页 56\/56.*✓ 入样后评分 36\/36/);
+    }
+    const first = findElement(tree, node => node.type?.name === "MobileOpportunityCard");
+    assert.match(elementText(first.type(first.props)), /已评样本第 1/);
+  }
+});
+
+test("ordinary board toggles preserve the strategy and snapshot, only the explicit combined preset opts into scanning", async context => {
+  const stock = (await pagePayload(context, "US")).opportunities[0];
+  const feed = await pagePayload(context, "CN");
+  const opportunities = Array.from({ length: 20 }, (_, i) => ({
+    ...stock, market: "CN", symbol: String((i < 8 ? 600000 : 300000) + i), score: 90,
+    strategies: [...(i < 3 || (i >= 8 && i < 17) ? ["今日精选"] : []), ...(i < 7 ? ["昨日涨停"] : [])],
+  }));
+  const page = pageHarness();
+  page.set("loadingMarket", null);
+  page.set("feeds", { CN: { ...feed, opportunities } });
+  const button = name => findElement(page.render(), item => item.type === "button" && elementText(item).startsWith(name));
+  const count = () => findElement(page.render(), node => node.type === "CandidateValidation" && node.props.feed).props.stocks.length;
+  for (const [strategy, all, main] of [["今日精选", 12, 3], ["昨日涨停", 7, 7]]) {
+    page.set("strategy", strategy);
+    button("仅沪深主板").props.onClick();
+    assert.equal(page.get("strategy"), strategy);
+    assert.equal(count(), main);
+    assert.equal(findElement(page.render(), node => node.type === "RoundScan").props.autoMain, false);
+    button("撤销上次更改").props.onClick();
+    assert.equal(page.get("scope"), "all");
+    assert.equal(count(), all);
+  }
+  button("组合预设").props.onClick();
+  assert.equal(page.get("strategy"), "全部评分");
+  assert.equal(count(), 8);
+  assert.equal(findElement(page.render(), node => node.type === "RoundScan").props.autoMain, true);
+});
+
+test("each CN denominator reconciles its own scored, pending, failed and skipped symbols", async context => {
+  const stock = (await pagePayload(context, "US")).opportunities[0];
+  const feed = await pagePayload(context, "CN");
+  const page = pageHarness();
+  page.set("loadingMarket", null);
+  page.set("scope", "main");
+  const opportunities = Array.from({ length: 36 }, (_, i) => ({
+    ...stock, market: "CN", currency: "CNY", symbol: String((i < 16 ? 600000 : 300000) + i),
+  }));
+  const pending = Array.from({ length: 5443 }, (_, i) => String((i < 3171 ? 600100 : 300100) + i));
+  // Use valid six-digit codes spanning the supported main-board prefixes.
+  for (let i = 0; i < 3171; i++) pending[i] = (["600", "601", "603", "605"][Math.floor(i / 900)]) + String(100 + i % 900);
+  const setFeed = (failedHistory, shortHistory) => {
+    const symbols = pending.slice(failedHistory.length + shortHistory.length);
+    const sampling = { cap: 36, groups: [], excluded: [{ symbols, count: symbols.length }], basisExcluded: [], failedHistory, shortHistory };
+    page.set("feeds", { CN: { ...feed, opportunities, diagnostics: { ...feed.diagnostics,
+      scannedCount: 5479, analyzedCount: 36, failedHistoryCount: failedHistory.length + shortHistory.length,
+      sampling, round: scanPoint(),
+    } } });
+    return elementText(findElement(findElement(page.render(), node => node.props?.["aria-label"] === "选股覆盖"), node => node.type === "summary"));
+  };
+  const clean = setFeed([], []);
+  assert.match(clean, /沪深京行情 5,479 · 已评分 36 · 待评 5,443/);
+  assert.match(clean, /沪深主板 3,187 · 已评分 16 · 主板待评 3,171/);
+  const failed = setFeed([pending[0]], [pending[1]]);
+  assert.match(failed, /沪深京行情 5,479 · 已评分 36 · 待评 5,441 · 失败 1 · 样本或口径不足 1/);
+  assert.match(failed, /沪深主板 3,187 · 已评分 16 · 主板待评 3,169 · 失败 1 · 样本或口径不足 1/);
+});
+
+test("a saved preset and the comparison selection survive a sort change and undo", async context => {
+  const stored = new Map();
+  const page = pageHarness({ storage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) } });
+  const feed = await pagePayload(context, "US");
+  page.set("loadingMarket", null);
+  page.set("market", "US");
+  page.set("feeds", { US: feed });
+  page.set("compareKeys", ["US:AAPL"]);
+  page.set("presetName", "设计走查");
+  const button = name => findElement(page.render(), node => node.type === "button" && elementText(node) === name);
+  const header = () => elementText(findElement(page.render(), node => node.props?.["aria-label"] === "候选样本与排序"));
+  await button("保存方案").props.onClick();
+  const saved = [...stored];
+  const id = page.get("selectedPresetId");
+  const select = findElement(page.render(), node => node.type === "AppSelect" && node.props.value === "score");
+  select.props.onChange({ target: { value: "mainUptrend" } });
+  assert.match(header(), /设计走查.*排序 · 主升迹象.*未保存/);
+  button("撤销上次更改").props.onClick();
+  assert.match(header(), /设计走查.*排序 · 机会评分/);
+  assert.doesNotMatch(header(), /未保存/);
+  assert.equal(page.get("selectedPresetId"), id);
+  assert.deepEqual(Array.from(page.get("compareKeys")), ["US:AAPL"]);
+  assert.deepEqual([...stored], saved);
+});
+
+test("stop discards late results, keeps the account's pause through navigation and resumes only on request", async context => {
+  const feed = await pagePayload(context, "CN");
+  const checkpoint = scanPoint();
+  const page = pageHarness({ account: { getAccountStorageStatus: () => ({ userId: "owner" }), subscribeAccountStorage() { return () => {}; } },
+    browser: { addEventListener() {}, removeEventListener() {} } });
+  let late;
+  const calls = [];
+  context.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push({ url, ...init });
+    if (calls.length === 1) return new Promise(resolve => { late = resolve; });
+    return Response.json(feed);
+  });
+  const button = name => findElement(page.render(), node => node.type === "button" && elementText(node) === name);
+  page.render();
+  const leave = page.syncLocation();
+  const cleanup = page.startRequest();
+  await setImmediate();
+  page.set("lastSuccess", { CN: feed });
+  page.set("checkpoints", { CN: checkpoint });
+  page.set("scan", { stage: "日 K 评分", completed: 4, total: 36 });
+  page.set("strategy", "昨日涨停");
+  button("停止本页等待").props.onClick();
+  assert.equal(calls[0].signal.aborted, true);
+  late(Response.json(feed));
+  await setImmediate();
+  assert.equal(page.get("feeds").CN, undefined);
+  assert.match(elementText(page.render()), /进度已暂停 · 日 K 评分 4\/36.*上次完整快照/);
+  cleanup();
+  leave();
+  page.remount();
+  page.render();
+  assert.equal(page.startRequest(), undefined);
+  const returnCleanup = page.syncLocation();
+  await setImmediate();
+  assert.equal(page.get("strategy"), "昨日涨停");
+  assert.equal(page.get("loadingMarket"), null);
+  assert.equal(calls.length, 1);
+  button("继续扫描").props.onClick();
+  assert.equal(page.get("scan"), null);
+  assert.equal(page.get("pausedScan"), undefined);
+  page.render();
+  const resumed = page.startRequest();
+  await setImmediate();
+  assert.equal(calls[1].headers["X-TrendSight-Resume"], checkpoint.token);
+  assert.equal(page.get("feeds").CN.fetchedAt, feed.fetchedAt);
+  resumed();
+  returnCleanup();
+});
+
+test("a stopped scan survives reload in the same history entry without saving private records or a continuation token", async context => {
+  const feed = await pagePayload(context, "CN");
+  const history = { state: { routerKey: 123 }, replaceState(state) { this.state = state; } };
+  let userId = "first-owner";
+  let onAccountChange;
+  const load = () => pageHarness({
+    browser: { history, addEventListener() {}, removeEventListener() {} },
+    account: {
+      getAccountStorageStatus: () => ({ userId }),
+      subscribeAccountStorage(listener) { onAccountChange = listener; return () => {}; },
+    },
+  });
+  const calls = [];
+  context.mock.method(globalThis, "fetch", async (_url, init) => {
+    calls.push(init.headers);
+    return Response.json(feed);
+  });
+  const page = load();
+  page.render();
+  const leave = page.syncLocation();
+  await setImmediate();
+  page.set("pausedScan", { stage: "日 K 评分", checkpoint: scanPoint() });
+  page.set("scope", "main");
+  page.set("lookup", "001257");
+  page.set("presetName", "private-name");
+  page.set("compareKeys", ["CN:123456"]);
+  page.set("lastSuccess", { CN: feed });
+  page.render();
+  page.savePausedView();
+  page.set("lookup", "601068");
+  page.render();
+  page.savePausedView();
+  leave();
+  const saved = structuredClone(history.state);
+  assert.equal(saved.routerKey, 123);
+  assert.doesNotMatch(JSON.stringify(saved), /test-resume-token|private-name|CN:123456|opportunities|001257/);
+
+  // A fresh module has no in-memory selection, checkpoint or public cache.
+  const restored = load();
+  restored.render();
+  assert.equal(restored.startRequest(), undefined);
+  const unload = restored.syncLocation();
+  await setImmediate();
+  assert.equal(calls.length, 0);
+  assert.equal(restored.get("scope"), "main");
+  assert.equal(restored.get("checkpoints").CN, undefined);
+  const tree = restored.render();
+  assert.match(elementText(tree), /进度已暂停.*仅沪深主板/);
+  assert.equal(findElement(tree, node => node.props?.["aria-label"] === "搜索筛后候选代码或名称").props.value, "601068");
+  findElement(tree, node => node.type === "button" && elementText(node) === "重新扫描").props.onClick();
+  assert.deepEqual(structuredClone(history.state), { routerKey: 123 });
+  restored.render();
+  const finish = restored.startRequest();
+  await setImmediate();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]["X-TrendSight-Resume"], undefined);
+  assert.equal(restored.get("lookup"), "601068");
+  assert.equal(restored.get("scope"), "main");
+  finish();
+  unload();
+
+  history.state = saved;
+  userId = "second-owner";
+  const other = load();
+  other.render();
+  const exit = other.syncLocation();
+  await setImmediate();
+  assert.equal(other.get("pausedScan"), undefined);
+  assert.equal(other.get("lookup"), "");
+  assert.deepEqual(structuredClone(history.state), { routerKey: 123 });
+  other.set("pausedScan", { stage: "连接选股服务" });
+  other.render();
+  other.savePausedView();
+  assert.ok(history.state.trendSightScreenerPause);
+  userId = undefined;
+  onAccountChange();
+  assert.deepEqual(structuredClone(history.state), { routerKey: 123 });
+  exit();
+});
+
+test("failed refresh takes precedence over freshness after switching markets, then clears on success", async context => {
+  const feed = await pagePayload(context, "US");
+  context.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-31T08:36:56Z") });
+  const previous = { ...feed, fetchedAt: new Date().toISOString(),
+    diagnostics: { ...feed.diagnostics, incomplete: true, warnings: ["部分结果"] } };
+  const page = pageHarness();
+  page.set("feeds", { US: previous, CN: await pagePayload(context, "CN") });
+  page.set("market", "US");
+  page.set("loadingMarket", null);
+  let offline = true;
+  context.mock.method(globalThis, "fetch", async () => {
+    if (offline) throw new Error("Failed to fetch");
+    return Response.json({ ...feed, fetchedAt: new Date().toISOString() });
+  });
+  const button = name => findElement(page.render(), node => node.type === "button" && elementText(node) === name);
+  const header = () => elementText(findElement(page.render(), node => node.props?.["aria-label"] === "智能选股视图与行情操作"));
+  button("↻ 刷新").props.onClick();
+  page.render();
+  const cleanup = page.startRequest();
+  await setImmediate();
+  cleanup();
+  const failure = header();
+  assert.match(page.get("errors").US, /网络连接失败，请检查网络后重试/);
+  assert.match(failure, /刷新失败.*上次部分结果.*覆盖.*上次采集.*本次尝试/);
+  assert.doesNotMatch(failure, /刚刚更新/);
+  assert.equal(page.get("pageRefreshAt").US, undefined);
+  button("A股").props.onClick();
+  button("美股").props.onClick();
+  assert.equal(header(), failure);
+  assert.equal(page.get("feeds").US, previous);
+  offline = false;
+  button("↻ 刷新").props.onClick();
+  page.render();
+  const retry = page.startRequest();
+  await setImmediate();
+  assert.match(header(), /刚刚更新/);
+  assert.doesNotMatch(header(), /刷新失败/);
+  retry();
+});
+
+test("the pool review return restores the matching market's expanded panels without stealing active focus", async () => {
+  for (const moved of [false, true]) {
+    let focused = false;
+    let top = 330, resize, disconnected = false;
+    const listeners = new Map();
+    const panels = [{ open: false }, { open: true }];
+    const card = { dataset: { poolKey: "CN:600150" }, querySelectorAll: () => panels, querySelector: () => trigger };
+    const trigger = {
+      closest: selector => selector === "[data-pool-key]" ? card : null, matches: () => true, addEventListener() {},
+      getBoundingClientRect: () => ({ top, bottom: top + 40 }), focus: () => { focused = true; browser.activeElement = trigger; },
+    };
+    const browser = {
+      location: new URL("http://localhost/screener?view=pool"), activeElement: moved ? {} : null, innerHeight: 768,
+      addEventListener(type, callback) { listeners.set(type, callback); }, removeEventListener() {}, requestAnimationFrame(fn) { fn(); },
+      querySelectorAll: () => [{ dataset: { poolKey: "US:600150" } }, card], querySelector: () => null,
+      getElementById: () => null, scrollBy: change => { top -= change.top; },
+      ResizeObserver: class {
+        constructor(callback) { resize = callback; }
+        observe(target) { assert.equal(target, card); }
+        disconnect() { disconnected = true; }
+      },
+    };
+    const page = pageHarness({ view: "pool", account: {
+      getAccountStorageStatus: () => ({ userId: "user" }), subscribeAccountStorage() { return () => {}; },
+    }, browser });
+    const entry = { market: "CN", symbol: "600150", hypothesis: "供需变化" };
+    page.render();
+    const leave = page.syncLocation();
+    await setImmediate();
+    findElement(page.render(), node => node.type === "ResearchPoolView").props.onReview(entry, trigger);
+    leave();
+    panels[1].open = false;
+    page.remount();
+    page.render();
+    const returned = page.syncLocation();
+    await setImmediate();
+    page.set("researchPool", [entry]);
+    page.render();
+    page.positionRow();
+    assert.deepEqual(panels.map(panel => panel.open), [false, true]);
+    assert.equal(focused, !moved);
+    if (!moved) {
+      top = 1051;
+      resize();
+      assert.equal(top, 718, "a late timeline must keep the full transfer link in view");
+      listeners.get("wheel")();
+      assert.ok(disconnected);
+      top = 1051;
+      resize();
+      assert.equal(top, 1051, "do not follow after an intentional scroll");
+    } else assert.equal(resize, undefined);
+    returned();
+  }
+});
+
+test("keyboard focus checks the whole label against the measured sticky navigation", async context => {
+  const deltas = [];
+  const target = { matches: () => true, closest: selector => selector === "label"
+    ? { getBoundingClientRect: () => ({ top: 96, bottom: 130 }) } : null };
+  const page = pageHarness({ browser: {
+    activeElement: target, innerHeight: 768, requestAnimationFrame(fn) { fn(); },
+    getElementById: () => ({ closest: () => ({ getBoundingClientRect: () => ({ bottom: 136 }) }) }),
+    querySelector: () => null, scrollBy: ({ top }) => deltas.push(top),
+  } });
+  page.set("feeds", { CN: await pagePayload(context, "CN") });
+  const pool = findElement(page.render(), node => node.props?.["aria-labelledby"] === "stock-pool-title");
+  pool.props.onFocusCapture({ target });
+  assert.deepEqual(deltas, [-50]);
+  pool.props.onFocusCapture({ target: {} });
+  assert.deepEqual(deltas, [-50], "do not chase a control after the user has moved focus");
+});
+
+test("compare feedback remains docked and both close actions restore the same trigger", async context => {
+  const feed = await pagePayload(context, "US");
+  const stocks = ["600066", "600150", "600000"].map(symbol => ({
+    ...feed.opportunities[0], market: "CN", symbol, score: 87, strategies: ["今日精选"],
+  }));
+  let keyDown;
+  const page = pageHarness({ browser: {
+    body: { style: {} },
+    addEventListener: (type, fn) => { if (type === "keydown") keyDown = fn; },
+    removeEventListener: () => {},
+  } });
+  page.set("feeds", { CN: { ...feed, market: "CN", opportunities: stocks } });
+  page.set("loadingMarket", null);
+  const button = (tree, label) => findElement(tree, node => node.type === "button" && elementText(node) === label);
+  const compare = () => findElement(page.render(), node => node.type?.name === "ComparePanel");
+  for (let n = 1; n <= 3; n++) {
+    button(page.render(), "对比").props.onClick();
+    const dock = findElement(page.render(), node => node.props?.["data-compare-dock"] === "");
+    assert.match(elementText(findElement(dock, node => node.props?.role === "status")), new RegExp("已加入对比.*" + n + "/3"));
+    assert.equal(page.get("toast"), "");
+  }
+  const trigger = button(page.render(), "已选 3/3 · 去对比");
+  let restored = 0;
+  const node = { isConnected: true, focus() { restored++; } };
+  trigger.props.ref.current = node;
+  for (const escape of [true, false]) {
+    trigger.props.onClick();
+    const panel = compare();
+    const dialog = panel.type(panel.props);
+    findElement(dialog, el => el.props?.role === "dialog").props.ref.current = { querySelectorAll: () => [], focus() {} };
+    const cleanup = page.mountDialog();
+    if (escape) keyDown({ key: "Escape", preventDefault() {}, stopPropagation() {} });
+    else button(dialog, "返回候选").props.onClick();
+    assert.equal(page.get("compareVisible"), false);
+    cleanup();
+    assert.equal(button(page.render(), "已选 3/3 · 去对比").props.ref.current, node);
+  }
+  assert.equal(restored, 2);
 });

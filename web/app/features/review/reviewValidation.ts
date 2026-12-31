@@ -1,4 +1,4 @@
-import { validateReviewEntry, type ReviewEntry } from "../../lib/tradingJournal";
+import { reviewTradeIssues, validateReviewEntry, type ReviewEntry } from "../../lib/tradingJournal";
 
 export type ReviewFieldErrors = Record<string, string>;
 
@@ -8,6 +8,7 @@ export function reviewValidation(entry: ReviewEntry, completing: boolean): { err
   const fields: ReviewFieldErrors = {};
   const mark = (field: string, message: string) => { if (errors.includes(message) && !fields[field]) fields[field] = message; };
   mark("date", "请填写有效的复盘日期");
+  mark("code", "换股后请确认沿用原成交信息或清空重填");
   for (const [field, label] of Object.entries({ operationPrice: "操作时价格", plannedEntry: "计划入场价", stopLoss: "止损价", targetPrice: "目标价", entryPrice: "实际入场价", exitPrice: "实际出场价", quantity: "数量", fees: "总费用" })) {
     mark(field, `${label}须为${field === "fees" ? "不小于 0" : "大于 0"}的有效数字`);
   }
@@ -24,6 +25,7 @@ export function reviewValidation(entry: ReviewEntry, completing: boolean): { err
     if (entry[field].length > 20000) mark(field, "单个文本字段不能超过 20000 字");
   }
   if (completing) {
+    for (const { field, message } of reviewTradeIssues(entry)) mark(field, message);
     for (const [field, label] of [["date", "操作 / 观察日期"], ["entryDate", "入场日期"], ["exitDate", "出场日期"]]) mark(field, `${label}不能晚于北京时间今日；未来计划请保存草稿`);
     for (const [field, message] of Object.entries({ title: "完成前请填写复盘标题", thesis: "完成前请记录交易或观察逻辑", lesson: "完成前请写下复盘结论", nextAction: "完成前请明确下一次的行动", operationPrice: "完成前请记录操作时价格", code: "交易复盘需要股票代码", entryPrice: "交易复盘需要实际入场价", quantity: "交易复盘需要数量", entryDate: "交易复盘需要入场日期" })) mark(field, message);
     if (entry.exitPrice === null) mark("exitPrice", "平仓时请同时填写出场价和出场日期");

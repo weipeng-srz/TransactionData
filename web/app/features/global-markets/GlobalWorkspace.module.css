@@ -16,6 +16,59 @@
 }
 .shell nav [role="tab"]:focus-visible { outline-offset: -3px; }
 .shell :global(.global-summary) { font-variant-numeric: tabular-nums; }
+.marketTitle, .feedControls { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; min-width: 0; }
+.marketTitle a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--apple-accent);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.marketTitle a:hover { text-decoration: underline; }
+.feedControls { flex-wrap: nowrap; flex-shrink: 0; gap: 8px; }
+.pause {
+  min-height: 44px;
+  background: var(--apple-fill);
+  color: var(--apple-text);
+  font-size: 14px;
+  font-weight: 600;
+  border: 0;
+  border-radius: 8px;
+  padding-inline: 12px;
+  cursor: pointer;
+}
+.pause:disabled { cursor: default; color: var(--apple-tertiary); }
+@media (max-width: 520px) {
+  .shell :global(.global-workspace-heading) { grid-template-columns: minmax(0, 1fr); }
+  .marketTitle { justify-content: space-between; }
+  .feedControls { width: 100%; }
+  .feedControls > button { flex: 1; }
+}
+
+.shell .cardIssue {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px;
+  color: var(--apple-warning);
+  background: var(--apple-surface);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.cardIssue button {
+  border: 0;
+  border-radius: 8px;
+  padding-inline: 10px;
+  min-height: 44px;
+  color: var(--apple-accent);
+  background: var(--apple-fill);
+  cursor: pointer;
+}
 
 .breadth { display: flex; height: 6px; border-radius: 4px; overflow: hidden; color: var(--apple-tertiary); }
 .breadth i, .movers i { display: block; background: currentColor; }

@@ -46,9 +46,13 @@ export default function FinancialChart({
     ...item, color: lightInks[item.color] ?? item.color,
   })), [appearance, series]);
   const [selected, setSelected] = useState("");
+  const [highlight, setHighlight] = useState("");
+  const emphasis = series.length > 1 && series.some(item => item.key === highlight) ? highlight : "";
   const hasData = series.some(item => item.values.some(value => value != null && Number.isFinite(value)));
   const period = selected && labels.includes(selected) ? selected : labels.at(-1) ?? "";
   const selectedIndex = labels.indexOf(period);
+  const parent = series.find(item => item.key === "net-margin")?.values[selectedIndex];
+  const adjusted = series.find(item => item.key === "deduct-margin")?.values[selectedIndex];
   // A scroll or pinch can begin on the plot. Only a completed tap selects a period.
   const isTap = (event: PointerEvent<HTMLCanvasElement>) => {
     const start = tap.current;
@@ -69,12 +73,12 @@ export default function FinancialChart({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const draw = () => drawChart(canvas, labels, plottedSeries, leftUnit, rightUnit, height, selectedIndex, appearance === "dark");
+    const draw = () => drawChart(canvas, labels, plottedSeries, leftUnit, rightUnit, height, selectedIndex, appearance === "dark", emphasis);
     draw();
     const observer = new ResizeObserver(draw);
     observer.observe(canvas);
     return () => observer.disconnect();
-  }, [labels, plottedSeries, leftUnit, rightUnit, height, selectedIndex, appearance]);
+  }, [labels, plottedSeries, leftUnit, rightUnit, height, selectedIndex, appearance, emphasis]);
 
   if (!labels.length || !hasData) return <p className={styles.unavailable}>所选期间没有可绘制的{ariaLabel}数据</p>;
 
@@ -88,12 +92,20 @@ export default function FinancialChart({
           {plottedSeries.map(item => {
             const value = item.values[selectedIndex];
             const unit = item.axis === "right" ? rightUnit : leftUnit;
+            const legend = <><i aria-hidden="true" data-kind={item.kind} data-dashed={item.dashed} style={{ color: item.color }} />{item.label}</>;
             return <div key={item.key}>
-              <dt><i aria-hidden="true" data-kind={item.kind} data-dashed={item.dashed} style={{ color: item.color }} />{item.label}</dt>
+              <dt>{series.length === 1 ? legend : <button type="button" aria-pressed={emphasis === item.key}
+                disabled={!item.values.some(value => value != null && Number.isFinite(value))}
+                title={emphasis === item.key ? "再次选择恢复全部" : "突出" + item.label}
+                onClick={() => setHighlight(emphasis === item.key ? "" : item.key)}>{legend}</button>}</dt>
               <dd>{formatReading(value, unit)}</dd>
             </div>;
           })}
         </dl>
+        {parent != null && adjusted != null && <div className={styles.difference} aria-live="polite">
+          {period} · 归母净利率 − 扣非净利率 = {formatReading(parent - adjusted, "个百分点")}
+        </div>}
+        {emphasis && <button className={styles.reset} type="button" onClick={() => setHighlight("")}>恢复全部</button>}
       </div>
       <canvas ref={canvasRef} style={{ height }} role="img" tabIndex={0}
         aria-label={`${ariaLabel} · ${period}，按左右方向键查看相邻报告期，Home 和 End 跳到首末期`}
@@ -143,6 +155,7 @@ function drawChart(
   height: number,
   selectedIndex: number,
   dark: boolean,
+  highlight = "",
 ) {
   const width = canvas.clientWidth;
   if (!width) return;
@@ -176,6 +189,10 @@ function drawChart(
   const divisions = 4;
   const leftStep = (leftRange.max - leftRange.min) / divisions;
   const rightStep = (rightRange.max - rightRange.min) / divisions;
+  const barSeries = series.filter((item) => item.kind === "bar");
+  const baseline = (axis: "left" | "right") => barSeries.some(item => (item.axis ?? "left") === axis) ? y(0, axis) : null;
+  const leftZero = baseline("left");
+  const rightZero = baseline("right");
   for (let tick = 0; tick <= divisions; tick += 1) {
     const ratio = tick / divisions;
     const gridY = margin.top + ratio * plotHeight;
@@ -187,23 +204,30 @@ function drawChart(
     context.stroke();
     context.fillStyle = axisColor;
     context.textAlign = "right";
-    context.fillText(formatAxis(leftRange.max - tick * leftStep, leftUnit, leftStep), margin.left - 7, gridY, margin.left - 8);
-    if (hasRightAxis) {
+    if (leftZero == null || Math.abs(gridY - leftZero) >= 14) {
+      context.fillText(formatAxis(leftRange.max - tick * leftStep, leftUnit, leftStep), margin.left - 7, gridY, margin.left - 8);
+    }
+    if (hasRightAxis && (rightZero == null || Math.abs(gridY - rightZero) >= 14)) {
       context.textAlign = "left";
       context.fillText(formatAxis(rightRange.max - tick * rightStep, rightUnit, rightStep), width - margin.right + 7, gridY, margin.right - 8);
     }
   }
 
-  const barSeries = series.filter((item) => item.kind === "bar");
-  if (barSeries.length) {
-    const baseline = y(0, barSeries[0].axis ?? "left");
+  for (const axis of ["left", "right"] as const) {
+    const zero = axis === "left" ? leftZero : rightZero;
+    if (zero == null || (axis === "right" && !hasRightAxis)) continue;
     context.fillStyle = dark ? "#617898" : "#a5b5cb";
-    context.fillRect(margin.left, baseline, plotWidth, 1);
+    context.fillRect(margin.left, zero, plotWidth, 1);
+    context.fillStyle = axisColor;
+    context.textAlign = axis === "left" ? "right" : "left";
+    context.fillText(axis === "left" ? formatAxis(0, leftUnit, leftStep) : formatAxis(0, rightUnit, rightStep),
+      axis === "left" ? margin.left - 7 : width - margin.right + 7, zero, margin[axis] - 8);
   }
   const barGroupWidth = Math.min(slotWidth * 0.68, 54);
   const barStep = barGroupWidth / Math.max(1, barSeries.length);
   const barWidth = Math.max(1, barStep - Math.min(2, barStep * 0.2));
   barSeries.forEach((item, seriesIndex) => {
+    context.globalAlpha = highlight && item.key !== highlight ? .2 : 1;
     const axis = item.axis ?? "left";
     const zeroY = y(0, axis);
     item.values.forEach((value, index) => {
@@ -220,10 +244,14 @@ function drawChart(
     });
   });
 
-  series.filter((item) => item.kind === "line").forEach((item) => {
+  // Paint the emphasized line last so a coincident series cannot obscure it.
+  const lines = series.filter(item => item.kind === "line");
+  if (highlight) lines.sort((a, b) => Number(a.key === highlight) - Number(b.key === highlight));
+  lines.forEach((item) => {
+    context.globalAlpha = highlight && item.key !== highlight ? .2 : 1;
     const axis = item.axis ?? "left";
     context.strokeStyle = item.color;
-    context.lineWidth = 2;
+    context.lineWidth = item.key === highlight ? 3 : 2;
     context.lineJoin = "round";
     context.setLineDash(item.dashed ? [5, 4] : []);
     context.beginPath();
@@ -253,6 +281,7 @@ function drawChart(
     });
   });
 
+  context.globalAlpha = 1;
   context.fillStyle = axisColor;
   context.textAlign = "center";
   context.textBaseline = "top";

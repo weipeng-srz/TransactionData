@@ -1,5 +1,5 @@
 import {
-  evaluatedCheck, journalStats, ruleStats, tradeMetrics, tradeGroup, tradeGroupLabels, type JournalMarket, type ReviewEntry, type TradeGroup, type TradingRule,
+  evaluatedCheck, formatReviewMetric, journalStats, reviewComplete, reviewInPerformance, ruleStats, tradeMetrics, tradeGroup, tradeGroupLabels, type JournalMarket, type ReviewEntry, type TradeGroup, type TradingRule,
 } from "../../lib/tradingJournal";
 import styles from "./ReviewWorkspace.module.css";
 
@@ -10,7 +10,7 @@ const rate = (value: number | null) => value == null ? "—" : `${value.toFixed(
 export function evaluationFilter(rule?: TradingRule, version?: number): SampleFilter {
   return {
     label: rule ? `${rule.title} · ${version ? `v${version}` : "全部版本"} · 已评价` : "含已评价规则的已完成复盘",
-    matches: (entry) => entry.status === "complete" && entry.ruleChecks.some((check) => evaluatedCheck(check, rule?.id, version, rule)),
+    matches: (entry) => reviewComplete(entry) && reviewInPerformance(entry) && entry.ruleChecks.some((check) => evaluatedCheck(check, rule?.id, version, rule)),
   };
 }
 
@@ -49,7 +49,7 @@ export function MarketSamples({ entries, market, onShow, onEdit }: {
     if (group !== "closed" && rows.length === 1) { onEdit(rows[0]); return; }
     onShow({ label: `${label} · ${tradeGroupLabels[group]}`, matches: (item) => item.market === market && tradeGroup(item) === group });
   }
-  const trades = [...groups.values()].reduce((count, rows) => count + rows.length, 0);
+  const trades = [...groups].reduce((count, [key, rows]) => key === "simulation" || key === "adjustment" ? count : count + rows.length, 0);
   const outcomes = [
     { label: "盈利", sign: 1, tone: "up" },
     { label: "持平", sign: 0, tone: "flat" },
@@ -57,11 +57,14 @@ export function MarketSamples({ entries, market, onShow, onEdit }: {
   ];
   const signs = (groups.get("closed") ?? []).map(item => Math.sign(tradeMetrics(item).netPnl!));
   const breakdown = outcomes.map(outcome => ({ ...outcome, count: signs.filter(sign => sign === outcome.sign).length }));
-  const net = stats.netPnl?.toLocaleString("zh-CN", { style: "currency", currency: market === "CN" ? "CNY" : "USD", currencyDisplay: "narrowSymbol" });
+  const net = stats.netPnl === null ? "—" : (market === "CN" ? "¥" : "$") + formatReviewMetric(stats.netPnl, 2, false, 2);
   return <section className={styles.ruleCard}>
     <h3>{label}</h3>
     <div className={styles.insightNumbers}>
-      <div><span>已实现净盈亏</span><strong data-direction={stats.netPnl == null ? "" : stats.netPnl > 0 ? "up" : stats.netPnl < 0 ? "down" : ""}>{net ?? "—"}</strong></div>
+      <div><span>已实现净盈亏</span><strong data-direction={stats.netPnl == null ? "" : stats.netPnl > 0 ? "up" : stats.netPnl < 0 ? "down" : ""}>{net}</strong>
+        {stats.netPnl !== null && Math.abs(stats.netPnl) > 0 && Math.abs(stats.netPnl) < 0.01 &&
+          <details><summary>精确值</summary>{stats.netPnl} {market === "CN" ? "CNY" : "USD"}</details>}
+      </div>
       <div><span>盈利比例</span>
         <button type="button" disabled={!stats.closedTrades} onClick={() => show("closed")}>
           {stats.closedTrades ? `${stats.wins}/${stats.closedTrades} · ${rate(stats.winRate)}` : "暂无样本"}
@@ -85,10 +88,15 @@ export function MarketSamples({ entries, market, onShow, onEdit }: {
     </div>}
     {trades > stats.closedTrades && <p className={styles.scope}>未计入的 {trades - stats.closedTrades} 笔交易按首要原因归类，点击可补充记录。</p>}
     {trades > stats.closedTrades && <div className={styles.actions}>
-      {(Object.keys(tradeGroupLabels) as TradeGroup[]).filter((key) => key !== "closed").map((key) =>
+      {(Object.keys(tradeGroupLabels) as TradeGroup[]).filter((key) => key !== "closed" && key !== "simulation" && key !== "adjustment").map((key) =>
         <button type="button" key={key} disabled={!groups.has(key)} onClick={() => show(key)}>
           {tradeGroupLabels[key]} {groups.get(key)?.length ?? 0}
         </button>)}
+    </div>}
+    {(groups.has("simulation") || groups.has("adjustment")) && <div className={styles.actions}>
+      <span>单独记录，不计入实盘样本和规则执行率</span>
+      {(["simulation", "adjustment"] as const).map(key => groups.has(key) &&
+        <button type="button" key={key} onClick={() => show(key)}>{tradeGroupLabels[key]} {groups.get(key)!.length}</button>)}
     </div>}
     <p className={styles.scope}>{trades ? "观察记录不参与统计。样本较少时，单笔交易对盈利比例影响较大。" : "尚无交易记录。观察记录不参与统计。"}</p>
   </section>;

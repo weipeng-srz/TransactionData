@@ -1,4 +1,5 @@
 import type { StockHolding } from "./holdings.ts";
+import { parseHoldingInputs } from "./holdingInputs.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import { equitySessionClose, previousEquitySessions } from "./equitySessions.ts";
 import type { StockMarket } from "./security.ts";
@@ -88,6 +89,11 @@ export function positionDayEvidence(holding: StockHolding, date: string) {
 // or losing a genuine eight-decimal cash event in a large portfolio.
 export function cleanProfit(value: number, basis: number) {
   return Math.abs(value) <= Math.min(8 * Number.EPSILON * basis, 1e-9) ? 0 : value;
+}
+
+export function dayTradeContribution(activity: NonNullable<ReturnType<typeof attributeDay>>, price: number) {
+  const value = (activity.bought - activity.sold) * price - activity.purchases + activity.proceeds;
+  return cleanProfit(value, activity.purchases + activity.proceeds);
 }
 
 function afterTrade(fill: HoldingTrade) {
@@ -190,8 +196,10 @@ function includedTrade(prior: StockHolding, draft: TradeDraft, shares: number, p
   const date = gap?.date ?? exchangeClock(market, new Date(prior.updatedAt)).date;
   if (draft.date !== date || (!gap && (confirmed || changes.length)))
     throw new Error("请核对当前余额对应的市场日期及成交流水顺序");
-  const before = confirmed && gap ? gap.before : Number(draft.openingShares);
-  const priorCost = confirmed && gap ? gap.priorCost : Number(draft.openingCost);
+  const opening = parseHoldingInputs(draft.openingShares ?? "", draft.openingCost ?? "");
+  if (!(confirmed && gap) && opening.error) throw new Error("隔夜余额 · " + opening.error);
+  const before = confirmed && gap ? gap.before : opening.shares;
+  const priorCost = confirmed && gap ? gap.priorCost : opening.cost;
   const target = gap ?? prior;
   if (gap && (gap.before !== before || gap.priorCost !== priorCost))
     throw new Error("隔夜股数或成本与待核对记录不符，不能用一笔成交覆盖其他差异");

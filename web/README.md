@@ -1,5 +1,7 @@
 # TrendSight Web 开发指南
 
+新一轮[十角色回归](../docs/ai/verification.md#十角色回归)包含固定样本的数据集成与真实浏览器交互。复盘批次明细沿用原账户键，部署无需新增数据表。
+
 这里是应用根目录。产品概览与数据口径见 [仓库 README](../README.md)；AI 开始修改前读 [AGENTS.md](../AGENTS.md) 和 [上下文入口](../docs/ai/README.md)。查代码用 [代码地图](../docs/code-map.md)，理解运行链路用 [技术架构](../docs/architecture.md)。
 
 可选后台能力包括[关页盯盘](../docs/local-monitor.md)、[同版榜单](../docs/monitor-rankings.md)、[AI 研究读取](../docs/monitor-research.md)和[观察日志](../docs/trade-intel.md)。本机服务应完成迁移至 [0010](drizzle/0010_signal_confirmation_window.sql)。启用日志在线联查时，给本地 Worker 配置 `TRADE_INTEL_ACCOUNT` 与 `TRADE_INTEL_ORIGIN`，缺任一项默认关闭。不要在源码或客户端写入私网地址和账户标识。登录后用 `HEAD /api/trade-intel` 检查绑定，204 表示已绑定，实际读取日志用 GET。

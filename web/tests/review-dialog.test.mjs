@@ -64,3 +64,11 @@ test("Escape calls controlled close, saving blocks dismissal, and backdrop click
   assert.equal(nodes(tree, (node) => node.type === "button")[0].props.disabled, true);
   assert.equal(harness.render(false), null);
 });
+
+test("account recovery has a live host inside the top-layer native dialog", () => {
+  const harness = dialogHarness();
+  const tree = harness.render();
+  const hosts = nodes(tree, node => node.props["data-account-sync-host"] !== undefined);
+  assert.equal(hosts.length, 1);
+  assert.equal(harness.render(false), null);
+});

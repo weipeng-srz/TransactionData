@@ -7,6 +7,7 @@ export const pivotMaxBytes = 12 * 1024 * 1024;
 export const pivotMaxFiles = 12;
 export const pivotMaxRows = 60_000;
 export const pivotBands = ["不足 50 万", "50 至不足 100 万", "100 至不足 300 万", "300 至不足 500 万", "500 万及以上"];
+export const pivotBandCents = [50e6, 100e6, 300e6, 500e6] as const;
 export const pivotColumns = ["切片数", "成交额(元)", "主动买入(元)", "主动卖出(元)", "未知方向(元)", "股数"];
 export const pivotDimensions = ["证券", "交易日", "成交时间", "文件序号", "成交价(元)", "股数", "成交额(元)",
   "成交笔数", "原始性质", "方向", "交易时段", "15 分钟段末", "金额区间", "核验状态"] as const;
@@ -31,14 +32,14 @@ function pivotRow(row: string[], index: number, request: { code: string; date: s
     || !/^\d+\.\d{2}$/.test(row[11]) || sessionName(time) !== row[14] || sideName(row[13]) !== row[12]) {
     throw new Error("第 " + (index + 1) + " 条切片的序号、名称、量价、时段或方向不符");
   }
-  const band = cents < 50e6 ? 0 : cents < 100e6 ? 1 : cents < 300e6 ? 2 : cents < 500e6 ? 3 : 4;
+  const band = pivotBandCents.findIndex(limit => cents < limit);
   return {
     证券: request.code, 交易日: request.date, 交易时段: row[14], 成交时间: time,
     // Keep the provider's printed precision and distinguish missing counts from zero.
     "成交价(元)": row[5], 成交笔数: row[10] || "未提供", 原始性质: row[12] + (row[13] ? "（" + row[13] + "）" : ""),
     文件序号: row[2], "15 分钟段末": segmentEnd(seconds, row[14]),
     方向: direction === "buy" ? "主动买入" : direction === "sell" ? "主动卖出" : "方向未知",
-    金额区间: pivotBands[band], 核验状态: status, 切片数: 1, 股数: shares, "成交额(元)": cents / 100,
+    金额区间: pivotBands[band < 0 ? pivotBandCents.length : band], 核验状态: status, 切片数: 1, 股数: shares, "成交额(元)": cents / 100,
     "主动买入(元)": direction === "buy" ? cents / 100 : 0,
     "主动卖出(元)": direction === "sell" ? cents / 100 : 0,
     "未知方向(元)": direction === "unknown" ? cents / 100 : 0,

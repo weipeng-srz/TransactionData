@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { AppSelect, SelectOption } from "../../components/AppSelect";
 import { useUnsavedChanges } from "../../hooks/useUnsavedChanges";
-import { createTradingStrategy, validateTradingStrategy, type TradingStrategy, type TradingRule, type ReviewEntry } from "../../lib/tradingJournal";
+import { createTradingStrategy, reviewComplete, reviewTradeIssues, validateTradingStrategy, type TradingStrategy, type TradingRule, type ReviewEntry } from "../../lib/tradingJournal";
 import styles from "./StrategyLibrary.module.css";
 
 type StrategyLibraryProps = {
@@ -138,7 +138,7 @@ export default function StrategyLibrary({ strategies, rules, entries, onSave, di
     </div>}
     {!filtered.length ? <div className={styles.empty}><h3>{strategies.length ? "没有符合筛选的策略" : "还没有交易策略"}</h3><p>{strategies.length ? "调整名称或状态筛选，查看其他策略。" : "建立策略后，可在复盘时一次加入多条规则。"}</p>{strategies.length ? <button type="button" onClick={() => { setSearch(""); setStatus("all"); }}>清除筛选</button> : <button type="button" disabled={disabled || saving} onClick={(event) => openEditor(event?.currentTarget)}>建立第一套策略</button>}</div> : <div className={styles.cards}>{filtered.map((strategy) => {
       const samples = (samplesByStrategy.get(strategy.id) ?? []).sort((left, right) => right.date.localeCompare(left.date));
-      const completed = samples.filter((entry) => entry.status === "complete").length;
+      const completed = samples.filter(reviewComplete).length;
       const availableRuleCount = strategy.ruleIds.filter((ruleId) => {
         const rule = ruleIndex.get(ruleId);
         return rule && rule.status !== "retired";
@@ -151,7 +151,7 @@ export default function StrategyLibrary({ strategies, rules, entries, onSave, di
           : <p className={styles.description}>{strategy.description}</p>)}
         <dl className={styles.metrics}><div><dt>关联规则</dt><dd>{strategy.ruleIds.length}<small> 条 · {availableRuleCount} 条可用</small></dd></div><div><dt>复盘样本</dt><dd>{samples.length}<small> 篇 · {completed} 篇已完成</small></dd></div></dl>
         {strategy.ruleIds.length > 0 && <div className={styles.ruleTags}>{strategy.ruleIds.map((ruleId) => { const rule = ruleIndex.get(ruleId); return <span key={ruleId} data-unavailable={!rule || rule.status === "retired"}>{rule?.title || "规则不可用"}{rule?.status === "retired" ? " · 已停用" : ""}</span>; })}</div>}
-        {samples.length > 0 ? <details className={styles.samples}><summary>回看关联复盘（{samples.length} 篇）</summary><ul>{samples.map((entry) => <li key={entry.id}>{onOpenEntry ? <button type="button" onClick={() => onOpenEntry(entry)}><span>{entry.title || "未命名复盘"}</span><small>{entry.date} · {entry.status === "complete" ? "已完成" : "草稿"}</small></button> : <span>{entry.title || "未命名复盘"} · {entry.date}</span>}</li>)}</ul></details> : <p className={styles.sampleHint}>在复盘中选择此策略后，样本会汇总到这里。</p>}
+        {samples.length > 0 ? <details className={styles.samples}><summary>回看关联复盘（{samples.length} 篇）</summary><ul>{samples.map((entry) => <li key={entry.id}>{onOpenEntry ? <button type="button" onClick={() => onOpenEntry(entry)}><span>{entry.title || "未命名复盘"}</span><small>{entry.date} · {reviewComplete(entry) ? "已完成" : reviewTradeIssues(entry).length ? "待核草稿" : "草稿"}{entry.tradeMode === "simulation" ? " · 模拟" : entry.tradeMode === "adjustment" ? " · 特殊调整" : ""}</small></button> : <span>{entry.title || "未命名复盘"} · {entry.date}</span>}</li>)}</ul></details> : <p className={styles.sampleHint}>在复盘中选择此策略后，样本会汇总到这里。</p>}
         {strategy.status === "archived" && <p className={styles.sampleHint}>已停止用于新复盘，历史名称和规则检查仍按当时记录保留。</p>}
       </article>;
     })}</div>}

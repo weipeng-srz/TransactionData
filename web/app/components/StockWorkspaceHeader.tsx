@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
-import { saveWatchlistStock, useWatchlistPosition } from "../hooks/useWatchlistPosition";
+import { saveWatchlistStock, useWatchlistPosition, useWatchlistReceipt } from "../hooks/useWatchlistPosition";
 import { stockStorageKey, type StockIdentity } from "../lib/security";
 import ViewModeSwitch from "./ViewModeSwitch";
 import type { ViewMode } from "../lib/viewMode";
@@ -14,6 +14,7 @@ type WatchlistTarget = { stock: StockIdentity; loginHref?: string };
 
 function StockWatchlistAction({ stock, loginHref }: WatchlistTarget) {
   const position = useWatchlistPosition(loginHref ? undefined : stock);
+  const receiptFor = useWatchlistReceipt();
   const [error, setError] = useState("");
   const save = () => {
     try {
@@ -26,7 +27,7 @@ function StockWatchlistAction({ stock, loginHref }: WatchlistTarget) {
   return <>
     <div className={styles.watchlist}>
       {loginHref ? <Link href={loginHref}>登录后加入自选</Link> : <>
-        <span role="status">{position >= 0 && "已自选"}</span>
+        <span role="status">{position >= 0 && ["已自选", receiptFor(stock)].filter(Boolean).join(" · ")}</span>
         {position !== 0 && <button type="button" onClick={save}>{position > 0 ? "置顶" : "加入自选"}</button>}
       </>}
     </div>
@@ -34,7 +35,7 @@ function StockWatchlistAction({ stock, loginHref }: WatchlistTarget) {
   </>;
 }
 
-export default function StockWorkspaceHeader({ name, code, market, status, quoteStamp, quoteUnavailable, navigation, price, change, direction, extended, dayRange, stats, viewMode, onViewModeChange, onBack, backLabel, onRefresh, onShare, busy, selection, watchlist }: {
+export default function StockWorkspaceHeader({ name: securityName, code, market, status, quoteStamp, quoteUnavailable, navigation, price, change, direction, extended, dayRange, stats, viewMode, onViewModeChange, onBack, backLabel, onRefresh, onShare, busy, selection, watchlist }: {
   watchlist?: WatchlistTarget;
   extended?: ReturnType<typeof currentExtendedQuote>;
   quoteUnavailable?: boolean;
@@ -44,6 +45,7 @@ export default function StockWorkspaceHeader({ name, code, market, status, quote
   onViewModeChange: (value: ViewMode) => void; onBack: () => void; onRefresh: () => void; onShare: () => void;
   busy: boolean; selection?: ReactNode; navigation?: ReactNode; quoteStamp?: string; backLabel: string;
 }) {
+  const name = securityName && securityName !== code ? `${securityName} · ${code}` : code;
   const position = dayRange && dayRange.low > 0 && dayRange.high > dayRange.low
     && dayRange.price >= dayRange.low && dayRange.price <= dayRange.high
     && [dayRange.price, dayRange.low, dayRange.high].every(Number.isFinite)
@@ -55,7 +57,7 @@ export default function StockWorkspaceHeader({ name, code, market, status, quote
     </div>
     <div className={styles.heading}>
       <div className={styles.identity}>
-        <h1>{name}</h1><span>{code} · {market}</span>{selection}
+        <h1>{name}</h1><span>{market}</span>{selection}
         {watchlist && <StockWatchlistAction key={stockStorageKey(watchlist.stock)} {...watchlist} />}
         <small>{status}</small>
       </div>
@@ -71,8 +73,10 @@ export default function StockWorkspaceHeader({ name, code, market, status, quote
           </small>}
         </div>
         {extended && <div className={styles.extended} aria-label="美股扩展时段报价">
-          <div><span>{extended.session}</span><strong>{extended.price == null ? "—" : "$" + extended.price.toFixed(extended.price < 1 ? 4 : 3)}</strong></div>
-          <small>{extended.stamp} {extended.note}</small>
+          <div><span>{extended.session}</span><strong>{extended.price == null ? "—" : "$" + extended.price.toFixed(extended.price < 1 ? 4 : 3)}</strong>
+            {extended.price != null && !extended.tradedAt && <small>仅报价</small>}
+          </div>
+          <small>{extended.stamp} {extended.note.replace("仅报价，成交时刻未核验", "成交时刻未核验")}</small>
         </div>}
       </div>
       {position != null && <div className={styles.dayRange} title="（报价 − 当日最低价）÷（当日最高价 − 当日最低价）">

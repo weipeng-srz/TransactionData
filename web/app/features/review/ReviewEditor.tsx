@@ -2,13 +2,14 @@
 
 import { cloneElement, useId, useRef, useState, type AriaAttributes, type ReactElement } from "react";
 import { AppSelect, SelectOption } from "../../components/AppSelect";
-import { canUseQualitativeReview, tradeMetrics, type ReviewEntry, type TradingRule, type TradingStrategy } from "../../lib/tradingJournal";
-import { stockRouteKey } from "../../lib/security";
+import { canUseQualitativeReview, formatReviewMetric, reviewInPerformance, reviewTradeIssues, tradeMetrics, type ReviewEntry, type TradingRule, type TradingStrategy } from "../../lib/tradingJournal";
+import { parseStockRoute, stockRouteKey } from "../../lib/security";
 import { focusReviewError, reviewValidation, type ReviewFieldErrors } from "./reviewValidation";
 import { prepareReviewTags, type ReviewTagInputs } from "./reviewTags";
 import { currentObservationQuote, type ReviewQuote } from "./useReviewQuotes";
 import styles from "./ReviewEditor.module.css";
 
+export type ReviewEditorMode = "observation" | "trade" | "full";
 type ReviewEditorProps = {
   entry: ReviewEntry;
   tagInputs: ReviewTagInputs;
@@ -18,6 +19,10 @@ type ReviewEditorProps = {
   onChange: (entry: ReviewEntry) => void;
   onSave: (complete: boolean) => void;
   quickStart?: boolean;
+  initialMode?: ReviewEditorMode;
+  onModeChange?: (mode: ReviewEditorMode) => void;
+  resumeField?: string;
+  onFieldFocus?: (field: string) => void;
   observationDate?: string;
   quote?: ReviewQuote;
   unavailableQuoteTime?: string;
@@ -49,7 +54,11 @@ function EditorField({ label, required, hint, children, wide = false, name, id, 
 
 function metricText(value: number | null | undefined, suffix = "", signed = false): string {
   if (value == null || !Number.isFinite(value)) return "—";
-  return `${signed && value > 0 ? "+" : ""}${value.toLocaleString("zh-CN", { maximumFractionDigits: 2 })}${suffix}`;
+  return formatReviewMetric(value, 2, signed) + suffix;
+}
+
+function fillTitle(entry: ReviewEntry) {
+  return entry.name || entry.code ? `${entry.name || entry.code} · 成交` : "";
 }
 
 // Only call on the next draft, never mutate the entry received from the parent.
@@ -59,9 +68,16 @@ function clearObservationQuote(draft: ReviewEntry, keepPrice = false) {
   delete draft.quoteRecordedAt;
 }
 
-export default function ReviewEditor({ entry, tagInputs, onTagInputsChange, quickStart, observationDate, quote, unavailableQuoteTime, onQuickSave, rules, strategies = [], onChange, onSave, onCancel, onDeriveRule, onCreateRule, errors, saving = false }: ReviewEditorProps) {
+export default function ReviewEditor({ entry, tagInputs, onTagInputsChange, quickStart, initialMode, onModeChange, resumeField, onFieldFocus, observationDate, quote, unavailableQuoteTime, onQuickSave, rules, strategies = [], onChange, onSave, onCancel, onDeriveRule, onCreateRule, errors, saving = false }: ReviewEditorProps) {
   const id = useId();
-  const [flow, setFlow] = useState<"choose" | "observation" | "trade" | "full">(quickStart ? "choose" : "full");
+  const [flow, setFlow] = useState<"choose" | ReviewEditorMode>(quickStart ? "choose" : initialMode ?? "full");
+  function switchMode(mode: ReviewEditorMode) {
+    setFlow(mode); onModeChange?.(mode);
+  }
+  function rememberField(event: React.FocusEvent<HTMLFormElement>) {
+    const name = event.target.dataset.field;
+    if (name) onFieldFocus?.(name);
+  }
   const formRef = useRef<HTMLFormElement>(null);
   const [validationMode, setValidationMode] = useState<boolean | null>(null);
   const [nativeErrors, setNativeErrors] = useState<ReviewFieldErrors>({});
@@ -74,6 +90,12 @@ export default function ReviewEditor({ entry, tagInputs, onTagInputsChange, quic
   const [previousTrade, setPreviousTrade] = useState<ReviewEntry | null>(null);
   const [selectedRule, setSelectedRule] = useState("");
   const metrics = tradeMetrics(entry);
+  const tradeIssues = reviewTradeIssues(entry);
+  const awaitingCheck = tradeIssues.length > 0 && entry.status === "complete";
+  const stockValid = parseStockRoute(stockRouteKey(entry))?.market === entry.market;
+  const dateDifference = tradeIssues.find(issue => issue.canConfirm);
+  const dateZone = entry.kind === "trade" && entry.market === "US" ? "美东时间" : "北京时间";
+  const dateHint = dateZone === "美东时间" ? "美东时间。例，北京 12 月 31 日凌晨成交，美东仍是 12 月 30 日，请选 30 日。" : "北京时间";
   const qualitative = entry.qualitativeReason !== undefined;
   const currency = entry.market === "US" ? "美元" : "元";
   const availableRules = rules.filter((rule) => rule.status !== "retired" && !entry.ruleChecks.some((check) => check.ruleId === rule.id));
@@ -116,18 +138,55 @@ export default function ReviewEditor({ entry, tagInputs, onTagInputsChange, quic
     const stockChanged = entry.market !== next.market || entry.code !== next.code;
     if (stockChanged || entry.date !== next.date) setPreviousTrade(null);
     if (stockChanged && entry.code) next.name = "";
+    if (key === "title") next.autoTitle = false;
+    if (stockChanged || key === "name") {
+      if (entry.autoTitle || (entry.autoTitle === undefined && entry.title && entry.title === fillTitle(entry))) {
+        next.autoTitle = true;
+        next.title = fillTitle(next);
+      }
+    }
+    if (stockChanged || ["date", "entryDate", "exitDate", "operation", "direction", "tradeMode"].includes(key)) delete next.dateBasis;
+    if (key === "tradeMode" && next.tradeMode !== "adjustment") delete next.adjustmentReason;
     if (stockChanged || entry.date !== next.date || key === "operationPrice") {
       clearObservationQuote(next, key === "operationPrice");
       delete next.qualitativeReason;
     }
+    if (stockChanged && stockValid && (next.operationPrice !== null || (entry.kind === "trade" &&
+        [next.quantity, next.entryPrice, next.exitPrice, next.fees, next.stopLoss, next.targetPrice, next.plannedEntry].some(value => value !== null)))) {
+      next.priorSecurity ??= stockRouteKey(entry);
+    }
+    if (next.priorSecurity === stockRouteKey(next)) delete next.priorSecurity;
     onChange(next);
   }
+
+  function resolveStockChange(keep: boolean) {
+    const next = { ...entry };
+    delete next.priorSecurity;
+    if (!keep) {
+      Object.assign(next, { operationPrice: null, quantity: null, entryPrice: null, exitPrice: null, fees: null,
+        entryDate: "", exitDate: "", plannedEntry: null, stopLoss: null, targetPrice: null });
+      delete next.adjustmentReason;
+      delete next.tradeMode;
+      setPreviousTrade(null);
+    }
+    onChange(next);
+  }
+
+  const stockWarning = entry.priorSecurity && <div className={`${styles.reviewCheck} ${styles.wide}`} role="alert">
+    <p>已换股。价格、股数和成交信息仍来自 {entry.priorSecurity}，请核实是否适用于 {stockValid ? stockRouteKey(entry) : "新证券"}。</p>
+    <button type="button" onClick={() => resolveStockChange(false)}>清空重填</button>
+    <button type="button" disabled={!stockValid} onClick={() => resolveStockChange(true)}>确认沿用原成交信息</button>
+  </div>;
 
   function changeKind(kind: ReviewEntry["kind"]) {
     if (entry.kind === kind) return;
     if (kind === "observation") {
       setPreviousTrade(entry);
-      onChange({ ...entry, kind, operation: "observe", quantity: null, fees: null, entryPrice: null,
+      const next = { ...entry };
+      delete next.tradeMode;
+      delete next.adjustmentReason;
+      delete next.dateBasis;
+      onChange({ ...next, kind, operation: "observe", quantity: null, fees: null, entryPrice: null,
         exitPrice: null, entryDate: "", exitDate: "" });
       return;
     }
@@ -136,6 +195,9 @@ export default function ReviewEditor({ entry, tagInputs, onTagInputsChange, quic
       && previousTrade.code === entry.code && previousTrade.date === entry.date) {
       const { quantity, fees, entryPrice, exitPrice, entryDate, exitDate } = previousTrade;
       Object.assign(next, { quantity, fees, entryPrice, exitPrice, entryDate, exitDate });
+      if (previousTrade.tradeMode) next.tradeMode = previousTrade.tradeMode;
+      if (previousTrade.adjustmentReason) next.adjustmentReason = previousTrade.adjustmentReason;
+      if (previousTrade.dateBasis) next.dateBasis = previousTrade.dateBasis;
     }
     clearObservationQuote(next);
     delete next.qualitativeReason;
@@ -200,9 +262,10 @@ export default function ReviewEditor({ entry, tagInputs, onTagInputsChange, quic
   if (flow !== "full") {
     const observation = flow === "observation";
     const linked = entry.code && entry.name;
-    const canProceed = entry.date && (observation ? entry.thesis.trim() : entry.code && (entry.operationPrice ?? 0) > 0 && (entry.quantity ?? 0) > 0);
+    const canProceed = !entry.priorSecurity && entry.date && (observation ? entry.thesis.trim() : entry.code && (entry.operationPrice ?? 0) > 0 && (entry.quantity ?? 0) > 0);
     function prepare() {
-      const next = { ...entry, title: entry.title || (observation ? entry.thesis.trim().slice(0, 80) : `${entry.name || entry.code} · 成交`) };
+      const next = { ...entry, title: entry.title || (observation ? entry.thesis.trim().slice(0, 80) : fillTitle(entry)) };
+      if (!entry.title && !observation) next.autoTitle = true;
       if (observation && entry.code && entry.date === observationDate) {
         const now = new Date();
         const current = currentObservationQuote(quote, entry.market, now, entry.date);
@@ -217,90 +280,97 @@ export default function ReviewEditor({ entry, tagInputs, onTagInputsChange, quic
       }
       return next;
     }
-    return <form data-review-quick={flow} className={`${styles.editor} ${styles.quick}`} onSubmit={(event) => {
+    return <form data-review-quick={flow} data-resume-field={resumeField || (observation ? "thesis" : undefined)}
+      onFocusCapture={rememberField} className={`${styles.editor} ${styles.quick}`} onSubmit={(event) => {
       event.preventDefault();
       if (!canProceed || saving || flow === "choose") return;
       const next = prepare();
       onChange(next);
       if (observation) onQuickSave?.(next);
-      else setFlow("full");
+      else switchMode("full");
     }}>
       <fieldset className={styles.formBody} disabled={saving}>
         <legend>{linked ? `${entry.name} · ${entry.code}` : "选择本次记录方式"}</legend>
         <div className={`${styles.grid} ${styles.modeChoice}`}>
-          <button type="button" aria-describedby={flow === "choose" ? id + "-observe" : undefined} aria-pressed={observation} onClick={() => {
+          <button type="button" aria-label="快速观察" aria-describedby={flow === "choose" ? id + "-observe" : undefined} aria-pressed={observation} onClick={() => {
             if (observation) return;
             if (flow === "trade") setPreviousTrade(entry);
             const next = { ...entry };
             clearObservationQuote(next);
-            onChange({ ...next, kind: "observation", operation: "observe", quantity: null, operationPrice: null });
-            setFlow("observation");
+            delete next.priorSecurity;
+            onChange({ ...next, kind: "observation", operation: "observe", quantity: null, operationPrice: null,
+              entryPrice: null, entryDate: "", exitPrice: null, exitDate: "", fees: null });
+            switchMode("observation");
           }}>
             <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.75">
               <path d="M2 12q4-7 10-7t10 7q-4 7-10 7T2 12Z" /><circle cx="12" cy="12" r="3" />
             </svg>快速观察
+            {flow === "choose" && <small id={id + "-observe"}><span>记想法与</span><span>验证条件</span></small>}
           </button>
-          <button type="button" aria-describedby={flow === "choose" ? id + "-trade" : undefined} aria-pressed={flow === "trade"} onClick={() => {
+          <button type="button" aria-label="记录成交" aria-describedby={flow === "choose" ? id + "-trade" : undefined} aria-pressed={flow === "trade"} onClick={() => {
             if (flow !== "trade") {
               const next = { ...entry };
               clearObservationQuote(next);
               // A temporary detour through observation must not turn a sell into a buy.
               const prior = previousTrade && previousTrade.id === entry.id && previousTrade.market === entry.market
                 && previousTrade.code === entry.code && previousTrade.date === entry.date ? previousTrade : null;
+              if (prior?.priorSecurity) next.priorSecurity = prior.priorSecurity;
               onChange({ ...next, kind: "trade", operation: prior?.operation ?? "buy",
                 quantity: prior?.quantity ?? null, operationPrice: prior?.operationPrice ?? null });
               setPreviousTrade(null);
             }
-            setFlow("trade");
+            switchMode("trade");
           }}>
             <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
               <path d="M3 7h17l-4-4M21 17H4l4 4" />
             </svg>记录成交
+            {flow === "choose" && <small id={id + "-trade"}><span>记方向、</span><span>价格和数量</span></small>}
           </button>
-          {flow === "choose" && <>
-            <small id={id + "-observe"}>记下想法和待验证的条件</small>
-            <small id={id + "-trade"}>填写已成交的方向、价格和数量</small>
-          </>}
         </div>
         {flow === "choose" ? <p className={styles.hint}>观察不计入盈亏。保存复盘不会改动持仓。</p> : <>
           <div className={styles.grid}>
             {!linked && <>
-              <label className={styles.field}>市场<AppSelect value={entry.market} onChange={(event) => update("market", event.target.value as ReviewEntry["market"])}><SelectOption value="CN">A 股</SelectOption><SelectOption value="US">美股</SelectOption></AppSelect></label>
-              <label className={styles.field}>股票代码{observation && "（选填）"}<input required={!observation} autoComplete="off" spellCheck={false} placeholder={entry.market === "US" ? "AAPL" : "600519"} value={entry.code} maxLength={10} onChange={(event) => update("code", event.target.value.toUpperCase().trim())} /></label>
+              <label className={styles.field}>市场<AppSelect data-field="market" value={entry.market} onChange={(event) => update("market", event.target.value as ReviewEntry["market"])}><SelectOption value="CN">A 股</SelectOption><SelectOption value="US">美股</SelectOption></AppSelect></label>
+              <label className={styles.field}>股票代码{observation && "（选填）"}<input data-field="code" required={!observation} autoComplete="off" spellCheck={false} placeholder={entry.market === "US" ? "AAPL" : "600519"} value={entry.code} maxLength={10} onChange={(event) => update("code", event.target.value.toUpperCase().trim())} /></label>
             </>}
-            <label className={styles.field}>{observation ? "观察日期" : "操作日期"}<input required type="date" value={entry.date} onChange={(event) => update("date", event.target.value)} /></label>
+            <label className={styles.field}>{observation ? "观察日期" : "操作日期"}<input data-field="date" required type="date" value={entry.date} onChange={(event) => update("date", event.target.value)} />
+              <span className={styles.hint}>{dateHint}</span>
+            </label>
             {observation ? <>
               {entry.code && <p className={styles.hint} role="status">{entry.date !== observationDate ? "非今日的记录不会自动填价。" :
                 quote ? `参考价 ${quote.price} ${currency} · ${quote.updatedAt}。保存时只带入当前交易时段内最近 2 分钟的报价。` :
                 unavailableQuoteTime ? `未取得当前交易时段内最近 2 分钟的有效报价，暂不填价。上次行情 · ${unavailableQuoteTime}` : "暂无报价。"}</p>}
               {entry.code && <p className={`${styles.hint} ${styles.wide}`}>无价格也能保存草稿。完成时可补填观察价，或在「完整填写」中选择「仅定性复核」并说明原因。定性复核保留证券，不计算涨跌和盈亏。</p>}
-              <label className={`${styles.field} ${styles.wide}`}>一句话观察<textarea required rows={3} maxLength={20000} value={entry.thesis} onChange={(event) => update("thesis", event.target.value)} placeholder="我看到了什么，接下来验证什么？" /></label>
+              <label className={`${styles.field} ${styles.wide}`}>一句话观察<textarea data-field="thesis" required rows={3} maxLength={20000} value={entry.thesis} onChange={(event) => update("thesis", event.target.value)} placeholder="我看到了什么，接下来验证什么？" /></label>
             </> : <>
-              <label className={styles.field}>成交类型<AppSelect value={entry.operation} disabled={entry.kind === "observation"} onChange={(event) => update("operation", event.target.value as ReviewEntry["operation"])}>
+              <label className={styles.field}>成交类型<AppSelect data-field="operation" value={entry.operation} disabled={entry.kind === "observation"} onChange={(event) => update("operation", event.target.value as ReviewEntry["operation"])}>
                 <SelectOption value="buy">买入</SelectOption><SelectOption value="sell">卖出</SelectOption><SelectOption value="add">加仓</SelectOption><SelectOption value="reduce">减仓</SelectOption>
               </AppSelect></label>
-              <label className={styles.field}>数量（股）<input required type="number" step="any" min="0" inputMode="decimal" value={entry.quantity ?? ""} onChange={(event) => update("quantity", numberValue(event.target.value))} /></label>
-              <label className={styles.field}>本次成交价（{currency}）<input required type="number" step="any" min="0" inputMode="decimal" value={entry.operationPrice ?? ""} onChange={(event) => update("operationPrice", numberValue(event.target.value))} /></label>
+              <label className={styles.field}>数量（股）<input data-field="quantity" required type="number" step="any" min="0" inputMode="decimal" value={entry.quantity ?? ""} onChange={(event) => update("quantity", numberValue(event.target.value))} /></label>
+              <label className={styles.field}>本次成交价（{currency}）<input data-field="operationPrice" required type="number" step="any" min="0" inputMode="decimal" value={entry.operationPrice ?? ""} onChange={(event) => update("operationPrice", numberValue(event.target.value))} /></label>
             </>}
           </div>
+          {stockWarning}
+          {!observation && tradeIssues.length > 0 && <p role="status" className={styles.reviewCheck}>{tradeIssues.map(issue => issue.message).join("。")}。可继续填写或保存待核草稿。</p>}
           {errors.length > 0 && <p role="alert" className={styles.errors}>{errors.join("，")}</p>}
           <div className={styles.footerActions}>
-            <button type="submit" className={styles.primary} disabled={!canProceed}>{observation ? "保存观察草稿" : "确认并继续填写"}</button>
-            {observation && <button type="button" onClick={() => { onChange(prepare()); setFlow("full"); }}>完整填写</button>}
+            <button type="submit" className={styles.primary} disabled={!canProceed || saving}>{observation ? "加入待完成" : "确认并继续填写"}</button>
+            {observation && <button type="button" onClick={() => { onChange(prepare()); switchMode("full"); }}>完整填写</button>}
           </div>
         </>}
       </fieldset>
     </form>;
   }
 
-  return <form ref={formRef} className={styles.editor} noValidate onSubmit={(event) => { event.preventDefault(); save(true); }} onChangeCapture={(event) => {
+  return <form ref={formRef} className={styles.editor} data-resume-field={resumeField} onFocusCapture={rememberField}
+    noValidate onSubmit={(event) => { event.preventDefault(); save(true); }} onChangeCapture={(event) => {
     const { name } = event.target as EventTarget & { name?: string };
     if (name && nativeErrors[name]) setNativeErrors((current) => { const next = { ...current }; delete next[name]; return next; });
   }}>
     <fieldset className={styles.formBody} disabled={saving}>
     <header className={styles.header}>
       <div>
-        <div className={styles.eyebrow}>{entry.status === "complete" ? "编辑已完成记录" : "填写交易复盘"}</div>
+        <div className={styles.eyebrow}>{awaitingCheck ? "编辑待核草稿" : entry.status === "complete" ? "编辑已完成记录" : "填写交易复盘"}</div>
         <p>完成前请补齐必填项，其他内容可稍后添加。</p>
       </div>
       <button type="button" className={styles.backButton} onClick={onCancel} disabled={saving}>取消编辑</button>
@@ -323,12 +393,23 @@ export default function ReviewEditor({ entry, tagInputs, onTagInputsChange, quic
       <div className={styles.sectionHeading}><span>01</span><div><h3 id={`${id}-record-title`}>交易档案</h3></div></div>
       <div className={`${styles.grid} ${styles.recordGrid}`}>
         <EditorField {...field("title")} label="复盘标题" required wide><input value={entry.title} maxLength={160} onChange={(event) => update("title", event.target.value)} placeholder="例如：突破后回踩买入，是否按计划离场" autoComplete="off" /></EditorField>
-        <EditorField {...field("date")} label="操作 / 观察日期" required><input type="date" value={entry.date} onChange={(event) => update("date", event.target.value)} /></EditorField>
+        <EditorField {...field("date")} label={entry.dateBasis === "decision" ? "决策日期" : "操作 / 观察日期"} required hint={dateHint}><input type="date" value={entry.date} onChange={(event) => update("date", event.target.value)} /></EditorField>
         <EditorField {...field("kind")} label="记录类型" required><AppSelect value={entry.kind} onChange={(event) => changeKind(event.target.value as ReviewEntry["kind"])}><SelectOption value="trade">交易复盘 · 有实际成交</SelectOption><SelectOption value="observation">观察复盘 · 尚未交易</SelectOption></AppSelect></EditorField>
         <EditorField {...field("market")} label="交易市场" required><AppSelect value={entry.market} onChange={(event) => update("market", event.target.value as ReviewEntry["market"])}><SelectOption value="CN">沪深 A 股 · 人民币</SelectOption><SelectOption value="US">美股 · 美元</SelectOption></AppSelect></EditorField>
         <EditorField {...field("code")} label="股票代码" required={entry.kind === "trade"}><input value={entry.code} onChange={(event) => update("code", event.target.value.toUpperCase())} placeholder={entry.market === "US" ? "AAPL" : "600519"} maxLength={20} autoComplete="off" spellCheck={false} /></EditorField>
         <EditorField {...field("name")} label="股票名称"><input value={entry.name} onChange={(event) => update("name", event.target.value)} placeholder="便于日后查找" maxLength={80} /></EditorField>
-        <div className={styles.researchLink}>{entry.code.trim() ? <a href={`/?stock=${encodeURIComponent(stockRouteKey(entry))}&tab=overview`} target="_blank" rel="noreferrer">打开 {entry.name || entry.code} 股票研究 <span aria-hidden="true">↗</span></a> : <p>输入代码后可查看行情</p>}</div>
+        <div className={styles.researchLink}>{stockValid ? <a href={`/?stock=${encodeURIComponent(stockRouteKey(entry))}&tab=overview`} target="_blank" rel="noreferrer">打开 {entry.name || entry.code} 股票研究 <span aria-hidden="true">↗</span></a> : <p>输入有效代码后可查看行情</p>}</div>
+        {stockWarning}
+        {entry.kind === "trade" && (dateDifference || entry.dateBasis) && <div className={`${styles.reviewCheck} ${styles.wide}`} role="status">
+          {dateDifference ? <>
+            <p>{dateDifference.message}。若记录的是作出决定的日期，请保留实际开平仓日期。</p>
+            <button type="button" onClick={() => update("dateBasis", "decision")}>改为决策日</button>
+            <button type="button" onClick={() => update("dateBasis", "confirmed")}>已核实日期差异</button>
+          </> : <>
+            <span>{entry.dateBasis === "decision" ? "列表和日历按决策日归档，盈亏按实际成交。" : "已核实操作与成交日期差异。"}</span>
+            <button type="button" onClick={() => { const next = { ...entry }; delete next.dateBasis; onChange(next); }}>重新核对日期</button>
+          </>}
+        </div>}
         <EditorField {...field("operation")} label="本次操作" required><AppSelect value={entry.operation} disabled={entry.kind === "observation"} onChange={(event) => update("operation", event.target.value as ReviewEntry["operation"])}><SelectOption value="buy">买入</SelectOption><SelectOption value="sell">卖出</SelectOption><SelectOption value="add">加仓</SelectOption><SelectOption value="reduce">减仓</SelectOption>{(entry.kind === "observation" || entry.operation === "observe") && <SelectOption value="observe">观察</SelectOption>}</AppSelect></EditorField>
         <div className={styles.field}>
           {qualitative
@@ -381,26 +462,48 @@ export default function ReviewEditor({ entry, tagInputs, onTagInputsChange, quic
         </div>
       </fieldset>
       {entry.kind === "trade" ? <fieldset className={styles.execution}><legend>实际执行 <small>尚未平仓时，平仓价与日期可留空</small></legend>
+        {entry.operation === "buy" && entry.direction === "long" && <div className={styles.reuseFill}>
+          <p>单次买入可沿用本次成交，只补空白项。多次买入请填写实际入场均价。</p>
+          <button type="button" disabled={!!entry.priorSecurity || !entry.date || !(entry.operationPrice && entry.operationPrice > 0) || !!(entry.entryDate && entry.entryPrice !== null)}
+            onClick={() => {
+              const next = { ...entry, entryPrice: entry.entryPrice ?? entry.operationPrice, entryDate: entry.entryDate || entry.date };
+              if (next.entryDate !== entry.entryDate) delete next.dateBasis;
+              onChange(next);
+            }}>沿用本次成交价和日期</button>
+        </div>}
         <div className={styles.grid}>
+          <EditorField {...field("tradeMode")} label="成交性质" required hint={reviewInPerformance(entry) ? "实盘按交易日历和成交顺序核对。" : "仅供试算，不计入实盘盈亏、胜率及规则执行率。"}>
+            <AppSelect value={entry.tradeMode ?? "ordinary"} onChange={event => update("tradeMode", event.target.value as ReviewEntry["tradeMode"])}>
+              <SelectOption value="ordinary">普通实盘</SelectOption><SelectOption value="adjustment">特殊调整</SelectOption><SelectOption value="simulation">模拟记录</SelectOption>
+            </AppSelect>
+          </EditorField>
+          {entry.tradeMode === "adjustment" && <EditorField {...field("adjustmentReason")} label="特殊调整原因" required>
+            <input value={entry.adjustmentReason ?? ""} maxLength={300} onChange={event => update("adjustmentReason", event.target.value)} placeholder="例如，券商对账单中的零股调整" />
+          </EditorField>}
           <EditorField {...field("entryPrice")} label={`实际入场均价（${currency}）`} required><input type="number" min="0" step="any" inputMode="decimal" value={entry.entryPrice ?? ""} onChange={(event) => update("entryPrice", numberValue(event.target.value))} placeholder="成交均价" /></EditorField>
-          <EditorField {...field("quantity")} label="成交数量（股）" required hint="只填同一批次的成交股数。"><input type="number" min="0" step="any" inputMode="decimal" value={entry.quantity ?? ""} onChange={(event) => update("quantity", numberValue(event.target.value))} placeholder="股数，非手数" /></EditorField>
-          <EditorField {...field("entryDate")} label="开仓日期" required><input type="date" value={entry.entryDate} onChange={(event) => update("entryDate", event.target.value)} /></EditorField>
+          <EditorField {...field("quantity")} label="成交数量（股）" required hint={entry.market === "CN" && reviewInPerformance(entry) ? "普通 A 股须填整数股，1 股起。" : "只填同一批次的成交股数。"}><input type="number" min="0" step="any" inputMode="decimal" value={entry.quantity ?? ""} onChange={(event) => update("quantity", numberValue(event.target.value))} placeholder="股数，非手数" /></EditorField>
+          <EditorField {...field("entryDate")} label="开仓日期" required hint={dateZone}><input type="date" value={entry.entryDate} onChange={(event) => update("entryDate", event.target.value)} /></EditorField>
           <EditorField {...field("exitPrice")} label={`实际平仓均价（${currency}）`}><input type="number" min="0" step="any" inputMode="decimal" value={entry.exitPrice ?? ""} onChange={(event) => update("exitPrice", numberValue(event.target.value))} placeholder="未平仓则留空" /></EditorField>
-          <EditorField {...field("exitDate")} label="平仓日期"><input type="date" value={entry.exitDate} onChange={(event) => update("exitDate", event.target.value)} /></EditorField>
+          <EditorField {...field("exitDate")} label="平仓日期" hint={dateZone}><input type="date" value={entry.exitDate} onChange={(event) => update("exitDate", event.target.value)} /></EditorField>
           <EditorField {...field("fees")} label={`交易总费用（${currency}）`} hint="含佣金和税费。无费用填 0，留空不计净盈亏。"><input type="number" min="0" step="any" inputMode="decimal" value={entry.fees ?? ""} onChange={(event) => update("fees", numberValue(event.target.value))} placeholder="未确认费用" /></EditorField>
         </div>
+        {tradeIssues.length > 0 && <div role="status" className={styles.reviewCheck}>
+          <strong>成交待核 · 可保存草稿，不计入实绩</strong>
+          <ul>{tradeIssues.map(({ message }) => <li key={message}>{message}</li>)}</ul>
+        </div>}
       </fieldset> : <div className={styles.observationNote}>{previousTrade
         ? "观察记录不保存成交信息。保留当前标的与日期，本次编辑中切回交易复盘可恢复成交输入。"
         : "实际成交后可将记录类型切换为交易复盘。"}</div>}
       {entry.kind === "trade" && <>
         <dl className={styles.metrics} aria-label="交易计算结果">
-          <div><dt>净盈亏 · {currency}</dt><dd data-tone={metrics.netPnl == null ? "neutral" : metrics.netPnl > 0 ? "positive" : metrics.netPnl < 0 ? "negative" : "neutral"}>{metricText(metrics.netPnl, "", true)}</dd></div>
+          <div><dt>{reviewInPerformance(entry) ? "净盈亏" : "净盈亏试算"} · {currency}</dt><dd data-tone={metrics.netPnl == null ? "neutral" : metrics.netPnl > 0 ? "positive" : metrics.netPnl < 0 ? "negative" : "neutral"}>{metricText(metrics.netPnl, "", true)}</dd></div>
           <div><dt>净收益率</dt><dd>{metricText(metrics.returnPct, "%", true)}</dd></div>
           <div><dt>实际 R 倍数</dt><dd>{metricText(metrics.rMultiple, "R", true)}</dd></div>
           <div><dt>计划盈亏比</dt><dd>{metricText(metrics.plannedRR, " : 1")}</dd></div>
         </dl>
         <details className={styles.metricNote}>
           <summary>盈亏、R 倍数与缺失值</summary>
+          {metrics.netPnl !== null && <p>净额精确值 {metrics.netPnl} {currency} · 收益率 {metrics.returnPct ?? "—"}%</p>}
           <p>净盈亏已扣除费用。草稿与未平仓交易不计入已实现盈亏。</p>
           <p>R 倍数衡量收益相对初始风险的大小。缺少成交、已确认费用或有效止损时，相应指标显示「—」。</p>
         </details>
@@ -450,12 +553,12 @@ export default function ReviewEditor({ entry, tagInputs, onTagInputsChange, quic
       {errorCount ? <button type="button" className={styles.findError} onClick={() => focusReviewError(formRef.current, fieldErrors)}>
         定位待检查项 · 剩余 {errorCount} 项
       </button> : <div>
-        <strong>{entry.status === "complete" ? "更新这次复盘" : "保存进度"}</strong>
-        <span>{entry.status === "complete" ? "改存草稿后，该记录将暂时退出完成样本统计。" : "草稿可继续编辑，补齐必填项后即可完成。"}</span>
+        <strong>{awaitingCheck ? "成交待核" : entry.status === "complete" ? "更新这次复盘" : "保存进度"}</strong>
+        <span>{awaitingCheck ? "核实前不计入完成样本，可先存为草稿。" : entry.status === "complete" ? "改存草稿后，该记录将暂时退出完成样本统计。" : "草稿可继续编辑，补齐必填项后即可完成。"}</span>
       </div>}
       <div className={styles.footerActions}>
         <button type="button" onClick={() => save(false)} disabled={saving}>{saving ? "保存中…" : "保存草稿"}</button>
-        <button type="submit" className={styles.primary} disabled={saving}>{saving ? "保存中…" : entry.status === "complete" ? "保存已完成复盘" : "完成复盘"}</button>
+        <button type="submit" className={styles.primary} disabled={saving}>{saving ? "保存中…" : awaitingCheck ? "核对并完成复盘" : entry.status === "complete" ? "保存已完成复盘" : "完成复盘"}</button>
       </div>
     </footer>
     </fieldset>

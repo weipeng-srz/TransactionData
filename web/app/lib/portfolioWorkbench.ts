@@ -1,6 +1,6 @@
 import { calculateHoldingMetrics, type HoldingMetrics, type StockHoldings } from "./holdings.ts";
 import type { NewsItem } from "./news.ts";
-import { groupNewsEvents } from "./newsEvents.ts";
+import { groupNewsEvents, priceReportBasis } from "./newsEvents.ts";
 import type { NextDayPredictionReport } from "./nextDayPrediction.ts";
 import { buildPortfolioPredictionConclusion } from "./portfolioPrediction.ts";
 import { quoteRequestState, valuationPrice, type PortfolioPresentationQuote } from "./portfolioPresentation.ts";
@@ -32,6 +32,7 @@ export type PortfolioWorkbenchQuote = ProfitEvidence & Pick<PortfolioPresentatio
   prediction: NextDayPredictionReport | null;
   technicalSignal?: PortfolioTechnicalSignal | null;
   newsItems?: NewsItem[];
+  newsReceivedAt?: string;
   newsStatus?: "idle" | "loading" | "ready" | "error";
   newsError?: string;
 };
@@ -112,9 +113,9 @@ export type PortfolioAttentionNews = {
   media: string;
   publishedAt: string;
   sentiment: NewsItem["sentiment"];
-  eventType: NonNullable<NewsItem["eventType"]> | "其他事件";
+  eventType: NonNullable<NewsItem["eventType"]> | "股价变动";
   sourceQuality: NonNullable<NewsItem["sourceQuality"]> | "低";
-  attention: "风险" | "利好" | "事件";
+  attention: "风险" | "利好" | "事件" | "行情报道";
   eventSummary?: string;
 };
 
@@ -146,6 +147,8 @@ export type PortfolioWorkbenchDigest = {
   actions: PortfolioWorkbenchAction[];
   bsSignals: PortfolioBsSignal[];
   attentionNews: PortfolioAttentionNews[];
+  previousNews: PortfolioAttentionNews[];
+  previousScans: { key: string; name: string; market: StockMarket; count: number; fetchedAt?: string; receivedAt?: string }[];
   conflicts: PortfolioSignalConflict[];
   quoteCoverage: PortfolioCoverage & { priced: number };
   newsCoverage: PortfolioNewsCoverage;
@@ -240,7 +243,20 @@ export function buildPortfolioWorkbenchDigest(
   })).sort((left, right) => right.action.priority - left.action.priority || (left.profitPct ?? 0) - (right.profitPct ?? 0));
 
   const bsSignals = buildBsSignals(watchlist, holdings, quotes);
-  const { attentionNews, latestUpdate } = selectAttentionNews(watchlist, quotes, latestMarketDates);
+  const current = watchlist.filter(stock => newsStatus(quotes[stockStorageKey(stock)]) === "ready");
+  const prior = watchlist.filter(stock => {
+    const quote = quotes[stockStorageKey(stock)];
+    return newsStatus(quote) !== "ready" && (quote?.newsItems?.length || quote?.newsReceivedAt);
+  });
+  const { attentionNews, latestUpdate } = selectAttentionNews(current, quotes, latestMarketDates);
+  const previousNews = prior.length ? selectAttentionNews(prior, quotes, latestMarketDates).attentionNews : [];
+  const previousScans = prior.map(stock => {
+    const key = stockStorageKey(stock);
+    const quote = quotes[key];
+    const items = quote?.newsItems ?? [];
+    return { key, name: stock.name, market: marketOf(stock), count: items.length,
+      fetchedAt: items[0]?.fetchedAt, receivedAt: quote?.newsReceivedAt };
+  });
   const conflicts = buildSignalConflicts(watchlist, holdings, quotes);
   const quoteCoverage = buildQuoteCoverage(watchlist, quotes, rawQuotes);
   const newsCoverage = buildNewsCoverage(watchlist, quotes, latestUpdate);
@@ -251,6 +267,8 @@ export function buildPortfolioWorkbenchDigest(
     actions,
     bsSignals,
     attentionNews,
+    previousNews,
+    previousScans,
     conflicts,
     quoteCoverage,
     newsCoverage,
@@ -260,7 +278,7 @@ export function buildPortfolioWorkbenchDigest(
     evidenceSignalCount: bsSignals.filter((item) => item.kind === "evidence").length,
     signalConflictCount: conflicts.length,
     holdingConflictCount: conflicts.filter((item) => item.hasHolding).length,
-    negativeNewsCount: attentionNews.filter((item) => item.sentiment === "负面").length,
+    negativeNewsCount: attentionNews.filter((item) => item.attention === "风险").length,
     concentrationThresholdPct: concentrationReviewThresholdPct,
   };
 }
@@ -556,13 +574,16 @@ function quoteStaleReason(
   return null;
 }
 
+function newsStatus(quote: PortfolioWorkbenchQuote | undefined) {
+  return quote?.newsStatus ?? (quote?.newsItems ? "ready" : quote?.status === "error" ? "error" : quote?.status === "loading" ? "loading" : "idle");
+}
+
 function buildNewsCoverage(
   watchlist: WatchlistStock[],
   quotes: Record<string, PortfolioWorkbenchQuote | undefined>,
   latestUpdate: string,
 ): PortfolioNewsCoverage {
   const states = watchlist.map((stock) => ({ key: stockStorageKey(stock), quote: quotes[stockStorageKey(stock)] }));
-  const newsStatus = (quote: PortfolioWorkbenchQuote | undefined) => quote?.newsStatus ?? (quote?.newsItems ? "ready" : quote?.status === "error" ? "error" : quote?.status === "loading" ? "loading" : "idle");
   const failedStates = states.filter(({ quote }) => newsStatus(quote) === "error");
   return {
     tracked: watchlist.length,
@@ -573,7 +594,7 @@ function buildNewsCoverage(
     lagging: 0,
     latestUpdate,
     failedKeys: failedStates.map(({ key }) => key),
-    totalItems: states.reduce((sum, { quote }) => sum + (quote?.newsItems?.length ?? 0), 0),
+    totalItems: states.reduce((sum, { quote }) => sum + (newsStatus(quote) === "ready" ? quote?.newsItems?.length ?? 0 : 0), 0),
   };
 }
 
@@ -632,16 +653,18 @@ function selectAttentionNews(
       recent.set(item.publishedAt === publishedAt ? item : { ...item, publishedAt }, instant);
     }
     return groupNewsEvents([...recent.keys()]).map(({ item, key, stage, disclosure, sources }) => {
+      const priceBasis = priceReportBasis(item);
       const eventSummary = [
+        priceBasis ? `行情报道依据 · ${priceBasis}` : "",
         stage, sources.length > 1 ? `同一事件 ${sources.length} 份来源` : "",
         disclosure ? `原始披露 ${disclosure.publishedAt.slice(0, 10) || "日期待核验"}` : "",
       ].filter(Boolean).join(" · ");
       const news: PortfolioAttentionNews = {
         key: `${stockKey}:${key}`, stockKey, code: stock.code, stockName: stock.name, market, title: item.title,
         summary: item.summary, url: item.url, media: item.media || item.portal || "来源待核验", publishedAt: item.publishedAt,
-        sentiment: item.sentiment, eventType: item.eventType ?? "其他事件", sourceQuality: item.sourceQuality ?? "低",
+        sentiment: item.sentiment, eventType: priceBasis ? "股价变动" : item.eventType ?? "其他事件", sourceQuality: item.sourceQuality ?? "低",
         eventSummary,
-        attention: item.sentiment === "负面" ? "风险" : item.sentiment === "正面" ? "利好" : "事件",
+        attention: priceBasis ? "行情报道" : item.sentiment === "负面" ? "风险" : item.sentiment === "正面" ? "利好" : "事件",
       };
       return { news, instant: recent.get(item)! };
     });
@@ -651,9 +674,9 @@ function selectAttentionNews(
 }
 
 function newsRank(item: PortfolioAttentionNews): number {
-  return (item.sentiment === "负面" ? 5 : item.sentiment === "正面" ? 3 : 1)
+  return (item.attention === "风险" ? 5 : item.attention === "利好" ? 3 : 1)
     + (item.sourceQuality === "高" ? 4 : item.sourceQuality === "中" ? 2 : 0)
-    + (item.eventType === "其他事件" ? 0 : 2);
+    + (item.eventType === "其他事件" || item.eventType === "股价变动" ? 0 : 2);
 }
 
 function newsTimestamp(value: string): number {

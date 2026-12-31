@@ -154,6 +154,10 @@ ul.error { display: block; padding-left: 32px; }
 .empty p { max-width: 420px; margin: 0 auto 22px; color: var(--apple-secondary); font-size: 12px; line-height: 1.9; }
 .editor { min-width: 0; }
 .draftStatus { margin: 0 0 16px; color: var(--apple-secondary); font-size: 12px; line-height: 1.7; }
+.resume, .draftBar { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; margin: 0 0 16px; overflow-wrap: anywhere; }
+.draftBar > p { margin: 0; }
+.resume { padding: 12px 16px; border-radius: 10px; background: var(--apple-fill); }
+.resume button, .draftBar button { min-height: 44px; }
 .editorHeading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 14px; font-size: 15px; font-weight: 600; }
 .editorHeading small { color: var(--apple-secondary); font-size: 12px; font-weight: 400; }
 .ruleForm { margin: 0 auto 24px; max-width: 820px; }
@@ -326,3 +330,13 @@ ul.error { display: block; padding-left: 32px; }
   .pnlOutcomes { gap: 6px; }
   .pnlOutcomes button { min-height: 44px; font-size: 12px; }
 }
+
+.main label.importChoice { display: flex; align-items: center; min-height: 44px; color: var(--apple-text); overflow-wrap: anywhere; cursor: pointer; }
+.main .importChoice input { flex: 0 0 18px; height: 18px; }
+.batchHistory { margin-block: 10px 16px; overflow-wrap: anywhere; }
+.withdrawal { border-top: 1px solid var(--apple-border); padding-block: 12px 0; margin-top: 12px; }
+.withdrawal .actions { margin-top: 12px; }
+.undo { position: fixed; z-index: 35; inset: auto 12px max(var(--account-sync-clearance, 0px), calc(14px + env(safe-area-inset-bottom))); margin-inline: auto; max-width: 740px; max-height: 35dvh; overflow: auto; border: 1px solid var(--apple-border); border-radius: 12px; background: var(--apple-surface); box-shadow: 0 4px 18px #0002; }
+.undo > div { display: flex; align-items: center; gap: 8px; padding: 10px 12px; }
+.undo span { flex: 1; overflow-wrap: anywhere; }
+.undo button { flex-shrink: 0; }

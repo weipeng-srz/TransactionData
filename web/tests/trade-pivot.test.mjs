@@ -232,6 +232,8 @@ function pivotPage() {
   const selects = () => nodes(overview()).filter(n => n.type === "AppSelect");
   return {
     click,
+    comparison: () => text(render().find(n => n.props["aria-label"] === "Perspective 交互透视表")),
+    remove: code => render().find(n => n.props["aria-label"]?.startsWith("移除 " + code)).props.onClick(),
     filters: () => selects().map(n => n.props.value),
     select: (i, value) => selects()[i].props.onChange({ target: { value } }),
     stats: () => nodes(overview()).filter(n => n.type === "strong").map(text),
@@ -247,6 +249,107 @@ function pivotPage() {
     },
   };
 }
+
+test("comparison broadens only the source and clearing filters keeps the chosen security", () => {
+  const ui = pivotPage();
+  ui.click("查看双股模拟样本");
+  ui.click("样本甲");
+  ui.click("多股对照");
+  for (const [session, band, single, both] of [["开盘集合竞价", "", "1", "2"], ["", "500 万及以上", "15", "30"]]) {
+    ui.select(0, session);
+    ui.select(1, band);
+    assert.match(ui.comparison(), /当前仅 1 只 · 600000.*加入样本乙 000001/);
+    assert.equal(ui.stats()[3], single);
+    ui.click("保留时段和金额，比较全部证券");
+    assert.match(ui.comparison(), /当前 2 只 · 600000、000001/);
+    assert.deepEqual(ui.filters(), [session, band]);
+    assert.equal(ui.stats()[3], both);
+    ui.click("返回单股");
+    assert.equal(ui.stats()[3], single);
+  }
+  ui.click("清除时段与金额");
+  assert.equal(ui.stats()[3], "243");
+  ui.click("全部明细");
+  assert.equal(ui.stats()[3], "486");
+});
+
+test("clearing, removing and undoing restore the previous files and filters without reviving an old batch", async () => {
+  const ui = pivotPage();
+  ui.click("查看双股模拟样本");
+  ui.remove("000001");
+  assert.equal(ui.stats()[3], "243");
+  ui.click("清空");
+  ui.click("撤销清空");
+  assert.equal(ui.stats()[3], "243");
+  ui.click("撤销移除");
+  assert.equal(ui.stats()[3], "486");
+  ui.click("样本乙");
+  ui.select(0, "连续竞价");
+  ui.select(1, "500 万及以上");
+  ui.remove("600000");
+  ui.click("清空");
+  ui.click("撤销清空");
+  ui.click("撤销移除");
+  assert.match(ui.summary(), /样本乙.*连续竞价 · 500 万及以上.*13 \/ 243 条/);
+  ui.remove("600000");
+  await ui.upload(new File([fixture()], "替换.csv"));
+  assert.match(ui.summary(), /1 \/ 4 条/);
+  assert.doesNotMatch(ui.summary(), /样本乙/);
+});
+
+function oneSecond(rows) {
+  const request = { code: "600000", date: day, name: "同秒", previousClose: null };
+  const trades = rows.map(([sideCode, amount]) => ({
+    sideCode, amount, price: 10, volumeLots: 1, time: "09:30:01", tradeCount: null,
+  }));
+  const csv = buildDailyTradesCsv(request, {
+    ...request, trades, recordKind: "aggregate", granularity: "切片", source: "上游测试",
+    tradeCountBasis: "未提供", amountBasis: "上游成交额",
+  });
+  return new File([csv], "同秒.csv");
+}
+
+test("rounded parts report the display difference, yuan totals stay exact and missing verification still pauses net", async () => {
+  const ui = pivotPage();
+  await ui.upload(oneSecond([["B", 1049], ["S", 1049], ["M", 1049]]));
+  assert.match(ui.summary(), /尾差 100.00 元/);
+  ui.click("元");
+  assert.deepEqual(ui.stats(), ["3,147.00", "暂停", "66.7%", "3"]);
+  assert.equal(ui.summary().match(/1,049\.00 元/g).length, 3);
+  assert.doesNotMatch(ui.summary(), /尾差/);
+  ui.click("主动卖出");
+  const cells = ui.table().filter(node => node.type === "td");
+  assert.equal(cells.length, pivot.pivotDimensions.length);
+  assert.equal(cells[3].props.children, "2");
+  assert.equal(cells[6].props.children, "1,049.00");
+});
+
+test("single amounts on either side of the cutoff keep cents, totals can cross bands and no data differs from zero", async () => {
+  const ui = pivotPage();
+  await ui.upload(oneSecond([["B", 499999.99], ["S", 500000]]));
+  ui.select(1, "不足 50 万");
+  assert.match(ui.summary(), /主动买入 499,999\.99 元/);
+  assert.equal(ui.stats()[0], "499,999.99");
+  ui.select(1, "50 至不足 100 万");
+  assert.match(ui.summary(), /主动卖出 500,000\.00 元/);
+  assert.equal(ui.stats()[3], "1");
+  ui.select(1, "500 万及以上");
+  assert.deepEqual(ui.stats(), ["—", "—", "—", "0"]);
+  assert.match(ui.summary(), /主动买入 —.*主动卖出 —.*方向未知 —/);
+  ui.click("清空");
+  await ui.upload(oneSecond([["B", 400000], ["B", 400000], ["M", 0]]));
+  ui.select(1, "不足 50 万");
+  assert.match(ui.summary(), /主动买入 80\.00 万.*方向未知 0\.00 万/);
+  assert.equal(ui.stats()[3], "3");
+  ui.click("清空");
+  ui.click("查看双股模拟样本");
+  ui.select(0, "盘后交易");
+  ui.select(1, "500 万及以上");
+  assert.deepEqual(ui.stats(), ["—", "—", "—", "0"]);
+  ui.click("重置筛选");
+  assert.equal(ui.stats()[0], "79,967.32");
+  assert.equal(ui.stats()[3], "486");
+});
 
 test("single source, another source, all and deselection retain the same session and band, including empty results", () => {
   const page = pivotPage();

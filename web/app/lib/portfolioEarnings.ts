@@ -1,4 +1,4 @@
-import { attributeDay, cleanProfit, holdingBasisDate, unverifiedOpening } from "./holdingTrades.ts";
+import { attributeDay, cleanProfit, dayTradeContribution, holdingBasisDate, unverifiedOpening } from "./holdingTrades.ts";
 import type { ClosedPosition, StockHoldings } from "./holdings.ts";
 import { sessionPriceChange, type PriceReview } from "./corporateActions.ts";
 import { equitySessionClose } from "./equitySessions.ts";
@@ -306,7 +306,7 @@ export function observePortfolioEarnings(
       activity.fills += holding.trades?.filter(fill => fill.date === date).length ?? 0;
       activity.bought += attribution.bought;
       activity.sold += attribution.sold;
-      activity.tradeProfit += (attribution.bought - attribution.sold) * quote.price - attribution.purchases + attribution.proceeds;
+      activity.tradeProfit += dayTradeContribution(attribution, quote.price);
       profit += attribution.profit;
       openingValue += attribution.basis;
       quoteTimes.push(quote.time);

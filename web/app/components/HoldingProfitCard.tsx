@@ -3,9 +3,9 @@
 import TradeFields from "./TradeFields";
 import { initialTrade, recordTrade } from "../lib/holdingTrades";
 import { useMemo, useState } from "react";
-import { calculateHoldingMetrics, type StockHolding } from "../lib/holdings";
+import { calculateHoldingMetrics, holdingCostText, parseHoldingInputs, type StockHolding } from "../lib/holdings";
 import type { StockCurrency } from "../lib/security";
-import { formatUnitPrice } from "../features/portfolio/formatting";
+import { formatUnitPrice, holdingReturnPercent } from "../features/portfolio/formatting";
 
 type HoldingProfitCardProps = {
   code: string;
@@ -34,25 +34,24 @@ export default function HoldingProfitCard({
 }: HoldingProfitCardProps) {
   const currencyFormatter = useMemo(() => new Intl.NumberFormat("zh-CN", { style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }), [currency]);
   const [sharesInput, setSharesInput] = useState(() => holding ? String(holding.shares) : "");
-  const [costInput, setCostInput] = useState(() => holding ? String(holding.cost) : "");
+  const [costInput, setCostInput] = useState(() => holdingCostText(holding?.cost));
   const [notice, setNotice] = useState("");
 
   const market = currency === "USD" ? "US" : "CN";
   const [trade, setTrade] = useState(() => initialTrade(market, !!holding));
-  const shares = Number(sharesInput);
-  const cost = Number(costInput);
-  const validInput = Number.isInteger(shares) && shares > 0 && Number.isFinite(cost) && cost > 0;
+  const { shares, cost, error, sharesError, costError } = parseHoldingInputs(sharesInput, costInput);
   const preview = useMemo(() => {
+    if (error) return null;
     try { return recordTrade(holding, trade, shares, cost, market); }
     catch { return null; }
-  }, [holding, trade, market, cost, shares]);
+  }, [holding, trade, market, cost, shares, error]);
   const price = currentPrice != null && Number.isFinite(currentPrice) && currentPrice > 0 ? currentPrice : null;
   const metrics = preview && calculateHoldingMetrics(preview.shares, preview.cost, price);
   const edited = trade.mode !== "balance" || holding?.shares !== shares || holding?.cost !== cost;
   const toneClass = metrics ? metrics.profit > 0 ? "is-up" : metrics.profit < 0 ? "is-down" : "" : "";
   const save = () => {
-    if (!validInput) {
-      setNotice("请输入整数股数和有效成本");
+    if (error) {
+      setNotice(error);
       return;
     }
     if (isDemo) {
@@ -65,7 +64,7 @@ export default function HoldingProfitCard({
       if (trade.mode === "included") {
         setTrade(initialTrade(market, true));
         setSharesInput(String(next.shares));
-        setCostInput(String(next.cost));
+        setCostInput(holdingCostText(next.cost));
       }
     } catch (error) { setNotice((error as Error).message); return; }
     setNotice("");
@@ -98,18 +97,18 @@ export default function HoldingProfitCard({
         if (trade.mode !== next.mode) {
           const fill = next.mode === "buy" || next.mode === "sell" || next.mode === "included";
           setSharesInput(fill ? "" : String(holding?.shares ?? ""));
-          setCostInput(fill ? "" : String(holding?.cost ?? ""));
+          setCostInput(fill ? "" : holdingCostText(holding?.cost));
         }
         setTrade(next); setNotice("");
       }} />
       <div className="holding-input-grid" role="group" aria-label={trade.mode === "balance" ? "持仓余额" : "本次成交"}>
         <label>
           <span>{trade.mode === "balance" ? "持有股数" : "成交股数"}</span>
-          <div><input aria-label={trade.mode === "balance" ? "持有股数" : "成交股数"} min="1" step="1" inputMode="numeric" type="number" value={sharesInput} aria-invalid={Boolean(sharesInput) && !(Number.isInteger(shares) && shares > 0)} onChange={(event) => { setSharesInput(event.target.value); setNotice(""); }} placeholder="例如 1000" /><i>股</i></div>
+          <div><input aria-label={trade.mode === "balance" ? "持有股数" : "成交股数"} min="1" step="1" inputMode="numeric" type="number" value={sharesInput} aria-invalid={Boolean(sharesInput && sharesError)} onChange={(event) => { setSharesInput(event.target.value); setNotice(""); }} placeholder="例如 1000" /><i>股</i></div>
         </label>
         <label>
           <span>{trade.mode === "balance" ? "平均成本" : "成交单价"}</span>
-          <div><input aria-label={trade.mode === "balance" ? "平均成本" : "成交单价"} min="0" step="any" inputMode="decimal" type="number" value={costInput} aria-invalid={Boolean(costInput) && !(Number.isFinite(cost) && cost > 0)} onChange={(event) => { setCostInput(event.target.value); setNotice(""); }} placeholder="例如 12.500" /><i>{currency === "USD" ? "美元" : "元"}</i></div>
+          <div><input aria-label={trade.mode === "balance" ? "平均成本" : "成交单价"} min="0" step="any" inputMode="decimal" type="number" value={costInput} aria-invalid={Boolean(costInput && costError)} onChange={(event) => { setCostInput(event.target.value); setNotice(""); }} placeholder="例如 12.500" /><i>{currency === "USD" ? "美元" : "元"}</i></div>
         </label>
       </div>
 
@@ -117,7 +116,7 @@ export default function HoldingProfitCard({
         <div className="holding-profit">
           <span>累计浮动盈亏</span>
           <strong className={toneClass}>{metrics ? formatSignedCurrency(metrics.profit, currencyFormatter) : "—"}</strong>
-          <b className={toneClass}>{metrics ? `${metrics.profitPct >= 0 ? "+" : ""}${metrics.profitPct.toFixed(2)}%` : "—"}</b>
+          <b className={toneClass} title={metrics ? holdingReturnPercent(metrics.profitPct, true) : undefined}>{metrics ? holdingReturnPercent(metrics.profitPct) : "—"}</b>
         </div>
         <div className="holding-values">
           <span>持仓市值 <b>{metrics ? currencyFormatter.format(metrics.marketValue) : "—"}</b></span>
@@ -128,7 +127,7 @@ export default function HoldingProfitCard({
       <div className="holding-actions">
         <button type="button" onClick={save} disabled={pending || !edited}>保存持仓</button>
         {holding ? <button className="secondary" type="button" onClick={clear} disabled={pending}>清除</button> : null}
-        <span role="status">{notice || (holding ? "查看下方服务器回执" : isDemo ? "演示行情不可保存" : "按股票代码保存到个人账户")}</span>
+        <span role="status">{notice || (sharesInput && sharesError) || (costInput && costError) || (holding ? "查看下方服务器回执" : isDemo ? "演示行情不可保存" : "按股票代码保存到个人账户")}</span>
       </div>
     </section>
   );

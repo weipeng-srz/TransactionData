@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { groupRelatedNews, parseNewsCsv, type NewsItem, type NewsSentiment } from "../../lib/news";
-import { groupNewsEvents, historicalNewsLimit, newsCoverage, newsWindowRange } from "../../lib/newsEvents";
+import { displayNewsEvents, groupNewsEvents, historicalNewsLimit, newsCoverage, newsWindowRange, priceReportBasis } from "../../lib/newsEvents";
 import { publicationTime } from "../../lib/predictionNews";
 import { createRequestDeadline } from "../../lib/requestDeadline";
 import { newsAgeDays } from "../../lib/researchWindows";
@@ -15,6 +15,7 @@ export default function HistoricalNews({ code, cutoff }: { code: string; cutoff:
   const [result, setResult] = useState<{ items: NewsItem[]; skipped: number } | "loading" | "error" | null>(null);
   const [term, setTerm] = useState("");
   const [filter, setFilter] = useState<NewsSentiment | "全部">("全部");
+  const [hidePriceNews, setHidePriceNews] = useState(false);
   const [oldestFirst, setOldestFirst] = useState(false);
   const [limit, setLimit] = useState(pageSize);
   const request = useRef<AbortController | null>(null);
@@ -22,7 +23,8 @@ export default function HistoricalNews({ code, cutoff }: { code: string; cutoff:
   const ready = result && typeof result === "object" ? result : null;
   const coverage = useMemo(() => ready && newsCoverage(ready.items), [ready]);
   const allEvents = useMemo(() => ready ? groupNewsEvents(ready.items) : [], [ready]);
-  const events = useMemo(() => ready && filter !== "全部" ? groupNewsEvents(ready.items, filter) : allEvents, [ready, filter, allEvents]);
+  const events = useMemo(() => ready && (filter !== "全部" || hidePriceNews)
+    ? displayNewsEvents(ready.items, filter, hidePriceNews) : allEvents, [ready, filter, hidePriceNews, allEvents]);
   const keyword = term.trim().toLowerCase();
   const matches = events.filter(({ item, sources }) => !keyword || [item, ...sources].some(article =>
     [article.title, article.media, article.portal].some(value => value.toLowerCase().includes(keyword))));
@@ -36,6 +38,7 @@ export default function HistoricalNews({ code, cutoff }: { code: string; cutoff:
     request.current = controller;
     setResult("loading");
     setFilter("全部");
+    setHidePriceNews(false);
     setTerm("");
     setLimit(pageSize);
     try {
@@ -92,27 +95,37 @@ export default function HistoricalNews({ code, cutoff }: { code: string; cutoff:
               <button key={value} type="button" aria-pressed={filter === value}
                 onClick={() => { setFilter(value); setLimit(pageSize); }}>{value}</button>)}
           </div>
+          {allEvents.some(({ item }) => priceReportBasis(item)) && <label>
+            <input type="checkbox" checked={hidePriceNews} onChange={event => {
+              setHidePriceNews(event.target.checked);
+              setLimit(pageSize);
+            }} />
+            隐藏历史行情报道
+          </label>}
           <button type="button" onClick={() => { setOldestFirst(!oldestFirst); setLimit(pageSize); }}>
             {oldestFirst ? "最早优先 ↑" : "最新优先 ↓"}
           </button>
         </div>
         <p role="status">历史筛选后 {matches.length} 个事件 · 按发布时间排序</p>
-        {!matches.length ? <button type="button" onClick={() => { setFilter("全部"); setTerm(""); }}>清除历史筛选</button> :
-          <ul>{matches.slice(0, limit).map(({ key, item, sources }) => <li key={key}>
-            <a href={item.url} target="_blank" rel="noreferrer">{item.title}</a>
-            <small>
-              <time dateTime={item.publishedAt.replace(" ", "T")}>{item.publishedAt}</time>
-              <span data-tone={item.sentiment}>{item.sentiment}</span>
-              <span>{item.media || item.portal || "来源未知"}</span>
-            </small>
-            {sources.length > 1 && <details>
-              <summary>查看 {sources.length} 份来源与进展</summary>
-              <ul>{sources.map(source => <li key={source.url + source.stage}>
-                <a href={source.url} target="_blank" rel="noreferrer">{source.title}</a>
-                <small><time>{source.publishedAt}</time><span>{source.official ? "原始披露" : source.media || source.portal || "来源未知"}</span></small>
-              </li>)}</ul>
-            </details>}
-          </li>)}</ul>}
+        {!matches.length ? <button type="button" onClick={() => { setFilter("全部"); setHidePriceNews(false); setTerm(""); }}>清除历史筛选</button> :
+          <ul>{matches.slice(0, limit).map(({ key, item, sources }) => {
+            const priceBasis = priceReportBasis(item);
+            return <li key={key}>
+              <a href={item.url} target="_blank" rel="noreferrer">{item.title}</a>
+              <small>
+                <time dateTime={item.publishedAt.replace(" ", "T")}>{item.publishedAt}</time>
+                {priceBasis ? <span>行情报道 · 依据 {priceBasis}</span> : <span data-tone={item.sentiment}>{item.sentiment}</span>}
+                <span>{item.media || item.portal || "来源未知"}</span>
+              </small>
+              {sources.length > 1 && <details>
+                <summary>查看 {sources.length} 份来源与进展</summary>
+                <ul>{sources.map(source => <li key={source.url + source.stage}>
+                  <a href={source.url} target="_blank" rel="noreferrer">{source.title}</a>
+                  <small><time>{source.publishedAt}</time><span>{source.official ? "原始披露" : source.media || source.portal || "来源未知"}</span></small>
+                </li>)}</ul>
+              </details>}
+            </li>;
+          })}</ul>}
         {matches.length > limit && <button type="button" onClick={() => setLimit(limit + pageSize)}>
           继续查看（剩余 {matches.length - limit} 个事件）
         </button>}

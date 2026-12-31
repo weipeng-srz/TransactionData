@@ -126,3 +126,29 @@ test("discarded news and inconsistent aggregates cannot establish a zero count o
     assert.doesNotMatch(body, /新闻数量|综合倾向|综合得分|NaN/);
   }
 });
+
+test("08-07 · report publication times carry exchange offsets, including summer and repeated New York hours", () => {
+  const item = (stamp, market = "US") => {
+    const code = market === "US" ? "AAPL" : "600519";
+    const newsDataset = { ...news, codes: [code], items: [{ ...news.items[0], code, publishedAt: stamp }] };
+    return report({ market, code, newsDataset }).split("## 舆情")[1];
+  };
+  assert.match(item("2026-12-23 16:04:20", "CN"), /北京时间.*\n[\s\S]*16:04:20 \+08:00｜中性/);
+  assert.match(item("2026-12-23 20:05:20"), /美东时间.*\n[\s\S]*20:05:20 -05:00｜中性/);
+  assert.match(item("2026-07-22 10:15:12"), /10:15:12 -04:00｜中性/);
+  assert.match(item("2026-11-01T05:30:00Z"), /01:30:00 -04:00｜中性/);
+  assert.match(item("2026-11-01T06:30:00Z"), /01:30:00 -05:00｜中性/);
+  assert.match(item("2026-11-01 01:30:00"), /偏移不明/);
+  assert.match(item("2026-03-08 02:30:00"), /当地时间待核验/);
+  assert.match(item("2026-06-01"), /2026-06-01（美东，仅日期）/);
+  assert.match(item(""), /时间未知/);
+});
+
+test("08-09 · export keeps one verdict followed by the original numeric evidence", () => {
+  for (const label of ["结构偏强", "震荡 / 信号分歧"]) {
+    const points = ["MA5/10/20 多头排列", "MACD 多方", "ATR14 2.345", "支撑 11.222，压力 13.333"];
+    const section = report({ conclusion: { label, summary: label + "；" + points.slice(0, 2).join("。"), points } })
+      .split("## K线研判")[1].split("## B/S")[0];
+    for (const phrase of [label, ...points]) assert.equal(section.split(phrase).length - 1, 1);
+  }
+});

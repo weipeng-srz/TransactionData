@@ -974,7 +974,7 @@ async function fetchCNResearchFinancials(code: string, price: number, date: stri
     REPORT_DATE_NAME: row.REPORT_DATE_NAME,
     REPORT_TYPE: row.REPORT_TYPE,
     ORG_TYPE: row.ORG_TYPE,
-    TOTAL_OPERATE_INCOME: row.TOTALOPERATEREVE,
+    // buildFinancialAnalysis reads the original TOTALOPERATEREVE from indicators.
     OPERATE_COST: marketNumber(row.TOTALOPERATEREVE) != null && marketNumber(row.MLR) != null
       ? marketNumber(row.TOTALOPERATEREVE)! - marketNumber(row.MLR)!
       : null,

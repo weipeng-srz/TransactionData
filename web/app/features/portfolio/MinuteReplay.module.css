@@ -80,7 +80,10 @@
 .filters { display: flex; flex-wrap: wrap; gap: .45rem; margin-block: .6rem; align-items: center; }
 .filters button { font-size: .82rem; line-height: 1.35; }
 .filters button[aria-pressed="true"] { color: var(--portfolio-blue); border-color: currentColor; font-weight: 600; }
-.feedback .caution { color: color-mix(in srgb, var(--apple-warning) 60%, var(--portfolio-text)); }
+.feedback .caution,.replay fieldset .caution { color: color-mix(in srgb, var(--apple-warning) 60%, var(--portfolio-text)); }
+.replay fieldset .caution { flex-basis: 100%; }
+.lastRun { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-bottom: .7rem; color: var(--portfolio-secondary); }
+.lastRun button { color: var(--portfolio-blue); }
 .replay :is(button, summary, .scroll):focus-visible { outline: 2px solid var(--portfolio-blue); outline-offset: 1px; }
 @media (max-width: 820px) {
   .replay :is(summary, button, input), .replay fieldset > a { min-height: 44px; align-content: center; }

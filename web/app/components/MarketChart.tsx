@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import KlineViewportControls from "./KlineViewportControls";
 import {
   bindKlineWheelGuard,
@@ -20,11 +20,17 @@ import type { Candle, DailyContext, GuidePoint, IndicatorSet, LowerIndicator, Ni
 import { compactNumber, formatGuide, formatNumber, guideSymbol } from "../lib/market";
 import type { ChartAnnotation, ChartEvent } from "../lib/research";
 import type { HoldingRiskPlan } from "../lib/holdingRisk";
+import { chartEventGroups, chartLines, lowerAxisTicks, oscillatorReadings } from "../lib/chartPresentation";
 
 type OverlayKey = "ma5" | "ma10" | "ma20" | "ema" | "boll" | "vwap" | "nineTurn" | "guides";
+const eventLabels = { news: "新闻", report: "财报", dividend: "分红" };
 
 type Props = {
   appearance: "light" | "dark";
+  security: string;
+  period: string;
+  priceBasis: string;
+  priceOnly?: boolean;
   candles: Candle[];
   dailyContexts?: Record<string, DailyContext>;
   benchmarkCandles?: Candle[];
@@ -41,7 +47,7 @@ type Props = {
   onHover: (index: number | null) => void;
 };
 
-type HoverState = { index: number; x: number; y: number; rangeEpoch: symbol } | null;
+type HoverState = { index: number; x: number; y: number; rangeEpoch: symbol; event?: ChartEvent; keyboard?: boolean } | null;
 type Layout = {
   left: number;
   plotWidth: number;
@@ -115,19 +121,6 @@ const chartPalettes = {
   },
 };
 
-// The same definitions drive the plotted lines and the matching live legend.
-const chartLines = [
-  { layer: "ma5", key: "ma5", label: "MA5", color: "ma5", dashed: false },
-  { layer: "ma10", key: "ma10", label: "MA10", color: "ma10", dashed: false },
-  { layer: "ma20", key: "ma20", label: "MA20", color: "ma20", dashed: false },
-  { layer: "ema", key: "ema12", label: "EMA12", color: "ema12", dashed: true },
-  { layer: "ema", key: "ema26", label: "EMA26", color: "ema26", dashed: true },
-  { layer: "boll", key: "bollUpper", label: "BOLL 上轨", color: "boll", dashed: true },
-  { layer: "boll", key: "bollMid", label: "中轨", color: "bollMid", dashed: false },
-  { layer: "boll", key: "bollLower", label: "下轨", color: "boll", dashed: true },
-  { layer: "vwap", key: "vwap", label: "VWAP", color: "vwap", dashed: true },
-] as const;
-
 function closeChangePct(first?: Candle, last?: Candle) {
   if (!first || !last || !Number.isFinite(first.close) || first.close <= 0
     || !Number.isFinite(last.close) || last.close <= 0) return null;
@@ -163,6 +156,7 @@ function candleMarkers(
 
 function MarketChart({
   appearance,
+  security, period, priceBasis, priceOnly = false,
   candles,
   dailyContexts,
   benchmarkCandles = [],
@@ -228,6 +222,15 @@ function MarketChart({
     events.forEach((event) => grouped.set(event.date, [...(grouped.get(event.date) ?? []), event]));
     return grouped;
   }, [events]);
+  const eventGroups = useMemo(() => chartEventGroups(visible, eventsByDate, size.width), [visible, eventsByDate, size.width]);
+  const [eventDate, setEventDate] = useState("");
+  const eventDialog = useRef<HTMLDialogElement>(null);
+  const openEvents = eventGroups.find(group => group.items[0].event.date === eventDate);
+  useEffect(() => {
+    const dialog = eventDialog.current;
+    if (openEvents && !dialog?.open) dialog?.showModal();
+    else if (!openEvents && dialog?.open) dialog.close();
+  }, [openEvents]);
   const normalizedBenchmark = useMemo(() => {
     if (!benchmarkCandles.length) return [];
     const byDate = new Map(benchmarkCandles
@@ -245,6 +248,10 @@ function MarketChart({
     && Number.isFinite(normalizedBenchmark[range.from + index - 1])
     && Number.isFinite(normalizedBenchmark[range.from + index]));
 
+  // Keep an 80 px oscillator plot below the 44 px legend and above the 34 px date axis.
+  const oscillator = !priceOnly && (lowerIndicator === "KDJ" || lowerIndicator === "RSI");
+  const mainBottom = priceOnly ? size.height - 34
+    : Math.min(Math.round(size.height * 0.65), oscillator ? size.height - 158 : size.height);
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -271,8 +278,7 @@ function MarketChart({
     const right = size.width < 420 ? 68 : 82;
     const plotWidth = Math.max(1, size.width - left - right);
     const mainTop = eventsByDate.size ? 32 : 16;
-    const mainBottom = Math.round(size.height * 0.65);
-    const lowerTop = mainBottom + 44;
+    const lowerTop = priceOnly ? mainBottom : mainBottom + 44;
     const lowerBottom = size.height - 34;
     const candleWidth = plotWidth / visible.length;
 
@@ -460,24 +466,6 @@ function MarketChart({
       context.restore();
     }
 
-    const renderedEventDates = new Set<string>();
-    visible.forEach((candle, localIndex) => {
-      const dayEvents = eventsByDate.get(candle.date);
-      if (!dayEvents?.length || renderedEventDates.has(candle.date)) return;
-      renderedEventDates.add(candle.date);
-      const x = xFor(localIndex);
-      const primary = dayEvents[0];
-      const color = primary.kind === "report" ? colors.ma5 : primary.kind === "dividend" ? colors.ma20 : primary.tone === "up" ? colors.up : primary.tone === "down" ? colors.down : colors.ma10;
-      context.fillStyle = color;
-      context.beginPath();
-      context.arc(x, mainTop - 15, 8, 0, Math.PI * 2);
-      context.fill();
-      context.fillStyle = colors.contrast;
-      context.textAlign = "center";
-      context.font = "700 11px ui-monospace, SFMono-Regular, Menlo, monospace";
-      context.fillText(dayEvents.length > 1 ? String(dayEvents.length) : primary.kind === "report" ? "F" : primary.kind === "dividend" ? "D" : "N", x, mainTop - 11);
-    });
-
     const renderedAnnotationDates = new Set<string>();
     visible.forEach((candle, localIndex) => {
       const annotation = annotations.find((item) => item.date === candle.date);
@@ -550,25 +538,20 @@ function MarketChart({
       }
     }
 
-    // MACD has a live HTML legend in the gap between the two plots.
-    if (lowerIndicator !== "MACD") {
-      context.strokeStyle = colors.grid;
-      context.beginPath();
-      context.moveTo(left, lowerTop - 18);
-      context.lineTo(left + plotWidth, lowerTop - 18);
-      context.stroke();
+    // The oscillator title stays on canvas, with the live values alongside it.
+    if (!priceOnly && lowerIndicator !== "MACD") {
       context.fillStyle = colors.textStrong;
       context.font = "600 12px ui-monospace, SFMono-Regular, Menlo, monospace";
       context.textAlign = "left";
-      context.fillText(lowerIndicator, left, lowerTop - 25);
-      const lowerKeys = { VOL: ["MV5", "MV10"], RSI: [], KDJ: ["K", "D", "J"] }[lowerIndicator];
+      context.fillText(lowerIndicator, left, lowerTop - 17);
+      const lowerKeys = lowerIndicator === "VOL" ? ["MV5", "MV10"] : [];
       let legendX = left + context.measureText(lowerIndicator).width + 16;
       for (const [index, label] of lowerKeys.entries()) {
         const color = [colors.ma5, colors.ma10, colors.ma20][index];
         if (legendX + context.measureText(label).width + 20 > left + plotWidth) break;
         context.fillStyle = color;
-        context.fillRect(legendX, lowerTop - 30, 12, 2);
-        context.fillText(label, legendX + 16, lowerTop - 25);
+        context.fillRect(legendX, lowerTop - 22, 12, 2);
+        context.fillText(label, legendX + 16, lowerTop - 17);
         legendX += context.measureText(label).width + 30;
       }
     }
@@ -579,12 +562,13 @@ function MarketChart({
       min: number,
       max: number,
       width = 1.4,
+      first = 0,
     ) => {
       context.beginPath();
       context.strokeStyle = color;
       context.lineWidth = width;
       let started = false;
-      for (let index = range.from; index <= range.to; index += 1) {
+      for (let index = Math.max(first, range.from); index <= range.to; index += 1) {
         const value = values[index];
         if (value === null || !Number.isFinite(value)) {
           started = false;
@@ -599,9 +583,19 @@ function MarketChart({
       }
       context.stroke();
       context.lineWidth = 1;
+      if (oscillator && inspected && hover && hover.index >= first) {
+        const value = values[hover.index];
+        if (value == null || !Number.isFinite(value)) return;
+        const y = lowerTop + ((max - value) / (max - min)) * (lowerBottom - lowerTop);
+        context.fillStyle = color;
+        context.beginPath();
+        context.arc(inspectedX, y, 3, 0, 2 * Math.PI);
+        context.fill();
+      }
     };
 
-    if (lowerIndicator === "VOL") {
+    const lower = priceOnly ? null : lowerIndicator;
+    if (lower === "VOL") {
       // Moving averages include bars to the left of the visible window.
       const maxVolume = visible.reduce((peak, candle, offset) => {
         const index = range.from + offset;
@@ -622,7 +616,7 @@ function MarketChart({
       context.fillStyle = colors.text;
       context.fillText(compactNumber(maxVolume), left + plotWidth + 8, lowerTop + 4, right - 12);
       context.fillText("0", left + plotWidth + 8, lowerBottom + 3);
-    } else if (lowerIndicator === "MACD") {
+    } else if (lower === "MACD") {
       // Calculate only the scale from the visible window. The signal series
       // retain their full history when the user zooms or pans.
       const { macdDif, macdDea, macdHist } = indicators;
@@ -665,18 +659,18 @@ function MarketChart({
           context.fill();
         }
       }
-    } else if (lowerIndicator === "RSI") {
+    } else if (lower === "RSI") {
       drawThresholds(context, left, plotWidth, lowerTop, lowerBottom, [30, 70], 0, 100, colors.gridStrong);
       drawLowerLine(indicators.rsi, colors.ma10, 0, 100, 1.4);
       drawLowerAxis(context, left + plotWidth + 8, lowerTop, lowerBottom, [100, 70, 30, 0], 0, 100, colors.text);
-    } else {
-      const j = indicators.j.slice(range.from, range.to + 1).filter(Number.isFinite);
+    } else if (lower === "KDJ") {
+      const j = indicators.j.slice(Math.max(range.from, 8), range.to + 1).filter(Number.isFinite);
       const min = Math.min(-20, ...j);
       const max = Math.max(120, ...j);
       drawThresholds(context, left, plotWidth, lowerTop, lowerBottom, [20, 80], min, max, colors.gridStrong);
-      drawLowerLine(indicators.k, colors.ma5, min, max);
-      drawLowerLine(indicators.d, colors.ma10, min, max);
-      drawLowerLine(indicators.j, colors.ma20, min, max);
+      drawLowerLine(indicators.k, colors.ma5, min, max, 1.4, 8);
+      drawLowerLine(indicators.d, colors.ma10, min, max, 1.4, 8);
+      drawLowerLine(indicators.j, colors.ma20, min, max, 1.4, 8);
       drawLowerAxis(context, left + plotWidth + 8, lowerTop, lowerBottom, [100, 80, 20, 0], min, max, colors.text);
     }
 
@@ -737,7 +731,7 @@ function MarketChart({
     }
 
     layoutRef.current = { left, plotWidth, candleWidth, from: range.from, to: range.to, mainTop, mainBottom, priceMin, priceMax };
-  }, [activeLines, annotations, benchmarkVisible, candles, colors, eventsByDate, holdingRiskPlan, hover, indicators, lowerIndicator, normalizedBenchmark, overlays, range, rangeEpoch, size, visible]);
+  }, [activeLines, annotations, benchmarkVisible, candles, colors, eventsByDate, holdingRiskPlan, hover, indicators, lowerIndicator, mainBottom, normalizedBenchmark, oscillator, overlays, priceOnly, range, rangeEpoch, size, visible]);
 
   useEffect(() => {
     draw();
@@ -765,7 +759,7 @@ function MarketChart({
     const index = layout.from + localIndex;
     if (hover?.rangeEpoch === rangeEpoch && hover.index === index) {
       const crossedMidline = (hover.x < size.width / 2) !== (x < size.width / 2);
-      if (crossedMidline) setHover({ ...hover, x, y });
+      if (crossedMidline || hover.keyboard) setHover({ ...hover, x, y, keyboard: false });
       return;
     }
     setHover({ index, x, y, rangeEpoch });
@@ -784,9 +778,10 @@ function MarketChart({
     : null;
   const hoverDigits = hoveredCandle && hoveredCandle.close < 1 ? 4 : 3;
   const estimatedAmount = hoveredCandle && !hoveredCandle.time && dailyContexts?.[hoveredCandle.date]?.amountEstimated;
-  const hoveredGuide = hover ? indicators.guidePoints[hover.index] : null;
+  const hoveredGuide = hover && !priceOnly ? indicators.guidePoints[hover.index] : null;
   const hoveredTurn = hover && overlays?.nineTurn ? indicators.nineTurn[hover.index] : null;
-  const hoveredEvent = hoveredCandle ? eventsByDate.get(hoveredCandle.date)?.[0] : null;
+  const hoveredEvent = hoveredCandle ? hover?.event && events.includes(hover.event) ? hover.event
+    : eventsByDate.get(hoveredCandle.date)?.[0] : null;
   const hoverTone = hoveredCandle?.change && hoveredCandle.change !== 0
     ? hoveredCandle.change > 0 ? "is-up" : "is-down"
     : "";
@@ -798,11 +793,12 @@ function MarketChart({
   const atLatest = range.to >= candles.length - 1;
   const reading = hoveredCandle ?? lastVisible;
   const readingIndex = hoveredCandle && hover ? hover.index : range.to;
-  const showMacd = lowerIndicator === "MACD" && !!reading;
+  const showMacd = !priceOnly && lowerIndicator === "MACD" && !!reading;
   const histogram = showMacd ? indicators.macdHist[readingIndex] : 0;
+  const oscillatorParams = lowerIndicator === "KDJ" ? "(9,3,3)" : "(14)";
 
   return (
-    <div className="market-chart-frame" data-lower-indicator={lowerIndicator}>
+    <div className="market-chart-frame" data-lower-indicator={priceOnly ? undefined : lowerIndicator}>
       <div className="market-chart-control-dock">
         <div className="chart-window-info">
           {firstVisible && lastVisible && <div className="chart-window-stats">
@@ -829,6 +825,15 @@ function MarketChart({
             </button>
           </div>
           <KlineViewportControls className="is-inline" range={range} total={candles.length} minVisible={10} resetVisible={resetVisible} onRangeChange={onRangeChange} />
+          <div className="chart-quick-range" role="group" aria-label="常用区间">
+            {[20, 60, 120, 250, 0].map(count => (
+              <button type="button" key={count} disabled={!candles.length}
+                aria-pressed={atLatest && (count ? visible.length === count : visible.length === candles.length)}
+                onClick={() => onRangeChange(rangeForLatest(candles.length, count || candles.length))}>
+                {!count ? "全部" : firstVisible?.time ? count + "根" : count === 250 ? "1年" : count + "日"}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
       {reading && activeLines.length > 0 && (
@@ -844,12 +849,17 @@ function MarketChart({
           })}
         </div>
       )}
+      {security && <div className="chart-identity">
+        <strong><i aria-hidden="true" />TrendSight · {security}</strong>
+        <span>{period} · {priceBasis}</span><span>截至 {lastVisible?.key ?? "—"}</span>
+      </div>}
       <div className="chart-inspection">
-        <div className={`chart-stage ${isDragging ? "is-dragging" : ""}`} ref={wrapRef}>
+        <div className={`chart-stage ${isDragging ? "is-dragging" : ""}`} ref={wrapRef}
+          style={{ "--price-bottom": `${mainBottom}px` } as CSSProperties}>
         <canvas
         ref={canvasRef}
         role="img"
-        aria-describedby={["chart-accessible-summary", showMacd && "chart-macd-readings", hoveredCandle && "chart-day-tooltip"].filter(Boolean).join(" ")}
+        aria-describedby={[!priceOnly && "chart-accessible-summary", showMacd && "chart-macd-readings", oscillator && reading && "chart-oscillator-readings", hoveredCandle && "chart-day-tooltip"].filter(Boolean).join(" ")}
         aria-label={`K线图，共 ${candles.length} 根，${candles.length ? `当前显示第 ${range.from + 1} 到 ${range.to + 1} 根` : "暂无可显示 K 线"}；悬停或使用左右方向键可逐根查看开高低收、成交量与成交额，按 Escape 清除明细；按住 Ctrl 或 Command 并滚轮缩放，Shift 加滚轮或横向拖动平移，双击复位；叠加 ${events.length} 个新闻或财务事件、${annotations.length} 个研究标注${holdingRiskPlan?.lines.length ? `；${holdingRiskPlan.lines.map((line) => `${line.label} ${formatNumber(line.price, 3)}`).join("，")}` : ""}`}
         tabIndex={0}
         style={{ touchAction: "pan-y pinch-zoom" }}
@@ -913,12 +923,19 @@ function MarketChart({
         onPointerCancel={(event) => cancelKlineDrag(event.pointerId, dragRef, setIsDragging)}
         onLostPointerCapture={(event) => cancelKlineDrag(event.pointerId, dragRef, setIsDragging)}
         onPointerLeave={(event) => {
-          if (event.pointerType !== "touch" && !dragRef.current) {
+          // A previous keyboard selection can leave the canvas focused during a later mouse hover.
+          if (event.pointerType !== "touch" && !dragRef.current && !hover?.keyboard && !hover?.event) {
             setHover(null);
             onHover(null);
           }
         }}
-        onBlur={() => { setHover(null); onHover(null); }}
+        onBlur={(event) => {
+          // On phones the detail card sits above the indicator buttons. Hiding
+          // it on pointerdown would move the target before the click arrives.
+          if (event.relatedTarget instanceof Element && event.relatedTarget.closest(".chart-footer-controls")) return;
+          setHover(null);
+          onHover(null);
+        }}
         onWheel={(event) => {
           const wheelIntent = getKlineWheelIntent(event);
           if (wheelIntent === "page") return;
@@ -951,7 +968,7 @@ function MarketChart({
           const inspect = (index: number) => {
             const layout = layoutRef.current;
             const x = layout ? layout.left + (index - range.from + 0.5) * layout.candleWidth : 0;
-            setHover({ index, x, y: 0, rangeEpoch });
+            setHover({ index, x, y: 0, rangeEpoch, keyboard: true });
             onHover(index);
           };
           if (event.key === "Escape") {
@@ -979,6 +996,45 @@ function MarketChart({
           }
         }}
         />
+        {eventGroups.map(({ x, items }) => {
+          const { event } = items[0];
+          const label = items.length > 1 ? items.length : { news: "N", dividend: "D", report: "F" }[event.kind];
+          const background = event.kind === "report" ? colors.ma5 : event.kind === "dividend" ? colors.ma20
+            : event.tone === "up" ? colors.up : event.tone === "down" ? colors.down : colors.ma10;
+          return <button key={event.date} className="chart-event-marker" type="button" style={{ left: x }}
+            aria-label={`${event.date} 起 · ${items.length} 条事件 · ${[...new Set(items.map(item => eventLabels[item.event.kind]))].join("、")}`}
+            aria-haspopup="dialog" onClick={() => setEventDate(event.date)}>
+            <span style={{ background, color: colors.contrast }}>{label}</span>
+          </button>;
+        })}
+        <dialog className="chart-marker-list" ref={eventDialog} aria-label="图表事件明细" onClose={() => setEventDate("")}>
+          <header>图表事件 · {openEvents?.items.length} 条
+            <button type="button" onClick={() => eventDialog.current?.close()}>关闭</button>
+          </header>
+          {openEvents?.items.map(({ x, offset, event }, i) => (
+            <button type="button" key={i} onClick={() => {
+              eventDialog.current?.close();
+              canvasRef.current?.focus({ preventScroll: true });
+              const index = range.from + offset;
+              setHover({ index, x, y: 0, rangeEpoch, event });
+              onHover(index);
+            }}>
+              <strong>{event.date} · {eventLabels[event.kind]}</strong>
+              <span>{event.label}</span>
+            </button>
+          ))}
+        </dialog>
+        {oscillator && reading && (
+          <div className="chart-macd-readings chart-oscillator-readings" id="chart-oscillator-readings"
+            role="group" data-candle={reading.key} aria-label={`${reading.key} ${lowerIndicator}${oscillatorParams} 副图`}>
+            <strong><span>{oscillatorParams}</span></strong>
+            {oscillatorReadings(indicators, lowerIndicator, readingIndex).map(({ label, color, value }) =>
+              <span key={label} data-metric={label}><i aria-hidden="true" style={{ background: colors[color] }} />
+                {label} <b>{value == null ? "—" : value.toFixed(3)}</b>
+              </span>)}
+            <span className="chart-macd-date">{reading.key}</span>
+          </div>
+        )}
         {showMacd ? (
           <div className="chart-macd-readings" id="chart-macd-readings" role="group" data-candle={reading.key} aria-label={`${reading.key} MACD 副图`}>
             <strong>MACD <span>(12,26,9)</span></strong>
@@ -1001,7 +1057,7 @@ function MarketChart({
             <header>
               <div>
                 <span>{hoveredCandle.key}</span>
-                <small>{hoveredCandle.time ? "分时 K 线明细" : "日 K 明细"}{estimatedAmount && " · 成交额估算"}</small>
+                <small>{hoveredCandle.time ? "分时 K 线明细" : "日 K 明细"}{estimatedAmount && !priceOnly && " · 成交额估算"}</small>
               </div>
               <div>
                 <strong>{candlePrice(hoveredCandle.close)}</strong>
@@ -1013,10 +1069,12 @@ function MarketChart({
               <div><dt>最高</dt><dd>{candlePrice(hoveredCandle.high)}</dd></div>
               <div><dt>最低</dt><dd>{candlePrice(hoveredCandle.low)}</dd></div>
               <div><dt>收盘</dt><dd>{candlePrice(hoveredCandle.close)}</dd></div>
+              {!priceOnly && <>
               <div><dt>成交量</dt><dd>{compactNumber(hoveredCandle.volume)}</dd></div>
               <div><dt>成交额</dt><dd>{estimatedAmount && "约 "}{compactNumber(hoveredCandle.amount)}</dd></div>
               <div><dt>均价</dt><dd>{hoveredCandle.volume > 0 ? (estimatedAmount ? "约 " : "") + candlePrice(hoveredCandle.vwap) : "—"}</dd></div>
               <div><dt>换手率</dt><dd>{hoveredCandle.turnoverPct == null ? "—" : `${formatNumber(hoveredCandle.turnoverPct, 2)}%`}</dd></div>
+              </>}
             </dl>
             {!hoveredCandle.time ? (
               <dl className="chart-day-return">
@@ -1044,6 +1102,8 @@ function marketChartPropsEqual(previous: Props, next: Props): boolean {
   const annotationsMatch = previous.annotations.length === next.annotations.length
     && previous.annotations.every((annotation, index) => annotation === next.annotations[index]);
   return previous.appearance === next.appearance
+    && previous.security === next.security && previous.period === next.period
+    && previous.priceBasis === next.priceBasis && previous.priceOnly === next.priceOnly
     && previous.candles === next.candles
     && previous.dailyContexts === next.dailyContexts
     && previous.benchmarkCandles === next.benchmarkCandles
@@ -1062,6 +1122,66 @@ function marketChartPropsEqual(previous: Props, next: Props): boolean {
 }
 
 export default memo(MarketChart, marketChartPropsEqual);
+
+const layerNames = {
+  ma5: "MA5", ma10: "MA10", ma20: "MA20", ema: "EMA", boll: "BOLL", vwap: "VWAP", nineTurn: "九转", guides: "B/S",
+};
+
+// A separate chart viewport keeps temporary zoom, layers and selection out of
+// saved research views. A modal also works when element fullscreen is unavailable.
+export function ExpandedMarketChart({ mode, quote, onExit, ...chart }: Props & {
+  mode: "focus" | "full" | null;
+  quote: string;
+  onExit: () => void;
+}) {
+  const focus = mode === "focus";
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [range, setRange] = useState(chart.range);
+  const [lower, setLower] = useState(chart.lowerIndicator);
+  const [layers, setLayers] = useState(() => focus
+    ? Object.fromEntries(Object.keys(layerNames).map(key => [key, false])) as Props["overlays"]
+    : chart.overlays);
+  const [settings, setSettings] = useState(false);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (!dialog.open) dialog.showModal();
+    const nativeTarget = document.fullscreenElement;
+    const check = () => {
+      if (nativeTarget && document.fullscreenElement !== nativeTarget) dialog.close();
+    };
+    document.addEventListener("fullscreenchange", check);
+    return () => document.removeEventListener("fullscreenchange", check);
+  }, []);
+  return (
+    <dialog ref={dialogRef} className="expanded-market-chart" aria-label={focus ? "专注看价" : "全屏研究图表"}
+      onClose={onExit}>
+      <header>
+        <strong>{chart.security} · {chart.period}</strong>
+        {!focus && <button type="button" aria-expanded={settings} aria-controls="expanded-chart-settings"
+          onClick={() => setSettings(current => !current)}>指标</button>}
+        <button type="button" onClick={() => dialogRef.current?.close()}>{focus ? "退出专注" : "退出全屏"}</button>
+      </header>
+      <p>{quote}</p>
+      {!focus && <div id="expanded-chart-settings" hidden={!settings}>
+        <div role="group" aria-label="主图指标">
+          {(Object.keys(layerNames) as OverlayKey[]).map(key =>
+            <button type="button" key={key} aria-pressed={layers[key]}
+              onClick={() => setLayers(current => ({ ...current, [key]: !current[key] }))}>{layerNames[key]}</button>)}
+        </div>
+        <div role="group" aria-label="副图指标">
+          {(["VOL", "MACD", "KDJ", "RSI"] as const).map(indicator =>
+            <button type="button" key={indicator} aria-pressed={lower === indicator}
+              onClick={() => setLower(indicator)}>{indicator}</button>)}
+        </div>
+      </div>}
+      <MarketChart {...chart} priceOnly={focus} overlays={layers} lowerIndicator={lower}
+        events={focus ? [] : chart.events} annotations={focus ? [] : chart.annotations}
+        holdingRiskPlan={focus ? null : chart.holdingRiskPlan} benchmarkCandles={focus ? [] : chart.benchmarkCandles}
+        range={range} onRangeChange={setRange} onHover={() => {}} />
+    </dialog>
+  );
+}
 
 function drawThresholds(
   context: CanvasRenderingContext2D,
@@ -1099,8 +1219,7 @@ function drawLowerAxis(
   context.fillStyle = color;
   context.font = "12px ui-monospace, SFMono-Regular, Menlo, monospace";
   context.textAlign = "left";
-  values.forEach((value) => {
-    const y = top + ((max - value) / (max - min)) * (bottom - top);
+  for (const { value, y } of lowerAxisTicks(values, top, bottom, min, max)) {
     context.fillText(String(value), x, y + 3);
-  });
+  }
 }

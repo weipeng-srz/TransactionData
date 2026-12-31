@@ -1,6 +1,34 @@
 .heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; }
 .heading h3 { margin: 0; scroll-margin-top: calc(var(--desktop-banner-offset, 88px) + 72px); }
 .heading span { overflow-wrap: anywhere; min-width: 0; font-size: 13px; color: var(--portfolio-secondary); }
+.checks, .identityLine, .choice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+  flex: 1 0 100%;
+  font-size: .86rem;
+  line-height: 1.5;
+}
+.checks { margin-block: 12px; padding: 12px; border-radius: 10px; background: var(--portfolio-muted-surface); }
+.checks small { flex-basis: 100%; color: var(--portfolio-secondary); font-size: inherit; }
+.identityLine { color: var(--portfolio-secondary); }
+.identityLine > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.identityLine[data-conflict="true"], .choice legend { color: var(--portfolio-amber); }
+.choice { margin: 0; padding: 6px; border: 1px solid var(--portfolio-border); border-radius: 8px; box-sizing: border-box; }
+.choice label { flex-basis: 100%; }
+.identityLine button {
+  font: inherit;
+  border-radius: 8px;
+  border: 1px solid var(--portfolio-border-strong);
+  background: var(--portfolio-surface-solid);
+  color: var(--portfolio-blue);
+  min-height: 44px;
+  padding-inline: 12px;
+}
+.identityLine button[aria-pressed="true"] { background: var(--action-fill); color: white; }
+.identityLine button:enabled { cursor: pointer; }
 .differences { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
 .differences div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; border-radius: 8px; padding: 10px 12px; background: var(--portfolio-muted-surface); }
 .differences dt { color: var(--portfolio-secondary); font-size: 13px; }

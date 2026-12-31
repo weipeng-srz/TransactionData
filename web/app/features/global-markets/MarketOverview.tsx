@@ -1,5 +1,5 @@
 import type { FearGaugeCandle, FearGaugeQuote, GlobalIndexQuote, IndexBreadth, ShanghaiIndexCandle } from "../../lib/globalIndexes";
-import { type CashEvidence, compactIndexName, fearTone, formatPrice, shanghaiSource, signedPercent, tone } from "./format";
+import { type CashEvidence, compactIndexName, fearTone, formatPrice, gaugeSource, shanghaiSource, signedPercent, tone } from "./format";
 import styles from "./GlobalWorkspace.module.css";
 
 type BreadthRow = { id: string; name: string; city: string; changePct?: number | null; evidence: CashEvidence };
@@ -149,7 +149,7 @@ export default function MarketOverview({ loading, hasMarketData, open, snapshot,
         <a href="#us-volatility">
           <span>美股波动 · VIX</span>
           <strong>{usFearGauge ? formatPrice(usFearGauge.value) : "—"}<em className={usFearGauge ? fearTone(usFearGauge.value) : "is-flat"}>{usFearGauge?.level ?? unavailable}</em></strong>
-          <span>{usFearGauge ? `${usFearGauge.source} · ${usFearGauge.updatedAt}` : "暂无快照"}</span>
+          <span>{usFearGauge ? gaugeSource(usFearGauge) : "暂无快照"}</span>
           <small>查看 VIX 日 K 与计算口径 →</small>
           <DailyPreview candles={usFearGauge?.history} />
         </a>

@@ -5,6 +5,7 @@ import vm from "node:vm";
 import test from "node:test";
 import ts from "typescript";
 import { compactNumber, formatNumber } from "../app/lib/market.ts";
+import * as chartPresentation from "../app/lib/chartPresentation.ts";
 
 const chartSource = readFileSync(new URL("../app/components/MarketChart.tsx", import.meta.url), "utf8");
 const chartStyles = readFileSync(new URL("../app/apple-refinement.css", import.meta.url), "utf8");
@@ -81,6 +82,7 @@ function mountHoverChart(candles, range = { from: 0, to: candles.length - 1 }) {
     react: hooks,
     "./KlineViewportControls": { __esModule: true, default: () => null },
     "../lib/klineViewport": {},
+    "../lib/chartPresentation": chartPresentation,
     "../lib/market": { compactNumber, formatNumber },
   };
   const sandbox = { exports: {}, require: name => modules[name] ?? chartRequire(name) };

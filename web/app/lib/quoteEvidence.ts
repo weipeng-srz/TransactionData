@@ -1,7 +1,7 @@
 import { cnTradingMinutePhase, clockMinuteOfDay } from "./cnTradingSession.ts";
 import { equitySessionClose } from "./equitySessions.ts";
 import { currencyOf, marketOf, stockStorageKey, type StockMarket } from "./security.ts";
-import { attributeDay } from "./holdingTrades.ts";
+import { attributeDay, dayTradeContribution } from "./holdingTrades.ts";
 export { attributeDay };
 import type { StockHoldings } from "./holdings.ts";
 import type { QuoteCrossCheck } from "./quoteCrossCheck.ts";
@@ -168,6 +168,8 @@ type SessionProfits = {
   positioned: number;
   priced: number;
   profit: number | null;
+  byTrade?: number;
+  tradeProfit?: number;
   provisional?: { code: string; profit: number; reason: string }[];
 };
 
@@ -190,6 +192,13 @@ export function buildSessionProfits(holdings: StockHoldings, quotes: Record<stri
     }
     bucket.priced++;
     bucket.profit = (bucket.profit ?? 0) + profit;
+    if (holding.trades?.some(fill => fill.date === bucket.date) && quote.price != null && quote.previousClose != null) {
+      const activity = attributeDay(holding, bucket.date, quote.price, quote.previousClose,
+        quote.priceReview?.result?.change ?? (quote.price - quote.previousClose));
+      if (!activity) continue;
+      bucket.byTrade = (bucket.byTrade ?? 0) + 1;
+      bucket.tradeProfit = (bucket.tradeProfit ?? 0) + dayTradeContribution(activity, quote.price);
+    }
   }
   return byMarket;
 }

@@ -360,3 +360,136 @@ test("an incremental fill leaves opening evidence unresolved and other securitie
   assert.equal(revised.profit, null);
   assert.deepEqual(earningsChecks(revised, revised, next, quotes, []).map(item => item.kind), ["trade"]);
 });
+
+test("holding preview separates provider identity from file matching and never submits unresolved names", async () => {
+  const preview = fixture("features/portfolio/HoldingImportPreview", "", {}, { AbortController });
+  const csv = holdings.parseHoldingsCsv("code,name,shares,cost\n600000,样本乙,100,10\nXYZ,样本甲,20,5", updatedAt, true);
+  const commits = [];
+  const render = () => preview.render({
+    csv, holdings: {}, watchlist: [], revision: 3, busy: false, pending: false,
+    lookupName: async stock => stock.code === "600000" ? "样本甲" : "样本乙",
+    onCommit: async (changes, file) => commits.push({ changes, file }),
+  });
+  const button = text => nodes(render()).find(node => node.type === "button" && html(node).includes(text)).props;
+  const check = text => {
+    const label = nodes(render()).find(node => node.type === "label" && html(node).includes(text));
+    nodes(label).find(node => node.type === "input").props.onChange();
+  };
+  check("新增 · 600000");
+  check("新增 · US:XYZ");
+  assert.match(html(render()), /正在核对名称/);
+  await new Promise(resolve => setImmediate(resolve));
+  const conflicts = html(render());
+  assert.match(conflicts, /名称冲突 2/);
+  assert.match(conflicts, /参考名称为 样本甲/);
+  assert.match(conflicts, /参考名称为 样本乙/);
+  assert.ok(button("无待提交变更").disabled);
+  button("600000 改用参考名称").onClick();
+  assert.ok(button("确认导入").disabled);
+  button("US:XYZ 已核实").onClick();
+  assert.equal(button("确认导入").disabled, false);
+  button("确认导入").onClick();
+  assert.equal(commits.length, 1);
+  assert.equal(commits[0].changes.updates["600000"].name, "样本甲");
+  assert.equal(commits[0].file.holdings["US:XYZ"].name, "样本甲");
+  assert.equal(csv.holdings["600000"].name, "样本乙", "the original evidence stays unchanged");
+});
+
+test("conflicting balances offer both physical rows without a default and preserve the explicit choice through reconciliation", () => {
+  const preview = fixture("features/portfolio/HoldingImportPreview");
+  const csv = holdings.parseHoldingsCsv('code,name,shares,cost\nXYZ,"样本\n乙",100,8\nXYZ,样本乙,200,9', updatedAt, true);
+  const commits = [];
+  const render = () => preview.render({ csv, holdings: {}, watchlist: [], revision: 1,
+    pending: false, busy: false, onCommit: async changes => commits.push(changes) });
+  const first = render();
+  const radios = nodes(first).filter(node => node.props.type === "radio");
+  assert.deepEqual(radios.map(node => node.props.checked), [false, false]);
+  assert.match(html(first), /第 2 行 样本\n乙 · 100 股 × 8 USD.*第 4 行 样本乙 · 200 股 × 9 USD/);
+  assert.match(html(first), /此代码不写入持仓或自选/);
+  radios[1].props.onChange();
+  const consent = nodes(render()).find(node => node.type === "label" && html(node).includes("确认仅提交已选项"));
+  nodes(consent).find(node => node.type === "input").props.onChange({ target: { checked: true } });
+  const submit = nodes(render()).find(node => node.type === "button" && html(node).includes("确认导入"));
+  assert.equal(submit.props.disabled, false);
+  submit.props.onClick();
+  assert.equal(commits[0].updates["US:XYZ"].shares, 200);
+  assert.equal(commits[0].updates["US:XYZ"].cost, 9);
+  assert.match(commits[0].rejected[0], /第 2 行 US:XYZ 重复，已选择第 4 行/);
+});
+
+test("manual holding entry rejects exponent prices before trial valuation and saving", () => {
+  const card = fixture("components/HoldingProfitCard");
+  const saved = [];
+  const render = () => card.render({ code: us.code, name: us.name, holding: us, currency: "USD",
+    currentPrice: 105, onSave: (...args) => saved.push(args) });
+  const submit = () => nodes(render()).find(node => node.props.children === "保存持仓").props.onClick();
+  control(render(), "平均成本").onChange({ target: { value: "1e2" } });
+  assert.match(html(render()), /投入成本 <b>—<\/b>.*1e2 改为 100/);
+  submit();
+  assert.equal(saved.length, 0);
+  control(render(), "平均成本").onChange({ target: { value: "100" } });
+  submit();
+  assert.equal(saved[0][1], 100);
+});
+
+test("earnings address survives reload and traversal across the Shanghai and New York month boundary", () => {
+  const window = { location: new URL("https://example.test/?view=earnings&other=kept"),
+    history: { state: { key: "account-tab" }, pushState(state, _, url) { assert.equal(state.key, "account-tab"); window.location = url; } },
+    dispatchEvent() {},
+  };
+  const mount = () => fixture("components/PortfolioEarnings", "", { workspaceNavigation: { workspaceNavigationEvent: "navigate" } }, { URL, window, Event });
+  let calendar = mount();
+  const now = new Date("2026-12-31T16:30:00Z");
+  const render = () => calendar.render({ holdings: {}, recorder: { now, current: {}, history: { days: [] } } });
+  const month = () => control(render(), "收益日历月份").value;
+  const click = label => nodes(render()).find(node => node.props.children === label).props.onClick();
+  assert.equal(month(), "2027-01");
+  click("美股 · USD");
+  assert.equal(month(), "2026-12");
+  control(render(), "上个月").onClick();
+  const previous = window.location;
+  assert.equal(previous.searchParams.get("other"), "kept");
+  assert.equal(previous.searchParams.get("earningsMarket"), "US");
+  assert.equal(previous.searchParams.get("earningsMonth"), "2026-11");
+  calendar = mount();
+  assert.equal(month(), "2026-11");
+  assert.match(html(render()), /美东时间 · 美元/);
+  click("本月");
+  const after = window.location;
+  assert.equal(month(), "2026-12");
+  window.location = previous;
+  assert.equal(month(), "2026-11");
+  window.location = after;
+  assert.equal(month(), "2026-12");
+  click("A 股 · CNY");
+  assert.equal(month(), "2027-01");
+  assert.match(html(render()), /北京时间 · 人民币/);
+});
+
+test("an empty earnings month reports no amount while lifetime close totals and the latest snapshot remain dated", () => {
+  const calendar = fixture("components/PortfolioEarnings");
+  const now = new Date("2026-12-31T08:00:00Z");
+  const days = [{ currency: "CNY", date: "2026-12-31", observedAt: now.toISOString(),
+    positions: 1, priced: 1, status: "estimated", profit: 1, openingValue: 15679999,
+    holdingsRevision: 2, attribution: "balance", closeVerified: true }];
+  const render = () => calendar.render({ holdings: {}, recorder: { now, current: {}, history: { days } } });
+  control(render(), "上个月").onClick();
+  const markup = html(render());
+  assert.match(markup, /最新快照 · 2026-12-31.*涨幅不足 0.01%/);
+  assert.match(markup, /2026-11 正式收盘<\/span><strong[^>]*>—<\/strong><small>0 日/);
+  assert.match(markup, /全历史累计 · CNY.*正式收盘 \+¥1\.00 · 1 日 · 截至 2026-12-31/);
+  assert.doesNotMatch(markup, /0 日 · 累计收盘/);
+});
+
+test("verified close cards use the same quote precision as positions and retain the full original cost", () => {
+  const card = fixture("components/ResearchEvidenceCard");
+  const evidence = {
+    close: { title: "常规收盘核对", status: "checked", result: "2026-12-31 · 1568.000 CNY", rows: [] },
+    valuation: { title: "PB", status: "unavailable", result: "未核验", rows: [] },
+  };
+  const markup = html(card.render({ evidence, closeQuote: { date: "2026-12-31", price: 1568 }, currency: "CNY" }));
+  assert.match(markup, /2026-12-31 · ¥1,568\.00/);
+  assert.equal(formatting.formatHoldingCost(1567.9999, "CNY"), "¥1,567.9999");
+  assert.equal(formatting.formatHoldingCost(100.12345, "USD"), "$100.12345");
+  assert.equal(evidence.close.result, "2026-12-31 · 1568.000 CNY", "the exported evidence keeps its raw format");
+});

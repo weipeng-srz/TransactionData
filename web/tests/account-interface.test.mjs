@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import * as jsx from "react/jsx-runtime";
 import ts from "typescript";
 import * as auth from "../app/lib/authClient.ts";
+import * as backupFiles from "../app/lib/backupFiles.ts";
 import { accountCategory, differingFields } from "../app/lib/accountComparison.ts";
 import { JOURNAL_STORAGE_KEY, createReviewEntry, emptyJournal, parseJournal, parseJournalBackup } from "../app/lib/tradingJournal.ts";
 
@@ -48,6 +49,8 @@ function screen(component, { props, exportName = "AccountSyncHistory", rows = []
     "./Auth.module.css": { default: {} },
     "../lib/authClient": { ...auth, authRequest: (url, init) => { requests.push(url); return request?.(url, init); } },
     "../lib/accountComparison": { accountCategory, differingFields },
+    "../lib/tradingJournal": { JOURNAL_STORAGE_KEY, parseJournal },
+    "../lib/backupFiles": backupFiles,
     "../lib/accountStorage": {
       listAccountStorageKeys: () => rows.slice(),
       getAccountStorageStatus: () => ({ userId: user.id, pending: rows.filter(row => row.editedAt).length }),
@@ -284,7 +287,7 @@ test("account history prioritizes pending changes and backs up only confirmed ve
   assert.equal(pendingOnly.button("备份已确认版").disabled, true);
 });
 
-test("account exports distinguish a confirmed archive from a journal-only file without changing either format", async () => {
+test("account exports preserve the archive and add anonymous source metadata to portable journal backups", async () => {
   const state = { ...emptyJournal(), entries: [createReviewEntry("2026-12-31")] };
   const entry = { key: JOURNAL_STORAGE_KEY, value: JSON.stringify(state), revision: 4,
     mutationId: "confirmed-journal", updatedAt: "2026-12-31T08:00:00.000Z" };
@@ -292,13 +295,19 @@ test("account exports distinguish a confirmed archive from a journal-only file w
   assert.match(ui.html(), /href="\/review".*同账户整包.*其他类别不会导入.*不含账户标识/);
   ui.button("备份全部已确认数据").onClick();
   const archive = JSON.parse(await ui.download().text());
+  assert.match(ui.html(), /账户整包-已确认数据-\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.\d{3}-UTC\+08\.json.*1 条已确认记录/);
   assert.deepEqual(archive, { userId: user.id, entries: [entry] });
   assert.throws(() => parseJournal(archive), /不支持的字段/);
   assert.deepEqual(parseJournalBackup(archive, user.id), { incoming: state, archiveRevision: 4 });
-  ui.button("备份").onClick();
+  await ui.button("备份").onClick();
   const single = JSON.parse(await ui.download().text());
-  assert.deepEqual(single, state);
-  assert.deepEqual(parseJournalBackup(single, user.id), { incoming: state, archiveRevision: null });
+  const { metadata, ...portable } = single;
+  assert.deepEqual(portable, state);
+  assert.equal(metadata.sourceId, await backupFiles.journalSourceId(user.id, metadata.exportedAt));
+  assert.equal(metadata.recordCount, 1);
+  assert.match(ui.html(), /账户分类-复盘单项-1篇-.*UTC\+08\.json.*1 篇复盘/);
+  assert.deepEqual(parseJournalBackup(single, user.id).incoming, state);
+  assert.deepEqual(parseJournalBackup(portable, user.id), { incoming: state, archiveRevision: null });
 });
 
 test("registration and password changes guide confirmation without submitting credentials", () => {

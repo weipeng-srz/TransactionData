@@ -2,6 +2,53 @@
   font-variant-numeric: tabular-nums;
 }
 
+.revenueBasis {
+  margin: 8px 0;
+  color: var(--apple-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.revenueBasis summary {
+  padding-block: 8px;
+  cursor: pointer;
+  color: var(--apple-accent);
+}
+
+.revenueBasis :is(p, ul) { margin-block: 6px; }
+.revenueBasis ul { padding-inline-start: 18px; }
+
+.profitProof {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--apple-text);
+  overflow-wrap: anywhere;
+}
+
+.profitProof summary {
+  cursor: pointer;
+  color: var(--apple-accent);
+  padding-block: 6px;
+}
+
+.profitProof > div:last-child { color: var(--apple-secondary); }
+.profitProof > div:nth-last-child(2) { font-weight: 650; }
+
+@media (max-width: 820px) {
+  .profitProof summary, .revenueBasis summary { padding-block: 12px; }
+}
+
+.dashboard :global(.finance-signal.is-risk) { --signal-ink: #a1192d; }
+.dashboard :global(.finance-signal.is-watch) { --signal-ink: #805000; }
+.dashboard :global(.finance-signal.is-positive) { --signal-ink: #1753ae; }
+:global(html[data-appearance="dark"]) .dashboard :global(.finance-signal.is-risk) { --signal-ink: #ff999b; }
+:global(html[data-appearance="dark"]) .dashboard :global(.finance-signal.is-watch) { --signal-ink: #f6c06f; }
+:global(html[data-appearance="dark"]) .dashboard :global(.finance-signal.is-positive) { --signal-ink: #8bc5ff; }
+.dashboard :global(.finance-signal-list .finance-signal) > i,
+.dashboard .signalTone { color: var(--signal-ink); }
+
 .dashboard :global(.finance-header-meta),
 .dashboard :global(.finance-detail-card) > header,
 .dashboard :global(.finance-detail-card) > header > div:last-child {

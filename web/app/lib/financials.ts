@@ -511,7 +511,8 @@ export async function fetchFinancials(code: string, signal?: AbortSignal, shared
     const incomeDates = new Set(incomeRows.map((row) => toDate(row.REPORT_DATE)));
     const summaries = rows.filter((row) => !incomeDates.has(toDate(row.REPORT_DATE))).map((row) => ({
       REPORT_DATE: row.REPORT_DATE, NOTICE_DATE: row.NOTICE_DATE,
-      TOTAL_OPERATE_INCOME: row.TOTALOPERATEREVE, PARENT_NETPROFIT: row.PARENTNETPROFIT,
+      // Keep the revenue fallback in indicators so its true source survives export.
+      PARENT_NETPROFIT: row.PARENTNETPROFIT,
     }));
     const analysis = buildFinancialAnalysis({
       income: { result: { data: [...incomeRows, ...summaries] } },

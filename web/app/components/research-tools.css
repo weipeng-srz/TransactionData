@@ -19,14 +19,21 @@
 .study-scroll table { width: 100%; text-align: left; font-variant-numeric: tabular-nums; }
 .study-dialog { background: var(--apple-surface); color: var(--apple-text); margin: auto; padding: clamp(16px,3vw,24px); width: min(94vw, 550px); max-height: calc(100dvh - 32px); border: 1px solid var(--apple-border); border-radius: var(--platform-panel-radius); box-shadow: 0 16px 56px #0003; font-size: 14px; }
 .study-dialog::backdrop { background: #10182866; }
-.study-dialog input { display: block; width: 100%; margin: 14px 0; background: var(--apple-surface-soft); }
-.study-dialog h3 { margin: 0 0 12px; font-size: 19px; }
+.study-dialog .study-heading { display: flex; gap: 12px; justify-content: space-between; align-items: center; }
+.study-dialog .study-heading button { flex: none; }
+.study-dialog h3 { margin: 0; font-size: clamp(16px, 4.8vw, 19px); }
+.study-dialog .study-link summary { cursor: pointer; min-height: 44px; padding-block: 11px; color: var(--apple-accent); }
+.study-dialog .study-link textarea {
+  display: block; width: 100%; box-sizing: border-box; margin-bottom: 14px; border-radius: 8px;
+  padding: 8px; color: inherit; border: 1px solid var(--apple-border-strong); resize: vertical;
+  background: var(--apple-surface-soft); overflow-wrap: anywhere; font: 13px/1.5 var(--mono, monospace);
+}
+.study-dialog .study-image canvas { display: block; width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--apple-border); }
 .study-dialog dl { margin: 12px 0; padding: 12px; background: var(--apple-surface-soft); border-radius: 10px; display: grid; gap: 8px; }
 .study-dialog dl > div { display: grid; grid-template-columns: 3em minmax(0,1fr); gap: 8px; }
 .study-dialog dt, .study-dialog p { color: var(--apple-secondary); }
 .study-dialog dd { margin: 0; font-variant-numeric: tabular-nums; }
 .study-dialog .study-actions { color: var(--apple-text); margin-bottom: 0; font-size: 14px; }
-.study-dialog .study-actions :last-child { margin-left: auto; }
 .study-dialog :focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 2px; }
 .study-dialog p { margin: 6px 0; line-height: 1.6; }
 @media (max-width: 560px) { .study-actions :is(button, [data-select]), .study-dialog button { min-height: 44px; } }

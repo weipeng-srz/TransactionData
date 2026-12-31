@@ -57,7 +57,9 @@ test("shows four decision-oriented prediction conclusions in every watchlist row
   assert.match(portfolioSource, /上涨 \{probabilityPercent\(prediction\.prediction\.upProbability\)\}/);
   assert.doesNotMatch(portfolioSource, /B\/S 建议|模型建议/);
   assert.match(portfolioSource, />完整预测<\/button>/);
-  assert.match(portfolioSource, /hasHolding \? "调持仓" : "记持仓"/);
+  assert.match(portfolioSource, /holding \? "编辑持仓" : "记持仓"/);
+  assert.equal(portfolioSource.match(/onClick=\{onEdit\}/g)?.length, 1, "each security has one edit control");
+  assert.doesNotMatch(portfolioSource, /＋ 添加持仓|调持仓/);
   assert.match(portfolioStyles, /\.signalActions \{/);
   assert.match(portfolioStyles, /\.predictionTakeProfit \.signalMark/);
   assert.match(portfolioStyles, /\.predictionStopLoss \.signalMark/);

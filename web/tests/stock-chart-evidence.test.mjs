@@ -544,3 +544,91 @@ test("US minute MACD is seeded before zooming and leaves actual time gaps uncomp
     chart.check(candles[129].time, indicators, 129);
   }
 });
+
+test("clicking an event in a dense daily cluster locates the correct date and original headline", async () => {
+  const hooks = chartHooks();
+  const chart = (await component("MarketChart", { react: hooks, "./KlineViewportControls": empty })).default;
+  const candles = Array.from({ length: 120 }, (_, i) => ({
+    key: String(i), date: String(i), time: "", open: 12, high: 13, low: 11, close: 12, change: 0, changePct: 0,
+    amount: 1200, volume: 100, vwap: 12,
+  }));
+  const events = [
+    { date: "11", kind: "dividend", label: "分红一" },
+    { date: "12", kind: "news", label: "新闻一" },
+    { date: "12", kind: "news", label: "新闻二" },
+  ];
+  let selected;
+  const props = { appearance: "light", candles, indicators: calculateIndicators(candles), lowerIndicator: "RSI",
+    range: { from: 1, to: 119 }, events, overlays: {}, annotations: [], onHover: value => { selected = value; } };
+  const view = () => { hooks.restart(); return chart(props); };
+  const marker = find(view(), item => item.props.className === "chart-event-marker");
+  assert.match(marker.props["aria-label"], /3 条事件.*分红、新闻/);
+  marker.props.onClick();
+  const dialog = find(view(), item => item.type === "dialog");
+  assert.match(renderToStaticMarkup(dialog), /分红一.*新闻一.*新闻二/);
+  find(dialog, item => item.type === "button" && item.props.children[1]?.props?.children === "新闻二").props.onClick();
+  assert.equal(selected, 12);
+  assert.match(renderToStaticMarkup(find(view(), item => item.props.role === "tooltip")), /新闻二/);
+  const legend = find(view(), item => item.props.id === "chart-oscillator-readings");
+  assert.equal(legend.props["data-candle"], "12");
+});
+
+test("price focus and expanded chart keep temporary range and indicator choices separate from the research view", async () => {
+  const hooks = chartHooks();
+  const { ExpandedMarketChart } = await component("MarketChart", { react: hooks, "./KlineViewportControls": empty });
+  const props = { appearance: "light", security: "美股 AAPL", period: "日K", priceBasis: "复权",
+    quote: "标记时点 · 延时报价", lowerIndicator: "RSI", range: { from: 10, to: 29 },
+    overlays: { ma5: true, guides: true }, events: [{}], holdingRiskPlan: { lines: [] }, annotations: [{}],
+    benchmarkCandles: [{}], candles: [], onExit() {} };
+  for (const mode of ["focus", "full"]) {
+    hooks.reset();
+    const view = () => { hooks.restart(); return ExpandedMarketChart({ ...props, mode }); };
+    const current = () => find(view(), item => item.props.range)?.props;
+    assert.match(renderToStaticMarkup(find(view(), item => item.type === "header")), /AAPL.*日K.*退出/);
+    assert.match(renderToStaticMarkup(find(view(), item => item.type === "p")), /标记时点 · 延时报价/);
+    if (mode === "focus") {
+      assert.equal(current().priceOnly, true);
+      assert.ok(!Object.values(current().overlays).some(Boolean));
+      assert.equal(current().events.length + current().annotations.length + current().benchmarkCandles.length, 0);
+      assert.equal(current().holdingRiskPlan, null);
+    } else {
+      assert.equal(current().overlays.ma5, true);
+      find(view(), item => item.type === "button" && item.props.children === "指标").props.onClick();
+      find(view(), item => item.type === "button" && item.props.children === "KDJ").props.onClick();
+      assert.equal(current().lowerIndicator, "KDJ");
+    }
+    current().onRangeChange({ from: 70, to: 90 });
+    assert.equal(current().range.from, 70);
+    assert.equal(props.range.from, 10);
+    assert.equal(props.lowerIndicator, "RSI");
+  }
+});
+
+test("the three original sell markers remain selectable, and a paused minute chart offers no old signals", async () => {
+  const hooks = chartHooks();
+  const interactive = (await component("RealtimeTradingPanel", { ...panelDependencies, react: hooks })).default;
+  const candles = ["14:42", "14:43", "14:44"].map(time => ({
+    time, open: 10, high: 10.1, low: 9.9, close: 10, volume: 50, amount: 500,
+  }));
+  const panelTree = interactive({ snapshot, market: "CN", load: { phase: "success" },
+    minuteSignals: { date: snapshot.date, count: 3, candles, analysis: { guidePoints: [] } } });
+  const minute = find(panelTree, entry => entry.props.candles === candles);
+  const guidePoints = candles.map((_, i) => ({
+    type: "sell", score: 3, confidence: i === 0 ? "watch" : "risk", provisional: i === 2, reasons: ["分钟样本"],
+  }));
+  hooks.reset();
+  const view = (paused = false) => { hooks.restart(); return minute.type({ ...minute.props, guidePoints, paused }); };
+  const marker = find(view(), item => item.props.className === "minute-signal-marker");
+  assert.equal(marker.props.children, "S×3");
+  assert.equal(marker.props["data-status"], "混合");
+  marker.props.onClick();
+  const dialog = find(view(), item => item.type === "dialog");
+  assert.match(renderToStaticMarkup(dialog), /14:42.*观察.*14:43.*已确认.*14:44.*形成中/);
+  for (const candle of candles) {
+    const row = find(dialog, item => item.type === "button" && item.props.children[0]?.props?.children[0] === candle.time);
+    row.props.onClick();
+    const tooltip = find(view(), item => item.props.className === "realtime-hover-card");
+    assert.ok(renderToStaticMarkup(tooltip).includes(candle.time));
+  }
+  assert.equal(find(view(true), item => item.props.className === "minute-signal-marker"), undefined);
+});

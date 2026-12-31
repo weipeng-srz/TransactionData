@@ -58,6 +58,11 @@ function panel(timeoutMs, sampleOnly = false) {
   });
   const render = () => { index = 0; return MinuteReplay(sampleOnly ? { sampleOnly } : { userId: "fixture" }); };
   const form = () => render().props.children.find(node => node?.type === "form");
+  const elements = node => Array.isArray(node) ? node.flatMap(elements)
+    : node?.props ? [node, ...elements(node.props.children)] : [];
+  const buttons = () => elements(render()).filter(node => node.type === "button");
+  const sampleForm = new FormData();
+  for (const [key, value] of Object.entries(replay.replayDefaults)) sampleForm.set(key, String(value));
   return {
     html: () => renderToStaticMarkup(render()),
     submit(file = "") {
@@ -67,6 +72,13 @@ function panel(timeoutMs, sampleOnly = false) {
       return form().props.onSubmit({ currentTarget: data, preventDefault() {} });
     },
     change: () => form().props.onChange(),
+    editSample(shares) {
+      sampleForm.set("shares", String(shares));
+      buttons().find(node => node.props.type === "submit").props.ref.current = { form: sampleForm };
+      form().props.onChange();
+    },
+    runSample: () => form().props.onSubmit({ currentTarget: sampleForm, preventDefault() {} }),
+    sampleButton: label => buttons().find(node => [node.props.children].flat().join("") === label),
   };
 }
 
@@ -211,6 +223,30 @@ test("standalone demo never loads or submits private data and labels the deliber
   await ui.submit("invalid");
   assert.match(ui.html(), /样例版本 demo-v1/);
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("changing sample parameters keeps the last verified run separate, collapsible and reversible", async () => {
+  const ui = panel(undefined, true);
+  ui.editSample(201);
+  assert.match(ui.html(), /role="alert".*按 100 股递增/);
+  assert.match(ui.html(), /参数已改，尚未重跑。上次结果 · 200 股/);
+  assert.equal(ui.sampleButton("查看上次结果").props["aria-expanded"], false);
+  ui.editSample(400);
+  assert.doesNotMatch(ui.html(), /role="alert"|回放完成/);
+  ui.sampleButton("查看上次结果").props.onClick();
+  assert.equal(ui.sampleButton("收起上次结果").props["aria-expanded"], true);
+  assert.match(ui.html(), /上次回放 · 200 股.*有差异 1/);
+  let reset = false;
+  ui.sampleButton("撤销参数修改").props.onClick({ currentTarget: { form: { reset: () => { reset = true; } } } });
+  assert.equal(reset, true);
+  assert.match(ui.html(), /本次样例 · 200 股.*回放完成/);
+  ui.editSample(400);
+  await ui.runSample();
+  assert.match(ui.html(), /本次样例 · 400 股.*回放完成/);
+  ui.editSample(600);
+  assert.match(ui.html(), /尚未重跑。上次结果 · 400 股/);
+  await ui.runSample();
+  assert.match(ui.html(), /本次样例 · 600 股.*模拟成交 0 笔/);
 });
 
 test("account result shows independent state mismatch and excludes the symbol from fills and performance", async t => {

@@ -77,6 +77,12 @@
 .notice { border-left: 3px solid var(--apple-accent); padding-left: 12px; color: var(--apple-text); overflow-wrap: anywhere; }
 .notice[role="alert"] { border-color: var(--apple-warning); }
 .filters { gap: 10px 16px; }
+.units { display: inline-flex; padding: 3px; background: var(--apple-fill); border-radius: 10px; }
+.filters .units button { min-width: 48px; border: 0; background: none; color: var(--muted-ink); }
+.filters .units button[aria-pressed="true"] { background: var(--apple-surface); color: var(--apple-accent); }
+.compare { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; font-size: 13px; overflow-wrap: anywhere; }
+.compare span { color: var(--muted-ink); }
+.compare button { padding: 7px 10px; font: inherit; cursor: pointer; border-radius: 8px; color: var(--apple-accent); background: var(--accent-soft); border: 0; }
 .filters label { display: flex; align-items: center; gap: 8px; color: var(--muted-ink); font-size: 13px; }
 .filters button,.presets button { padding: 5px 10px; min-height: 32px; }
 .filters > button,.presets button { color: var(--muted-ink); border-color: var(--apple-border); font-size: 13px; }
@@ -96,11 +102,17 @@
 .stats strong { display: block; font-size: clamp(20px, 2.1vw, 32px); line-height: 1.3; font-weight: 600; letter-spacing: -.03em; overflow-wrap: anywhere; }
 .bar { height: 7px; border-radius: 8px; display: flex; background: var(--apple-fill); overflow: hidden; }
 .legend { gap: 4px 22px; color: var(--muted-ink); margin: 9px 0 0; font-size: 13px; }
-.legend span { display: inline-flex; gap: 6px; align-items: center; }
-.legend span::before { content: ""; border-radius: 50%; height: 8px; width: 8px; }
-.bar i:first-child,.legend span:first-child::before { background: var(--apple-rise); }
-.bar i:nth-child(2),.legend span:nth-child(2)::before { background: var(--apple-fall); }
-.bar i:last-child,.legend span:last-child::before { background: #929cab; }
+.legend button {
+  display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center;
+  padding: 4px; border: 0; background: none; color: inherit; font: inherit; border-radius: 6px; cursor: pointer;
+}
+.legend button:hover:enabled,.legend button[aria-expanded="true"] { background: var(--apple-fill); }
+.legend button:disabled { opacity: 1; }
+.legend button span { font-weight: 550; color: var(--apple-accent); }
+.legend button::before { content: ""; border-radius: 50%; height: 8px; width: 8px; }
+.bar i:first-child,.legend button:first-child::before { background: var(--apple-rise); }
+.bar i:nth-child(2),.legend button:nth-child(2)::before { background: var(--apple-fall); }
+.bar i:last-child,.legend button:last-child::before { background: #929cab; }
 .warning { margin-top: 9px; padding: 12px 14px; background: color-mix(in srgb, var(--apple-warning) 8%, var(--apple-surface)); border-radius: 10px; line-height: 1.65; overflow-wrap: anywhere; }
 .caption { margin-top: 10px; }
 .scroll { overflow: auto; max-height: min(430px, 60svh); margin-bottom: 10px; isolation: isolate; border: 1px solid var(--apple-border); border-radius: 9px; }
@@ -120,7 +132,7 @@
   .stats div:nth-child(3) { border-left: none; padding-left: 0; }
   .presets h2 { flex-basis: 100%; }
   .actions input { width: 135px; font-size: 16px; }
-  .actions input,.actions button,.filters button,.presets button,.tags button,.clear { min-height: 44px; }
+  .actions input,.actions button,.filters button,.presets button,.tags button,.clear,.legend button,.compare button { min-height: 44px; }
   .actions,.filters,.presets { gap: 6px; }
   .head .actions { width: 100%; }
   .head .actions input:not([hidden]) { flex: 1 1 126px; min-width: 126px; }
@@ -132,13 +144,18 @@
   .tags span button + button { min-width: 44px; }
   .sources summary,.notes summary { padding-block: 12px; }
   .filters { display: grid; grid-template-columns: minmax(0, 43fr) minmax(0, 57fr); }
-  .filters h2,.filters > a { grid-column: 1 / -1; }
+  .filters > a { grid-column: 1 / -1; }
+  .units { justify-self: end; }
   .filters [role="status"] { grid-column: 1 / -1; }
   .filters label { flex-direction: column; align-items: stretch; gap: 3px; }
   .filters button[data-select] { padding-left: 7px; font-size: 13px; --select-inset: 23px; }
   .filters > button { grid-column: 1 / -1; }
   .presets button { flex: 1 1 40%; }
 }
+@media (max-width: 540px) {
+  .stats[data-long="true"] div:nth-child(-n+2) { grid-column: 1 / -1; padding-left: 0; border-left: 0; }
+}
 @media (max-width: 365px) {
   .head .actions button[type="button"] { flex: 1 1 auto; }
+  .stats strong { font-size: 17px; }
 }

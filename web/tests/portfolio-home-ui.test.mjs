@@ -10,6 +10,7 @@ import * as formatting from "../app/features/portfolio/formatting.ts";
 import { summarizePortfolioFeeds } from "../app/features/portfolio/portfolioFeedStatus.ts";
 import * as security from "../app/lib/security.ts";
 import * as workbench from "../app/lib/portfolioWorkbench.ts";
+import { buildPortfolioInsights } from "../app/lib/portfolioPresentation.ts";
 import { parseFearGaugeQuotes, parseGlobalIndexResponse, summarizeIndexBreadth, validSnapshot } from "../app/lib/globalIndexes.ts";
 import { parseNewsCsv } from "../app/lib/news.ts";
 import { buildSessionProfits } from "../app/lib/quoteEvidence.ts";
@@ -422,4 +423,89 @@ test("a retained close cannot unlock the refresh button until the current batch 
   await flush();
   assert.equal(next().disabled, false);
   cleanup();
+});
+
+test("研究复核区分估值与本次校验，空仓波动保留完整报价时钟", () => {
+  const { PortfolioDecisionBrief } = homeScope(["PortfolioDecisionBrief"]);
+  const latest = { status: "ready", date: asOf, time: "15:34:58", price: 8, previousClose: 8,
+    high: 9, low: 7, change: 0, changePct: 0, source: "样本", realtimeFetch: "ready" };
+  const render = raw => {
+    const summary = buildPortfolioInsights([bank], {}, { "000001": latest }, { "000001": raw });
+    assert.equal(summary.priced, 1);
+    return renderToStaticMarkup(PortfolioDecisionBrief({ summary }));
+  };
+  const old = render({ ...latest, realtimeFetch: "error", quoteRefreshFailed: true });
+  assert.match(old, /本次核验 0\/1 · 沿用 1 只/);
+  assert.match(old, /旧报价波动.*15:34:58/);
+  assert.doesNotMatch(old, /尚无可计算|尚未记录持仓|当日波动/);
+  const current = render(latest);
+  assert.match(current, /本次核验 1\/1.*当日波动.*15:34:58/);
+  assert.doesNotMatch(current, /沿用|旧报价|先记录持股/);
+});
+
+test("离线旧报道只进上次扫描，独立重试成功替换，迟到错误不覆盖", async () => {
+  const rows = title => "股票代码,新闻标题,发布时间,情绪倾向,原文链接,采集时间\n"
+    + `000001,${title},${asOf} 11:00:00,负面,https://example.test/report,${asOf} 11:12:13`;
+  let quotes = { "000001": { status: "ready", date: asOf, price: 9 } };
+  const late = Promise.withResolvers();
+  const replies = [rows("旧新闻"), null, late.promise, rows("新新闻")];
+  const { loadNews } = homeScope(["loadNews"], {
+    setQuotes: update => { quotes = update(quotes); }, parseNewsCsv,
+    requestPortfolioText: async () => replies.shift() ?? Promise.reject(new Error("offline")),
+  });
+  const run = () => loadNews(bank, new AbortController().signal);
+  const digest = () => workbench.buildPortfolioWorkbenchDigest([bank], {}, quotes);
+  await run();
+  assert.equal(digest().negativeNewsCount, 1);
+  await assert.rejects(run(), /offline/);
+  const failed = digest();
+  assert.equal(failed.newsCoverage.totalItems, 0);
+  assert.equal(failed.attentionNews.length, 0);
+  assert.equal(failed.negativeNewsCount, 0);
+  assert.equal(failed.previousScans[0].fetchedAt, asOf + " 11:12:13");
+  assert.equal(failed.previousNews[0].url, "https://example.test/report");
+  const stale = assert.rejects(run(), /迟到/);
+  await run();
+  late.reject(new Error("迟到"));
+  await stale;
+  assert.equal(digest().attentionNews[0].title, "新新闻");
+  assert.equal(digest().previousScans.length, 0);
+  assert.equal(digest().newsCoverage.ready, 1);
+});
+
+test("移除后离线加回同一证券，旧撤销动作即时消失，加回其他证券不影响撤销", async () => {
+  const { createAccountStorageClient } = await import("../app/lib/accountStorage.ts");
+  const { parseWatchlist } = await import("../app/lib/watchlist.ts");
+  const key = "ticklens.watchlist.v1", userId = "sample";
+  const addedAt = "2026-12-23T05:12:00Z";
+  const first = { ...bank, addedAt };
+  const other = { ...apple, addedAt };
+  const client = createAccountStorageClient(async (_, init) => {
+    if (init.method === "PUT") throw new Error("Failed to fetch");
+    return Response.json({ userId, entries: [{ key, value: JSON.stringify([first]), revision: 2, updatedAt: addedAt, mutationId: "earlier" }] });
+  });
+  await client.hydrate(userId);
+  let removed, current;
+  const setRemovedStock = update => { removed = typeof update === "function" ? update(removed) : update; };
+  const effect = body.statements.find(node => node.getText(home).includes("subscribeAccountStorageChanges(readWatchlist)"));
+  const { pendingWatchlistRemoval, removeStock } = homeScope(["pendingWatchlistRemoval", "removeStock"], {
+    watchlist: [first], holdings: {}, setRemovedStock, setQuotes() {}, setNotice() {},
+    watchlistStorageKey: key, getConfirmedAccountEntry: client.getConfirmedEntry,
+    saveWatchlist: value => { client.storage.setItem(key, JSON.stringify(value)); return true; },
+  });
+  vm.runInNewContext(ts.transpileModule(effect.getText(home), { compilerOptions: options }).outputText, {
+    window: { requestAnimationFrame() {} }, useEffect: run => run(), setRemovedStock, pendingWatchlistRemoval,
+    subscribeAccountStorageChanges: client.subscribeChanges, accountStorage: client.storage,
+    watchlistStorageKey: key, fxPreferenceStorageKey: "ticklens.fx.v1", parseWatchlist, setWatchlist: list => { current = list; },
+  });
+  removeStock(first);
+  assert.equal(removed.stock, first);
+  client.storage.setItem(key, JSON.stringify([other]));
+  assert.equal(removed.stock, first);
+  client.storage.setItem(key, JSON.stringify([{ ...first, addedAt: "2026-12-24T06:00:00Z" }, other]));
+  assert.equal(removed, null);
+  await assert.rejects(client.flush());
+  assert.equal(client.isPending(key), true);
+  assert.deepEqual(current.map(security.stockStorageKey), ["000001", "US:AAPL"]);
+  assert.equal(removed, null);
 });

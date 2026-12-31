@@ -14,6 +14,33 @@ export type NewsEvent = {
 export const recentNewsLimit = 30;
 export const historicalNewsLimit = 100;
 
+// Classify the representative article for reading only. The original keyword
+// score and every report remain available to historical, cutoff-based models.
+export function priceReportBasis(item: NewsItem): string {
+  if (item.eventType && item.eventType !== "其他事件") return "";
+  const text = `${item.title} ${item.summary ?? ""}`;
+  if (/公告|财报|营收|利润|业绩|出厂价|批发价|零售价|酒价|销量|销售额|成本|订单|辞职|离任|回购|分红|评级|调查|诉讼|\b(?:revenue|sales|profit|earnings|dividend|buyback|guidance)\b/i.test(text)) return "";
+  const terms = [...(item.positiveTerms ?? []), ...(item.negativeTerms ?? [])];
+  const priceTerm = /^(?:上涨|下跌|大涨|大跌|暴涨|暴跌|涨停|跌停|创新高|突破|record high|rally|rise|surge|jump|gain|soar|decline|fall|drop|slump|tumble|sell-off|dump)$/i;
+  if (!terms.every(term => priceTerm.test(term))) return "";
+  const direction = item.title.match(/上涨|下跌|大涨|大跌|暴涨|暴跌|涨停|跌停|收涨|收跌|涨超|跌超|[涨跌](?=\s*\d)|创(?:阶段|反弹|历史)?新[高低]|\b(?:ris(?:es?|ing)|rose|rall(?:y|ies)|jump|surge|gain|soar|fall|fell|decline|drop|slump|tumble|sell-off|dump)s?\b/gi);
+  if (!direction && !terms.length) return "";
+  if (!/股价|股票|板块|盘中|收盘|成交|涨跌|大盘|[％%]|\b(?:stocks?|shares?|market)\b/i.test(text)
+    && !direction?.some(term => /^(?:上涨|下跌|大涨|大跌|暴涨|暴跌|涨停|跌停|收涨|收跌)$/.test(term))) return "";
+  return [...new Set(terms.length ? terms : direction)].join(" / ");
+}
+
+export function displayNewsEvents(items: NewsItem[], filter: NewsSentiment | "全部", hidePrices: boolean) {
+  const events = groupNewsEvents(items, filter);
+  return filter === "全部" && !hidePrices ? events : events.filter(({ item }) => !priceReportBasis(item));
+}
+
+export function displayNewsCounts(items: NewsItem[]) {
+  const count = { 正面: 0, 中性: 0, 负面: 0, 行情报道: 0 };
+  for (const item of items) count[priceReportBasis(item) ? "行情报道" : item.sentiment]++;
+  return count;
+}
+
 // A representative article may be the first publication of an event. Report the
 // latest publication and actual search providers across all of its copies.
 export function newsCoverage(items: NewsItem[]) {

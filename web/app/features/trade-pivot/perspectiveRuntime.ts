@@ -35,8 +35,34 @@ function spaceColumns(element: HTMLElement) {
   style.textContent = `
     regular-table table tbody :is(.psp-tree-label, .psp-tree-leaf) { min-width: 166px !important; }
     regular-table table tbody td, regular-table table thead .psp-sort-enabled { padding-inline: 18px !important; }
+    @media (max-width: 720px) {
+      /* When the preset is chosen before WASM finishes loading, the last
+         corner cell still carries the width measured before these styles. */
+      regular-table table thead .rt-group-corner:has(+ .psp-sort-enabled),
+      regular-table table tbody :is(.psp-tree-label, .psp-tree-leaf) {
+        min-width: var(--trade-row-min, 166px) !important; padding-inline: 4px !important;
+      }
+      regular-table table tbody td, regular-table table thead .psp-sort-enabled { padding-inline: 6px !important; }
+    }
   `;
   grid.append(style);
+  // Keep the grid mounted at full width behind the drawer so opening settings
+  // does not squeeze the virtual viewport or discard its current row groups.
+  const drawer = document.createElement("style");
+  drawer.textContent = `
+    @media (max-width: 720px) {
+      #app_panel { position: relative; }
+      #app_panel > .split-panel-child:has(> #settings_panel) {
+        position: absolute !important; inset: 0 !important; z-index: 5;
+        width: 100% !important; max-width: none !important; background: var(--psp--background-color);
+      }
+      #app_panel:has(> .split-panel-child > #settings_panel) #main_column_container { visibility: hidden; }
+      #app_panel > .split-panel-divider { display: none !important; }
+      #settings_panel { width: 100% !important; max-width: none !important; }
+      #settings_close_button { left: auto !important; right: 2px; z-index: 5; }
+    }
+  `;
+  element.shadowRoot?.append(drawer);
 }
 
 export async function createGrid(host: HTMLElement, schema: GridSchema) {

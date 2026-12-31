@@ -1,0 +1,27 @@
+.picker {
+  width: min(440px, 100vw - 28px);
+  max-height: min(680px, 100dvh - 48px);
+  box-sizing: border-box;
+  padding: 18px;
+  color: var(--portfolio-text);
+  background: var(--portfolio-surface-solid);
+  border-radius: 16px;
+  border: 1px solid var(--portfolio-border);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.picker::backdrop { background: rgb(0 0 0 / .35); }
+.picker header, .picker section button { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.picker h2 { font-size: 18px; margin: 0; }
+.picker button {
+  color: var(--portfolio-blue);
+  min-height: 44px;
+  background: transparent;
+  font-size: 14px;
+  border: none;
+  cursor: pointer;
+}
+.picker input { width: 100%; padding: 10px; font-size: 16px; min-height: 44px; border-radius: 10px; }
+.picker p, .picker h3, .picker span { color: var(--portfolio-secondary); font-size: 13px; }
+.picker section button { width: 100%; text-align: start; overflow-wrap: anywhere; border-top: 1px solid var(--portfolio-border); }
+.picker button:is(:hover, :focus-visible) { background: var(--portfolio-muted-surface); }

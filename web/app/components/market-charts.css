@@ -1,4 +1,5 @@
 /* The viewport toolbar, line keys and crosshair belong to the main price chart. */
+#stock-market :is(.ohlc-ribbon, .focus-price) .is-flat { color: var(--apple-secondary); }
 .market-chart-frame {
   font-variant-numeric: tabular-nums;
   background: var(--apple-surface);
@@ -53,6 +54,87 @@
 .chart-inspection { position: relative; }
 .market-chart-frame .chart-stage:not(.is-dragging) canvas { cursor: crosshair; }
 .market-chart-frame .chart-stage canvas:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: -2px; }
+
+/* Markers are real buttons aligned with the canvas in CSS pixels. */
+.chart-stage .chart-event-marker,
+.realtime-canvas-wrap .minute-signal-marker {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 20px;
+  cursor: pointer;
+  font: 750 12px/1 var(--apple-font);
+  font-variant-numeric: tabular-nums;
+  touch-action: pan-y pinch-zoom;
+}
+.chart-stage .chart-event-marker { top: 17px; width: 24px; height: 28px; }
+.chart-event-marker span { width: 21px; line-height: 21px; border-radius: 50%; }
+.realtime-chart-frame .minute-marker-key {
+  color: var(--apple-secondary);
+  margin: 6px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.realtime-canvas-wrap .minute-signal-marker {
+  --ink: #ae2537;
+  min-width: 26px;
+  height: 26px;
+  padding-inline: 2px;
+  color: var(--ink);
+  border: 2px solid var(--ink);
+  background: var(--apple-surface);
+  box-shadow: 0 0 0 1px var(--apple-surface);
+}
+.minute-signal-marker[data-side="sell"] { --ink: #07674e; }
+:root[data-appearance="dark"] .minute-signal-marker { --ink: #ff9ca7; }
+:root[data-appearance="dark"] .minute-signal-marker[data-side="sell"] { --ink: #7aeabe; }
+.minute-signal-marker[data-status="已确认"] { background: var(--ink); color: var(--apple-surface); }
+.minute-signal-marker[data-status="形成中"] { border-style: dashed; }
+.minute-signal-marker[data-status="混合"] { border: 4px double var(--ink); padding-inline: 0; }
+.chart-marker-list {
+  margin: auto;
+  padding: 0 14px 10px;
+  width: min(92vw, 440px);
+  max-height: min(74dvh, 580px);
+  border: 1px solid var(--apple-border);
+  border-radius: var(--platform-panel-radius);
+  background: var(--apple-surface);
+  color: var(--apple-text);
+  font: 600 14px/1.5 var(--apple-font);
+  overscroll-behavior: contain;
+}
+.chart-marker-list::backdrop { background: #07142770; }
+.chart-marker-list header {
+  position: sticky;
+  top: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: var(--apple-surface);
+}
+.chart-marker-list button {
+  display: grid;
+  gap: 3px;
+  min-width: 44px;
+  min-height: 44px;
+  text-align: start;
+  align-items: center;
+  padding: 9px 4px;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: var(--apple-accent);
+  cursor: pointer;
+}
+.chart-marker-list > button { width: 100%; border-top: 1px solid var(--apple-border); }
+.chart-marker-list > button span { overflow-wrap: anywhere; font-weight: 400; color: var(--apple-text); }
+.chart-marker-list > button:hover { background: var(--apple-surface-soft); }
+.chart-marker-list button:focus-visible, .minute-signal-marker:focus-visible,
+.chart-event-marker:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: -1px; }
 
 .chart-line-readings {
   display: flex;
@@ -206,7 +288,7 @@
 .market-chart-frame .chart-stage { container-type: inline-size; }
 .market-chart-frame .chart-macd-readings {
   position: absolute;
-  top: calc(65% + 8px);
+  top: calc(var(--price-bottom, 65%) + 8px);
   inset-inline: 12px;
   height: 30px;
   display: flex;
@@ -241,6 +323,7 @@
 .market-chart-frame .chart-macd-readings b.is-up { color: var(--apple-rise); }
 .market-chart-frame .chart-macd-readings b.is-down { color: var(--apple-fall); }
 .market-chart-frame .chart-macd-date { margin-inline-start: auto; }
+.market-chart-frame .chart-stage .chart-oscillator-readings { inset-inline-start: 39px; }
 .market-chart-frame[data-lower-indicator="MACD"] .chart-float.chart-day-tooltip {
   top: 8px;
   gap: 6px;
@@ -267,4 +350,129 @@
     margin: 4px 8px 8px;
     box-shadow: none;
   }
+}
+
+.market-chart-frame .chart-quick-range,
+.kline-export {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.market-chart-frame .market-chart-control-actions { max-width: 100%; flex-wrap: wrap; }
+.market-chart-frame .chart-quick-range button,
+.expanded-market-chart > header button,
+#expanded-chart-settings button {
+  border-radius: 8px;
+  background: var(--apple-surface);
+  color: var(--apple-text);
+  border: 1px solid var(--apple-border-strong);
+  font: 600 13px var(--apple-font);
+  min-height: 36px;
+  padding-inline: 9px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.market-chart-frame .chart-quick-range button:is(:hover, [aria-pressed="true"]),
+#expanded-chart-settings button[aria-pressed="true"] {
+  color: var(--apple-accent);
+  border-color: currentColor;
+  background: var(--accent-soft);
+}
+.market-chart-frame .chart-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 8px 12px 0;
+  font-size: 12px;
+  color: var(--apple-secondary);
+  line-height: 1.4;
+}
+.chart-identity strong { display: inline-flex; align-items: center; gap: 5px; color: var(--apple-text); }
+.chart-identity strong i { width: 18px; height: 18px; background: center / contain no-repeat url("/trendsight-mark.svg"); }
+.chart-identity > span:last-child { margin-inline-start: auto; }
+.chart-card .kline-export {
+  width: 100%;
+  gap: 6px 14px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--apple-border);
+  font-size: 13px;
+}
+.kline-export output { color: var(--apple-secondary); font-variant-numeric: tabular-nums; }
+.kline-export label { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; }
+.kline-export input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--apple-accent); }
+.kline-export button:disabled { opacity: .6; }
+body:has(.expanded-market-chart[open]) { overflow: hidden; }
+.expanded-market-chart {
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  border: none;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--apple-surface);
+  color: var(--apple-text);
+}
+.expanded-market-chart::backdrop { background: var(--apple-surface); }
+.expanded-market-chart > header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 4px 10px;
+  background: var(--apple-surface);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+.expanded-market-chart > header strong { margin-inline-end: auto; }
+.expanded-market-chart > p {
+  font-size: 13px;
+  margin: 0;
+  padding: 4px 12px 8px;
+  line-height: 1.4;
+  color: var(--apple-secondary);
+}
+#expanded-chart-settings > div { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 12px; }
+.expanded-market-chart .chart-stage { height: clamp(360px, 100dvh - 340px, 940px); }
+@media (max-width: 820px) {
+  .market-chart-frame .chart-quick-range { width: 100%; }
+  .market-chart-frame .chart-quick-range button,
+  .expanded-market-chart > header button,
+  #expanded-chart-settings button { min-height: 44px; min-width: 44px; }
+  .market-chart-frame .chart-quick-range button { flex: 1; padding-inline: 1px; }
+  .chart-card .kline-export label { min-height: 44px; }
+  .expanded-market-chart .chart-stage { height: 360px; }
+  .expanded-market-chart .chart-line-readings {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    white-space: nowrap;
+    padding-block: 5px;
+  }
+  .expanded-market-chart .chart-hint { display: none; }
+  .expanded-market-chart .chart-line-readings > span { flex: 0 0 auto; }
+  .expanded-market-chart .chart-window-stats > span:first-child { font-size: 12px; }
+  .expanded-market-chart .market-chart-control-actions { gap: 6px 8px; }
+  .chart-card .chart-footer-controls .range-control {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: 100%;
+    min-width: 0;
+  }
+  .chart-card .range-control .dual-range { width: 100%; grid-column: 1 / -1; grid-row: 2; }
+  .chart-card .range-control > span:last-child { text-align: end; }
+}
+@media (max-width: 620px) {
+  #stock-market .study-toolbar .study-presets > small:first-of-type {
+    grid-column: span 2;
+    text-align: center;
+    color: var(--apple-secondary);
+    font-size: 12px;
+  }
+  #stock-market .study-toolbar .study-presets button:last-of-type { gap: 3px; justify-content: center; }
 }

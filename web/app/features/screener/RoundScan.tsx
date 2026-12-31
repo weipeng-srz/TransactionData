@@ -6,8 +6,9 @@ import type { ScreenerFeed } from "../../lib/screenerTypes";
 import { isValidScreenerFeed } from "./scanRecovery";
 import styles from "../../screener/screener.module.css";
 
-export default function RoundScan({ first, current, page, mainOnly, closed, onResult }: {
+export default function RoundScan({ first, current, page, mainOnly, autoMain, closed, onResult }: {
   first: ScreenerFeed; current: ScreenerFeed; page: number; mainOnly: boolean;
+  autoMain: boolean;
   closed: boolean;
   onResult: (feed: ScreenerFeed, page: number) => void;
 }) {
@@ -15,7 +16,7 @@ export default function RoundScan({ first, current, page, mainOnly, closed, onRe
   const autoStart = useRef<number | null>(null);
   const [progress, setProgress] = useState("");
   const [failure, setFailure] = useState("");
-  useEffect(() => () => { active.current?.abort(); active.current = null; }, [mainOnly, first]);
+  useEffect(() => () => { active.current?.abort(); active.current = null; }, [mainOnly, autoMain, first]);
   const [rate, setRate] = useState<number>();
   const { round, sampling } = current.diagnostics;
   const [now, setNow] = useState(() => Date.now());
@@ -27,17 +28,17 @@ export default function RoundScan({ first, current, page, mainOnly, closed, onRe
   const us = current.market === "US";
   const { pending, scored, total, skipped, retries, balanced } = scoringCoverage(current, mainOnly);
   const startMainBoard = useEffectEvent(() => {
-    if ((mainOnly || us) && round && sampling && balanced && round.completedPages === round.totalPages
+    if (((mainOnly && autoMain) || us) && round && sampling && balanced && round.completedPages === round.totalPages
       && Date.parse(round.expiresAt) > Date.now() && pending.length) void run(true);
   });
   useEffect(() => {
-    if (!mainOnly && !us) return;
+    if (!(mainOnly && autoMain) && !us) return;
     autoStart.current = window.setTimeout(startMainBoard, 400);
     return () => {
       if (autoStart.current != null) window.clearTimeout(autoStart.current);
       autoStart.current = null;
     };
-  }, [first, mainOnly, us]);
+  }, [first, mainOnly, autoMain, us]);
   if (!round || !sampling) return <p className={styles.scanUnavailable}>
     {current.diagnostics.analyzedCount ? "已评分结果仍可查看。" : ""}当前快照不支持补评，刷新可重新扫描。
   </p>;
@@ -124,7 +125,6 @@ export default function RoundScan({ first, current, page, mainOnly, closed, onRe
           <span> · 样本或口径不足 <strong>{skipped}</strong></span>
         </div>
         <div className={styles.roundCoverage}>
-          <progress max={total || 1} value={scored} aria-label="实际评分覆盖" />
           <span>覆盖 {balanced && total ? (scored / total * 100).toFixed(1) + "%" : "待核验"} · {estimate}
             {incomplete && " · 尚未完整覆盖，空结果仅适用于已评分样本"}</span>
         </div>
@@ -150,7 +150,7 @@ export default function RoundScan({ first, current, page, mainOnly, closed, onRe
       </summary>
       <ul>
         <li>已取得 {round.completedPages}/{round.totalPages} 页，按本轮已评分样本统一排名。{round.completedPages < round.totalPages && "补缺页将开启新的排名。"}</li>
-        <li>{us ? "报价页齐全后自动补评扩展门槛内的证券，可暂停。" : "主板模式在报价页齐全后自动连续评分，可暂停。"}</li>
+        <li>{us ? "报价页齐全后自动补评扩展门槛内的证券，可暂停。" : "板块仅筛选当前样本。选择“主板＋全部评分”组合预设后，报价页齐全时自动补评，可暂停。"}</li>
         {!closed && <li>{round.volatile ? "断点仅临时缓存，服务切换后可能需要刷新。" : "已提交批次可在服务端继续，后续批次需保持页面打开。"}剩余 {Math.max(0, Math.ceil((Date.parse(round.expiresAt) - now) / 1000))} 秒。</li>}
       </ul>
     </details>

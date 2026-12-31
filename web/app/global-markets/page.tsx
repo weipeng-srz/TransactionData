@@ -31,7 +31,8 @@ import MarketMap from "../features/global-markets/MarketMap";
 import USIndexTrend from "../features/global-markets/USIndexTrend";
 import IndexMacd from "../features/global-markets/IndexMacd";
 import MarketOverview from "../features/global-markets/MarketOverview";
-import { cashEvidence, type CashEvidence, fearTone, formatPrice, localCollectionTime, shanghaiHistorySource, shanghaiSource, signedPercent, tone } from "../features/global-markets/format";
+import MarketCardBoundary from "../features/global-markets/MarketCardBoundary";
+import { cashEvidence, type CashEvidence, fearTone, formatPrice, gaugeSource, localCollectionTime, shanghaiHistorySource, shanghaiSource, signedPercent, tone } from "../features/global-markets/format";
 import styles from "../features/global-markets/GlobalWorkspace.module.css";
 import "./global-markets.css";
 
@@ -65,7 +66,8 @@ export default function GlobalMarketsPage() {
   const [fetchedAt, setFetchedAt] = useState("");
   const [checkedAt, setCheckedAt] = useState(0);
   const [error, setError] = useState("");
-  const [preservedStock, setPreservedStock] = useState<ReturnType<typeof parseStockRoute>>(null);
+  const [paused, setPaused] = useState(false);
+  const [preservedStock, setPreservedStock] = useState<(NonNullable<ReturnType<typeof parseStockRoute>> & { tab?: string }) | null>(null);
   const [globalView, setGlobalView] = useWorkspaceView(globalViews, "overview", "view", globalAnchors);
   const [trend, setTrend] = useWorkspaceView(trendKeys, "shanghai", "index", trendAnchors, trendContext);
   const usTrend = US_INDEXES.find(index => index.id === trend);
@@ -108,6 +110,7 @@ export default function GlobalMarketsPage() {
   }, []);
 
   const refresh = useCallback(async (silent = false) => {
+    if (paused) return;
     // Optional histories can take longer than the 10 s polling interval.
     if (silent && requestRef.current && !requestRef.current.signal.aborted) return;
     requestRef.current?.abort();
@@ -144,16 +147,20 @@ export default function GlobalMarketsPage() {
       deadline.dispose();
       if (requestRef.current === controller) requestRef.current = null;
     }
-  }, []);
+  }, [paused]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      setPreservedStock(parseStockRoute(new URLSearchParams(window.location.search).get("stock")));
+      const params = new URLSearchParams(window.location.search);
+      const stock = parseStockRoute(params.get("stock"));
+      const tab = params.get("stockTab");
+      setPreservedStock(stock && { ...stock, tab: tab && ["overview", "market", "financials", "news", "models", "notes"].includes(tab) ? tab : undefined });
     }, 0);
     return () => window.clearTimeout(timer);
   }, []);
 
   useEffect(() => {
+    if (paused) return;
     const initialTimer = window.setTimeout(() => { void refresh(); }, 0);
     const stop = pollMarket(window, ["CN", "US"], 15_000, () => {
       if (document.visibilityState === "visible") void refresh(true);
@@ -170,7 +177,7 @@ export default function GlobalMarketsPage() {
       document.removeEventListener("visibilitychange", handleVisibility);
       requestRef.current?.abort();
     };
-  }, [refresh]);
+  }, [refresh, paused]);
 
   const quoteById = useMemo(() => new Map(quotes.map((quote) => [quote.id, quote])), [quotes]);
   const usQuoteById = useMemo(() => new Map(usQuotes.map((quote) => [quote.id, quote])), [usQuotes]);
@@ -178,16 +185,19 @@ export default function GlobalMarketsPage() {
     () => summarizeIndexBreadth(quotes, usQuotes, fetchedAt ? new Date(fetchedAt) : null, new Date(checkedAt)),
     [quotes, usQuotes, fetchedAt, checkedAt],
   );
-  const { open: openMarketMoves, snapshot, venues, statuses, staleOpenIds, includedIds, nextCheckAt, pressure } = breadth;
+  const { open: openMarketMoves, snapshot, venues, nextCheckAt, pressure } = breadth;
+  const statuses = breadth.statuses ?? new Map<string, string>();
+  const staleOpenIds = breadth.staleOpenIds ?? new Set<string>();
+  const includedIds = breadth.includedIds ?? new Set<string>();
   // Re-evaluate a retained snapshot at the next quote or session boundary,
   // even when fetching is slow or failing. Never refresh its collection time.
   useEffect(() => {
-    if (nextCheckAt == null) return;
+    if (paused || nextCheckAt == null) return;
     const timer = window.setTimeout(() => {
       if (document.visibilityState === "visible") setCheckedAt(Date.now());
     }, Math.max(0, nextCheckAt - Date.now()));
     return () => window.clearTimeout(timer);
-  }, [nextCheckAt, checkedAt]);
+  }, [nextCheckAt, checkedAt, paused]);
   const hasMarketData = quotes.length + usQuotes.length > 0;
   const loading = feedState === "loading" || feedState === "refreshing";
   const pendingStatus = loading ? "等待行情" : "暂无行情";
@@ -229,7 +239,7 @@ export default function GlobalMarketsPage() {
     snapshot.missing > 0 && `现货涨跌幅缺 ${snapshot.missing} 项`,
     staleMoves.length > 0 && `${staleMoves.length} 项开市报价待核验`,
   ].filter(Boolean).join(" · ");
-  const feedStatus = loading ? "正在更新行情"
+  const feedStatus = paused ? "更新已暂停 · 快照可能过期" : loading ? "正在更新行情"
     : error ? hasMarketData ? "暂用上次行情" : "行情连接异常"
       : coverageIssue || "行情已更新";
 
@@ -239,20 +249,35 @@ export default function GlobalMarketsPage() {
         activePage="global"
         currentStockCode={preservedStock?.code}
         currentStockMarket={preservedStock?.market}
+        currentStockTab={preservedStock?.tab}
         appearance={appearance}
         onToggleAppearance={toggleAppearance}
-        statusText={fetchedAt ? `${feedLabel(feedState)} · ${formatFetchedAt(fetchedAt)}` : feedLabel(feedState)}
+        statusText={fetchedAt ? `${paused ? "已暂停" : feedLabel(feedState)} · ${formatFetchedAt(fetchedAt)}` : feedLabel(feedState)}
       />
       <main className={`app-shell global-page-shell ${styles.shell}`}>
       <div className="app-workspace-shell global-main">
         <header className="global-workspace-heading">
-          <h1>全球市场</h1>
+          <div className={styles.marketTitle}>
+            <h1>全球市场</h1>
+            {preservedStock && <a href={`/?stock=${encodeURIComponent(stockRouteKey(preservedStock))}${preservedStock.tab ? "&tab=" + preservedStock.tab : ""}`}>返回 {preservedStock.code} 研究</a>}
+          </div>
           <div className="global-heading-actions">
-            <div className={`global-heading-status ${error || (hasMarketData && coverageIssue) ? "has-error" : ""}`}>
+            <div className={`global-heading-status ${paused || error || (hasMarketData && coverageIssue) ? "has-error" : ""}`}>
               <strong role="status"><i aria-hidden="true" />{feedStatus}</strong>
-              <small>{fetchedAt ? `采集 ${formatFetchedAt(fetchedAt)}（本地时间）· 按交易时段刷新` : "可见时按交易时段自动刷新"}</small>
+              <small>{fetchedAt ? `采集 ${formatFetchedAt(fetchedAt)} · ${paused ? "时段与广度以暂停时为准" : "按交易时段刷新"}` : "可见时按交易时段自动刷新"}</small>
             </div>
-            <button
+            <div className={styles.feedControls}>
+            <button type="button" className={styles.pause} disabled={!hasMarketData} onClick={() => {
+              if (paused) {
+                setCheckedAt(Date.now());
+                setPaused(false);
+              } else {
+                requestRef.current?.abort();
+                setFeedState(error ? "error" : "live");
+                setPaused(true);
+              }
+            }}>{paused ? "恢复更新" : "暂停更新"}</button>
+            {!paused && <button
               className="global-mobile-refresh"
               type="button"
               disabled={loading}
@@ -265,29 +290,36 @@ export default function GlobalMarketsPage() {
                 <path d="M20 10a8 8 0 0 0-14-3L4 10m0-6v6h6m-6 4a8 8 0 0 0 14 3l2-3m0 6v-6h-6" />
               </svg>
               {loading ? "更新中…" : "刷新行情"}
-            </button>
+            </button>}
+            </div>
           </div>
         </header>
         <WorkspaceTabs id="global" label="全球市场视图" tabs={globalTabs} value={globalView} onChange={setGlobalView} />
-        {error ? <div className="global-error" role="status"><strong>{hasMarketData ? "刷新失败，已保留上次行情" : "暂时无法获取行情"}</strong><span>{error} · 稍后自动重试</span></div> : null}
+        {error ? <div className="global-error" role="status"><strong>{hasMarketData ? "刷新失败，已保留上次行情" : "暂时无法获取行情"}</strong><span>{error} · {paused ? "恢复更新后重试" : "稍后自动重试"}</span></div> : null}
         {historyIssues.length > 0 && <div className="global-error" role="status"><strong>历史数据提示</strong><ul>{historyIssues.map(issue => <li key={issue}>{issue}</li>)}</ul></div>}
 
         <WorkspacePanel id="global" view="overview" active={globalView}>
+          <MarketCardBoundary name="市场概览" snapshot={fetchedAt} onRetry={() => void refresh()}>
           <MarketOverview loading={loading} hasMarketData={hasMarketData} open={openMarketMoves} snapshot={snapshot}
             pendingCalendars={[...statuses.values()].filter((status) => status === "日历待核验").length}
             venues={venues} rankedMoves={rankedMoves} missingMoves={missingMoves} staleMoves={staleMoves}
             includedMoves={includedMoves} closedMoves={closedMoves}
             retained={retained} shanghaiQuote={shanghaiQuote} shanghaiHistory={shanghaiHistory} usFearGauge={usFearGauge} />
+          </MarketCardBoundary>
         </WorkspacePanel>
 
         <WorkspacePanel id="global" view="regions" active={globalView}>
         <section id="global-regions" className={`global-region-board ${styles.regions}`} aria-label="全球指数行情列表" tabIndex={-1}>
           <nav className="global-region-jumps" aria-label="选择市场区域"><span>按区域查看</span><a href="#a-share-indexes">A 股</a><a href="#us-indexes">美股核心</a><a href="#americas-indexes">美洲</a><a href="#europe-indexes">欧洲</a><a href="#asia-indexes">亚太</a></nav>
           <section id="a-share-indexes" className="global-a-share-board" aria-label="A股核心指数行情" tabIndex={-1}>
+            <MarketCardBoundary name="A 股行情" snapshot={fetchedAt} onRetry={() => void refresh()}>
             <RegionPanel evidenceById={evidenceById} statuses={statuses} region="A股" definitions={GLOBAL_INDEXES.filter((item) => item.region === "A股")} quoteById={quoteById} pressure={pressure} feedState={feedState} onRetry={() => void refresh()} />
+            </MarketCardBoundary>
           </section>
+          <MarketCardBoundary name="美股行情" snapshot={fetchedAt} onRetry={() => void refresh()}>
           <USMarketPanel fetchedAt={fetchedAt} currentPhase={statuses.get("dow")} quotes={usQuotes} evidenceById={evidenceById} checkedAt={checkedAt} fearGauge={usFearGauge} feedState={feedState} onRetry={() => void refresh()}
             stockKey={preservedStock && stockRouteKey(preservedStock)}
+            stockTab={preservedStock?.tab}
             onOpenTrend={(id) => {
               setTrend(id);
               // The link is now hidden. Keep keyboard navigation with the selected index.
@@ -298,26 +330,33 @@ export default function GlobalMarketsPage() {
                 choice.parentElement?.scrollIntoView({ block: "start", behavior: "instant" });
               });
             }} />
+          </MarketCardBoundary>
           {(["美洲", "欧洲", "亚太"] as GlobalRegion[]).map((region) => (
-            <RegionPanel evidenceById={evidenceById} statuses={statuses} key={region} region={region} definitions={GLOBAL_INDEXES.filter((item) => item.region === region)} quoteById={quoteById} feedState={feedState} onRetry={() => void refresh()} />
+            <MarketCardBoundary key={region} name={region + "行情"} snapshot={fetchedAt} onRetry={() => void refresh()}>
+              <RegionPanel evidenceById={evidenceById} statuses={statuses} region={region} definitions={GLOBAL_INDEXES.filter((item) => item.region === region)} quoteById={quoteById} feedState={feedState} onRetry={() => void refresh()} />
+            </MarketCardBoundary>
           ))}
         </section>
         </WorkspacePanel>
 
         <WorkspacePanel id="global" view="trend" active={globalView}>
+          <MarketCardBoundary name="指数趋势" snapshot={fetchedAt} onRetry={() => void refresh()}>
           <div className={styles.trendSwitch} role="group" aria-label="选择指数">
             {trendKeys.map(id => <button key={id} id={`global-index-${id}`} type="button" aria-pressed={trend === id}
               onClick={() => setTrend(id)}>{trendLabels[id]}</button>)}
           </div>
-          {usTrend ? <USIndexTrend key={usTrend.id} index={usTrend} active={globalView === "trend"} refresh={historyRefresh}>
+          {usTrend ? <USIndexTrend key={usTrend.id} index={usTrend} active={globalView === "trend" && !paused} paused={paused} refresh={historyRefresh}>
             {(candles, source) => <FearKlineChart key={usTrend.id + candles.at(-1)?.date} candles={candles} feedState="live"
               onRetry={() => setHistoryRefresh(value => value + 1)}
               instrument={{ id: usTrend.id, code: usTrend.code, name: usTrend.name, source }} />}
           </USIndexTrend> : <ShanghaiIndexPanel quote={shanghaiQuote} key={`shanghai-${shanghaiHistory.length}`} candles={shanghaiHistory} feedState={feedState} onRetry={() => void refresh()} />}
+          </MarketCardBoundary>
         </WorkspacePanel>
 
         <WorkspacePanel id="global" view="map" active={globalView}>
-          <MarketMap mappedMarkets={mappedMarkets} loading={loading && !hasMarketData} />
+          <MarketCardBoundary name="市场地图" snapshot={fetchedAt} onRetry={() => void refresh()}>
+            <MarketMap mappedMarkets={mappedMarkets} loading={loading && !hasMarketData} />
+          </MarketCardBoundary>
         </WorkspacePanel>
 
 
@@ -684,10 +723,17 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
   );
 }
 
-function USMarketPanel({ quotes, evidenceById, checkedAt, fearGauge, feedState, onRetry, fetchedAt, currentPhase, stockKey, onOpenTrend }: {
+function UnavailableQuote({ id, name, onRetry }: { id: string; name: string; onRetry: () => void }) {
+  return <article className={styles.cardIssue} id={`quote-${id}`} tabIndex={-1}>
+    <span>{name} · 市场状态缺失</span>
+    <button type="button" onClick={onRetry}>重试{name}</button>
+  </article>;
+}
+
+function USMarketPanel({ quotes, evidenceById, checkedAt, fearGauge, feedState, onRetry, fetchedAt, currentPhase, stockKey, stockTab, onOpenTrend }: {
   fetchedAt: string; currentPhase?: string; quotes: USIndexSessionQuote[]; evidenceById: Map<string, CashEvidence>; checkedAt: number;
   fearGauge?: FearGaugeQuote; feedState: FeedState; onRetry: () => void;
-  stockKey: string | null; onOpenTrend: (id: typeof trendKeys[number]) => void;
+  stockKey: string | null; stockTab?: string; onOpenTrend: (id: typeof trendKeys[number]) => void;
 }) {
   const quoteById = new Map(quotes.map((quote) => [quote.id, quote]));
   const phase = quotes[0]?.phase;
@@ -711,7 +757,8 @@ function USMarketPanel({ quotes, evidenceById, checkedAt, fearGauge, feedState, 
           const spotValue = quote?.cashPrice;
           const spotChangePct = quote?.cashChangePct;
           const spotLabel = quote?.phase === "盘中" ? "现货指数" : quote?.closeLabel;
-          const evidence = evidenceById.get(definition.id)!;
+          const evidence = evidenceById?.get(definition.id);
+          if (!evidence || evidence.statusMissing) return <UnavailableQuote key={definition.id} {...definition} onRetry={onRetry} />;
           const issue = usesProxy && quote ? currentProxyIssue(quote, asOf)
             : shifted || quote?.phaseIssue === "休市" ? null : quote?.phaseIssue;
           return (
@@ -739,7 +786,7 @@ function USMarketPanel({ quotes, evidenceById, checkedAt, fearGauge, feedState, 
               {usesProxy && <small className="global-us-quote-time">代理时间 {quote?.phaseUpdatedAt || "未知"}{quote?.phase === "夜盘" && quote.phaseUpdatedAt ? " 北京时间" : ""}</small>}
               {issue && <small className="global-quote-warning">{usesProxy && "代理 · "}{issue}</small>}
               {trendId && <a className={styles.trendLink} aria-label={`查看${definition.name}日 K 与 MACD`}
-                href={`/global-markets?view=trend&index=${trendId}${stockKey ? "&stock=" + encodeURIComponent(stockKey) : ""}`}
+                href={`/global-markets?view=trend&index=${trendId}${stockKey ? "&stock=" + encodeURIComponent(stockKey) : ""}${stockTab ? "&stockTab=" + stockTab : ""}`}
                 onClick={(event) => {
                   if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
                   event.preventDefault();
@@ -755,7 +802,7 @@ function USMarketPanel({ quotes, evidenceById, checkedAt, fearGauge, feedState, 
 }
 
 function RegionPanel({ region, definitions, statuses, evidenceById, quoteById, pressure, feedState, onRetry }: { region: GlobalRegion; definitions: typeof GLOBAL_INDEXES; statuses: Map<string, string>; evidenceById: Map<string, CashEvidence>; quoteById: Map<string, GlobalIndexQuote>; pressure?: ASharePressure; feedState: FeedState; onRetry: () => void }) {
-  const phases = definitions.map((definition) => statuses.get(definition.id));
+  const phases = definitions.map((definition) => statuses?.get(definition.id));
   const open = phases.filter((phase) => phase === "交易中").length;
   const waiting = feedState === "loading" || feedState === "refreshing";
   const coverage = definitions.filter(({ id }) => Number.isFinite(quoteById.get(id)?.changePct)).length;
@@ -769,7 +816,8 @@ function RegionPanel({ region, definitions, statuses, evidenceById, quoteById, p
       <div className="global-index-list">
         {definitions.map((definition) => {
           const quote = quoteById.get(definition.id);
-          const evidence = evidenceById.get(definition.id)!;
+          const evidence = evidenceById?.get(definition.id);
+          if (!evidence || evidence.statusMissing) return <UnavailableQuote key={definition.id} {...definition} onRetry={onRetry} />;
           return (
             <article id={`quote-${definition.id}`} tabIndex={-1} key={definition.id}>
               <div>
@@ -805,7 +853,7 @@ function FearGaugeCard({ gauge, pressure, market, feedState, onRetry }: { gauge?
         {gauge?.changePct == null ? null : <em className={tone(gauge.changePct)}>{signedPercent(gauge.changePct)}</em>}
       </div>
       <p>{gauge?.description ?? pressure?.description ?? (waiting ? "正在获取并计算最新市场压力数据。" : "本次未获取到可用压力指标，请稍后刷新行情。")}</p>
-      <small>{pressure?.stamp ?? (gauge ? `${gauge.source} · ${gauge.updatedAt}` : "行情时间 —")}</small>
+      <small>{pressure?.stamp ?? (gauge ? gaugeSource(gauge) : "行情时间 —")}</small>
       {market === "A股" && gauge ? (
         <div className="global-fear-scale" aria-label={`A股市场压力温度 ${gauge.value.toFixed(1)} 分，满分 100`}>
           <div><i style={{ width: `${Math.max(0, Math.min(100, gauge.value))}%` }} /></div>
@@ -1084,5 +1132,5 @@ function volumeState(value: number) { return value > 5 ? "放量" : value < -5 ?
 function volumeStateTone(value: string | undefined) { return value === "放量" ? "is-volume-up" : value === "缩量" ? "is-volume-down" : "is-flat"; }
 function formatAmountHundredMillion(value: number) { return new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 0 }).format(value / 100_000_000); }
 function formatFetchedAt(value: string) {
-  return new Date(value).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+  return new Date(value).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23", timeZoneName: "shortOffset" });
 }

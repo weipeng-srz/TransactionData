@@ -20,6 +20,7 @@ import {
 import type { RealtimeMinuteCandle, RealtimeSnapshot } from "../lib/realtimeMarket";
 import type { RealtimeGuidePoint } from "../lib/realtimeSignals";
 import { calculateMacd, formatGuide, guideSymbol } from "../lib/market";
+import { minuteGuideGroups, minuteGuideState } from "../lib/chartPresentation";
 import { inspectMinuteSignals, type MinuteSignalSeries } from "../lib/signalEvidence";
 import { describeUSMinuteCoverage, minuteIssueText, realtimePollDelay, type MinuteIssue } from "../lib/minuteQuality";
 import { describeQuote, exchangeClock } from "../lib/quoteEvidence";
@@ -430,7 +431,6 @@ function MinuteCandlestickChart({
     sessionEntries.filter(({ index }) => index >= range.from && index <= range.to),
   [fixedCnSession, range.from, range.to, sessionEntries]);
   const visibleCandles = useMemo(() => visibleEntries.map((entry) => entry.candle), [visibleEntries]);
-  const visibleGuides = useMemo(() => visibleEntries.map(({ index }) => guidePoints[index]), [visibleEntries, guidePoints]);
   const sessionMinuteOffsets = useMemo(
     () => ({ fixedCnSession, offsets: visibleEntries.map((entry) => entry.minuteOffset) }),
     [fixedCnSession, visibleEntries],
@@ -441,6 +441,16 @@ function MinuteCandlestickChart({
   );
   // A missing minute can arrive on the next poll. Keep inspection on its timestamp.
   // Keyboard inspection follows the latest close, while a pointer fixes the screen row.
+  const guideGroups = useMemo(() => paused ? [] : minuteGuideGroups(visibleEntries, guidePoints, plot),
+    [guidePoints, paused, plot, visibleEntries]);
+  const [guideTime, setGuideTime] = useState("");
+  const guideDialog = useRef<HTMLDialogElement>(null);
+  const openGuides = guideGroups.find(group => group.items[0].time === guideTime);
+  useEffect(() => {
+    const dialog = guideDialog.current;
+    if (openGuides && !dialog?.open) dialog?.showModal();
+    else if (!openGuides && dialog?.open) dialog.close();
+  }, [openGuides]);
   const hover = useMemo(() => {
     if (!selection) return null;
     const localIndex = visibleEntries.findIndex(entry => entry.candle.time === selection.time);
@@ -453,7 +463,7 @@ function MinuteCandlestickChart({
     return { index, localIndex, x: plot.x(localIndex), y, price };
   }, [plot, selection, visibleEntries]);
   const hoveredCandle = hover ? candles[hover.index] : null;
-  const hoveredGuide = hover ? guidePoints[hover.index] : null;
+  const hoveredGuide = hover && !paused ? guidePoints[hover.index] : null;
   const macdEntry = hover ? visibleEntries[hover.localIndex] : selection ? undefined : visibleEntries.at(-1);
   const closingAuction = useMemo(
     () => cnClosingAuction(fixedCnSession ? candles : [], cnReview.closed, cnReview.stale),
@@ -510,7 +520,6 @@ function MinuteCandlestickChart({
     const grid = styles.getPropertyValue("--apple-border").trim() || "rgba(0,0,0,.08)";
     const surface = styles.getPropertyValue("--apple-elevated").trim() || "#fff";
     const accent = styles.getPropertyValue("--apple-accent").trim() || "#0071e3";
-    const warning = styles.getPropertyValue("--apple-warning").trim() || "#ff9f0a";
     if (!visibleCandles.length) {
       context.fillStyle = text;
       context.font = "13px system-ui";
@@ -671,26 +680,6 @@ function MinuteCandlestickChart({
       text, grid, up, down, dif: appearance === "dark" ? "#ffc162" : "#af6900", dea: appearance === "dark" ? "#85b0ff" : "#2454d6",
     });
 
-    visibleGuides.forEach((guide, index) => {
-      if (!guide || !visibleCandles[index]) return;
-      const candle = visibleCandles[index];
-      const markerX = x(index);
-      const markerY = guide.type === "buy"
-        ? Math.min(priceBottom - 9, y(candle.low) + 16)
-        : Math.max(top + 9, y(candle.high) - 16);
-      context.globalAlpha = guide.provisional ? 0.58 : 1;
-      const weakBuy = guide.confidence === "watch";
-      context.fillStyle = weakBuy ? warning : guide.type === "buy" ? up : down;
-      context.beginPath();
-      context.arc(markerX, markerY, 8, 0, Math.PI * 2);
-      context.fill();
-      context.globalAlpha = 1;
-      context.fillStyle = "#fff";
-      context.textAlign = "center";
-      context.font = "800 8px ui-monospace, Menlo, monospace";
-      context.fillText(guideSymbol(guide), markerX, markerY + 3);
-    });
-
     context.fillStyle = text;
     context.textAlign = "center";
     context.font = "11px ui-monospace, Menlo, monospace";
@@ -750,7 +739,7 @@ function MinuteCandlestickChart({
       context.textAlign = "left";
       context.fillText(`${hoverChangePct > 0 ? "+" : ""}${hoverChangePct.toFixed(2)}%`, rightBadgeX + 7, hover.y + 4);
     }
-  }, [appearance, fixedCnSession, hover, market, plot, previousClose, priceDigits, quote.change, quote.changePct, quote.price, referenceLabel, size, visibleCandles, visibleEntries, visibleGuides]);
+  }, [appearance, fixedCnSession, hover, market, plot, previousClose, priceDigits, quote.change, quote.changePct, quote.price, referenceLabel, size, visibleCandles, visibleEntries]);
 
   const pointFromIndex = (index: number): HoverPoint => {
     return { time: candles[index].time };
@@ -817,6 +806,7 @@ function MinuteCandlestickChart({
         <strong className={quoteDirection}>{quote.price.toFixed(priceDigits)}</strong>
         <em className={quoteDirection}>{quote.change >= 0 ? "+" : ""}{quote.change.toFixed(priceDigits)} · {quote.changePct >= 0 ? "+" : ""}{quote.changePct.toFixed(2)}%</em>
       </div>
+      {guideGroups.length > 0 && <p className="minute-marker-key">实心 已确认 · 空心 观察 · 虚线 形成中 · 双框 混合<br />点按 B / S 查看各分钟，× 后为条数</p>}
       <div className="realtime-chart-inspection">
         <div className={`realtime-canvas-wrap ${fixedCnSession ? "is-fixed-session" : ""} ${isDragging ? "is-dragging" : ""}`} ref={wrapRef}>
         <canvas
@@ -939,6 +929,28 @@ function MinuteCandlestickChart({
         onFocus={() => { if (!hover && visibleEntries.length) setHover(pointFromIndex(visibleEntries.at(-1)?.index ?? 0)); }}
         onKeyDown={handleKeyDown}
         />
+        {guideGroups.map(({ x, y, items, side, state }) => {
+          const { guide, time } = items[0];
+          const label = items.length === 1 ? guideSymbol(guide) : (side === "buy" ? "B" : "S") + "×" + items.length;
+          return <button type="button" key={time} className="minute-signal-marker" style={{ left: x, top: y }}
+            data-side={side} data-status={state} aria-haspopup="dialog" onClick={() => setGuideTime(time)}
+            aria-label={`${time} 起 ${side === "buy" ? "买" : "卖"}点 ${items.length} 条 · ${state}`}>{label}</button>;
+        })}
+        <dialog className="chart-marker-list" ref={guideDialog} aria-label="分钟信号明细" onClose={() => setGuideTime("")}>
+          <header>分钟信号 · {openGuides?.items.length} 条
+            <button type="button" onClick={() => guideDialog.current?.close()}>关闭</button>
+          </header>
+          {openGuides?.items.map(({ guide, index, state, time }) => (
+            <button key={time} type="button" onClick={() => {
+              guideDialog.current?.close();
+              canvasRef.current?.focus({ preventScroll: true });
+              setHover(pointFromIndex(index));
+            }}>
+              <strong>{time} · {formatGuide(guide)} · {state}</strong>
+              <span>{guide.reasons.join(" · ")}</span>
+            </button>
+          ))}
+        </dialog>
         {visibleEntries.length > 0 && (
           <div className="minute-macd-legend" data-compact={size.width < 620} data-tight={size.width < 390}
             style={{ top: plot.volumeBottom + 6, height: plot.macdTop - plot.volumeBottom - 12 }}>
@@ -966,7 +978,7 @@ function MinuteCandlestickChart({
             {fixedCnSession && <p>{describeCnMinuteBar(hoveredCandle, hover.index < candles.length - 1, cnReview)}</p>}
             <div><span>开 <b>{quotePrice(hoveredCandle.open, market)}</b></span><span>高 <b>{quotePrice(hoveredCandle.high, market)}</b></span><span>低 <b>{quotePrice(hoveredCandle.low, market)}</b></span><span>收 <b>{quotePrice(hoveredCandle.close, market)}</b></span></div>
             <footer><span>量 {compact(hoveredCandle.volume)}</span><span>额 {market === "US" && !hoveredCandle.amount ? "未提供" : compact(hoveredCandle.amount)}</span></footer>
-            {hoveredGuide ? <p className={hoveredGuide.confidence === "watch" ? "" : hoveredGuide.type === "buy" ? "is-up" : "is-down"} style={hoveredGuide.confidence === "watch" ? { color: "var(--apple-warning)" } : undefined}><b>{formatGuide(hoveredGuide)}</b> {hoveredGuide.reasons.join(" · ")}{hoveredGuide.provisional ? " · 形成中" : hoveredGuide.confidence === "watch" ? " · 观察" : " · 已确认"}</p> : null}
+            {hoveredGuide ? <p className={hoveredGuide.confidence === "watch" ? "" : hoveredGuide.type === "buy" ? "is-up" : "is-down"} style={hoveredGuide.confidence === "watch" ? { color: "var(--apple-warning)" } : undefined}><b>{formatGuide(hoveredGuide)}</b> {hoveredGuide.reasons.join(" · ")} · {minuteGuideState(hoveredGuide)}</p> : null}
           </div>
         ) : null}
       </div>

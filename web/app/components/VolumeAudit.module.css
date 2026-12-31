@@ -1,0 +1,25 @@
+.audit {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.audit summary { color: var(--apple-accent); cursor: pointer; }
+.form, .form label { display: grid; gap: 6px; min-width: 0; }
+.form { gap: 10px; margin-top: 10px; }
+.form input {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px;
+  color: inherit;
+  font: inherit;
+}
+.form span { color: var(--apple-secondary); }
+.form output { font-weight: 600; }

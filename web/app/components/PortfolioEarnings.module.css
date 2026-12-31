@@ -157,6 +157,9 @@
 .caption { margin: 12px 0 0; font-size: 13px; line-height: 1.65; color: var(--portfolio-secondary); }
 
 .scale { margin: 5px 0 0; color: var(--portfolio-secondary); font-size: 13px; overflow-wrap: anywhere; }
+.lifetime { margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid var(--portfolio-border); }
+.lifetime p { font-size: 14px; margin: 6px 0 0; overflow-wrap: anywhere; }
+.snapshot summary { cursor: pointer; color: var(--portfolio-blue); min-height: 44px; align-content: center; }
 .monthList { max-height: 320px; overflow-y: auto; margin-top: 12px; scroll-padding-block: 8px; }
 .monthList button {
   width: 100%;

@@ -213,11 +213,32 @@
 }
 .candidates button:hover { background: var(--apple-surface-soft); }
 .candidates button[aria-pressed=true] { border-color: var(--apple-accent); background: var(--accent-soft); }
+.candidateRow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px; }
+.candidateRow > button:first-child { min-width: 0; }
+.candidates .rowAdd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding-inline: 8px;
+  min-height: 44px;
+  color: var(--apple-accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+  white-space: nowrap;
+}
 .banner .candidates button:focus-visible { outline-offset: -3px; }
 .symbol { font-weight: 640; color: var(--apple-accent); }
 .candidates small { grid-column: 1 / -1; color: var(--apple-secondary); font-size: 12px; }
 .suggestionActions { display: flex; gap: 8px; }
-.suggestionActions button { flex: 1; min-height: 38px; }
+.suggestionActions button {
+  flex: 1;
+  min-height: 38px;
+  min-width: 0;
+  padding: 7px 5px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.suggestionActions button span { display: block; margin-top: 2px; font: 500 12px/1.35 var(--apple-font); }
 
 .bannerActions { display: flex; align-items: center; gap: 10px; justify-content: flex-end; }
 .accountLink { gap: 8px; padding-inline: 7px; }

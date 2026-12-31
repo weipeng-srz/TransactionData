@@ -6,7 +6,10 @@ import React from "react";
 import * as jsxRuntime from "react/jsx-runtime";
 import ts from "typescript";
 import * as journal from "../app/lib/tradingJournal.ts";
+import * as networkRecovery from "../app/lib/networkRecovery.ts";
 import * as tradeIntel from "../app/lib/tradeIntel.ts";
+import * as journalImport from "../app/lib/journalImport.ts";
+import * as backupFiles from "../app/lib/backupFiles.ts";
 import * as security from "../app/lib/security.ts";
 import { currentObservationQuote } from "../app/features/review/useReviewQuotes.ts";
 import * as reviewTags from "../app/features/review/reviewTags.ts";
@@ -41,6 +44,7 @@ function workspace(accountStorage = memoryStorage(), href = "https://example.tes
   let dirty = true;
   let tree;
   let userId = "alice";
+  let sync = {}, pending = new Set();
   let flush = async () => {};
   const location = { href };
   const history = { state: null, replaceState(_state, _title, url) { location.href = String(url); } };
@@ -75,7 +79,7 @@ function workspace(accountStorage = memoryStorage(), href = "https://example.tes
     exports, Date, Intl, URL, Blob, structuredClone, Error,
     document: { title: "", createElement: () => ({ click() {} }) },
     window: {
-      location, history, confirm: () => confirmResult,
+      location, history, confirm: message => typeof confirmResult === "function" ? confirmResult(message) : confirmResult,
       addEventListener: (name, listener) => listeners.set(name, listener),
       removeEventListener: (name, listener) => { if (listeners.get(name) === listener) listeners.delete(name); },
     },
@@ -89,9 +93,13 @@ function workspace(accountStorage = memoryStorage(), href = "https://example.tes
       if (name === "../../components/AppSelect") return { AppSelect: "AppSelect", SelectOption: "SelectOption" };
       if (name.endsWith(".css")) return { default: new Proxy({}, { get: (_, key) => key }) };
       if (name === "../../lib/tradingJournal") return journal;
+      if (name === "../../lib/networkRecovery") return networkRecovery;
       if (name === "../../lib/tradeIntel") return tradeIntel;
+      if (name === "../../lib/journalImport") return journalImport;
+      if (name === "../../lib/backupFiles") return backupFiles;
       if (name === "../../lib/accountStorage") return {
-        accountStorage, flushAccountStorageKey: () => flush(), getAccountStorageStatus: () => ({ userId }),
+        accountStorage, flushAccountStorageKey: () => flush(), getAccountStorageStatus: () => ({ userId, ...sync }),
+        getConfirmedAccountEntry: (key) => ({ key, value: accountStorage.getItem(key) }), isAccountStorageKeyPending: key => pending.has(key),
         subscribeAccountStorageChanges: (listener) => { listeners.set("account-storage", listener); return () => listeners.delete("account-storage"); },
       };
       if (name === "../../lib/security") return security;
@@ -129,6 +137,7 @@ function workspace(accountStorage = memoryStorage(), href = "https://example.tes
     async flushDraft() { settle(); const callbacks = [...timers.values()]; timers.clear(); await Promise.all(callbacks.map((callback) => callback())); return settle(); },
     async settleAsync() { await new Promise(setImmediate); return settle(); },
     setFlush(callback) { flush = callback; },
+    setSync(status, keys = []) { sync = status; pending = new Set(keys); dirty = true; },
     setUser(value) { userId = value; },
     storageChanged(reason) { listeners.get("account-storage")?.(journal.JOURNAL_STORAGE_KEY, reason); return settle(); },
     unmount() { slots.forEach((slot) => slot?.cleanup?.()); timers.clear(); frames.clear(); },
@@ -159,7 +168,7 @@ function validEntry(overrides = {}) {
   return {
     ...journal.createReviewEntry("2026-10-13", { code: "600519", name: "贵州茅台", market: "CN" }),
     title: "确认后入场", thesis: "回踩支撑后量缩", lesson: "等待确认再执行", nextAction: "跌破支撑则退出",
-    operation: "buy", operationPrice: 100, entryPrice: 98, entryDate: "2026-10-12", quantity: 100,
+    operation: "buy", operationPrice: 100, entryPrice: 98, entryDate: "2026-10-13", quantity: 100,
     ...overrides,
   };
 }
@@ -1174,4 +1183,279 @@ test("receipt opens a restored cross-stock draft while retaining the requested s
   button(app.render(), "重置筛选").props.onClick();
   assert.equal(nodes(app.render(), n => n.type === ReviewFollowUp)[0].props.entry.id, edited.id);
   assert.doesNotMatch(text(app.render()), /当前列表未显示这篇复盘/);
+});
+
+function oneShare(overrides = {}) {
+  return validEntry({ id: "first", date: "2026-12-28", entryDate: "2026-12-28", exitDate: "2026-12-29",
+    operationPrice: 1000, entryPrice: 1000, exitPrice: 1100, fees: 0, quantity: 1, status: "complete", ...overrides });
+}
+
+async function loadReviewFile(harness, payload, name = "导入样本.json") {
+  const input = nodes(harness.render(), node => node.props?.["aria-label"] === "导入复盘备份文件")[0];
+  const raw = JSON.stringify(payload);
+  await input.props.onChange({ target: { files: [{ name, size: Buffer.byteLength(raw), text: async () => raw }] } });
+}
+
+test("re-IDed one-share round trips require an explicit keep decision before they change the journal", async () => {
+  const storage = memoryStorage();
+  const base = { ...journal.emptyJournal(), entries: [oneShare()] };
+  journal.saveJournal(storage, base);
+  const harness = workspace(storage);
+  const copy = { ...base.entries[0], id: "second" };
+  await loadReviewFile(harness, { ...base, entries: [copy] });
+  assert.match(text(harness.render()), /疑似重复 1 笔.*默认跳过/);
+  assert.equal(button(harness.render(), "确认合并").props.disabled, true);
+  await button(harness.render(), "确认合并").props.onClick();
+  assert.equal(journal.journalStats(journal.readJournal(storage).entries, "CN").netPnl, 100);
+  const select = nodes(harness.render(), item => item.props?.["aria-label"] === "疑似重复成交")[0];
+  nodes(select, item => item.type === "input")[0].props.onChange({ target: { checked: true } });
+  assert.equal(button(harness.render(), "确认合并").props.disabled, false);
+  await button(harness.render(), "确认合并").props.onClick();
+  const merged = journal.readJournal(storage);
+  assert.equal(journal.journalStats(merged.entries, "CN").netPnl, 200);
+  assert.deepEqual(merged.entries, [base.entries[0], copy]);
+});
+
+test("a reopened batch withdrawal removes only a confirmed duplicate and survives the next reload", async () => {
+  const storage = memoryStorage();
+  const base = { ...journal.emptyJournal(), entries: [oneShare()] };
+  journal.saveJournal(storage, base);
+  const view = workspace(storage);
+  await loadReviewFile(view, { ...base, entries: [{ ...base.entries[0], id: "reimported" }] });
+  const list = nodes(view.render(), item => item.props?.["aria-label"] === "疑似重复成交")[0];
+  nodes(list, item => item.type === "input")[0].props.onChange({ target: { checked: true } });
+  await button(view.render(), "确认合并").props.onClick();
+  view.unmount();
+  const reopened = workspace(storage);
+  assert.match(text(reopened.render()), /导入批次历史.*导入样本\.json.*新增 1 项.*北京时间.*reimported/);
+  await button(reopened.render(), "预览撤回此次合并").props.onClick();
+  assert.match(text(reopened.render()), /撤回预览 · 将移除 1 项/);
+  assert.equal(journal.readJournal(storage).entries.length, 2);
+  await button(reopened.render(), "确认撤回").props.onClick();
+  const restored = journal.readJournal(storage);
+  assert.deepEqual(restored.entries, base.entries);
+  assert.equal(journal.journalStats(restored.entries, "CN").netPnl, 100);
+  assert.match(text(workspace(storage).render()), /已撤回 1 项/);
+});
+
+test("an edited import needs its own opt-in, and another edit invalidates even that decision", async () => {
+  const storage = memoryStorage();
+  const view = workspace(storage);
+  await loadReviewFile(view, { ...journal.emptyJournal(), entries: [oneShare()] });
+  await button(view.render(), "确认合并").props.onClick();
+  const current = journal.readJournal(storage);
+  current.entries[0].lesson = "编辑了正文，时间戳未更新";
+  journal.saveJournal(storage, current);
+  view.storageChanged();
+  await button(view.render(), "预览撤回此次合并").props.onClick();
+  assert.equal(button(view.render(), "确认撤回").props.disabled, true);
+  assert.match(text(view.render()), /已编辑或无法核验/);
+  const list = nodes(view.render(), item => item.props?.["aria-label"] === "撤回预览明细")[0];
+  nodes(list, item => item.type === "input")[0].props.onChange({ target: { checked: true } });
+  assert.equal(button(view.render(), "确认撤回").props.disabled, false);
+  current.entries[0].lesson = "另一窗口也改了正文";
+  journal.saveJournal(storage, current);
+  await button(view.render(), "确认撤回").props.onClick();
+  assert.match(text(view.render()), /重新预览撤回/);
+  assert.deepEqual(journal.readJournal(storage), current);
+});
+
+test("delete identifies the actual stock, date and shares and undo restores both identically named records", async () => {
+  const storage = memoryStorage();
+  const first = oneShare({ id: "bank", code: "000001", name: "平安银行" });
+  const second = oneShare({ id: "other", date: "2026-12-25", entryDate: "2026-12-25" });
+  const initial = { ...journal.emptyJournal(), entries: [first, second] };
+  journal.saveJournal(storage, initial);
+  let allow = false;
+  const view = workspace(storage, undefined, message => {
+    assert.match(message, /000001.*2026-12-28.*1 股.*bank/s);
+    return allow;
+  });
+  await button(view.render(), "删除").props.onClick();
+  assert.deepEqual(journal.readJournal(storage), initial);
+  allow = true;
+  await button(view.render(), "删除").props.onClick();
+  assert.deepEqual(journal.readJournal(storage).entries, [second]);
+  await button(view.render(), "撤销删除").props.onClick();
+  view.unmount();
+  assert.deepEqual(journal.readJournal(storage), initial);
+  assert.equal(journal.journalStats(journal.readJournal(storage).entries, "CN").netPnl, 200);
+  assert.equal(nodes(workspace(storage).render(), node => node.type === ReviewFollowUp).length, 2);
+});
+
+test("portable backups verify anonymous provenance while retaining legacy and conflicting ID protections", async () => {
+  const storage = memoryStorage();
+  const base = { ...journal.emptyJournal(), entries: [oneShare()] };
+  journal.saveJournal(storage, base);
+  const view = workspace(storage);
+  await button(view.render(), "导出备份").props.onClick();
+  assert.match(text(view.render()), /复盘单项-1篇-.*UTC\+08\.json.*1 篇复盘/);
+  const at = new Date("2026-12-30T16:01:02.003Z");
+  const file = await backupFiles.journalBackup(base, "alice", at);
+  assert.equal(backupFiles.backupFilename("复盘单项", at), "TrendSight-复盘单项-2026-12-31_00-01-02.003-UTC+08.json");
+  assert.doesNotMatch(JSON.stringify(file), /alice|userId/);
+  assert.equal(file.metadata.recordCount, 1);
+  assert.equal(file.metadata.exportedAt, at.toISOString());
+  await loadReviewFile(view, { ...file, entries: [{ ...base.entries[0], lesson: "修改同 ID" }] });
+  assert.match(text(view.render()), /来源账户匹配.*1 项冲突/);
+  assert.equal(button(view.render(), "确认合并").props.disabled, true);
+  await loadReviewFile(view, await backupFiles.journalBackup(base, "bob", at));
+  assert.match(text(view.render()), /来源账户不匹配/);
+  await loadReviewFile(view, base);
+  assert.match(text(view.render()), /来源未知.*1 项重复/);
+  assert.deepEqual(journal.readJournal(storage), base);
+});
+
+test("old fractional CN fills are visible as pending in preview and stay out of realized results", async () => {
+  const view = workspace();
+  await loadReviewFile(view, { ...journal.emptyJournal(), entries: [oneShare({ quantity: 0.5 })] });
+  assert.match(text(view.render()), /成交待核.*0\.5 股.*整数股/);
+  await button(view.render(), "确认合并").props.onClick();
+  const { entries } = journal.readJournal(view.accountStorage);
+  assert.equal(entries[0].quantity, 0.5);
+  assert.equal(journal.journalStats(entries, "CN").closedTrades, 0);
+});
+
+test("offline receipt acknowledges exactly one submitted observation and preserves only subsequent changes", async () => {
+  for (const nextEdit of ["", "还有新输入"]) {
+    const app = workspace();
+    button(app.render(), "＋ 写一篇复盘").props.onClick();
+    const note = { ...editor(app).props.entry, kind: "observation", thesis: "验证原文", title: "验证原文" };
+    editor(app).props.onChange(note);
+    await app.flushDraft();
+    assert.match(text(app.render()), /已暂存，尚未加入复盘列表/);
+    assert.equal(journal.readJournal(app.accountStorage).entries.length, 0);
+    app.setFlush(async () => { throw new Error("离线写入未确认"); });
+    await editor(app).props.onSave(false);
+    assert.match(text(app.render()), /离线写入未确认/);
+    if (nextEdit) editor(app).props.onChange({ ...note, thesis: nextEdit });
+    app.setFlush(async () => {});
+    app.storageChanged();
+    assert.doesNotMatch(text(app.render()), /离线写入未确认|尚未同步/);
+    if (nextEdit) {
+      assert.equal(editor(app).props.entry.thesis, nextEdit);
+      assert.match(text(app.render()), /仅后续修改尚未提交/);
+      await editor(app).props.onSave(false);
+    }
+    assert.equal(editor(app), undefined);
+    const stored = journal.readJournal(app.accountStorage);
+    assert.equal(stored.entries.length, 1);
+    assert.equal(stored.entries[0].thesis, nextEdit || note.thesis);
+    assert.equal(app.accountStorage.getItem("trendsight.review-draft.v1"), null);
+    assert.equal(editor(workspace(app.accountStorage)), undefined);
+  }
+});
+
+test("a repeated ID belongs to its latest import only, even when both files have identical bytes", async () => {
+  const storage = memoryStorage();
+  const view = workspace(storage);
+  const payload = { ...journal.emptyJournal(), entries: [oneShare()] };
+  await loadReviewFile(view, payload, "文件甲.json");
+  await button(view.render(), "确认合并").props.onClick();
+  const first = journal.readJournal(storage).importBatches[0];
+  await button(view.render(), "删除").props.onClick();
+  await loadReviewFile(view, payload, "文件乙.json");
+  await button(view.render(), "确认合并").props.onClick();
+  await button(view.render(), "撤销删除").props.onClick();
+  assert.match(text(view.render()), /已有相同 ID/);
+  const latest = journal.readJournal(storage);
+  const obsolete = await journalImport.previewWithdrawal(latest, first.id);
+  assert.equal(journalImport.planWithdrawal(obsolete, new Set()).size, 0);
+  assert.match(obsolete.rows[0].reason, /重新导入/);
+  assert.equal(journalImport.latestImports(latest).get("entries:first").name, "文件乙.json");
+});
+
+test("a collapsed quick observation survives remount without a modal or a journal entry", async () => {
+  const storage = memoryStorage(), key = "trendsight.review-draft.v1";
+  const app = workspace(storage);
+  button(app.render(), "＋ 写一篇复盘").props.onClick();
+  const note = { ...editor(app).props.entry, kind: "observation", thesis: "待查验的市场判断" };
+  editor(app).props.onChange(note);
+  editor(app).props.onModeChange("observation");
+  editor(app).props.onFieldFocus("thesis");
+  await app.flushDraft();
+  assert.equal(JSON.parse(storage.getItem(key)).mode, "observation");
+  app.unmount();
+  const reloaded = workspace(storage);
+  assert.equal(editor(reloaded).props.initialMode, "observation");
+  assert.equal(editor(reloaded).props.resumeField, "thesis");
+  const changed = { ...note, thesis: "追加了判断条件" };
+  editor(reloaded).props.onChange(changed);
+  await button(reloaded.render(), "暂存并收起").props.onClick();
+  assert.equal(editor(reloaded), undefined);
+  assert.equal(JSON.parse(storage.getItem(key)).collapsed, true);
+  reloaded.unmount();
+  const paused = workspace(storage);
+  assert.equal(editor(paused), undefined);
+  assert.equal(journal.readJournal(storage).entries.length, 0);
+  button(paused.render(), "继续编辑").props.onClick();
+  assert.equal(editor(paused).props.entry.id, note.id);
+  assert.equal(editor(paused).props.entry.thesis, changed.thesis);
+  assert.equal(editor(paused).props.initialMode, "observation");
+  assert.equal(editor(paused).props.resumeField, "thesis");
+  await editor(paused).props.onSave(false);
+  assert.equal(journal.readJournal(storage).entries.length, 1);
+  assert.equal(storage.getItem(key), null);
+});
+
+test("a newer editor snapshot in another window cannot be erased by collapsing", async () => {
+  const storage = memoryStorage(), key = "trendsight.review-draft.v1";
+  const app = workspace(storage);
+  button(app.render(), "＋ 写一篇复盘").props.onClick();
+  const local = { ...editor(app).props.entry, kind: "observation", thesis: "本窗口输入" };
+  editor(app).props.onChange(local);
+  await app.flushDraft();
+  const external = JSON.stringify({ entry: { ...local, thesis: "另一窗口" }, base: "" });
+  storage.setItem(key, external);
+  await button(app.render(), "暂存并收起").props.onClick();
+  assert.equal(editor(app).props.entry.thesis, local.thesis);
+  assert.equal(storage.getItem(key), external);
+  assert.match(text(app.render()), /其他窗口更新/);
+});
+
+test("network failures are translated once and delegated to the active account panel when visible", async () => {
+  const app = workspace();
+  button(app.render(), "＋ 写一篇复盘").props.onClick();
+  const item = { ...editor(app).props.entry, kind: "observation", title: "网络复核", thesis: "保留输入" };
+  editor(app).props.onChange(item);
+  app.setFlush(async () => { throw new Error("Failed to fetch"); });
+  await editor(app).props.onSave(false);
+  assert.doesNotMatch(text(app.render()), /Failed to fetch/);
+  assert.equal(text(app.render()).split("网络连接中断").length, 2);
+  app.setSync({ phase: "error", error: "Failed to fetch" }, [journal.JOURNAL_STORAGE_KEY, "trendsight.review-draft.v1"]);
+  const result = await app.flushDraft();
+  assert.doesNotMatch(text(result), /Failed to fetch|网络连接中断|请重试账户同步/);
+  assert.equal(editor(app).props.entry.thesis, "保留输入");
+  app.setSync({ phase: "ready" });
+  app.setFlush(async () => {});
+  app.storageChanged();
+  assert.equal(editor(app), undefined);
+  assert.equal(journal.readJournal(app.accountStorage).entries.length, 1);
+});
+
+test("the same nine-record backup and insights count pending drafts and legacy executions identically", async () => {
+  const entries = [
+    ...[0.1, 0.2, 0.3].map(quantity => oneShare({ id: "legacy-" + quantity, quantity })),
+    oneShare({ id: "questionable-draft", status: "draft", quantity: 0.5 }),
+    oneShare({ id: "normal-draft", status: "draft", quantity: 2 }),
+    oneShare({ id: "missing-quantity", status: "draft", quantity: null }),
+    oneShare({ id: "adjustment", tradeMode: "adjustment", quantity: 0.4, adjustmentReason: "拆股" }),
+    oneShare({ id: "simulation", tradeMode: "simulation", quantity: 0.6 }),
+    oneShare(),
+  ];
+  const state = { ...journal.emptyJournal(), entries };
+  const storage = memoryStorage();
+  journal.saveJournal(storage, state);
+  const view = workspace(storage);
+  const backup = await backupFiles.journalBackup(state, "alice");
+  await loadReviewFile(view, backup);
+  const preview = nodes(view.render(), node => node.props?.["aria-label"] === "复盘备份预览")[0];
+  assert.match(text(preview), /文件含 9 篇复盘.*9 项重复.*文件中有 4 篇成交待核/);
+  assert.equal(button(preview, "确认合并").props.disabled, true);
+  const list = nodes(preview, node => node.props?.["aria-label"] === "待核成交")[0];
+  const pending = entries.filter(entry => journal.tradeGroup(entry) === "pending");
+  assert.deepEqual(pending.map(entry => entry.quantity), [0.1, 0.2, 0.3, 0.5]);
+  assert.equal(nodes(list, node => node.type === "li").length, pending.length);
+  assert.match(text(list), /0\.5 股.*整数股/);
+  assert.deepEqual(journal.readJournal(storage), state);
 });

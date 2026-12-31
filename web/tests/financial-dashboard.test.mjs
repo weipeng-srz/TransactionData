@@ -93,6 +93,56 @@ test("a missing annual report cannot be replaced with a quarterly report", () =>
   assert.ok(!nodes(view).some(element => element.type === ui.PeerComparisonPanel));
 });
 
+test("D01 · the matrix and annual CSV distinguish the two statement lines, source, date and denominator", async () => {
+  const day = "2025-12-31";
+  const data = dataset("600519");
+  data.fetchedAt = "2026-12-15T04:05:06Z";
+  data.analysis = buildFinancialAnalysis({ income: { result: { data: [{
+    REPORT_DATE: day, NOTICE_DATE: "2026-04-17", TOTAL_OPERATE_INCOME: 172054171890.91, OPERATE_INCOME: 168838102514.79,
+  }] } } });
+  const downloads = [];
+  const ui = harness({ range: "5y", browser: { Blob,
+    URL: { createObjectURL: blob => downloads.push(blob), revokeObjectURL() {} },
+    document: { createElement: () => ({ click() {} }) },
+  } });
+  const view = () => nodes(ui.render(ui.default, { dataset: data, load: { phase: "success" } }));
+  const click = name => view().find(node => node.type === "button" && text(node) === name).props.onClick();
+  click("展开矩阵");
+  assert.match(text(view().find(node => node.type === "table")), /营业总收入.*1,720\.5 亿.*营业收入.*1,688\.4 亿/);
+  click("导出所见表格 CSV");
+  click("导出原始数值 CSV");
+  const [seen, raw] = await Promise.all(downloads.map(item => item.text()));
+  assert.match(seen, /基准 营业总收入.*\n"营业总收入","1,720\.5 亿"\n"营业收入","1,688\.4 亿"/);
+  assert.match(raw, /"营业总收入","172054171890.91","CNY","CNY","2025-12-31","2026-04-17","2025","4","cumulative","totalRevenue","TOTAL_OPERATE_INCOME".*2026-12-15T04:05:06Z/);
+  assert.match(raw, /"营业收入","168838102514.79".*"operatingRevenue","OPERATE_INCOME","营业总收入","TOTAL_OPERATE_INCOME"/);
+});
+
+test("D01 · fields stay independent through changes, rolling periods and missing statements", () => {
+  const wrap = data => ({ result: { data } });
+  const rows = ["03-31", "06-30", "09-30", "12-31"].map((suffix, i) => ({
+    REPORT_DATE: "2025-" + suffix, TOTAL_OPERATE_INCOME: 11 * (i + 1), OPERATE_INCOME: 10 * (i + 1),
+  }));
+  const [all] = buildFinancialAnalysis({ income: wrap(rows) }).periods;
+  assert.equal(all.single.totalRevenue, 11);
+  assert.equal(all.single.operatingRevenue, 10);
+  assert.equal(all.ttm.totalRevenue, 44);
+  assert.equal(all.ttm.operatingRevenue, 40);
+  delete rows[0].OPERATE_INCOME;
+  delete rows[1].TOTAL_OPERATE_INCOME;
+  const [end,, operating, total] = buildFinancialAnalysis({ income: wrap(rows) }).periods;
+  assert.equal(total.single.operatingRevenue, null);
+  assert.equal(operating.cumulative.totalRevenue, null);
+  assert.equal(operating.cumulative.revenue, 20);
+  assert.equal(operating.single.revenue, null);
+  assert.equal(operating.cumulativeQoQ.revenue, null);
+  assert.equal(end.ttm.revenue, null);
+  const [headline] = buildFinancialAnalysis({ income: wrap([{ REPORT_DATE: rows[0].REPORT_DATE }]),
+    indicators: wrap([{ REPORT_DATE: rows[0].REPORT_DATE, TOTALOPERATEREVE: 0 }]) }).periods;
+  assert.equal(headline.single.totalRevenue, 0);
+  assert.equal(headline.single.operatingRevenue, null);
+  assert.equal(headline.revenueBasis.single.totalField, "TOTALOPERATEREVE");
+});
+
 test("all four conclusions disclose the same fiscal basis before opening a supporting chart or snapshot", () => {
   const data = dataset("000001");
   const reports = Array.from({ length: 11 }, (_, index) => {
@@ -128,7 +178,7 @@ test("all four conclusions disclose the same fiscal basis before opening a suppo
   for (const period of ["5y", "10y"]) {
     select("周期", period);
     const income = show("finance-income");
-    assert.match(income, /累计.*2024-12-31.*2023-12-31.*营业收入同比 \+10\.00%.*440\.00 元.*400\.00 元.*扣非净利润同比 \+5\.00%/);
+    assert.match(income, /累计.*2024-12-31.*2023-12-31.*营业总收入同比 \+10\.00%.*440\.00 元.*400\.00 元.*扣非净利润同比 \+5\.00%/);
     assert.match(show("finance-cash"), /毛利率同比 \+3\.64 个百分点.*现金含量 0\.75×.*经营现金流 96\.00 元.*归母净利润 128\.00 元/);
     assert.match(show("finance-assets"), /期末余额.*应收账款同比 -50\.00%.*20\.00 元.*40\.00 元.*合同负债同比 \+20\.00%/);
     assert.match(show("finance-valuation"), /PE TTM 23\.86×.*估值快照 2025-12-22.*TTM 盈利截至 2024-12-31.*TTM 归母净利润同比/);
@@ -138,7 +188,7 @@ test("all four conclusions disclose the same fiscal basis before opening a suppo
   }
   select("周期", "12q");
   select("口径", "ttm");
-  assert.match(show("finance-income"), /TTM.*2025-09-30.*2024-09-30.*营业收入同比 \+9\.30%.*470\.00 元.*430\.00 元/);
+  assert.match(show("finance-income"), /TTM.*2025-09-30.*2024-09-30.*营业总收入同比 \+9\.30%.*470\.00 元.*430\.00 元/);
   click("查看趋势图");
   assert.equal(focused, "finance-income");
   assert.equal(view().find(node => node.props.label === "图表与明细").props.value, "yoy");
@@ -536,7 +586,7 @@ test("closing a financial trend restores the selected row after the chart leaves
     window: { innerHeight: 790, scrollBy: options => { top -= options.top; } },
   } });
   const props = { dataset: dataset("000001"), load: { phase: "success" } };
-  props.dataset.analysis.periods[0].single.revenue = 120;
+  props.dataset.analysis.periods[0].single.totalRevenue = 120;
   const view = () => nodes(ui.render(ui.default, props));
   const matrix = () => view().find(node => node.props["aria-controls"] === "finance-detail-content");
   const trend = () => view().find(node => node.props.id === "finance-metric-trend");
@@ -553,6 +603,20 @@ test("closing a financial trend restores the selected row after the chart leaves
   assert.deepEqual(focused, ["finance-metric-trend", metric.props.id]);
   assert.equal(top, 476);
   assert.equal(matrix().props["aria-expanded"], true);
+});
+
+test("D01 · old Chinese revenue without a source field keeps its value but no asserted statement identity", () => {
+  const data = dataset("600519");
+  const period = data.analysis.periods[0];
+  delete period.revenueBasis;
+  period.single = { revenue: 123 };
+  const ui = harness();
+  const view = () => nodes(ui.render(ui.default, { dataset: data, load: { phase: "success" } }));
+  view().find(node => node.props["aria-controls"] === "finance-detail-content").props.onClick();
+  assert.match(text(view().find(node => node.type === "table")), /营收（原字段未记录）.*123 元/);
+  const [heading, row] = comparison.numericFinancialRows([period], "single", "CNY", [ui.tableRows[0]]);
+  assert.deepEqual(row.slice(0, 2), ["营收（口径缺失）", "123"]);
+  assert.equal(row[heading.indexOf("收入原字段")], "");
 });
 
 test("financial axes suppress floating-point noise while preserving real changes, units and bar baselines", () => {
@@ -595,4 +659,92 @@ test("financial axes suppress floating-point noise while preserving real changes
     const { min, max } = axis(values, "元", "bar");
     assert.ok(min <= Math.min(0, ...values) && max >= Math.max(0, ...values));
   }
+});
+
+test("02-09 · profit difference shows cent precision in ten-thousands before rounding, following the selected basis", () => {
+  const ui = harness();
+  const data = dataset("600519");
+  const latest = data.analysis.periods[0];
+  Object.assign(latest.single, { parentNetProfit: 19952400123.82, deductNetProfit: 19862471500.39, nonRecurringProfit: 89928623.43 });
+  Object.assign(latest.cumulative, { parentNetProfit: 350000, deductNetProfit: 250000 });
+  Object.assign(latest.ttm, { parentNetProfit: 400000, deductNetProfit: 450000 });
+  const view = () => nodes(ui.render(ui.default, { dataset: data, load: { phase: "success" } }));
+  const proof = () => text(view().find(node => node.props.label === "扣非净利润"));
+  const select = mode => view().find(node => node.props.label === "口径").props.onChange(mode);
+  assert.match(proof(), /核对差额.*单季度.*万元.*1,995,240\.012382.*− 扣非净利润 1,986,247\.150039.*8,992\.86 万元.*尾差/);
+  select("cumulative");
+  assert.match(proof(), /累计.*35\.000000.*25\.000000.*10\.00 万元/);
+  select("ttm");
+  assert.match(proof(), /TTM.*40\.000000.*45\.000000.*-5\.00 万元/);
+  latest.ttm.parentNetProfit = null;
+  assert.match(proof(), /缺少同口径/);
+});
+
+test("05-06 · highlighting either line or restoring the legend preserves selected margin and gap", () => {
+  const ui = harness();
+  const render = () => ui.render(ui.chart, {
+    labels: ["26Q3", "26Q4"], ariaLabel: "盈利能力", leftUnit: "%",
+    series: [
+      { key: "net-margin", label: "归母净利率", kind: "line", values: [47.1, 38] },
+      { key: "deduct-margin", label: "扣非净利率", kind: "line", values: [46.97, 40] },
+    ],
+  });
+  const legend = label => nodes(render()).find(item => item.type === "button" && text(item) === label);
+  nodes(render()).find(item => item.type === "AppSelect").props.onChange({ target: { value: "26Q3" } });
+  for (const label of ["归母净利率", "扣非净利率", "恢复全部"]) {
+    legend(label).props.onClick();
+    assert.equal(legend("归母净利率").props["aria-pressed"], label === "归母净利率");
+    assert.equal(legend("扣非净利率").props["aria-pressed"], label === "扣非净利率");
+    assert.match(text(render()), /26Q3 · 归母净利率 − 扣非净利率 = 0\.13 个百分点/);
+  }
+});
+
+test("05-06/07 · drawn bars and zero tick share a baseline, nearby labels are removed and highlights paint last", () => {
+  const exports = {};
+  vm.runInNewContext(transpile(chart + "\nexport { drawChart };"), {
+    exports, require: () => ({}), window: { devicePixelRatio: 2 },
+  });
+  const labels = [], baselines = [], strokes = [];
+  const ctx = new Proxy({
+    fillText: (text, x, y) => labels.push({ text, x, y }),
+    fillRect: (_x, y, _w, h) => { if (h === 1) baselines.push(y); },
+    stroke: () => strokes.push({ color: ctx.strokeStyle, alpha: ctx.globalAlpha }),
+    measureText: () => ({ width: 24 }),
+  }, { get: (target, key) => target[key] ?? (() => {}) });
+  const draw = series => exports.drawChart({ clientWidth: 320, getContext: () => ctx },
+    ["26Q2", "26Q3"], series, "%", "%", 230, 1, false, "primary");
+  draw([{ kind: "bar", key: "primary", color: "#1243bc", values: [-34, 42] }]);
+  const zero = labels.filter(item => item.text === "0%");
+  assert.equal(zero.length, 1);
+  assert.equal(zero[0].y, baselines[0]);
+  assert.ok(labels.filter(item => item.x === zero[0].x && item !== zero[0]).every(item => Math.abs(item.y - zero[0].y) >= 14));
+  draw([{ kind: "line", key: "primary", color: "#1243bc", values: [12, 23] },
+    { kind: "line", key: "second", color: "#b54321", values: [12, 23] }]);
+  assert.ok(strokes.some(item => item.color === "#b54321" && item.alpha === .2));
+  assert.equal(strokes.filter(item => item.color === "#1243bc").at(-1).alpha, 1);
+  assert.ok(strokes.findIndex(item => item.color === "#b54321") < strokes.findIndex(item => item.color === "#1243bc"));
+});
+
+test("05-08 · risk, watch and improvement text and icons have contrasting colors on both themes", () => {
+  const css = readFileSync(new URL("../app/components/FinancialDashboard.module.css", import.meta.url), "utf8");
+  const luma = hex => hex.slice(1).match(/../g).map((pair, i) => {
+    const c = Number.parseInt(pair, 16) / 255;
+    return [0.2126, 0.7152, 0.0722][i] * (c > .04045 ? ((c + .055) / 1.055) ** 2.4 : c / 12.92);
+  }).reduce((a, b) => a + b);
+  for (const tone of ["risk", "watch", "positive"]) {
+    const colors = css.split("\n").filter(line => line.includes(".is-" + tone + ") { --signal-ink:"));
+    assert.equal(colors.length, 2);
+    for (const line of colors) {
+      const ink = luma(line.match(/#[0-9a-f]{6}/)[0]);
+      const surface = luma(line.includes('data-appearance="dark"') ? "#131f32" : "#f6f8fc");
+      assert.ok((Math.max(ink, surface) + .05) / (Math.min(ink, surface) + .05) >= 4.5);
+    }
+  }
+  const ui = harness();
+  const data = dataset("000001");
+  Object.assign(data.analysis.periods[0].singleYoY, { parentNetProfit: 3, operatingCashFlow: -2, revenue: 2 });
+  data.analysis.periods[0].balanceYoY.accountsReceivable = 30;
+  const signals = text(ui.render(ui.default, { dataset: data, load: { phase: "success" } }));
+  assert.match(signals, /风险 · 利润现金支撑减弱/);
+  assert.match(signals, /观察 · 应收压力/);
 });

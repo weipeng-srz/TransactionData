@@ -40,6 +40,7 @@ export type NextDayRuleResult = {
 export type SimilarDayResult = {
   date: string;
   similarity: number;
+  weight: number;
   currentReturn: number;
   nextOpenReturn: number;
   nextCloseReturn: number;
@@ -125,6 +126,9 @@ export type NextDayPredictionReport = {
   };
   similarDays: {
     count: number;
+    upCount: number;
+    rawUpRate: number;
+    rawUpRateInterval95: [number, number];
     upRate: number;
     meanReturn: number;
     medianReturn: number;
@@ -402,9 +406,10 @@ export function buildNextDayPrediction(
     .sort((left, right) => right.selectionScore - left.selectionScore)
     .slice(0, neighborCount);
 
-  const similarItems: SimilarDayResult[] = similarRows.map(({ row, similarity }) => ({
+  const similarItems: SimilarDayResult[] = similarRows.map(({ row, similarity, weight }) => ({
     date: candles[row.index].date,
     similarity,
+    weight,
     currentReturn: row.feature.return1d,
     nextOpenReturn: row.nextOpenReturn,
     nextCloseReturn: row.nextCloseReturn,
@@ -534,8 +539,13 @@ export function buildNextDayPrediction(
   const normalProbability = clamp(1 - quietProbability - activeProbability, 0, 1);
   const averageVolume20 = mean(candles.slice(Math.max(0, latestIndex - 19), latestIndex + 1).map((item) => item.volume));
 
+  // The existing feature uses >= over 20 closes including the current bar.
+  // Only its description distinguishes a tie from a strict record.
+  const tiedHighDate = currentFeature.newHigh20
+    ? candles.slice(-20, -1).findLast(item => item.close === candles[latestIndex].close)?.date
+    : undefined;
   const bullishFactors = [...new Set([
-    ...buildBullishFactors(currentFeature, activeRules),
+    ...buildBullishFactors(currentFeature, activeRules, tiedHighDate),
     ...(marketContext.fresh && currentFeature.benchmarkReturn1d >= 0.008 ? [`${marketContext.name}当日上涨 ${formatPercentValue(currentFeature.benchmarkReturn1d)}，市场环境偏暖`] : []),
     ...(marketContext.fresh && currentFeature.relativeStrength5d >= 0.025 ? [`近 5 日跑赢${marketContext.name} ${formatPercentValue(currentFeature.relativeStrength5d)}`] : []),
     ...(newsContext.weightedScore >= 0.18 ? [`截至切片时点的消息面偏正向（加权分 ${newsContext.weightedScore.toFixed(2)}）`] : []),
@@ -556,7 +566,7 @@ export function buildNextDayPrediction(
       : signalScore >= 48
         ? "B"
         : "C";
-  const state = classifyState(currentFeature, upProbability, riskFactors.length);
+  const state = classifyState(currentFeature, upProbability, riskFactors.length, tiedHighDate);
   const analogUpCount = similarItems.filter((item) => item.nextCloseReturn > 0).length;
   const rawUpRateInterval95 = wilsonInterval(analogUpCount, similarItems.length);
   const upRateInterval95: [number, number] = [
@@ -648,6 +658,9 @@ export function buildNextDayPrediction(
     technicalState: currentFeature,
     similarDays: {
       count: similarItems.length,
+      upCount: analogUpCount,
+      rawUpRate: analogUpCount / similarItems.length,
+      rawUpRateInterval95,
       upRate: analogUpRate,
       meanReturn: weightedValueMean(analogReturns, analogWeights),
       medianReturn: quantile(analogReturns, 0.5),
@@ -1248,10 +1261,12 @@ function predictionWeights(mlEnabled: boolean, ruleReliability: number) {
   return { rule: 0.3, analog: 0.4, ml: 0.3 };
 }
 
-function buildBullishFactors(feature: FeatureState, rules: NextDayRuleResult[]): string[] {
+function buildBullishFactors(feature: FeatureState, rules: NextDayRuleResult[], tiedHighDate?: string): string[] {
   const factors: string[] = [];
   if (feature.return5d >= 0.03) factors.push(`近 5 日累计上涨 ${formatPercentValue(feature.return5d)}`);
-  if (feature.newHigh20) factors.push("收盘创近 20 日新高");
+  if (feature.newHigh20) factors.push(tiedHighDate
+    ? `收盘持平前高（近 20 日，上次 ${tiedHighDate}）`
+    : "收盘创近 20 日新高");
   if (feature.closePosition >= 0.8) factors.push(`收盘位于日内区间上方 ${Math.round((1 - feature.closePosition) * 100)}%`);
   if (feature.upperShadow <= 0.01) factors.push(`上影线仅 ${formatPercentValue(feature.upperShadow)}`);
   if (feature.aboveMA5 && feature.aboveMA20) factors.push("收盘同时站稳 MA5 与 MA20");
@@ -1274,10 +1289,10 @@ function buildRiskFactors(feature: FeatureState, rules: NextDayRuleResult[]): st
   return [...new Set(factors)].slice(0, 6);
 }
 
-function classifyState(feature: FeatureState, upProbability: number, riskCount: number): string {
+function classifyState(feature: FeatureState, upProbability: number, riskCount: number, tiedHighDate?: string): string {
   if (riskCount >= 2 || feature.return1d <= -0.05) return "风险释放 / 高波动";
   if (feature.aboveMA5 && feature.aboveMA20 && feature.ma5Rising && feature.return5d >= 0.05 && upProbability >= 0.58) return "强趋势延续";
-  if (feature.newHigh20 && feature.upperShadow >= 0.02) return "趋势新高 / 多空分歧";
+  if (feature.newHigh20 && feature.upperShadow >= 0.02) return tiedHighDate ? "持平前高 / 多空分歧" : "趋势新高 / 多空分歧";
   if (feature.aboveMA20 && Math.abs(feature.return5d) < 0.05) return "偏强震荡";
   if (!feature.aboveMA20) return "弱势整理";
   return "震荡 / 等待确认";

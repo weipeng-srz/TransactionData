@@ -179,7 +179,10 @@ test("narrow desktop candidate tables allow scores to fit before sticky actions"
   const styles = readFileSync(new URL("../app/screener/screener.module.css", import.meta.url), "utf8");
   const narrow = styles.split("@media (min-width: 821px) and (max-width: 1023px)").at(-1);
   assert.match(narrow, /\.tableWrap:not\(\.compactResults\) table\s*\{[^}]*min-width: 0;/);
-  assert.match(narrow, /\.tableWrap \.stockCell > span\s*\{[^}]*display: none;/);
+  const page = readFileSync(new URL("../app/screener/page.tsx", import.meta.url), "utf8");
+  assert.match(page, /styles\.stockCell\}>\s*<div>\s*<span className=\{styles\.rankTag\}>已评样本第 \{rank\}<\/span>\s*<button type="button" className=\{styles\.stockName\}/);
+  assert.doesNotMatch(styles, /\.(rankTag|stockName)\s*\{[^}]*display:\s*none/);
+  assert.match(narrow, /\.tableWrap \.stockCell\s*\{[^}]*min-width: 105px;/);
   assert.match(narrow, /\.tableWrap \.scoreButton\s*\{[^}]*white-space: nowrap;/);
 });
 

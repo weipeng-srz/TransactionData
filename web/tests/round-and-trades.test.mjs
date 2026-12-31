@@ -306,15 +306,18 @@ test("main board and US auto-scoring require complete pages, limit concurrency a
     }),
   });
   const tick = () => new Promise(resolve => setImmediate(resolve));
-  async function mount(round, mainOnly = true) {
+  async function mount(round, mainOnly = true, autoMain = mainOnly) {
     const feed = { ...base, diagnostics: { ...base.diagnostics, round } };
-    exports.default({ first: feed, current: feed, mainOnly, page: 0, onResult: value => results.push(value) });
-    start();
+    start = undefined;
+    exports.default({ first: feed, current: feed, mainOnly, autoMain, page: 0, onResult: value => results.push(value) });
+    if (autoMain || base.market === "US") start();
+    else assert.equal(start, undefined, "ordinary board filters must leave the snapshot unchanged");
     await tick();
   }
   await mount({ ...complete, completedPages: 54 });
   await mount({ ...complete, expiresAt: new Date(clock - 1).toISOString() });
   await mount(complete, false);
+  await mount(complete, true, false);
   assert.equal(network.length, 0);
   await mount(complete);
   assert.equal(network.length, 2);

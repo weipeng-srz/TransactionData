@@ -436,7 +436,7 @@ function deriveMetrics(raw: Record<string, number | null>): FinancialMetrics {
   const operatingCashFlow = raw.operatingCashFlow ?? null;
   const capex = raw.capex ?? null;
   return {
-    revenue, operatingCost, grossProfit, operatingProfit: raw.operatingProfit ?? null, parentNetProfit,
+    revenue, totalRevenue: null, operatingRevenue: null, operatingCost, grossProfit, operatingProfit: raw.operatingProfit ?? null, parentNetProfit,
     deductNetProfit: null, nonRecurringProfit: null, operatingCashFlow,
     investingCashFlow: raw.investingCashFlow ?? null, financingCashFlow: raw.financingCashFlow ?? null, capex,
     freeCashFlow: operatingCashFlow == null || capex == null ? null : operatingCashFlow - Math.abs(capex),

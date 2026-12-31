@@ -4,12 +4,27 @@
 
 ## 使用方式
 
+参照[十角色需求与验收标准](isolated-optimization-prd-2026-12-31.md)中的 R01–R56 及 D01–D02 定位本轮改动。
+
 1. 按下面的 F01–F13 找到目标功能，先读页面入口、领域模块、对应测试。
 2. 用 GitNexus `query` 查执行流，`context` 查精确符号；同名符号带文件路径消歧。修改函数前按 [AGENTS.md](../AGENTS.md) 执行 `impact`。
 3. 再按依赖补读 API 契约、账户同步或数据源模块；不必从大页面头到尾读完。
 4. 改变路径、职责、接口或行为后，同步本地图和 [文档同步规则](./ai/documentation-maintenance.md) 中对应文档。
 
 下文的 `app/`、`tests/`、`db/`、`worker/`、`scripts/` 均相对于 [`web/`](../web/)。`/api/...` 是 HTTP 路径，其实现位于 `web/app/api/<名称>/route.ts`。开发环境见 [Web README](../web/README.md)，各用例运行条件见[验证指南](./ai/verification.md)。
+
+## 十角色优化入口
+
+| 功能与证据 | 核心实现 | 回归用例 |
+| --- | --- | --- |
+| F01 / F11 搜索、页签、全球快照 | [搜索候选与加入自选](../web/app/components/SiteBanner.tsx)、[页签焦点](../web/app/components/useWorkspaceTabIndicator.ts)、[全球页](../web/app/global-markets/page.tsx)、[卡片异常隔离](../web/app/features/global-markets/MarketCardBoundary.tsx) | [全站检索](../web/tests/mobile-banner-behavior.test.mjs)、[全球页](../web/tests/global-market-view.test.mjs) |
+| F02 / F03 日 K、分钟、导出与复核 | [刻度和信号聚合](../web/app/lib/chartPresentation.ts)、[窗口与指标导出](../web/app/lib/chartExport.ts)、[成交量差额](../web/app/lib/volumeAudit.ts)与[复核界面](../web/app/components/VolumeAudit.tsx)及[样式](../web/app/components/VolumeAudit.module.css)、[成交透视](../web/app/trade-pivot/page.tsx) | [K 线展示与导出](../web/tests/kline-chart-options.test.mjs)、[股数复算](../web/tests/volume-audit.test.mjs)、[透视](../web/tests/trade-pivot.test.mjs) |
+| F04 / F09 财务与分享 | [收入来源与分季](../web/app/lib/financialAnalysis.ts)、[财报面板](../web/app/components/FinancialDashboard.tsx)、[分享](../web/app/components/StudyShare.tsx)与[公开图片字段](../web/app/lib/studyImage.ts) | [财务组件](../web/tests/financial-dashboard.test.mjs)、[分享图片](../web/tests/study-image.test.mjs) |
+| F05 / F08 新闻、评分和相似日 | [新闻展示分类](../web/app/lib/newsEvents.ts)、[模型证据](../web/app/lib/nextDayPrediction.ts)、[评分基线](../web/app/components/ScoreComparison.tsx)与[对照样式](../web/app/components/ScoreComparison.module.css) | [证据复算](../web/tests/model-evidence-details.test.mjs) |
+| F06 / F07 持仓与归因 | [首次录入选择器](../web/app/features/portfolio/HoldingStockPicker.tsx)与[样式](../web/app/features/portfolio/HoldingStockPicker.module.css)、[输入规则](../web/app/lib/holdingInputs.ts)、[持仓预览](../web/app/features/portfolio/HoldingImportPreview.tsx)、[按日贡献](../web/app/lib/holdingTrades.ts) | [余额对账](../web/tests/holding-reconciliation.test.mjs)、[收益归因](../web/tests/portfolio-earnings.test.mjs) |
+| F10 筛选与排名 | [页面状态和返回位置](../web/app/screener/page.tsx)、[补评](../web/app/features/screener/RoundScan.tsx) | [取消、撤销与恢复](../web/tests/screener-request-lifecycle.test.mjs) |
+| F12 / F13 复盘与同步 | [复盘版本及有效样本](../web/app/lib/tradingJournal.ts)、[导入计划及撤回](../web/app/lib/journalImport.ts)、[备份来源](../web/app/lib/backupFiles.ts)、[网络恢复](../web/app/lib/networkRecovery.ts) | [复盘界面](../web/tests/review-workspace.test.mjs)、[降级与恢复](../web/tests/offline-recovery.test.mjs) |
+| 跨功能 | [原建议映射](isolated-optimization-prd-2026-12-31.md)、[运行方法](ai/verification.md#十角色回归) | [数据集成](../web/tests/isolated-audit-data.test.mjs)、[离线浏览器](../web/e2e/isolated-audit.spec.mjs) |
 
 ## 跨页面与 API 核对
 

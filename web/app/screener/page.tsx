@@ -6,7 +6,7 @@ import { readCachedText, writeCachedText } from "../lib/browserCache";
 import Link from "next/link";
 import { useCandidateQuotes } from "../features/screener/useCandidateQuotes";
 import { mainBoard, closeCandidate, scoringCoverage } from "../lib/scanRanking";
-import { Fragment, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useEffectEvent, useMemo, useRef, useState, type RefObject } from "react";
 import { AppSelect, SelectOption } from "../components/AppSelect";
 import { useAppearance } from "../components/AppearanceProvider";
 import SiteBanner from "../components/SiteBanner";
@@ -35,6 +35,10 @@ import { parseWatchlist, prepareWatchlistAddition, type WatchlistStock } from ".
 import styles from "./screener.module.css";
 
 type SortKey = "score" | "change" | "confidence" | "volume" | "relativeStrength" | "rewardRisk" | "mainUptrend" | "accumulation";
+const sortLabels: Record<SortKey, string> = {
+  score: "机会评分", mainUptrend: "主升迹象", accumulation: "建仓迹象", confidence: "信号一致性",
+  relativeStrength: "相对强弱", rewardRisk: "计划盈亏比", change: "涨幅", volume: "量比",
+};
 type MarketCapFilter = "all" | "small" | "mid" | "large";
 type ScreenerRule = CandidateRule & { relax?: () => void };
 type FilterSnapshot = {
@@ -54,27 +58,76 @@ type SavedPreset = FilterSnapshot & {
   id: string; market: ScreenerMarket; name: string;
   scope?: "all" | "main" | "close"; strategy?: string; theme?: string; sort?: SortKey;
 };
+type Conditions = FilterSnapshot & {
+  scope: "all" | "main" | "close"; strategy: string; sort: SortKey; theme: string;
+  selectedPresetId: string; presetName: string;
+};
 type ScoredRound = { first: ScreenerFeed; result: ScreenerFeed; page: number };
 type CoverageStage = "universe" | "scan" | "quality" | "prefilter" | "history";
-type CandidateAnchor = { key: string; top: number; href: string };
-type Selection = FilterSnapshot & {
-  scope: "all" | "main" | "close"; strategy: string; sort: SortKey; theme: string; lookup: string;
+type CandidateAnchor = { key: string; top: number; href: string; reviewPanels?: boolean[] };
+type PausedScan = { stage: string; checkpoint?: ScanCheckpoint };
+type Selection = Conditions & {
+  lookup: string; pausedScan?: PausedScan;
   compareKeys: string[]; desktopRows: number; mobileRows: number; anchor?: CandidateAnchor;
 };
 type Selections = Partial<Record<ScreenerMarket, Selection>>;
 
-// Keep only controls and security keys across client-side navigation. The account
-// listener outlives this page so logout on another route also discards the list.
+const pauseHistoryKey = "trendSightScreenerPause";
+
+// A deliberate stop survives a reload of this history entry. Only public
+// controls may cross the reload, never a feed, account records or a scan token.
+function writePausedView(view?: Record<string, unknown>) {
+  try {
+    const state = { ...window.history.state };
+    if (view) state[pauseHistoryKey] = view;
+    else if (state[pauseHistoryKey]) delete state[pauseHistoryKey];
+    else return;
+    window.history.replaceState(state, "");
+  } catch { /* A restricted history API still permits in-memory navigation. */ }
+}
+
+function pausedView(owner: string): Selections {
+  const item = window.history.state?.[pauseHistoryKey];
+  if (!item) return {};
+  const market: ScreenerMarket = new URL(window.location.href).searchParams.get("market") === "US" ? "US" : "CN";
+  if (item.owner !== owner || item.market !== market) {
+    writePausedView();
+    return {};
+  }
+  const { scope, strategy, sort, theme, lookup, minimumScore, maximumRisk, minimumAmount, minimumRewardRisk,
+    marketCapFilter, securityType, qualityGate, excludeStar, excludeSt, excludeBlocked, followUp } = item;
+  if (!["main", "close", "all"].includes(scope) || !strategyTabs[market].includes(strategy)
+    || !Object.hasOwn(sortLabels, sort) || typeof theme !== "string" || theme.length > 100
+    || typeof lookup !== "string" || lookup.length > 80 || ![minimumScore, maximumRisk, minimumAmount, minimumRewardRisk].every(Number.isFinite)
+    || !["all", "small", "mid", "large"].includes(marketCapFilter)
+    || !["全部", "股票", "ETF", "信托", "杠杆ETF"].includes(securityType)
+    || ![qualityGate, excludeStar, excludeSt, excludeBlocked].every(value => typeof value === "boolean")
+    || !["全部", "待分时核验", "关注", "等待回踩", "待突破确认", "突破触发", "计划失效", "涨停不可追", "停牌或无成交"].includes(followUp)) {
+    writePausedView();
+    return {};
+  }
+  return { [market]: {
+    scope, strategy, sort, theme, lookup, minimumScore, maximumRisk, minimumAmount, minimumRewardRisk,
+    marketCapFilter, securityType, qualityGate, excludeStar, excludeSt, excludeBlocked, followUp,
+    pausedScan: { stage: "上次已手动停止" }, compareKeys: [], desktopRows: 60, mobileRows: 4, selectedPresetId: "", presetName: "",
+  } };
+}
+
+// Controls, security keys and paused request handles stay in this tab's memory.
+// Logout on another route must discard all of them, including continuation tokens.
 let activeSelections: { owner: string; markets: Selections } | undefined;
 function sessionSelections(): Selections {
-  const owner = getAccountStorageStatus().userId;
+  const owner = getAccountStorageStatus?.()?.userId;
   if (!owner) return {};
   if (activeSelections?.owner === owner) return activeSelections.markets;
-  const markets: Selections = {};
+  const markets = pausedView(owner);
   activeSelections = { owner, markets };
   const unsubscribe = subscribeAccountStorage(() => {
     if (getAccountStorageStatus().userId === owner) return;
-    if (activeSelections?.markets === markets) activeSelections = undefined;
+    if (activeSelections?.markets === markets) {
+      activeSelections = undefined;
+      writePausedView();
+    }
     unsubscribe();
   });
   return markets;
@@ -164,6 +217,38 @@ function rankValue(stock: ScreenerOpportunity, sort: SortKey) {
   }
 }
 
+// The tab bar is sticky below the banner. Labels can be taller than the
+// focused checkbox or combobox, especially with mobile text scaling.
+function revealControl(target: HTMLElement) {
+  if (target !== document.activeElement || !target.matches("button, input, a, summary")) return;
+  const tabs = document.getElementById("screener-tab-candidates")?.closest("nav");
+  const sample = target.closest("#candidate-results")?.querySelector("header");
+  const dock = document.querySelector("[data-compare-dock]:not([hidden])");
+  const top = (tabs?.getBoundingClientRect().bottom ?? 0) + (sample && !sample.contains(target) ? sample.clientHeight : 0) + 10;
+  const bottom = (dock?.getBoundingClientRect().top ?? window.innerHeight) - 10;
+  const rect = (target.closest("label") ?? target).getBoundingClientRect();
+  const distance = rect.top < top ? rect.top - top : rect.bottom > bottom ? rect.bottom - bottom : 0;
+  if (distance) window.scrollBy({ top: distance, behavior: "instant" });
+}
+
+// The expanded news timeline can finish after the route and its market feed.
+// Follow layout shifts only until the reader chooses another focus or position.
+function followReviewLink(card: HTMLElement, trigger: HTMLAnchorElement) {
+  const controller = new AbortController();
+  const observer = new ResizeObserver(() => {
+    if (!controller.signal.aborted) revealControl(trigger);
+  });
+  const stop = () => {
+    controller.abort();
+    observer.disconnect();
+  };
+  const options = { passive: true, signal: controller.signal };
+  trigger.addEventListener("blur", stop, options);
+  for (const event of ["wheel", "touchmove", "pointerdown", "keydown"]) window.addEventListener(event, stop, options);
+  observer.observe(card);
+  return stop;
+}
+
 export default function ScreenerPage() {
   const { appearance, toggleAppearance } = useAppearance();
   const [market, setMarket] = useState<ScreenerMarket>("CN");
@@ -195,9 +280,13 @@ export default function ScreenerPage() {
   const [invalidPresets, setInvalidPresets] = useState<ScreenerMarket[]>([]);
   const [selectedPresetId, setSelectedPresetId] = useState("");
   const [presetName, setPresetName] = useState("");
+  const [undoConditions, setUndoConditions] = useState<Conditions | null>(null);
+  const [autoMain, setAutoMain] = useState(false);
   const [researchUndo, setResearchUndo] = useState<{ entries: ResearchPoolEntry[]; message: string } | null>(null);
   const [poolEditor, setPoolEditor] = useState<ResearchPoolEntry | null>(null);
   const [compareVisible, setCompareVisible] = useState(false);
+  const [compareNotice, setCompareNotice] = useState("");
+  const compareTrigger = useRef<HTMLButtonElement>(null);
   const [replacement, setReplacement] = useState<ScreenerOpportunity | null>(null);
   const [inspectScore, setInspectScore] = useState(false);
   const [selected, setSelected] = useState<ScreenerOpportunity | null>(null);
@@ -212,17 +301,22 @@ export default function ScreenerPage() {
   const [previousMarket, setPreviousMarket] = useState<ScreenerMarket | null>(null);
   const [loadingMarket, setLoadingMarket] = useState<ScreenerMarket | null>("CN");
   const [scan, setScan] = useState<ScanProgress | null>(null);
+  const [pausedScan, setPausedScan] = useState<PausedScan | undefined>(undefined);
+  const activeScan = useRef<AbortController | null>(null);
   const [batches, setBatches] = useState<Partial<Record<ScreenerMarket, ScoredRound>>>({});
   const [errors, setErrors] = useState<Partial<Record<ScreenerMarket, string>>>({});
   const [pageRefreshAt, setPageRefreshAt] = useState<Partial<Record<ScreenerMarket, string>>>({});
+  const [attemptedAt, setAttemptedAt] = useState<Partial<Record<ScreenerMarket, string>>>({});
   const [reloadNonce, setReloadNonce] = useState(0);
   const [screenerView, setScreenerView] = useWorkspaceView(screenerViews, "candidates", "view", screenerAnchors);
   const [mobileVisibleStockCount, setMobileVisibleStockCount] = useState(4);
   const [desktopRows, setDesktopRows] = useState(60);
+  const shell = useRef<HTMLElement>(null);
   const monitorRequest = useRef<"finished" | "latest" | null>(null);
   const selections = useRef<Selections>({});
   const returnRow = useRef<CandidateAnchor | undefined>(undefined);
   const leavingRow = useRef<CandidateAnchor | undefined>(undefined);
+  const releaseReviewLink = useRef<(() => void) | undefined>(undefined);
   const handledChapter = useRef("");
   const initialMarket = useRef(true);
   const refreshRequestedRef = useRef<ScreenerMarket | null>(null);
@@ -262,6 +356,7 @@ export default function ScreenerPage() {
   }, []);
 
   useEffect(() => {
+    const paused = pausedScan ?? (!reloadNonce ? sessionSelections()[market]?.pausedScan : undefined);
     if (initialMarket.current) {
       if (market !== "US" && window?.location?.search && new URLSearchParams(window.location.search).get("market") === "US") {
         void Promise.resolve().then(() => setMarket("US"));
@@ -274,17 +369,19 @@ export default function ScreenerPage() {
     monitorRequest.current = null;
     const resume = refreshRequestedRef.current === market ? resumeRequestedRef.current : null;
     const forceRefresh = refreshRequestedRef.current === market && !resume && !source;
-    if (hadFeed && !forceRefresh && !resume && !source) return;
+    if ((hadFeed || paused) && !forceRefresh && !resume && !source) return;
     refreshRequestedRef.current = null;
     resumeRequestedRef.current = null;
     const controller = new AbortController();
+    activeScan.current = controller;
     const deadline = createRequestDeadline(controller.signal, 30_000);
     let mounted = true;
     let lastStage = source ? "读取后台榜单" : "连接选股服务";
     Promise.resolve().then(() => {
-      if (!mounted) return;
+      if (!mounted || controller.signal.aborted) return;
       setLoadingMarket(market);
       setScan(null);
+      setAttemptedAt((current) => ({ ...current, [market]: new Date().toISOString() }));
       if (forceRefresh) setCheckpoints((current) => ({ ...current, [market]: undefined }));
       setErrors((current) => ({ ...current, [market]: "" }));
     });
@@ -318,6 +415,7 @@ export default function ScreenerPage() {
           { code: failure?.code });
       }
       setLoadingMarket((current) => current === market ? null : current);
+      if (payload.delivery !== "fallback") setPageRefreshAt((current) => ({ ...current, [market]: new Date().toISOString() }));
       // A user can open a cached row while the new scan is in flight.
       setSelected(null);
       setInspectScore(false);
@@ -346,26 +444,31 @@ export default function ScreenerPage() {
     })
       .catch((reason) => {
         if (!mounted || controller.signal.aborted) return;
-        const message = `${lastStage} · ${reason instanceof Error && reason.name === "TimeoutError" ? "选股数据加载超时，请重试" : reason instanceof Error ? reason.message : "行情服务暂不可用"}`;
-        if (source && hadFeed) return setToast(message + "，保留当前榜单");
+        const detail = !(reason instanceof Error) ? "行情服务暂不可用"
+          : reason.name === "TimeoutError" ? "选股数据加载超时，请重试"
+          : /^(Failed to fetch|Load failed|NetworkError.*|offline)$/i.test(reason.message) ? "网络连接失败，请检查网络后重试"
+          : reason.message;
+        const message = `${lastStage} · ${detail}`;
         if (resume && reason?.code === "SCREENER_CHECKPOINT_EXPIRED") setCheckpoints((current) => ({ ...current, [market]: undefined }));
         setErrors((current) => ({ ...current, [market]: message }));
-        if (feeds[market]?.diagnostics?.incomplete) setToast(`${message}，请核对快照完整性`);
+        if (source && hadFeed) setToast(message + "，保留当前榜单");
+        else if (feeds[market]?.diagnostics?.incomplete) setToast(`${message}，请核对快照完整性`);
         else if (hadFeed) setToast(`${message}；已保留上次成功数据`);
       })
       .finally(() => {
         deadline.dispose();
-        if (!mounted) return;
-        setPageRefreshAt((current) => ({ ...current, [market]: new Date().toISOString() }));
+        if (!mounted || activeScan.current !== controller) return;
+        activeScan.current = null;
         setLoadingMarket((current) => current === market ? null : current);
       });
     return () => {
       mounted = false;
+      if (activeScan.current === controller) activeScan.current = null;
       controller.abort();
       deadline.dispose();
       setLoadingMarket((current) => current === market ? null : current);
     };
-  }, [feeds, market, reloadNonce]);
+  }, [feeds, market, reloadNonce, pausedScan]);
 
   useEffect(() => {
     let mounted = true;
@@ -423,7 +526,8 @@ export default function ScreenerPage() {
       document.removeEventListener("visibilitychange", tick);
     };
   }, [round]);
-  const showingPrevious = Boolean(feed && (error || viewPrevious || !feeds[market] || feed.delivery === "fallback"));
+  const refreshFailed = Boolean(error || feed?.delivery === "fallback");
+  const showingPrevious = Boolean(feed && (pausedScan || refreshFailed || viewPrevious || !feeds[market]));
   const stalePartial = Boolean(showingPrevious && feed?.diagnostics.incomplete);
   const legacyUS = market === "US" && !feed?.snapshot.indexEvidence;
   const primaryIndex = legacyUS ? "旧快照缺少现货及代理口径" : feed?.snapshot.primary;
@@ -435,7 +539,8 @@ export default function ScreenerPage() {
   const isRefreshing = loadingMarket === market;
   const postClose = round?.snapshotKind === "post-close";
   const mainOnly = market === "CN" && scope !== "all";
-  const coverage = feed && scoringCoverage(feed, mainOnly);
+  const allCoverage = useMemo(() => feed && scoringCoverage(feed, false), [feed]);
+  const coverage = useMemo(() => mainOnly && feed ? scoringCoverage(feed, true) : allCoverage, [allCoverage, feed, mainOnly]);
   const queueLabel = monitor ? "后台待评" : closed ? "截止剩余" : !round || showingPrevious || isRefreshing ? "快照待评" : "待评";
   const diagnostics = feed?.diagnostics;
   const pageCount = diagnostics?.requestedPageCount ?? 0;
@@ -538,6 +643,8 @@ export default function ScreenerPage() {
   const detailedResults = professionalMode || showDetailedResults;
 
   const currentFilters = (): FilterSnapshot => ({ minimumScore, maximumRisk, minimumAmount, minimumRewardRisk, marketCapFilter, securityType, qualityGate, excludeStar, excludeSt, excludeBlocked, followUp });
+  const conditions = (): Conditions => ({ ...currentFilters(), scope, strategy, sort, theme, selectedPresetId, presetName });
+  const rememberConditions = () => setUndoConditions(conditions());
 
   const applyFilterSnapshot = (snapshot: FilterSnapshot) => {
     setMinimumScore(snapshot.minimumScore);
@@ -555,6 +662,8 @@ export default function ScreenerPage() {
   };
 
   const clearFilters = () => {
+    rememberConditions();
+    setAutoMain(false);
     setLookup("");
     if (market === "CN") setScope("all");
     setStrategy("今日精选");
@@ -587,13 +696,33 @@ export default function ScreenerPage() {
     leavingRow.current = screenerView === "candidates" ? candidateAnchor(stock) : undefined;
   };
 
-  const rememberSelection = (anchor?: CandidateAnchor) => {
-    selections.current[market] = {
-      ...currentFilters(), scope, strategy, sort, theme, lookup, compareKeys, desktopRows, mobileRows: mobileVisibleStockCount, anchor,
+  const rememberReview = (entry: ResearchPoolEntry, trigger: HTMLAnchorElement) => {
+    const card = trigger.closest("[data-pool-key]");
+    if (!card) return;
+    leavingRow.current = {
+      key: `${entry.market}:${entry.symbol}`, href: window.location.href, top: trigger.getBoundingClientRect().top,
+      reviewPanels: Array.from(card.querySelectorAll("details"), panel => panel.open),
     };
   };
 
-  const applySelection = (saved?: Selection) => {
+  const rememberSelection = (anchor?: CandidateAnchor) => {
+    selections.current[market] = {
+      ...conditions(), lookup, compareKeys, desktopRows, mobileRows: mobileVisibleStockCount, anchor, pausedScan,
+    };
+  };
+
+  const applySelection = (saved: Selection | undefined, savedMarket: ScreenerMarket) => {
+    setPausedScan(saved?.pausedScan);
+    if (saved?.pausedScan) {
+      setLoadingMarket(null);
+      const point = saved.pausedScan.checkpoint;
+      setCheckpoints(current => ({ ...current, [savedMarket]: usableCheckpoint(point) ? point : undefined }));
+    }
+    setUndoConditions(null);
+    setAutoMain(false);
+    const presetId = saved?.selectedPresetId;
+    setSelectedPresetId(presetId && readMarketPresets(savedMarket)?.some(item => item.id === presetId) ? presetId : "");
+    setPresetName(saved?.presetName ?? "");
     applyFilterSnapshot(saved ?? { minimumScore: 60, maximumRisk: 100, minimumAmount: 0, minimumRewardRisk: 0, marketCapFilter: "all", securityType: "全部", qualityGate: true });
     setScope(saved?.scope ?? "all");
     setSort(saved?.sort ?? "score");
@@ -620,16 +749,15 @@ export default function ScreenerPage() {
     resumeRequestedRef.current = null;
     rememberSelection();
     setMarket(nextMarket);
-    setSelectedPresetId("");
-    setPresetName("");
     setSelected(null);
     setInspectScore(false);
     setReplacement(null);
     setCompareVisible(false);
+    setCompareNotice("");
     setToast("");
     setCoverageStage(null);
     setEvidenceMethod(null);
-    applySelection(selections.current[nextMarket]);
+    applySelection(selections.current[nextMarket], nextMarket);
   };
 
   const syncLocation = useEffectEvent((initial: boolean) => {
@@ -640,7 +768,7 @@ export default function ScreenerPage() {
     selections.current = sessionSelections();
     const saved = selections.current[next];
     if (!saved) return;
-    applySelection(saved);
+    applySelection(saved, next);
     if (saved.anchor?.href === url.href) returnRow.current = saved.anchor;
   });
 
@@ -661,6 +789,27 @@ export default function ScreenerPage() {
   // once the current request settles, and never chase a later re-ranking.
   useEffect(() => {
     const anchor = returnRow.current;
+    if (anchor?.reviewPanels) {
+      if (screenerView !== "pool" || !researchPool.length) return;
+      const frame = window.requestAnimationFrame(() => {
+        returnRow.current = undefined;
+        if (anchor.href !== window.location.href) return;
+        const card = Array.from(document.querySelectorAll<HTMLElement>("[data-pool-key]"))
+          .find(item => item.dataset.poolKey === anchor.key);
+        const trigger = card?.querySelector<HTMLAnchorElement>("[data-pool-review]");
+        if (!card || !trigger) return;
+        card.querySelectorAll("details").forEach((panel, index) => { panel.open = Boolean(anchor.reviewPanels?.[index]); });
+        const current = document.activeElement;
+        if (current && current !== document.body && current !== document.documentElement) return;
+        window.scrollBy({ top: trigger.getBoundingClientRect().top - anchor.top, behavior: "instant" });
+        trigger.focus({ preventScroll: true });
+        if (document.activeElement === trigger) {
+          releaseReviewLink.current?.();
+          releaseReviewLink.current = followReviewLink(card, trigger);
+        }
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
     if (!anchor || !feed || isRefreshing || screenerView !== "candidates") return;
     const frame = window.requestAnimationFrame(() => {
       returnRow.current = undefined;
@@ -676,7 +825,7 @@ export default function ScreenerPage() {
       }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [feed, isRefreshing, screenerView]);
+  }, [feed, isRefreshing, screenerView, researchPool]);
 
   // Candidate chapters mount after the scan. A link can also point inside
   // the initially closed research section, which native hash scrolling misses.
@@ -721,8 +870,47 @@ export default function ScreenerPage() {
     };
   }, [chaptersReady, market, screenerView]);
 
+  useEffect(() => () => {
+    releaseReviewLink.current?.();
+    releaseReviewLink.current = undefined;
+  }, [market, screenerView]);
+
+  const hasResultsPanel = Boolean(feed);
+  useEffect(() => {
+    const root = shell.current;
+    const tabs = document.getElementById("screener-tab-candidates")?.closest("nav");
+    if (!root || !tabs) return;
+    const sample = root.querySelector("#candidate-results > header");
+    const measure = () => {
+      // Native scrollIntoView adds the root's scroll-padding to our margin.
+      const padding = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+      root.style.setProperty("--screener-scroll-padding", padding + "px");
+      root.style.setProperty("--screener-tabs-height", tabs.getBoundingClientRect().height + "px");
+      root.style.setProperty("--screener-sample-height", (sample?.getBoundingClientRect().height ?? 0) + "px");
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(tabs);
+    if (sample) observer.observe(sample);
+    return () => observer.disconnect();
+  }, [hasResultsPanel]);
+
+  useEffect(() => {
+    if (!pausedScan) return;
+    const owner = getAccountStorageStatus().userId;
+    if (!owner || owner !== activeSelections?.owner || window.location.pathname !== "/screener") return;
+    writePausedView({
+      owner, market, scope, strategy, sort, theme, lookup, minimumScore, maximumRisk, minimumAmount, minimumRewardRisk,
+      marketCapFilter, securityType, qualityGate, excludeStar, excludeSt, excludeBlocked, followUp,
+    });
+  }, [pausedScan, market, scope, strategy, sort, theme, lookup, minimumScore, maximumRisk, minimumAmount, minimumRewardRisk,
+    marketCapFilter, securityType, qualityGate, excludeStar, excludeSt, excludeBlocked, followUp]);
+
   const retry = () => {
+    if (pausedScan) writePausedView();
     refreshRequestedRef.current = market;
+    setPausedScan(undefined);
+    setScan(null);
     setPreviousMarket(null);
     setSelected(null);
     setEvidenceMethod(null);
@@ -730,6 +918,15 @@ export default function ScreenerPage() {
     setLoadingMarket(market);
     setReloadNonce((value) => value + 1);
     setToast("");
+  };
+
+  const stopWaiting = () => {
+    if (!activeScan.current) return;
+    activeScan.current.abort();
+    activeScan.current = null;
+    const stage = scan?.total ? `${scan.stage} ${scan.completed ?? 0}/${scan.total}` : scan?.stage ?? "连接选股服务";
+    setPausedScan({ stage, checkpoint: usableCheckpoint(checkpoint) ? checkpoint : undefined });
+    setLoadingMarket(null);
   };
 
   const readRanking = (source: "finished" | "latest") => {
@@ -796,19 +993,21 @@ export default function ScreenerPage() {
     const current = compareStocks.map((item) => `${item.market}:${item.symbol}`);
     if (current.includes(key)) {
       setReplacement(null);
+      setCompareNotice(`${stock.name} 已移出对比`);
       setCompareKeys(current.filter((item) => item !== key));
       if (current.length === 1) setCompareVisible(false);
       return;
     }
     if (current.length >= 3) {
       setReplacement(stock);
-      return setToast("最多同时对比 3 只股票，请在底栏选择替换项");
+      return setCompareNotice("最多同时对比 3 只股票，请在底栏选择替换项");
     }
     setCompareKeys([...current, key]);
-    setToast(current.length ? `${stock.name} 已加入对比` : `已选择 ${stock.name}，可预览指标或继续添加对比`);
+    setCompareNotice(`${stock.name} 已加入对比`);
   };
 
   const applyProfessionalPreset = () => {
+    rememberConditions();
     setSelectedPresetId("");
     setPresetName("");
     setMobileVisibleStockCount(4);
@@ -823,6 +1022,23 @@ export default function ScreenerPage() {
   };
 
   const marketPresets = savedPresets.filter((preset) => preset.market === market);
+  const activePreset = marketPresets.find(item => item.id === selectedPresetId);
+  const values = conditions();
+  const presetChanged = activePreset && (activePreset.name !== presetName.trim() ||
+    (Object.keys(values) as (keyof Conditions)[]).some(key =>
+      key !== "selectedPresetId" && key !== "presetName" && activePreset[key] != null && activePreset[key] !== values[key]));
+  const restoreConditions = () => {
+    if (!undoConditions) return;
+    applyFilterSnapshot(undoConditions);
+    setAutoMain(false);
+    setScope(undoConditions.scope);
+    setSort(undoConditions.sort);
+    setStrategy(undoConditions.strategy);
+    setTheme(undoConditions.theme);
+    setSelectedPresetId(undoConditions.selectedPresetId);
+    setPresetName(undoConditions.presetName);
+    setUndoConditions(null);
+  };
   const presetsUnchanged = () => JSON.stringify(readMarketPresets(market)) === JSON.stringify(marketPresets);
 
   const saveNamedPreset = async () => {
@@ -840,12 +1056,15 @@ export default function ScreenerPage() {
       setSavedPresets(next);
       setSelectedPresetId(id);
       setPresetName(name);
+      setUndoConditions(null);
       await flushAccountStorageKey(key);
       setToast(selectedPresetId ? `已更新筛选方案“${name}”` : `已保存筛选方案“${name}”`);
     } catch { setToast("方案保存失败，请保留页面并重试"); }
   };
 
   const loadNamedPreset = (id: string) => {
+    rememberConditions();
+    setAutoMain(false);
     setSelectedPresetId(id);
     const preset = marketPresets.find((item) => item.id === id);
     if (!preset) return setPresetName("");
@@ -870,13 +1089,14 @@ export default function ScreenerPage() {
       setSavedPresets(next);
       setSelectedPresetId("");
       setPresetName("");
+      setUndoConditions(null);
       await flushAccountStorageKey(key);
       setToast(preset ? `已删除筛选方案“${preset.name}”` : "筛选方案已删除");
     } catch { setToast("方案删除未同步，请保留页面并重试"); }
   };
 
   const activeFilterChips = [
-    market === "CN" && scope !== "all" ? { key: "scope", label: scope === "main" ? "仅沪深主板" : "尾盘主板", clear: () => setScope("all") } : null,
+    market === "CN" && scope !== "all" ? { key: "scope", label: scope === "main" ? "仅沪深主板" : "尾盘主板", clear: () => { setAutoMain(false); setScope("all"); } } : null,
     excludeStar ? { key: "star", label: "排除科创板", clear: () => setExcludeStar(false) } : null,
     excludeSt ? { key: "st", label: "排除 ST", clear: () => setExcludeSt(false) } : null,
     excludeBlocked ? { key: "blocked", label: "排除涨停、停牌或无成交", clear: () => setExcludeBlocked(false) } : null,
@@ -906,11 +1126,36 @@ export default function ScreenerPage() {
     });
   };
 
+  const scanSource = screenerView !== "pool" && !isRefreshing && <div className={styles.batchScan} role="group" aria-label="选股数据来源">
+    <div className={styles.roundStatus}>
+      {monitor && feed ? <div>
+        <div className={styles.roundCounts}>
+          <strong>后台榜单 · {monitor.finished ? "本轮已结束" : "阶段结果"}</strong>
+          <span>{mainOnly ? "沪深主板" : market === "US" ? "有效证券" : "全部板块"}已评分 {coverage?.scored}/{coverage?.total}（{coverage?.coverage}）</span>
+          <span>· {monitor.batches} 批 · {feed.diagnostics.modelVersion} · 版本 {monitor.version.slice(0, 8)}</span>
+        </div>
+        <small>报价始于 {formatScreenerTime(monitor.startedAt, market)}
+          {postClose || mixedTimes ? " · 盘后或跨时点报价" : " · 报价有效至 " + formatScreenerTime(monitor.freshUntil, market)}
+          {historicalQuotes ? " · 仅供回看" : " · 交易条件需另行核验"}</small>
+        <small>评分截止 {formatScreenerTime(monitor.expiresAt, market)} · 切换板块仅筛选本版</small>
+      </div> : <span><strong>{feed ? "网页扫描" : "未取得榜单"}</strong> · 刷新重扫或读取同模型榜单</span>}
+      <div className={styles.roundControls}>
+        <button type="button" onClick={() => readRanking("finished")}>{monitor ? "重新读取后台榜单" : "读取后台榜单"}</button>
+        {monitor && monitor.latestVersion !== monitor.version &&
+          <button type="button" onClick={() => readRanking("latest")}>查看后台新轮进度</button>}
+      </div>
+    </div>
+  </div>;
+
+  const scanStatus = isRefreshing ? "正在刷新选股行情" : pausedScan ? "扫描已暂停"
+    : refreshFailed ? "刷新失败" : stalePartial ? "旧快照 · 数据不完整" : showingPrevious ? "上次成功快照"
+    : stale ? "历史版本 · 报价已过期" : feed?.quoteStatus || "正在连接真实市场行情";
+
   return (
     <div className={styles.page}>
-      <SiteBanner activePage="screener" appearance={appearance} onToggleAppearance={toggleAppearance} statusText={isRefreshing ? "正在刷新选股行情" : stalePartial ? "旧快照 · 数据不完整" : showingPrevious ? "上次成功快照" : stale ? "历史版本 · 报价已过期" : feed ? feed.quoteStatus : error ? "行情暂不可用 · 可重新获取" : "正在连接真实市场行情"} />
+      <SiteBanner activePage="screener" appearance={appearance} onToggleAppearance={toggleAppearance} statusText={scanStatus} />
 
-      <main className={styles.shell}>
+      <main ref={shell} className={styles.shell} data-simple={!professionalMode}>
         <section className={styles.commandBar} aria-label="智能选股视图与行情操作">
           <div className={styles.commandContext}>
             <h1>智能选股</h1>
@@ -918,7 +1163,7 @@ export default function ScreenerPage() {
               <button type="button" className={styles.resultJump} aria-controls="candidate-results" onClick={() => goToChapter("candidates", "candidate-results")}>
                 {visibleStocks.length ? `查看 ${visibleStocks.length} 只候选` : "查看无结果原因"} <span aria-hidden="true">↓</span>
               </button>
-            ) : <small>{feed ? `已评分 ${coverageCount(feed.diagnostics.analyzedCount)} 只` : error ? "连接失败，可重新获取" : "正在连接真实市场行情"}</small>}
+            ) : <small>{feed ? `已评分 ${coverageCount(feed.diagnostics.analyzedCount)} 只` : scanStatus}</small>}
           </div>
           <div className={styles.heroControls}>
             <div className={styles.viewSwitch} role="group" aria-label="选择选股视图">
@@ -932,8 +1177,15 @@ export default function ScreenerPage() {
             <div className={styles.tradeDate} data-warning={Boolean(error || showingPrevious || stale || stalePartial)}>
               <span>快照交易日</span>
               <strong>{feed?.tradeDate || "未知"}</strong>
-              <small>{feed ? `${relativeFreshness(feed.fetchedAt)} · ${isRefreshing ? "刷新中，保留当前快照" : stalePartial ? "上次部分结果" : showingPrevious ? "上次成功" : stale ? "历史版本" : feed.quoteStatus}` : error ? "获取失败" : "加载中"}</small>
-              <button type="button" onClick={retry} disabled={isRefreshing} title="从头扫描当前市场，使用新报价">{isRefreshing ? "刷新中…" : monitor ? "新扫描" : "↻ 刷新"}</button>
+              <small role="status">{isRefreshing ? feed ? "刷新中，保留当前快照" : "加载中"
+                : refreshFailed || pausedScan || showingPrevious ? <>
+                  {scanStatus}
+                  {feed && <> · {stalePartial ? "上次部分结果" : "上次快照"} · 覆盖 {allCoverage?.global}
+                    <br />上次采集 {formatScreenerTime(feed.fetchedAt, market)}</>}
+                  {attemptedAt[market] && <><br />本次尝试 {formatScreenerTime(attemptedAt[market], market)}</>}
+                </> : feed ? `${relativeFreshness(feed.fetchedAt)} · ${scanStatus}` : scanStatus}</small>
+              {isRefreshing ? <button type="button" onClick={stopWaiting}>停止本页等待</button>
+                : <button type="button" onClick={retry} title="从头扫描当前市场，使用新报价">{pausedScan ? "重新扫描" : monitor ? "新扫描" : "↻ 刷新"}</button>}
             </div>
           </div>
         </section>
@@ -946,7 +1198,7 @@ export default function ScreenerPage() {
 
         <WorkspacePanel id="screener" view="pool" active={screenerView}>
           <ResearchPoolView entries={marketResearchPool} latest={new Map(marketStocks.map((item) => [item.symbol, item]))}
-            onDiscover={() => goToChapter("candidates", "stock-pool-title")}
+            onDiscover={() => goToChapter("candidates", "stock-pool-title")} onReview={rememberReview}
             feed={feed} scope={poolScope} previous={historicalQuotes} onEdit={setPoolEditor} onRemove={removeObservation}
             onRenew={(entry) => saveObservation({ ...entry, renewedAt: new Date().toISOString() })} averageRisk={Math.round(averageNumber(marketResearchPool.map((item) => item.risk)))} sector={dominantSector(marketResearchPool)} dateLabel={researchDateLabel} onOpen={(item) => {
             const stock = marketStocks.find((candidate) => candidate.symbol === item.symbol);
@@ -956,36 +1208,33 @@ export default function ScreenerPage() {
           }} />
         </WorkspacePanel>
 
-        {screenerView !== "pool" && !isRefreshing && <div className={styles.batchScan} role="group" aria-label="选股数据来源">
-          <div className={styles.roundStatus}>
-            {monitor && feed ? <div>
-              <div className={styles.roundCounts}>
-                <strong>后台榜单 · {monitor.finished ? "本轮已结束" : "阶段结果"}</strong>
-                <span>{mainOnly ? "沪深主板" : market === "US" ? "有效证券" : "全部板块"}已评分 {coverage?.scored}/{coverage?.total}（{coverage?.coverage}）</span>
-                <span>· {monitor.batches} 批 · {feed.diagnostics.modelVersion} · 版本 {monitor.version.slice(0, 8)}</span>
-              </div>
-              <small>报价始于 {formatScreenerTime(monitor.startedAt, market)}
-                {postClose || mixedTimes ? " · 盘后或跨时点报价" : " · 报价有效至 " + formatScreenerTime(monitor.freshUntil, market)}
-                {historicalQuotes ? " · 仅供回看" : " · 交易条件需另行核验"}</small>
-              <small>评分截止 {formatScreenerTime(monitor.expiresAt, market)} · 切换板块仅筛选本版</small>
-            </div> : <span><strong>{feed ? "网页扫描" : "未取得榜单"}</strong> · 刷新重扫或读取同模型榜单</span>}
-            <div className={styles.roundControls}>
-              <button type="button" onClick={() => readRanking("finished")}>{monitor ? "重新读取后台榜单" : "读取后台榜单"}</button>
-              {monitor && monitor.latestVersion !== monitor.version &&
-                <button type="button" onClick={() => readRanking("latest")}>查看后台新轮进度</button>}
-            </div>
-          </div>
-        </div>}
+        {(!feed || screenerView !== "candidates") && scanSource}
         {isRefreshing && screenerView !== "pool" ? <div className={styles.scanProgress} role="status">
           <strong>{scan?.stage ?? "连接选股服务"}</strong>
           <progress aria-label="当前阶段进度" max={scan?.total || 1} value={scan?.total ? scan.completed : undefined} />
           <span>{scan?.total ? `已处理 ${scan.completed} / ${scan.total}${scan.stage === "行情分页" ? " 页" : " 只"}` : "等待数据"}</span>
         </div> : null}
+        {pausedScan && <div className={styles.refreshError} role="status">
+          <div>
+            <strong>进度已暂停 · {pausedScan.stage}</strong>
+            <span>已停止本页等待，筛选条件保留。{checkpoint ? "可在断点有效期内继续扫描。" : "暂无有效断点，可从头重新扫描。"}</span>
+            <span>{previousFeed ? "上次完整快照 · " + screenerSnapshotStamp(previousFeed) : "暂无上次完整快照"}</span>
+          </div>
+        </div>}
+        {pausedScan && !feed && screenerView === "candidates" && <div className={styles.candidateLookup}>
+          <span>{market === "CN" ? scope === "main" ? "仅沪深主板 · " : scope === "close" ? "尾盘主板 · " : "全部板块 · " : ""}
+            {strategy} · {sortLabels[sort]} · 等待重新扫描</span>
+          <label className={styles.lookupField}>
+            <input type="search" aria-label="搜索筛后候选代码或名称" placeholder="搜索代码或名称"
+              maxLength={80} autoComplete="off" value={lookup} onChange={event => setLookup(event.target.value)} />
+          </label>
+        </div>}
         {!isRefreshing && checkpoint && screenerView !== "pool" ? <div className={styles.refreshError} role="status">
           <div>
             <strong>已保留 {checkpoint.completedPages} / {checkpoint.totalPages} 页报价</strong>
-            <span>始于 {formatScreenerTime(checkpoint.startedAt, market)} · 有效至 {formatScreenerTime(checkpoint.expiresAt, market)} · <CheckpointCountdown expiresAt={checkpoint.expiresAt} />
-              {checkpoint.volatile && " · 临时缓存可能提前失效"}</span>
+            {professionalMode && <span>始于 {formatScreenerTime(checkpoint.startedAt, market)} · 有效至 {formatScreenerTime(checkpoint.expiresAt, market)}
+              {checkpoint.volatile && " · 临时缓存可能提前失效"}</span>}
+            <CheckpointCountdown expiresAt={checkpoint.expiresAt} />
             <span>续扫只补缺页并重验日 K，报价可能跨时点。刷新将从头扫描。</span>
             {!feed && error && <span>{error}</span>}
           </div>
@@ -1001,14 +1250,14 @@ export default function ScreenerPage() {
             <span>{screenerSnapshotStamp(feed)}{error ? ` · ${error}` : feed.diagnostics.failedStage ? ` · 失败阶段 ${feed.diagnostics.failedStage}` : ""}</span>
           </div>{!partComplete && !checkpoint && <button type="button" onClick={retry} disabled={isRefreshing}>重试刷新</button>}</div> : null}
           {activeBatch && stalePartial && <div className={styles.refreshError} role="status">
-            <strong>刷新失败 · 保留上次部分评分</strong><span>{error} · {feed.diagnostics.warnings.join("，")}</span>
+            <strong>{refreshFailed ? "刷新失败" : "扫描已暂停"} · 保留上次部分评分</strong><span>{error} · {feed.diagnostics.warnings.join("，")}</span>
           </div>}
-          {partComplete && attemptedFeed && !activeBatch ? <div className={styles.refreshError} role="status"><div>
-            <strong>{monitor && !stalePartial ? monitor.finished ? "本版存在未评分或证据缺项" : "后台阶段结果" : stalePartial ? error ? "本次刷新失败 · 显示上次部分结果" : "显示上次部分结果" : scoringFailed ? attemptedFeed.diagnostics.sampling?.basisExcluded?.length ? "报价已读取 · 暂无可评分日 K" : "报价已读取 · 日 K 评分全部失败" : "本次扫描部分完成"}</strong>
+          {partComplete && attemptedFeed && !activeBatch ? <div className={styles.refreshError} role="status"><details open={professionalMode || stalePartial || scoringFailed}>
+            <summary><strong>{monitor && !stalePartial ? monitor.finished ? "本版存在未评分或证据缺项" : "后台阶段结果" : stalePartial ? error ? "本次刷新失败 · 显示上次部分结果" : "显示上次部分结果" : scoringFailed ? attemptedFeed.diagnostics.sampling?.basisExcluded?.length ? "报价已读取 · 暂无可评分日 K" : "报价已读取 · 日 K 评分全部失败" : "本次扫描部分完成"}</strong></summary>
             <span>{screenerSnapshotStamp(attemptedFeed)}{stalePartial && error ? ` · ${error}` : ""}</span>
             <span>{attemptedFeed.diagnostics.warnings.join("。")}</span>
             {previousFeed ? <span>上次成功 {screenerSnapshotStamp(previousFeed)}</span> : null}
-          </div>
+          </details>
             {previousFeed ? <button type="button" onClick={() => { setPreviousMarket(viewPrevious ? null : market); setEvidenceMethod(null); }}>{viewPrevious ? "看部分结果" : "看上次成功结果"}</button> : null}
             {!monitor && !checkpoint && <button type="button" onClick={retry} disabled={isRefreshing}>重试获取</button>}
           </div> : null}
@@ -1017,24 +1266,37 @@ export default function ScreenerPage() {
           </div>}
           {mixedTimes && <div className={styles.scanProgress} role="status">断点续扫 · 首次采集 {formatScreenerTime(feed.diagnostics.resumedFrom, market)} · 报价跨时点，本批仅供回看。请从头刷新后再做交叉验证或留存排名。</div>}
           <WorkspacePanel id="screener" view="candidates" active={screenerView}>
+          <details className={styles.scanOptions} open={professionalMode || Boolean(autoMain) || Boolean(market === "US" && round && !monitor && !showingPrevious)}>
+            <summary>扫描详情、数据版本与补评{activeBatch ? ` · 已补评 ${activeBatch.page} 批` : ""}</summary>
+            {screenerView === "candidates" && scanSource}
           <details className={styles.coverageSummary} aria-label="选股覆盖">
             <summary>
-              <span className={styles.scanCounts}>
-                <span>{market === "CN" ? "沪深京行情" : "美股涨幅榜"} <b>{coverageCount(feed.diagnostics.scannedCount)}</b></span>
+              {market === "CN" ? <span className={styles.scopeCounts}>
+                {[allCoverage, ...(mainOnly ? [coverage] : [])].map((group, index) => {
+                  const known = allCoverage?.balanced && group?.balanced;
+                  return <span key={index}>
+                    <b>{index ? "沪深主板" : "沪深京行情"} {coverageCount(index && !known ? undefined : group?.total)}</b>
+                    <span> · 已评分 {coverageCount(group?.scored)}</span>
+                    <span> · {index ? "主板" : ""}{queueLabel} {coverageCount(known ? group.pending.length : undefined)}</span>
+                    {known && group.retries.length > 0 && <span> · 失败 {coverageCount(group.retries.length)}</span>}
+                    {known && group.skipped > 0 && <span> · 样本或口径不足 {coverageCount(group.skipped)}</span>}
+                  </span>;
+                })}
+              </span> : <span className={styles.scanCounts}>
+                <span>美股涨幅榜 <b>{coverageCount(feed.diagnostics.scannedCount)}</b></span>
                 <span>已评分 <b>{coverageCount(feed.diagnostics.analyzedCount)}</b></span>
-                <span>{mainOnly ? "主板" : ""}{queueLabel} <b>{coverageCount(coverage?.balanced ? coverage.pending.length : undefined)}</b></span>
+                <span>{queueLabel} <b>{coverageCount(coverage?.balanced ? coverage.pending.length : undefined)}</b></span>
                 <span>筛后候选 <b>{coverageCount(visibleStocks.length)}</b></span>
-              </span>
+              </span>}
+              {market === "CN" && <span>筛后候选 <b>{coverageCount(visibleStocks.length)}</b></span>}
               {hasPageCount && <span className={styles.scanRatio}>
-                报价页 {pageCount - failedPages}/{pageCount}
-                <progress aria-label="已读取行情分页" max={pageCount} value={pageCount - failedPages} />
+                {failedPages === 0 ? "✓ " : ""}报价页 {pageCount - failedPages}/{pageCount}
               </span>}
               {hasSampleCount && <span className={styles.scanRatio}>
-                入样后评分 {diagnostics.analyzedCount}/{diagnostics.prefilterCount}
-                <progress aria-label="入样后已评分证券" max={diagnostics.prefilterCount} value={diagnostics.analyzedCount} />
+                {diagnostics.analyzedCount === diagnostics.prefilterCount ? "✓ " : ""}入样后评分 {diagnostics.analyzedCount}/{diagnostics.prefilterCount}
               </span>}
-              {coverage?.balanced && (market === "US" || mainOnly) && <span>
-                {market === "US" ? `门槛排除 ${coverageCount(feed.diagnostics.scannedCount - coverage.total)} · 有效证券` : "沪深主板"} {coverage.scored}/{coverage.total}（{coverage.coverage}）
+              {coverage?.balanced && market === "US" && <span>
+                门槛排除 {coverageCount(feed.diagnostics.scannedCount - coverage.total)} · 有效证券 {coverage.scored}/{coverage.total}（{coverage.coverage}）
               </span>}
               <span className={styles.scanMore}>查询未入选原因</span>
             </summary>
@@ -1051,8 +1313,8 @@ export default function ScreenerPage() {
             <ScanDetails key={market} feed={feed} visible={visibleStocks} pending={coverage?.balanced ? coverage.pending : undefined} queueLabel={queueLabel} />
             <span>来源 {feed.source || "未知"} · 快照采集 {formatScreenerTime(feed.fetchedAt, market)} · 采集时段 {feed.session || "未知"} · 页面刷新 {formatScreenerTime(pageRefreshAt[market], market)}</span>
           </details>
-          {primaryFeed && !monitor && !isRefreshing && !showingPrevious ? <RoundScan key={`supplement:${market}:${primaryFeed.fetchedAt}:${scope}`}
-            mainOnly={mainOnly} closed={closed} first={primaryFeed} current={feed}
+          {primaryFeed && !monitor && !isRefreshing && !showingPrevious ? <RoundScan key={`supplement:${market}:${primaryFeed.fetchedAt}:${scope}:${autoMain}`}
+            mainOnly={mainOnly} autoMain={autoMain} closed={closed} first={primaryFeed} current={feed}
             page={activeBatch?.page ?? 0} onResult={(result, page) => {
               setBatches(current => ({ ...current, [market]: { first: primaryFeed, result, page } }));
               const evidence = evidenceSnapshot(result);
@@ -1062,14 +1324,23 @@ export default function ScreenerPage() {
               }
               setPageRefreshAt((current) => ({ ...current, [market]: new Date().toISOString() }));
             }} /> : null}
-              <section className={styles.stockPool} aria-labelledby="stock-pool-title">
+          </details>
+              <section className={styles.stockPool} aria-labelledby="stock-pool-title"
+                onFocusCapture={event => {
+                  const target = event.target;
+                  window.requestAnimationFrame(() => revealControl(target));
+                }}>
                 <header className={styles.poolHeader}>
                   <h2 id="stock-pool-title" tabIndex={-1}>策略股票池</h2>
                   <strong role="status">策略原始 {strategyStocks.length} 只 → 筛后 {visibleStocks.length} 只</strong>
                   {market === "CN" && <div className={styles.boardScope} role="group" aria-label="板块范围">
                     {(["all", "main", "close"] as const).map(value => <button type="button" key={value}
-                      aria-pressed={scope === value} disabled={scope === value} onClick={() => {
-                        setScope(value); setStrategy("全部评分"); setMobileVisibleStockCount(4);
+                      aria-pressed={scope === value} onClick={() => {
+                        if (scope === value && !autoMain) return;
+                        rememberConditions();
+                        setAutoMain(false);
+                        setScope(value);
+                        setMobileVisibleStockCount(4);
                       }}>{value === "all" ? "全部板块" : value === "main" ? "仅沪深主板" : "尾盘主板"}</button>)}
                   </div>}
                 </header>
@@ -1082,7 +1353,7 @@ export default function ScreenerPage() {
                       const count = filteredStocks.filter((stock) => matchesStrategy(stock, tab)).length;
                       const raw = marketStocks.filter((stock) => matchesStrategy(stock, tab)).length;
                       return <button key={tab} className={strategy === tab ? styles.activeTab : ""} type="button" aria-pressed={strategy === tab}
-                        title={`策略原始 ${raw} 只，筛后 ${count} 只`} onClick={() => { setStrategy(tab); setMobileVisibleStockCount(4); }}>
+                        title={`策略原始 ${raw} 只，筛后 ${count} 只`} onClick={() => { if (strategy !== tab) rememberConditions(); setStrategy(tab); setMobileVisibleStockCount(4); }}>
                         {tab === "今日精选" ? featuredLabel : tab}
                         <small aria-label={`筛后 ${count} 只，原始 ${raw} 只`}>{count}{raw !== count && `/${raw}`}</small>
                       </button>;
@@ -1090,26 +1361,27 @@ export default function ScreenerPage() {
                   </div>
                 </div>
 
+                <details className={styles.secondaryControls} open={professionalMode}>
+                  <summary>排序、跟踪与交易限制</summary>
                 <div className={styles.executionFilters} role="group" aria-label="候选跟踪与交易限制">
-                  <label>排序 <AppSelect value={sort} onChange={(event) => setSort(event.target.value as SortKey)}>
-                    <SelectOption value="score">机会评分</SelectOption><SelectOption value="mainUptrend">主升迹象</SelectOption><SelectOption value="accumulation">建仓迹象</SelectOption>
-                    <SelectOption value="confidence">信号一致性</SelectOption><SelectOption value="relativeStrength">相对强弱</SelectOption><SelectOption value="rewardRisk">计划盈亏比</SelectOption>
-                    <SelectOption value="change">涨幅</SelectOption><SelectOption value="volume">量比</SelectOption>
+                  <label>排序 <AppSelect value={sort} onChange={(event) => { rememberConditions(); setSort(event.target.value as SortKey); }}>
+                    {Object.entries(sortLabels).map(([key, label]) => <SelectOption key={key} value={key}>{label}</SelectOption>)}
                   </AppSelect></label>
-                  <label>跟踪状态 <AppSelect value={followUp} onChange={(event) => setFollowUp(event.target.value as typeof followUp)}>
+                  <label>跟踪状态 <AppSelect value={followUp} onChange={(event) => { rememberConditions(); setFollowUp(event.target.value as typeof followUp); }}>
                     <SelectOption value="全部">全部状态</SelectOption>
                     <SelectOption>待分时核验</SelectOption><SelectOption>关注</SelectOption><SelectOption>等待回踩</SelectOption><SelectOption>待突破确认</SelectOption><SelectOption>突破触发</SelectOption><SelectOption>计划失效</SelectOption>
                     {market === "CN" ? <SelectOption>涨停不可追</SelectOption> : null}<SelectOption>停牌或无成交</SelectOption>
                   </AppSelect></label>
                   {market === "CN" ? <>
-                    <label><input type="checkbox" checked={excludeStar} onChange={(event) => setExcludeStar(event.target.checked)} />排除科创板</label>
-                    <label><input type="checkbox" checked={excludeSt} onChange={(event) => setExcludeSt(event.target.checked)} />排除 ST</label>
+                    <label><input type="checkbox" checked={excludeStar} onChange={(event) => { rememberConditions(); setExcludeStar(event.target.checked); }} />排除科创板</label>
+                    <label><input type="checkbox" checked={excludeSt} onChange={(event) => { rememberConditions(); setExcludeSt(event.target.checked); }} />排除 ST</label>
                   </> : null}
-                  <label><input type="checkbox" checked={excludeBlocked} onChange={(event) => setExcludeBlocked(event.target.checked)} />排除{market === "CN" ? "涨停、" : ""}停牌或无成交</label>
+                  <label><input type="checkbox" checked={excludeBlocked} onChange={(event) => { rememberConditions(); setExcludeBlocked(event.target.checked); }} />排除{market === "CN" ? "涨停、" : ""}停牌或无成交</label>
                   {!professionalMode && <button type="button" className={styles.resultDepthControl} aria-expanded={detailedResults}
                     onClick={() => setShowDetailedResults((value) => !value)}>{detailedResults ? "收起扩展指标" : "展开完整指标"}</button>}
                   {sort === "relativeStrength" && <small>报价日期或基准窗口未对齐的候选排在末尾。</small>}
                 </div>
+                </details>
                 <details className={styles.advancedFilters}>
                   <summary>
                     <span><strong>更多筛选与方案</strong><small>{minimumScore ? `机会分 ≥${minimumScore}` : "评分不限"} · {maximumRisk < 100 ? `风险 ≤${maximumRisk}` : "风险不限"}</small></span>
@@ -1117,19 +1389,19 @@ export default function ScreenerPage() {
                   </summary>
                   <div className={styles.advancedFilterBody}>
                     <div className={styles.advancedFilterGrid}>
-                      <label><span>板块/题材</span><AppSelect value={theme} onChange={(event) => setTheme(event.target.value)}><SelectOption>全部题材</SelectOption>{theme !== "全部题材" && !availableThemes.includes(theme) && <SelectOption value={theme}>{theme}（本批未列出）</SelectOption>}{availableThemes.map((item) => <SelectOption key={item} value={item}>{item}</SelectOption>)}</AppSelect></label>
-                      <label><span>最低评分</span><AppSelect value={minimumScore} onChange={(event) => setMinimumScore(Number(event.target.value))}><SelectOption value={0}>不限</SelectOption><SelectOption value={60}>60+</SelectOption><SelectOption value={70}>70+</SelectOption><SelectOption value={80}>80+</SelectOption><SelectOption value={90}>90+</SelectOption></AppSelect></label>
-                      <label><span>最高风险</span><AppSelect value={maximumRisk} onChange={(event) => setMaximumRisk(Number(event.target.value))}><SelectOption value={100}>不限</SelectOption><SelectOption value={70}>≤ 70</SelectOption><SelectOption value={55}>≤ 55</SelectOption><SelectOption value={40}>≤ 40</SelectOption></AppSelect></label>
-                      <label><span>最低成交额</span><AppSelect value={minimumAmount} onChange={(event) => setMinimumAmount(Number(event.target.value))}><SelectOption value={0}>不限</SelectOption><SelectOption value={market === "CN" ? 50_000_000 : 10_000_000}>{market === "CN" ? "0.5亿+" : "$10M+"}</SelectOption>{market === "US" ? <SelectOption value={20_000_000}>$20M+</SelectOption> : null}<SelectOption value={market === "CN" ? 100_000_000 : 50_000_000}>{market === "CN" ? "1亿+" : "$50M+"}</SelectOption><SelectOption value={market === "CN" ? 500_000_000 : 200_000_000}>{market === "CN" ? "5亿+" : "$200M+"}</SelectOption></AppSelect></label>
-                      <label className={styles.capRange}><span>市值范围</span><AppSelect value={marketCapFilter} onChange={(event) => setMarketCapFilter(event.target.value as MarketCapFilter)}>
+                      <label><span>板块/题材</span><AppSelect value={theme} onChange={(event) => { rememberConditions(); setTheme(event.target.value); }}><SelectOption>全部题材</SelectOption>{theme !== "全部题材" && !availableThemes.includes(theme) && <SelectOption value={theme}>{theme}（本批未列出）</SelectOption>}{availableThemes.map((item) => <SelectOption key={item} value={item}>{item}</SelectOption>)}</AppSelect></label>
+                      <label><span>最低评分</span><AppSelect value={minimumScore} onChange={(event) => { rememberConditions(); setMinimumScore(Number(event.target.value)); }}><SelectOption value={0}>不限</SelectOption><SelectOption value={60}>60+</SelectOption><SelectOption value={70}>70+</SelectOption><SelectOption value={80}>80+</SelectOption><SelectOption value={90}>90+</SelectOption></AppSelect></label>
+                      <label><span>最高风险</span><AppSelect value={maximumRisk} onChange={(event) => { rememberConditions(); setMaximumRisk(Number(event.target.value)); }}><SelectOption value={100}>不限</SelectOption><SelectOption value={70}>≤ 70</SelectOption><SelectOption value={55}>≤ 55</SelectOption><SelectOption value={40}>≤ 40</SelectOption></AppSelect></label>
+                      <label><span>最低成交额</span><AppSelect value={minimumAmount} onChange={(event) => { rememberConditions(); setMinimumAmount(Number(event.target.value)); }}><SelectOption value={0}>不限</SelectOption><SelectOption value={market === "CN" ? 50_000_000 : 10_000_000}>{market === "CN" ? "0.5亿+" : "$10M+"}</SelectOption>{market === "US" ? <SelectOption value={20_000_000}>$20M+</SelectOption> : null}<SelectOption value={market === "CN" ? 100_000_000 : 50_000_000}>{market === "CN" ? "1亿+" : "$50M+"}</SelectOption><SelectOption value={market === "CN" ? 500_000_000 : 200_000_000}>{market === "CN" ? "5亿+" : "$200M+"}</SelectOption></AppSelect></label>
+                      <label className={styles.capRange}><span>市值范围</span><AppSelect value={marketCapFilter} onChange={(event) => { rememberConditions(); setMarketCapFilter(event.target.value as MarketCapFilter); }}>
                         <SelectOption value="all">全部市值</SelectOption>
                         <SelectOption value="small">中小盘 · {market === "CN" ? "低于 100 亿元" : "低于 20 亿美元"}</SelectOption>
                         <SelectOption value="mid">中盘 · {market === "CN" ? "100 至不足 500 亿元" : "20 至不足 100 亿美元"}</SelectOption>
                         <SelectOption value="large">大盘 · {market === "CN" ? "500 亿元起" : "100 亿美元起"}</SelectOption>
                       </AppSelect></label>
-                      <label><span>最低盈亏比</span><AppSelect value={minimumRewardRisk} onChange={(event) => setMinimumRewardRisk(Number(event.target.value))}><SelectOption value={0}>不限</SelectOption><SelectOption value={1.2}>1.2R+</SelectOption><SelectOption value={1.5}>1.5R+</SelectOption><SelectOption value={2}>2.0R+</SelectOption></AppSelect></label>
-                      {market === "US" ? <label><span>证券类型</span><AppSelect value={securityType} onChange={(event) => setSecurityType(event.target.value as "全部" | ScreenerSecurityType)}><SelectOption>全部</SelectOption><SelectOption>股票</SelectOption><SelectOption>ETF</SelectOption><SelectOption>信托</SelectOption><SelectOption>杠杆ETF</SelectOption></AppSelect></label> : null}
-                      {market === "US" ? <button className={`${styles.qualityToggle} ${qualityGate ? styles.qualityToggleActive : styles.qualityToggleRisk}`} type="button" onClick={() => setQualityGate((value) => !value)} aria-pressed={qualityGate}><i />{qualityGate ? "标准质量门槛" : "扩展池 · 含高风险证券"}</button> : null}
+                      <label><span>最低盈亏比</span><AppSelect value={minimumRewardRisk} onChange={(event) => { rememberConditions(); setMinimumRewardRisk(Number(event.target.value)); }}><SelectOption value={0}>不限</SelectOption><SelectOption value={1.2}>1.2R+</SelectOption><SelectOption value={1.5}>1.5R+</SelectOption><SelectOption value={2}>2.0R+</SelectOption></AppSelect></label>
+                      {market === "US" ? <label><span>证券类型</span><AppSelect value={securityType} onChange={(event) => { rememberConditions(); setSecurityType(event.target.value as "全部" | ScreenerSecurityType); }}><SelectOption>全部</SelectOption><SelectOption>股票</SelectOption><SelectOption>ETF</SelectOption><SelectOption>信托</SelectOption><SelectOption>杠杆ETF</SelectOption></AppSelect></label> : null}
+                      {market === "US" ? <button className={`${styles.qualityToggle} ${qualityGate ? styles.qualityToggleActive : styles.qualityToggleRisk}`} type="button" onClick={() => { rememberConditions(); setQualityGate((value) => !value); }} aria-pressed={qualityGate}><i />{qualityGate ? "标准质量门槛" : "扩展池 · 含高风险证券"}</button> : null}
                     </div>
                     <div className={styles.presetManager} role="group" aria-label="保存与应用筛选方案">
                       <label>已保存方案<AppSelect aria-label="已保存筛选方案" value={selectedPresetId} onChange={(event) => loadNamedPreset(event.target.value)}><SelectOption value="">选择方案</SelectOption>{marketPresets.map((preset) => <SelectOption key={preset.id} value={preset.id}>{preset.name}</SelectOption>)}</AppSelect></label>
@@ -1137,6 +1409,11 @@ export default function ScreenerPage() {
                       <button type="button" onClick={saveNamedPreset} disabled={invalidPresets.includes(market)}>{selectedPresetId ? "更新/重命名" : "保存方案"}</button>
                       <button type="button" className={styles.destructive} onClick={deleteNamedPreset} disabled={!selectedPresetId}>删除</button>
                       <div className={styles.filterActions}>
+                        {market === "CN" && <button type="button" onClick={() => {
+                          rememberConditions();
+                          setScope("main"); setStrategy("全部评分"); setMobileVisibleStockCount(4);
+                          setAutoMain(true);
+                        }}>组合预设 · 切换为主板＋全部评分{round && !monitor && !closed && !showingPrevious ? "（页齐自动补评）" : ""}</button>}
                         <button type="button" onClick={applyProfessionalPreset}>专业预设</button>
                         {!activeFilterChips.length && <button type="button" onClick={clearFilters}>恢复默认</button>}
                       </div>
@@ -1147,14 +1424,37 @@ export default function ScreenerPage() {
                 {activeFilterChips.length > 0 && <div className={styles.filterStateBar} role="group" aria-label="当前筛选条件">
                   <div className={styles.activeFilters}>
                     <strong>当前条件 ({activeFilterChips.length})</strong>
-                    {activeFilterChips.map((item) => <button key={item.key} type="button" aria-label={`移除条件：${item.label}`} onClick={item.clear}>{item.label}<span aria-hidden="true">×</span></button>)}
+                    {activeFilterChips.map((item) => <button key={item.key} type="button" aria-label={`移除条件：${item.label}`} onClick={() => { rememberConditions(); item.clear(); }}>{item.label}<span aria-hidden="true">×</span></button>)}
                   </div>
                   <button type="button" className={styles.resetFilters} onClick={clearFilters}>恢复默认</button>
                 </div>}
-                {market === "US" && !qualityGate ? <div className={styles.expandedPoolWarning} role="status"><strong>扩展池已开启</strong><span>可能包含低流动性、小市值证券、信托或杠杆 ETF，请核对风险层级。</span><button type="button" onClick={() => setQualityGate(true)}>恢复标准门槛</button></div> : null}
+                {market === "US" && !qualityGate ? <div className={styles.expandedPoolWarning} role="status"><strong>扩展池已开启</strong><span>可能包含低流动性、小市值证券、信托或杠杆 ETF，请核对风险层级。</span><button type="button" onClick={() => { rememberConditions(); setQualityGate(true); }}>恢复标准门槛</button></div> : null}
 
 
                 <div className={styles.results} id="candidate-results" tabIndex={-1} role="group" aria-label="当前筛选结果">
+                  <header className={styles.resultScope} aria-label="候选样本与排序">
+                    <div className={styles.sampleScope}>
+                      <strong data-partial={feed.diagnostics.incomplete}>{showingPrevious ? "上次" : ""}{feed.diagnostics.incomplete ? "部分结果" : "已评样本"}</strong>
+                      <span> · {market === "US" ? "涨幅榜" : ""}报价 {feed.diagnostics.scannedCount}/{feed.diagnostics.universeCount || "未知"}</span>
+                      <span> · 已评 {feed.diagnostics.analyzedCount}/{feed.diagnostics.scannedCount}</span>
+                      <span> · 筛后候选 {visibleStocks.length}</span>
+                      {hasPageCount && failedPages > 0 && <strong data-partial> · 缺 {failedPages} 页</strong>}
+                      {allCoverage?.balanced && allCoverage.retries.length > 0 && <strong data-partial> · 失败 {allCoverage.retries.length}</strong>}
+                      {allCoverage?.balanced && allCoverage.skipped > 0 && <span> · 样本或口径不足 {allCoverage.skipped}</span>}
+                      {!allCoverage?.balanced && feed.diagnostics.failedHistoryCount > 0 && <span> · 日 K 缺口 {feed.diagnostics.failedHistoryCount}</span>}
+                    </div>
+                    <div className={styles.globalRatio}>
+                      已读报价评分覆盖率 {allCoverage?.global}
+                      {feed.diagnostics.scannedCount > 0 &&
+                        <progress aria-label="已读报价评分覆盖率" max={feed.diagnostics.scannedCount} value={feed.diagnostics.analyzedCount} />}
+                    </div>
+                    <div className={styles.sortSummary}>
+                      {activePreset && <span title={activePreset.name}>方案 {activePreset.name}</span>}
+                      <span>排序 · {sortLabels[sort]}</span>
+                      {presetChanged && <strong>未保存</strong>}
+                    </div>
+                    {undoConditions && <button type="button" onClick={restoreConditions}>撤销上次更改</button>}
+                  </header>
                   {(visibleStocks.length > 0 || lookup) && <div className={styles.candidateLookup}>
                     <div className={styles.lookupField}>
                       <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8">
@@ -1196,8 +1496,8 @@ export default function ScreenerPage() {
                         <tr data-candidate-key={`${stock.market}:${stock.symbol}`} className={stock.qualityTier === "expanded" ? styles.expandedRow : ""}>
                           <td className={styles.stockSticky}>
                             <div className={styles.stockCell}>
-                              <span>#{rank}</span>
                               <div>
+                                <span className={styles.rankTag}>已评样本第 {rank}</span>
                                 <button type="button" className={styles.stockName} title={stock.name}
                                   aria-label={`打开 ${stock.name} ${stock.symbol} 详情`} onClick={() => setSelected(stock)}>{shortStockName(stock)}</button>
                                 <small>{stock.symbol} · {stock.exchange} · {stock.securityType}</small>
@@ -1259,8 +1559,8 @@ export default function ScreenerPage() {
                   </div> : null}
                   {!visibleStocks.length ? <div className={styles.emptyState}>
                     <strong>{!feed.diagnostics.analyzedCount ? "缺少评分样本，无法判断候选" : feed.diagnostics.incomplete || feed.diagnostics.sampling?.excluded.some(group => group.count > 0) ? "已评分样本中暂无匹配候选，不能推断全市场" : "当前快照筛选无候选"}</strong>
-                    <FilterExplanation market={market} strategy={strategy === "今日精选" ? featuredLabel : strategy} stocks={strategyStocks} total={marketStocks.length} rules={rules} />
-                    {filteredStocks.length > 0 && <button type="button" onClick={() => { setStrategy("全部评分"); setMobileVisibleStockCount(4); }}>
+                    <FilterExplanation market={market} strategy={strategy === "今日精选" ? featuredLabel : strategy} stocks={strategyStocks} total={marketStocks.length} rules={rules} beforeRelax={rememberConditions} />
+                    {filteredStocks.length > 0 && <button type="button" onClick={() => { rememberConditions(); setStrategy("全部评分"); setMobileVisibleStockCount(4); }}>
                       保留筛选，查看全部评分中的 {filteredStocks.length} 只
                     </button>}
                     {(activeFilterChips.length > 0 || sort !== "score" || selectedPresetId) &&
@@ -1291,7 +1591,7 @@ export default function ScreenerPage() {
                       const score = stock.researchScore!;
                       const leaders = [...score.dimensions].filter((dimension) => dimension.coverage > 0).sort((left, right) => right.score - left.score).slice(0, 2);
                       return <article key={`${stock.market}-${stock.symbol}-research-score`}>
-                        <div className={styles.researchScoreRank}><span>#{index + 1}</span><button className={styles.scoreButton} type="button" onClick={() => openScore(stock)}>研究 {score.score}/100</button></div>
+                        <div className={styles.researchScoreRank}><span>样本内 {index + 1}</span><button className={styles.scoreButton} type="button" onClick={() => openScore(stock)}>研究 {score.score}/100</button></div>
                         <div className={styles.researchScoreIdentity}><strong>{stock.name}</strong><span>{stock.symbol} · {stock.sector}</span></div>
                         <dl><div><dt>证据覆盖</dt><dd>{score.coverage}%</dd></div><div><dt>证据状态</dt><dd>{score.signal}</dd></div></dl>
                         <p>{leaders.map((dimension) => `${dimension.label} ${dimension.score}`).join(" · ") || "等待更多研究数据"}</p>
@@ -1316,7 +1616,7 @@ export default function ScreenerPage() {
                         </ul>
                       </details>
                       <div className={styles.phaseLeaders}>{mainUptrendStocks.slice(0, 3).map((stock) => <button type="button" key={`${stock.market}-${stock.symbol}-main`} onClick={() => openScore(stock)}><span><strong>{stock.name}</strong><small>{stock.symbol} · {stock.phaseAnalysis.mainUptrend.stage} · {stock.phaseAnalysis.mainUptrend.rankLabel}</small></span><b>阶段 {stock.phaseAnalysis.mainUptrend.score}/100</b></button>)}{!mainUptrendStocks.length ? <p>本次样本暂无主升候选。</p> : null}</div>
-                      <button className={styles.phaseAction} type="button" onClick={() => { setStrategy("主升扫描"); setSort("mainUptrend"); setMobileVisibleStockCount(4); goToChapter("candidates", "stock-pool-title"); }}>查看主升候选</button>
+                      <button className={styles.phaseAction} type="button" onClick={() => { rememberConditions(); setStrategy("主升扫描"); setSort("mainUptrend"); setMobileVisibleStockCount(4); goToChapter("candidates", "stock-pool-title"); }}>查看主升候选</button>
                     </article>
                     <article className={styles.accumulationPhaseCard}>
                       <header><div><strong>建仓观察</strong><span>建仓池前 50% · 早期或确认阶段</span></div><b>{accumulationStocks.length}<small>只候选</small></b></header>
@@ -1328,7 +1628,7 @@ export default function ScreenerPage() {
                         </ul>
                       </details>
                       <div className={styles.phaseLeaders}>{accumulationStocks.slice(0, 3).map((stock) => <button type="button" key={`${stock.market}-${stock.symbol}-accumulation`} onClick={() => openScore(stock)}><span><strong>{stock.name}</strong><small>{stock.symbol} · {stock.phaseAnalysis.accumulation.stage} · {stock.phaseAnalysis.accumulation.rankLabel}</small></span><b>阶段 {stock.phaseAnalysis.accumulation.score}/100</b></button>)}{!accumulationStocks.length ? <p>本次样本暂无建仓候选。</p> : null}</div>
-                      <button className={styles.phaseAction} type="button" onClick={() => { setStrategy("建仓观察"); setSort("accumulation"); setMobileVisibleStockCount(4); goToChapter("candidates", "stock-pool-title"); }}>查看建仓观察</button>
+                      <button className={styles.phaseAction} type="button" onClick={() => { rememberConditions(); setStrategy("建仓观察"); setSort("accumulation"); setMobileVisibleStockCount(4); goToChapter("candidates", "stock-pool-title"); }}>查看建仓观察</button>
                     </article>
                   </div>
                   <p className={styles.phaseDisclaimer}>阶段分不代表上涨概率。“建仓观察”无法识别账户身份，也不能证明机构或所谓主力正在买入。</p>
@@ -1350,8 +1650,8 @@ export default function ScreenerPage() {
 
               <section className={styles.themeCard}>
                 <header><div><h2>{market === "CN" ? "涨停板块热度" : "行业热度"}</h2></div><small>真实样本聚合</small></header>
-                {market === "US" ? <div className={styles.securityTypeHeat}><strong>证券类型热度</strong><div>{securityTypeThemes.map((item) => <button type="button" key={item.name} aria-pressed={securityType === item.name} onClick={() => { setSecurityType(item.name); goToChapter("candidates", "stock-pool-title"); }}><span>{item.name}</span><b>{item.count}</b></button>)}</div></div> : null}
-                <ol>{industryThemes.map((item, index) => <li key={item.name}><button type="button" aria-pressed={theme === item.name} onClick={() => { setTheme(item.name); goToChapter("candidates", "stock-pool-title"); }}><b>{index + 1}</b><span><strong>{item.name}</strong><small>{"●".repeat(item.heat)}<i>{"●".repeat(5 - item.heat)}</i></small></span><em className={changeClass(item.change, styles)}>{signedPercent(item.change)}<small>{item.count} 个样本</small></em></button></li>)}</ol>
+                {market === "US" ? <div className={styles.securityTypeHeat}><strong>证券类型热度</strong><div>{securityTypeThemes.map((item) => <button type="button" key={item.name} aria-pressed={securityType === item.name} onClick={() => { rememberConditions(); setSecurityType(item.name); goToChapter("candidates", "stock-pool-title"); }}><span>{item.name}</span><b>{item.count}</b></button>)}</div></div> : null}
+                <ol>{industryThemes.map((item, index) => <li key={item.name}><button type="button" aria-pressed={theme === item.name} onClick={() => { rememberConditions(); setTheme(item.name); goToChapter("candidates", "stock-pool-title"); }}><b>{index + 1}</b><span><strong>{item.name}</strong><small>{"●".repeat(item.heat)}<i>{"●".repeat(5 - item.heat)}</i></small></span><em className={changeClass(item.change, styles)}>{signedPercent(item.change)}<small>{item.count} 个样本</small></em></button></li>)}</ol>
               </section>
 
             </div>
@@ -1434,20 +1734,21 @@ export default function ScreenerPage() {
         </footer>}
       </main>
 
-      {comparing && !compareVisible && !drawerStock && !poolEditor ? <div className={styles.compareDock} aria-label="已选对比">
+      {comparing ? <div className={styles.compareDock} data-compare-dock="" aria-label="已选对比" hidden={compareVisible || !!drawerStock || !!poolEditor}>
+        <span className={styles.compareNotice} role="status" aria-atomic="true">{compareNotice} · 已选 {compareStocks.length}/3</span>
         <div>{compareStocks.map((item, index) => <button key={item.symbol} type="button"
           aria-label={replacement ? `用${replacement.symbol}替换${item.symbol}` : `移出${item.symbol}对比`}
           onClick={() => {
             if (!replacement) return toggleCompare(item);
             setCompareKeys(compareStocks.map((current, i) => i === index ? `${replacement.market}:${replacement.symbol}` : `${current.market}:${current.symbol}`));
             setReplacement(null);
-            setToast(`${replacement.symbol} 已替换 ${item.symbol}`);
+            setCompareNotice(`${replacement.symbol} 已替换 ${item.symbol}`);
           }}>{item.symbol} {replacement ? "↔" : "×"}{!visibleStocks.includes(item) ? <small>筛选外</small> : null}</button>)}</div>
-        {replacement ? <button type="button" onClick={() => setReplacement(null)}>取消用 {replacement.symbol} 替换</button> :
-          <button type="button" onClick={() => setCompareVisible(true)}>已选 {compareStocks.length}/3 · {compareStocks.length === 1 ? "预览已选" : "去对比"}</button>}
+        {replacement ? <button type="button" onClick={() => { setReplacement(null); setCompareNotice("已取消替换"); }}>取消用 {replacement.symbol} 替换</button> :
+          <button ref={compareTrigger} type="button" onClick={() => setCompareVisible(true)}>已选 {compareStocks.length}/3 · {compareStocks.length === 1 ? "预览已选" : "去对比"}</button>}
       </div> : null}
       {comparing && compareVisible && !drawerStock ? <ComparePanel stocks={compareStocks} visible={visibleStocks} quoteScope={quoteScope} onRemove={toggleCompare}
-        onOpen={setSelected} onClose={() => setCompareVisible(false)} /> : null}
+        trigger={compareTrigger} onOpen={setSelected} onClose={() => setCompareVisible(false)} /> : null}
       {poolEditor ? <PoolEditor entry={poolEditor} onCancel={() => setPoolEditor(null)} onSave={saveObservation} /> : null}
       {drawerStock ? <OpportunityDrawer stock={drawerStock} snapshot={feed} previous={historicalQuotes} quoteScope={quoteScope} inspectScore={inspectScore} watched={isWatched(drawerStock)} observed={isObserved(drawerStock)} onClose={() => { setSelected(null); setInspectScore(false); }} onAdd={() => addToWatchlist(drawerStock)} onObserve={() => toggleResearchPool(drawerStock)} onResearch={() => rememberRow(drawerStock)} /> : null}
       {evidenceMethod && evidence?.strategyEvidence.includes(evidenceMethod) ? <EvidenceMethodDialog item={evidenceMethod} market={market} source={evidenceSource} onClose={() => setEvidenceMethod(null)} /> : null}
@@ -1460,7 +1761,7 @@ function Gate({ stock, previous }: { stock: ScreenerOpportunity; previous: boole
   return candidateCondition(stock, previous);
 }
 
-function FilterExplanation({ market, strategy, stocks, total, rules }: { market: ScreenerMarket; strategy: string; stocks: ScreenerOpportunity[]; total: number; rules: ScreenerRule[] }) {
+function FilterExplanation({ market, strategy, stocks, total, rules, beforeRelax }: { market: ScreenerMarket; strategy: string; stocks: ScreenerOpportunity[]; total: number; rules: ScreenerRule[]; beforeRelax: () => void }) {
   if (!total) return <p>日 K 评分样本为空，请查看采集说明。</p>;
   if (!stocks.length) return <p>已评分 {total} 只，均未触发{strategy}。
     {strategy === "主升扫描" ? `需${market === "CN" ? "通过市场门槛、" : ""}趋势未过热、风险低于 68 且排在有效池前 20%。` :
@@ -1472,7 +1773,7 @@ function FilterExplanation({ market, strategy, stocks, total, rules }: { market:
       return <p key={step.label}>
         <span>{step.label} · 依次排除 {step.eliminated} 只</span>
         {relax && step.restored > 0
-          ? <button type="button" onClick={relax} aria-label={`仅撤销${step.label}，找回 ${step.restored} 只`}>仅撤此项找回 {step.restored} 只</button>
+          ? <button type="button" onClick={() => { beforeRelax(); relax(); }} aria-label={`仅撤销${step.label}，找回 ${step.restored} 只`}>仅撤此项找回 {step.restored} 只</button>
           : <span>仅撤此项找回 {step.restored} 只</span>}
       </p>;
     })}
@@ -1533,7 +1834,7 @@ function PriceEvidence({ stock }: { stock: ScreenerOpportunity }) {
 
 function CompactCandidateCard({ stock, rank, watched, observed, compared, showingPrevious, onScore, onOpen, onWatch, onObserve, onCompare }: { stock: ScreenerOpportunity; rank: number; watched: boolean; observed: boolean; compared: boolean; showingPrevious: boolean; onScore: () => void; onOpen: () => void; onWatch: () => void; onObserve: () => void; onCompare: () => void }) {
   return <article data-candidate-key={`${stock.market}:${stock.symbol}`} className={styles.compactCandidate}>
-    <div className={styles.compactCandidateLead}><span>#{rank}</span><div><strong title={stock.name}>{stock.symbol} · {shortStockName(stock)}</strong><small>{stock.signal} · {stock.sector}</small></div><em className={changeClass(stock.change, styles)}>{signedPercent(stock.change)}</em></div>
+    <div className={styles.compactCandidateLead}><span>样本内 {rank}</span><div><strong title={stock.name}>{stock.symbol} · {shortStockName(stock)}</strong><small>{stock.signal} · {stock.sector}</small></div><em className={changeClass(stock.change, styles)}>{signedPercent(stock.change)}</em></div>
     <CandidateEvidence stock={stock} previous={showingPrevious} />
     <div className={styles.compactDecisionMetrics}>
       <span><small>机会评分</small><button className={styles.scoreButton} type="button" onClick={onScore}>{stock.score}/100</button></span>
@@ -1548,7 +1849,7 @@ function CompactCandidateCard({ stock, rank, watched, observed, compared, showin
 
 function MobileOpportunityCard({ stock, rank, detailed, watched, observed, compared, showingPrevious, onScore, onOpen, onWatch, onObserve, onCompare }: { stock: ScreenerOpportunity; rank: number; detailed: boolean; watched: boolean; observed: boolean; compared: boolean; showingPrevious: boolean; onScore: () => void; onOpen: () => void; onWatch: () => void; onObserve: () => void; onCompare: () => void }) {
   return <article data-candidate-key={`${stock.market}:${stock.symbol}`} className={`${styles.mobileOpportunityCard} ${stock.qualityTier === "expanded" ? styles.expandedRow : ""}`}>
-    <header><div><strong title={stock.name}><span className={styles.rankTag}>#{rank}</span> {stock.symbol}</strong><span title={stock.name}>{shortStockName(stock)}</span></div><div><strong>{formatChartPrice(stock.price, stock)}</strong><em className={changeClass(stock.change, styles)}>{signedPercent(stock.change)}</em></div></header>
+    <header><div><strong title={stock.name}><span className={styles.rankTag}>已评样本第 {rank}</span> {stock.symbol}</strong><span title={stock.name}>{shortStockName(stock)}</span></div><div><strong>{formatChartPrice(stock.price, stock)}</strong><em className={changeClass(stock.change, styles)}>{signedPercent(stock.change)}</em></div></header>
     <strong className={styles.gate}>{candidateCondition(stock, showingPrevious)}</strong>
     <footer><button type="button" onClick={onOpen}>查看详情</button><button type="button" aria-pressed={compared} onClick={onCompare}>{compared ? "移出对比" : "+ 对比"}</button><button type="button" aria-pressed={observed} onClick={onObserve}>{observed ? "✓ 已观察" : "+ 观察"}</button>{!isBeijingListing(stock) && <button type="button" onClick={onWatch}>{watched ? "★ 已自选" : "☆ 自选"}</button>}</footer>
     <div className={styles.mobileBadges}><span>{stock.signal}</span><span>{stock.securityType}</span>{stock.qualityTier === "expanded" ? <span className={styles.expandedBadge}>扩展池</span> : null}<span>{stock.sector}</span></div>
@@ -1568,12 +1869,13 @@ function MobileOpportunityCard({ stock, rank, detailed, watched, observed, compa
   </article>;
 }
 
-function ComparePanel({ stocks, visible, quoteScope, onRemove, onOpen, onClose }: {
+function ComparePanel({ stocks, visible, quoteScope, trigger, onRemove, onOpen, onClose }: {
+  trigger: RefObject<HTMLButtonElement | null>;
   quoteScope?: string;
   stocks: ScreenerOpportunity[]; visible: ScreenerOpportunity[]; onRemove: (stock: ScreenerOpportunity) => void;
   onOpen: (stock: ScreenerOpportunity) => void; onClose: () => void;
 }) {
-  const dialogRef = useScreenerDialog(onClose);
+  const dialogRef = useScreenerDialog(onClose, trigger);
   const first = stocks[0];
   const period = first.audit.benchmarkWindow;
   const sameDate = period && stocks.every((item) =>
@@ -1638,14 +1940,14 @@ function PoolEditor({ entry, onSave, onCancel }: {
   </div>;
 }
 
-function useScreenerDialog(onClose: () => void) {
+function useScreenerDialog(onClose: () => void, trigger?: RefObject<HTMLButtonElement | null>) {
   const dialogRef = useRef<HTMLElement | null>(null);
   const closeRef = useRef(onClose);
   useEffect(() => { closeRef.current = onClose; }, [onClose]);
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousFocus = trigger?.current ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     const previousOverflow = document.body.style.overflow;
     const backdrop = dialog.parentElement;
     const siblings = Array.from(backdrop?.parentElement?.children ?? [])
@@ -1682,7 +1984,7 @@ function useScreenerDialog(onClose: () => void) {
       siblings.forEach((element, index) => { element.inert = previousInert[index]; });
       if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
     };
-  }, []);
+  }, [trigger]);
   return dialogRef;
 }
 

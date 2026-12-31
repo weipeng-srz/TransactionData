@@ -22,6 +22,10 @@
   letter-spacing: .08em;
 }
 .eyebrow::before { content: ""; width: 24px; height: 3px; background: currentColor; border-radius: 2px; }
+.eyebrow strong { display: none; }
+@media (max-width: 369px) {
+  .eyebrow strong { display: inline; font: 730 17px/1 var(--apple-display-font); letter-spacing: -.035em; }
+}
 .hero h1 {
   margin: 14px 0 10px;
   font-size: clamp(36px, 3.85vw, 54px);

@@ -103,6 +103,11 @@ export default function MinuteReplay({ userId, sampleOnly }: { userId: string; s
   const request = useRef<AbortController | null>(null);
   const checkpoint = useRef<ReplayCheckpoint | null>(null);
   const [canResume, setCanResume] = useState(false);
+  const [lastConfig, setLastConfig] = useState(replayDefaults);
+  const [changed, setChanged] = useState(false);
+  const [showPrevious, setShowPrevious] = useState(false);
+  const [parameterError, setParameterError] = useState("");
+  const hidePrevious = changed && !showPrevious;
   const submit = useRef<HTMLButtonElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
   const detailTable = useRef<HTMLDivElement>(null);
@@ -120,6 +125,26 @@ export default function MinuteReplay({ userId, sampleOnly }: { userId: string; s
     }
   }, [state.phase]);
 
+  function editParameters() {
+    if (!sampleOnly) {
+      setState({ phase: "idle" });
+      return;
+    }
+    const form = submit.current?.form;
+    const draft = form && new FormData(form);
+    const invalid = settings.find(([key]) => {
+      if (!draft) return false;
+      const value = Number(draft.get(key));
+      return !draft.get(key) || !Number.isFinite(value) ||
+        (key === "shares" ? value < 200 || value > 100000 || value % 100 !== 0 : value < 0 || value > 1000);
+    });
+    setParameterError(invalid ? invalid[0] === "shares"
+      ? "建仓股数须在 200 至 100000 之间，按 100 股递增。"
+      : invalid[1] + " 须在 0 至 1000 之间。" : "");
+    setChanged(Boolean(invalid) || !draft || settings.some(([key]) => Number(draft.get(key)) !== lastConfig[key]));
+    setShowPrevious(false);
+  }
+
   async function run(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (request.current) return;
@@ -130,8 +155,13 @@ export default function MinuteReplay({ userId, sampleOnly }: { userId: string; s
     if (sampleOnly) {
       try {
         setState({ phase: "ready", result: minuteReplayExample(config) });
+        setLastConfig(config);
+        setChanged(false);
+        setShowPrevious(false);
+        setParameterError("");
       } catch (error) {
-        setState({ phase: "error", message: error instanceof Error ? error.message : "请核对参数。" });
+        setChanged(true);
+        setParameterError(error instanceof Error ? error.message : "请核对参数。");
       }
       return;
     }
@@ -172,7 +202,7 @@ export default function MinuteReplay({ userId, sampleOnly }: { userId: string; s
     <summary>{sampleOnly ? "分钟信号回放示例" : "分钟 B/S 回放与样本验证"}</summary>
     {sampleOnly ? <p>使用独立合成样例和模拟盘口，不读取账户或上方成交数据。可修改股数、费用或滑点重跑，检查延迟、改分、同批反向和撤回。</p>
       : <p>读取本账户全部分钟信号和撤回，不受时间线筛选影响。模拟成交从空仓开始。账户仅采集沪深一档盘口，限新增且核对相符的记录使用核验盘口模拟。选择 CSV 会改用文件盘口，文件仅在本页处理。</p>}
-    <form onSubmit={run} onChange={() => setState({ phase: "idle" })}>
+    <form onSubmit={run} onChange={editParameters}>
       <fieldset disabled={loading}>
         {!sampleOnly && <><label>历史盘口 CSV（可选）<input type="file" name="book" accept=".csv,text/csv" /></label>
         <a download="分钟回放盘口.csv" href={"data:text/csv;charset=utf-8," + encodeURIComponent("\uFEFF" + replayQueueHeader + "\r\n")}>下载空白模板</a>
@@ -185,12 +215,19 @@ export default function MinuteReplay({ userId, sampleOnly }: { userId: string; s
           <p>参数为模拟假设，跨市场共用，最低佣金按各自原币计算。1 bp 为万分之一，滑点按成交金额单列扣除。仅适合在对应交易规则下核查，不含分红税与汇兑。</p>
         </details></>}
         <div className={styles.config}>{settings.map(([key, label]) => <label key={key}>{label}
-          <input type="number" required name={key} defaultValue={replayDefaults[key]} min={key === "shares" ? 200 : 0}
+          <input type="number" required name={key} defaultValue={lastConfig[key]} min={key === "shares" ? 200 : 0}
             title={key === "shares" ? "200 至 100000 股，按 100 股递增" : undefined}
             max={key === "shares" ? 100000 : 1000} step={key === "shares" ? 100 : "any"} />
         </label>)}</div>
         <p>建仓股数为 200 至 100000 股，按 100 股递增。迟到超过 120 秒、策略版本未知或时钟证据不足的确认仅供审计，不生成委托。</p>
+        {parameterError && <div className={styles.caution} role="alert">{parameterError}</div>}
         <button type="submit" ref={submit}>{sampleOnly ? "重跑样例" : loading ? "回放中…" : canResume ? "从断点续读并回放" : state.phase === "error" ? "重新读取并回放" : "读取并回放"}</button>
+        {changed && <button type="button" onClick={event => {
+          event.currentTarget.form?.reset();
+          setChanged(false);
+          setParameterError("");
+          setShowPrevious(false);
+        }}>撤销参数修改</button>}
         {!sampleOnly && !canResume && <button type="button" onClick={() => {
           setPage(0);
           setState({ phase: "ready", result: minuteReplayExample() });
@@ -202,13 +239,20 @@ export default function MinuteReplay({ userId, sampleOnly }: { userId: string; s
         }}>放弃断点，改读最新快照</button>}
       </fieldset>
     </form>
-    {state.phase !== "idle" && <div className={styles.feedback} data-phase={state.phase} ref={feedback}>
+    {sampleOnly && <div className={styles.lastRun}>
+      <span role="status">{changed ? "参数已改，尚未重跑。上次结果" : "本次样例"} · {lastConfig.shares} 股 · 单边佣金 {lastConfig.commissionBps} bp
+        {" · 最低佣金 "}{lastConfig.minimumFee} 元 · 卖出附加费 {lastConfig.sellBps} bp · 单边滑点 {lastConfig.slipBps} bp</span>
+      {changed && <button type="button" aria-expanded={showPrevious} onClick={() => setShowPrevious(!showPrevious)}>
+        {showPrevious ? "收起" : "查看"}上次结果
+      </button>}
+    </div>}
+    {state.phase !== "idle" && <div className={styles.feedback} data-phase={state.phase} ref={feedback} hidden={hidePrevious}>
       {state.phase === "loading" && <div role="status">{state.message}</div>}
       {state.phase === "error" && <div role="alert"><strong>回放失败</strong> · {state.message}</div>}
       {result && <>
         {result.sample && <p className={styles.caution}><strong>合成样例</strong> · 仅演示核对规则，不代表真实交易或投资表现。{!sampleOnly && "使用默认参数，未使用账户、所选文件或表单参数。"}</p>}
         <div role="status">
-          <strong>回放完成</strong> · 读取 {result.recordCount} 条分钟记录 · 可回放事件 {result.rows.length} 条 · 模拟成交 {result.rows.filter((row) => row.fill).length} 笔
+          <strong>{changed ? "上次回放 · " + lastConfig.shares + " 股" : "回放完成"}</strong> · 读取 {result.recordCount} 条分钟记录 · 可回放事件 {result.rows.length} 条 · 模拟成交 {result.rows.filter((row) => row.fill).length} 笔
           {!result.recordCount ? <div>账户尚未留存分钟信号。日 K 记录不参与分钟回放。</div>
             : !result.rows.length ? <div>当前口径下没有可回放的事件，请核对首次确认与送达证据。</div>
               : !result.quotes.length ? <div>{result.books.length ? "账户暂缺可用于模拟成交的盘口。" : "未载入盘口，仅核查时序。"}可导入历史盘口 CSV 验证样本。</div> : null}
@@ -224,7 +268,7 @@ export default function MinuteReplay({ userId, sampleOnly }: { userId: string; s
         <MinuteReplayStats events={result.events} quotes={result.quoteSource === "account" || !result.quotes.length ? result.books : result.quotes} />
       </>}
     </div>}
-    {result ? <>
+    {result && !hidePrevious ? <>
       <p>{result.sample ? "样例版本" : "账户快照"} {result.version} · {result.quotes.length ? `${result.file || "账户核验盘口"} · ${result.quotes.length} 条盘口` : result.books.length ? `账户双边盘口 ${result.books.length} 条` : "未载入盘口"} · 排除补录 {result.backfilled} 条 · 证据不全 {result.unknown} 条 · 投递证据不足 {result.estimated} 次 · 仅供审计 {result.rows.filter(row => row.event.kind === "confirm" && !row.orderState).length} 次确认</p>
       {result.rows.length ? <>
         <p>未平仓 {result.positions.size} 只 · 撤回 {result.rows.filter(({ event }) => event.kind === "withdraw").length} 条。时间为当地时刻，净额为单次平仓扣费及派现后盈亏，A 股用人民币，美股用美元。</p>

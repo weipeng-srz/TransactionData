@@ -12,6 +12,54 @@ type Selection = { skipped: string[]; closeOnly: string[]; transfers: string[]; 
 export type HoldingChanges = { updates: StockHoldings; closeOnly?: string[]; transfers: string[]; watch: HoldingImportStock[]; rejected: string[] };
 export const defaultSelection: Selection = { skipped: [], closeOnly: [], transfers: [], alsoWatch: false };
 
+export type HoldingCsvDecision = { line?: number; name?: "correct" | "keep" };
+type NameCheck = {
+  line?: number; fileName: string; reference?: string | null;
+  status: "pending" | "unverified" | "matched" | "conflict" | "duplicate";
+  blocked: boolean;
+};
+
+// Never mutate the file or the account. A duplicate is inert until its exact
+// physical line is chosen. Null denotes a completed lookup without a match.
+export function reviewHoldingCsv(source: HoldingsCsvImport, names: Record<string, string | null>,
+  decisions: Record<string, HoldingCsvDecision> = {}) {
+  const checks: Record<string, NameCheck> = {};
+  const blockedKeys: string[] = [];
+  const holdings = { ...source.holdings };
+  const rejected = [...(source.rejected ?? [])];
+  const lines = { ...source.lines };
+  const stocks = source.stocks.map(stock => {
+    const key = stockStorageKey(stock);
+    const decision = decisions[key];
+    const duplicate = source.conflicts?.[key];
+    const choice = duplicate?.find(option => option.line === decision?.line);
+    if (choice && duplicate) {
+      // The parser reports later occurrences. After a choice, the receipt
+      // must identify the rows actually skipped, even when the last won.
+      lines[key] = choice.line;
+      const skipped = duplicate.filter(option => option !== choice);
+      duplicate.slice(1).forEach(({ rejection }, index) => {
+        const row = skipped[index];
+        if (rejection != null) rejected[rejection] = `第 ${row.line} 行 ${key} 重复，已选择第 ${choice.line} 行，跳过此行 · 原文 ${row.original}`;
+      });
+    }
+    const fileName = choice?.holding.name ?? stock.name;
+    const reference = names[key]?.trim() || (Object.hasOwn(names, key) ? null : undefined);
+    const status = duplicate && !choice ? "duplicate" : reference === undefined ? "pending"
+      : !reference ? "unverified" : reference.toUpperCase() === fileName.toUpperCase() ? "matched" : "conflict";
+    const corrected = status === "conflict" && decision?.name === "correct" && reference && reference.length <= 40;
+    const blocked = status === "duplicate" || status === "pending" ||
+      (status === "conflict" && !corrected && decision?.name !== "keep");
+    if (blocked) blockedKeys.push(key);
+    checks[key] = { line: choice?.line ?? source.lines?.[key], fileName, reference, status, blocked };
+    const name = corrected ? reference : fileName;
+    holdings[key] = { ...(choice?.holding ?? source.holdings[key]), name };
+    return { ...stock, name };
+  });
+  const csv: HoldingsCsvImport = { ...source, stocks, holdings, lines, rejected, conflicts: undefined, blockedKeys };
+  return { csv, checks };
+}
+
 function matchesCsv(previous: StockHoldings[string] | undefined, holding: StockHoldings[string]) {
   return !!previous && previous.cost === holding.cost && previous.shares === holding.shares && previous.name === holding.name;
 }
@@ -85,7 +133,8 @@ export function reconcileHoldings(csv: HoldingsCsvImport, holdings: StockHolding
     const previous = holdings[key];
     const holding = csv.holdings[key];
     const difference = matchesCsv(previous, holding) ? "一致" : previous ? "更新" : "新增";
-    const action = selection.skipped.includes(key) ? "跳过" : !accepted.has(key) ? "超限"
+    const action = csv.conflicts?.[key] || csv.blockedKeys?.includes(key) ? "待核对"
+      : selection.skipped.includes(key) ? "跳过" : !accepted.has(key) ? "超限"
       : difference;
     if (action === "新增" || action === "更新") {
       updates[key] = csvUpdate(previous, holding);

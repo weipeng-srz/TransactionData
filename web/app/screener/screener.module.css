@@ -387,7 +387,7 @@
 .decisionDeckGrid { margin-top: 12px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; gap: 9px; }
 .compactCandidate { min-width: 0; padding: 12px; border: 1px solid var(--apple-border); border-radius: 14px; background: var(--apple-surface); }
 .compactCandidateLead { min-width: 0; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 9px; }
-.compactCandidateLead > span { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 9px; color: var(--apple-accent); background: color-mix(in srgb, var(--apple-accent) 9%, transparent); font-size: 12px; font-weight: 720; }
+.compactCandidateLead > span { padding-inline: 6px; height: 28px; display: grid; place-items: center; border-radius: 9px; color: var(--apple-accent); background: color-mix(in srgb, var(--apple-accent) 9%, transparent); font-size: 12px; font-weight: 720; }
 .compactCandidateLead > div { min-width: 0; display: grid; gap: 3px; }
 .compactCandidateLead strong { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .compactCandidateLead small { overflow: hidden; color: var(--apple-tertiary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
@@ -553,7 +553,7 @@
 .cardActions button:last-child { display: flex; align-items: center; justify-content: space-between; color: #fff; border-color: var(--action-fill); background: var(--action-fill); box-shadow: 0 5px 14px color-mix(in srgb, var(--apple-accent) 17%, transparent); }
 .cardActions button:last-child:hover { background: var(--action-hover); }
 
-.stockPool { overflow: hidden; }
+.stockPool { overflow: clip; }
 .poolHeader { justify-content: flex-start; flex-wrap: wrap; gap: 8px 16px; }
 .poolHeader > strong { color: var(--apple-secondary); font-size: 13px; font-weight: 540; }
 .boardScope { display: flex; gap: 2px; padding: 3px; margin-inline-start: auto; background: var(--apple-fill); border-radius: 10px; }
@@ -717,7 +717,6 @@
 .tableWrap td > strong { font-size: 12px; font-weight: 640; }
 .tableWrap td > small { margin-top: 5px; color: var(--apple-tertiary); font-size: 12px; }
 .stockCell { min-width: 145px; display: flex; align-items: center; gap: 10px; }
-.stockCell > span { width: 36px; height: 36px; flex: 0 0 auto; display: grid; place-items: center; border-radius: 11px; color: var(--apple-accent); background: color-mix(in srgb, var(--apple-accent) 9%, transparent); font-size: 12px; font-weight: 720; }
 .stockCell > div { min-width: 0; display: grid; gap: 4px; }
 .stockCell .stockName {
   display: block;
@@ -950,7 +949,7 @@
 .qualityToggleActive i { background: var(--apple-fall); box-shadow: 0 0 0 3px color-mix(in srgb, var(--apple-fall) 10%, transparent); }
 .qualityToggleRisk { color: var(--screener-risk-high); border-color: color-mix(in srgb, var(--screener-risk-high) 35%, var(--apple-border)); background: color-mix(in srgb, var(--screener-risk-high) 7%, var(--apple-surface)); }
 .qualityToggleRisk i { background: var(--screener-risk-high); box-shadow: 0 0 0 3px color-mix(in srgb, var(--screener-risk-high) 10%, transparent); }
-.filterActions { display: flex; gap: 5px; }
+.filterActions { display: flex; flex-wrap: wrap; gap: 5px; }
 .filterActions button { min-height: 40px; }
 .limitMeta { max-width: 150px; color: var(--apple-warning) !important; }
 .filterStateBar { padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--apple-border); background: var(--screener-raised); }
@@ -1733,7 +1732,13 @@
 .resultJump:hover { background: var(--action-hover); }
 .commandContext .resultJump span { color: inherit; }
 
-.results, .poolHeader h2 { scroll-margin-top: calc(var(--mobile-banner-offset, var(--desktop-banner-offset)) - 24px); }
+.shell {
+  --screener-top: calc(var(--mobile-banner-offset, var(--desktop-banner-offset, 88px)) + var(--screener-tabs-height, 49px));
+  --screener-margin: calc(var(--screener-top) + 10px - var(--screener-scroll-padding, 0px));
+}
+.stockPool :is(label, input, button, a, summary, .results, h2) { scroll-margin-block-start: var(--screener-margin); }
+.results [data-candidate-key] { scroll-margin-block-start: calc(var(--screener-margin) + var(--screener-sample-height, 40px)); }
+.stockPool :is(label, input, button, a, summary) { scroll-margin-block-end: 16px; }
 .results:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: -2px; }
 .coverageSummary {
   display: grid;
@@ -1758,10 +1763,10 @@
 .coverageSummary > summary::-webkit-details-marker { display: none; }
 .scanUnavailable { margin: 8px 0 12px; color: var(--apple-secondary); font-size: 13px; line-height: 1.6; }
 .scanRatio { display: inline-grid; gap: 4px; align-items: center; font-size: 12px; }
-.scanRatio progress, .roundCoverage progress { appearance: none; border: none; width: 100%; background: var(--apple-fill-strong); height: 5px; border-radius: 6px; overflow: hidden; }
-.scanRatio progress::-webkit-progress-bar, .roundCoverage progress::-webkit-progress-bar { background: var(--apple-fill-strong); }
-.scanRatio progress::-webkit-progress-value, .roundCoverage progress::-webkit-progress-value { background: var(--apple-accent); }
-.scanRatio progress::-moz-progress-bar, .roundCoverage progress::-moz-progress-bar { background: var(--apple-accent); }
+.globalRatio progress { appearance: none; border: none; width: 100%; background: var(--apple-fill-strong); height: 5px; border-radius: 6px; overflow: hidden; }
+.globalRatio progress::-webkit-progress-bar { background: var(--apple-fill-strong); }
+.globalRatio progress::-webkit-progress-value { background: var(--apple-accent); }
+.globalRatio progress::-moz-progress-bar { background: var(--apple-accent); }
 .scanCounts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px clamp(10px, 1.65vw, 28px); }
 .scanCounts > span { display: grid; font-size: 12px; font-weight: 500; }
 .scanCounts b { color: var(--apple-text); font-size: 21px; font-weight: 660; line-height: 1.35; }
@@ -2156,7 +2161,6 @@
 .roundMethod summary span:last-child { color: var(--apple-accent); }
 .roundStatus > div:first-child { min-width: 0; flex: 1 1 580px; }
 .roundCoverage, .roundControls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
-.roundCoverage progress { width: 120px; max-width: 100%; accent-color: var(--apple-accent); }
 .roundControls button { background: var(--apple-surface); min-height: 36px; border-color: var(--apple-border); font-weight: 600; }
 .roundControls button:hover { border-color: var(--apple-accent); }
 
@@ -2185,7 +2189,6 @@
   .tableWrap :is(td, th) { padding-inline: 10px; }
   .tableWrap td { padding-block: 10px; }
   .tableWrap :is(td, th):nth-child(n+3):nth-last-child(n+3) { text-align: right; }
-  .tableWrap .stockCell > span { width: auto; min-width: 28px; padding-inline: 4px; height: 28px; border-radius: 8px; }
   .tableWrap td:nth-child(3) > strong { font-size: 15px; }
   .tableWrap td:nth-child(3) { white-space: nowrap; }
   .tableWrap .metricPair { text-wrap: balance; }
@@ -2217,7 +2220,6 @@
   .tableWrap :is(td, th) { padding-inline: 4px; white-space: normal; }
   .tableWrap th { word-break: keep-all; text-wrap: balance; }
   .tableWrap .stockCell { min-width: 105px; }
-  .tableWrap .stockCell > span { display: none; }
   .tableWrap .signalCell { min-width: 168px; }
   .tableWrap .scoreButton { white-space: nowrap; }
 }
@@ -2236,7 +2238,6 @@
   .scanCounts b { display: block; margin-inline-start: 0; font-size: 18px; }
   .batchScan button, .boardScope button, .executionFilters label { min-height: 44px; }
   .batchScan > div { gap: 6px; }
-  .roundCoverage progress { width: 100%; }
   .roundControls { width: 100%; }
   .roundControls button { flex: 1 0 auto; }
   .executionFilters { gap: 8px; }
@@ -2270,3 +2271,91 @@
 }
 .desktopRankingPager button { min-height: 32px; color: var(--apple-accent); cursor: pointer; }
 @media (max-width: 820px) { .desktopRankingPager { display: none; } }
+
+/* Keep the sample denominator with the rows, outside the horizontal scroller. */
+.resultScope {
+  position: sticky;
+  z-index: 6;
+  top: var(--screener-top);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 8px 14px;
+  background: var(--apple-surface);
+  border-block: 1px solid var(--apple-border);
+  color: var(--apple-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.sampleScope { color: var(--apple-text); }
+.sampleScope > * { display: inline-block; white-space: nowrap; }
+.sampleScope [data-partial="true"] { color: var(--apple-warning); }
+.globalRatio {
+  display: flex;
+  flex: 1 1 300px;
+  min-width: 0;
+  gap: 8px;
+  align-items: center;
+  white-space: nowrap;
+}
+.globalRatio progress { flex: 1; min-width: 0; height: 8px; accent-color: var(--apple-accent); }
+.resultScope button {
+  min-height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--apple-accent);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.stockCell .rankTag { color: var(--apple-secondary); font-weight: 500; font-size: 12px; }
+.shell[data-simple="false"] :is(.scanOptions, .secondaryControls)[open] > summary { display: none; }
+.scanOptions > summary, .secondaryControls > summary {
+  padding: 8px 14px;
+  color: var(--apple-accent);
+  font-size: 13px;
+  cursor: pointer;
+}
+.refreshError details { min-width: 0; }
+.refreshError details summary { cursor: pointer; font-size: 13px; }
+.refreshError details > span { display: block; margin-top: 3px; }
+@media (min-width: 821px) {
+  .shell[data-simple="true"] .refreshError { padding-block: 4px; }
+  .shell[data-simple="true"] .refreshError > div > span { flex-basis: auto; }
+  .shell[data-simple="true"] .poolHeader { padding-block: 6px 2px; }
+  .shell[data-simple="true"] .candidateLookup { padding-block: 5px; }
+}
+@media (max-width: 820px) {
+  .resultScope { gap: 2px 8px; padding: 6px 10px; font-size: 12px; transition: top 180ms ease; }
+  .resultScope button, .scanOptions > summary, .secondaryControls > summary, .refreshError details summary {
+    min-height: 44px;
+    line-height: 28px;
+  }
+  .refreshError details summary { padding-block: 8px; }
+  .globalRatio { flex-basis: 100%; }
+  .filterActions button:first-child { flex-basis: 100%; }
+  .refreshError { flex-wrap: wrap; gap: 4px 12px; }
+}
+.scopeCounts { display: grid; gap: 2px; }
+.scopeCounts > span > * { display: inline-block; }
+.scopeCounts b { min-width: 9em; color: var(--apple-text); }
+.sortSummary { display: flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; min-width: 0; }
+.sortSummary [title] { max-width: min(15em, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sortSummary strong { color: var(--apple-warning); }
+@media (max-width: 820px) {
+  .sortSummary { flex: 1 1 145px; }
+  .sortSummary [title] { max-width: 100%; }
+}
+.compareDock[hidden] { display: none; }
+.compareNotice { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@keyframes compareAdded {
+  0%, 50% { background: var(--accent-soft); border-color: var(--apple-accent); }
+}
+.compareDock > div button { animation: compareAdded 1.4s ease-out; }
+.tradeDate small { overflow-wrap: anywhere; }
+@media (max-width: 820px) {
+  .tradeDate { min-width: 0; max-width: 100%; grid-template-columns: auto minmax(0, 1fr) auto; }
+  .tradeDate button { max-width: 8em; }
+}

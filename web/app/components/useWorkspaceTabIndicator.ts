@@ -95,6 +95,15 @@ export function useWorkspaceTabIndicator(value: string) {
     };
   }, []);
 
-  useLayoutEffect(() => { updateRef.current?.(true); }, [value]);
+  useLayoutEffect(() => {
+    updateRef.current?.(true);
+    // History can change the selected tab while focus remains on the previous one.
+    // Only follow selection inside this rail. Inputs and nested tabs own their focus.
+    const track = trackRef.current;
+    if (track?.contains(document.activeElement)) {
+      const selected = track.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]');
+      if (selected !== document.activeElement) selected?.focus({ preventScroll: true });
+    }
+  }, [value]);
   return { scrollRef, trackRef, indicatorRef };
 }

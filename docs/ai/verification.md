@@ -25,6 +25,18 @@ pnpm test
 
 ## 离线浏览器回归
 
+### 十角色回归
+
+在 `web/` 使用项目要求的 Node 版本。数据层测试直接调用真实模块，在 Asia/Shanghai、America/New_York 和 UTC 分别运行可发现依赖主机时区的错误。浏览器用例需要先构建，使用临时 D1、独立注册账号和固定行情。与工作台用例分开使用 Playwright worker，以免共用每小时注册配额。
+
+```bash
+TZ=Asia/Shanghai node --experimental-strip-types --test tests/isolated-audit-data.test.mjs tests/kline-chart-options.test.mjs tests/volume-audit.test.mjs tests/model-evidence-details.test.mjs tests/offline-recovery.test.mjs tests/study-image.test.mjs
+pnpm run build
+TRENDSIGHT_E2E_CHROME=1 pnpm test:e2e isolated-audit.spec.mjs
+```
+
+用已安装的 Chrome 可设置上面的浏览器开关。使用 Playwright 提供的 Chromium 时省略该变量。对照[需求编号](../isolated-optimization-prd-2026-12-31.md)，重点检查异 ID 合法交易、撤回时保留编辑、账户重连、跨页焦点、视口像素间距和金额末位。网络阻断需确认没有被公共行情回放拦截器提前响应。
+
 在 `web/` 按锁文件运行 `pnpm install --frozen-lockfile`。代码变动后先运行 `pnpm test` 或 `pnpm build` 生成当前 Worker。在本机已安装 Chrome 时执行以下命令。
 
 ```bash

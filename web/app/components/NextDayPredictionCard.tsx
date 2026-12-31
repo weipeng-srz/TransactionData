@@ -24,6 +24,9 @@ type Props = {
   benchmarkCandles: Candle[];
   benchmarkName: string;
   newsItems: NewsItem[];
+  dailySource?: string;
+  newsSource?: string;
+  financialSource?: string;
   realtimeSnapshot: RealtimeSnapshot | null;
   market: StockMarket;
   stockName: string;
@@ -37,6 +40,9 @@ function NextDayPredictionCard({
   benchmarkCandles,
   benchmarkName,
   newsItems,
+  dailySource,
+  newsSource,
+  financialSource,
   realtimeSnapshot,
   market,
   stockName,
@@ -146,6 +152,22 @@ function NextDayPredictionCard({
   }
 
   const modelMetric = (value: number | null) => value == null ? "样本不足" : percent(value, 1);
+  const { similarDays, modelValidation, weights } = report;
+  const { accuracy, baselineAccuracy } = modelValidation;
+  const margin = accuracy == null || baselineAccuracy == null ? null : (accuracy - baselineAccuracy) * 100;
+  const liveFeature = report.target.usesCurrentSession
+    ? `实时特征已用（${report.asOfTime}）`
+    : report.target.label.startsWith("检验") ? "实时特征未用，报价仅供检验与风控"
+      : realtimeSnapshot ? "实时特征未用，采用收盘切片" : "实时特征不可用，未采用";
+  const totalWeight = similarDays.items.reduce((sum, day) => sum + day.weight, 0);
+  const upWeight = similarDays.items.reduce((sum, day) => sum + (day.nextCloseReturn > 0 ? day.weight : 0), 0);
+  const volumes = [
+    { label: "明显缩量", value: report.volumePrediction.quietProbability, tone: "quiet" },
+    { label: "正常成交", value: report.volumePrediction.normalProbability, tone: "normal" },
+    { label: "明显放量", value: report.volumePrediction.activeProbability, tone: "active" },
+  ];
+  const roundedTotal = volumes.reduce((sum, row) => sum + Number((row.value * 100).toFixed(0)), 0);
+  const volumeTotal = volumes.reduce((sum, row) => sum + row.value, 0);
 
   return (
     <section className={`next-day-card grade-${report.signal.grade.toLowerCase()}`} id="next-day-prediction" aria-labelledby="next-day-title" aria-busy={isRecomputing}>
@@ -158,7 +180,19 @@ function NextDayPredictionCard({
       <div className="next-day-trust-summary" aria-label="上涨概率的可靠性与样本语境">
         <span>方向概率与可靠性</span>
         <strong>{report.target.label}上涨 {percent(report.prediction.upProbability)}</strong>
-        <small>模型可靠性 {report.signal.reliability} · 决策可信度 {report.signal.decisionConfidence}% · {report.trainingSamples} 个带标签样本 · 自然上涨率 {percent(report.modelValidation.baselineUpRate)} · 相似日胜率 95% 区间 {percent(report.similarDays.upRateInterval95[0])}～{percent(report.similarDays.upRateInterval95[1])}</small>
+        <small>模型可靠性 {report.signal.reliability} · 决策可信度 {report.signal.decisionConfidence}% · {report.trainingSamples} 个带标签样本 · 自然上涨率 {percent(modelValidation.baselineUpRate)}</small>
+        <small className="prediction-inputs">
+          <b>本次数据</b>　{dailySource ?? "日 K"} · 模型切片 {report.asOf} · {newsSource ?? "新闻"}{report.externalContext.news.available ? `，计入 ${report.externalContext.news.itemCount} 个事件` : "，未作修正"} · {liveFeature}
+          {" · "}{report.externalContext.market.fresh ? `同期基准 ${benchmarkName}` : report.externalContext.market.available ? `仅有较早基准 ${report.externalContext.market.asOf}` : "基准缺失"}
+          {financialSource && ` · ${financialSource}（隔日预测不使用财报）`}。决策可信度衡量模型证据，不能表示本次数据完整性。
+        </small>
+        <small className="prediction-validation">
+          <b>个股滚动验证</b>　{modelValidation.validationSamples} 个样本 · 准确率 {modelMetric(accuracy)} · 滚动基准 {modelMetric(baselineAccuracy)}
+          {margin != null && (margin === 0 ? " · 与基准持平" : ` · ${margin < 0 ? "落后" : "领先"}基准 ${Math.abs(margin).toFixed(1)} 个百分点`)}
+        </small>
+        <small className="prediction-weights">
+          <b>实际权重</b>　个股 ML {percent(weights.ml)}{!weights.ml && "（未启用）"} · 跨股面板 {percent(weights.panel)}{!weights.panel && "（未启用）"} · 历史相似日 {percent(weights.analog, 1)} · 规则模型 {percent(weights.rule, 1)}
+        </small>
       </div>
 
       <div className="next-day-hero">
@@ -177,13 +211,17 @@ function NextDayPredictionCard({
 
         <div className="next-day-core-metrics">
           <PredictionMetric label={`${report.target.label}上涨概率`} value={percent(report.prediction.upProbability)} emphasized />
-          <PredictionMetric label="较自然上涨率（百分点）" value={signedNumber(report.modelValidation.probabilityLift * 100, 1)} tone={report.modelValidation.probabilityLift} />
+          <PredictionMetric label="较自然上涨率（百分点）" value={signedNumber(modelValidation.probabilityLift * 100, 1)} tone={modelValidation.probabilityLift} />
           <PredictionMetric label="预期收盘涨跌" value={signedPercent(report.prediction.expectedCloseReturn)} tone={report.prediction.expectedCloseReturn} />
           <PredictionMetric label="预期开盘缺口" value={signedPercent(report.prediction.expectedOpenGap)} tone={report.prediction.expectedOpenGap} />
           <PredictionMetric label="盘中预计上探" value={signedPercent(report.prediction.expectedHighReturn)} tone={report.prediction.expectedHighReturn} />
           <PredictionMetric label="盘中预计下探" value={signedPercent(report.prediction.expectedLowReturn)} tone={report.prediction.expectedLowReturn} />
           <PredictionMetric label="消息面修正（百分点）" value={report.externalContext.news.available ? signedNumber(report.prediction.contextAdjustment * 100, 1) : "未采用"} tone={report.externalContext.news.available ? report.prediction.contextAdjustment : undefined} />
           <PredictionMetric label="放量概率" value={percent(report.volumePrediction.volumeUpProbability)} />
+          <details className="prediction-calculation">
+            <summary>展开差值计算 · 上涨概率与自然上涨率</summary>
+            <p>上涨概率 {report.prediction.upProbability * 100}% − 自然上涨率 {modelValidation.baselineUpRate * 100}%。用未取整概率相减，换算为百分点后四舍五入到一位小数，得到 {signedNumber(modelValidation.probabilityLift * 100, 1)} 个百分点。</p>
+          </details>
         </div>
 
         <section className="next-day-range" aria-label="预测区间">
@@ -191,9 +229,10 @@ function NextDayPredictionCard({
           <strong><i>{signedPercent(report.prediction.q25)}</i><b>～</b><em>{signedPercent(report.prediction.q75)}</em></strong>
           <dl>
             <div><dt>中位数</dt><dd>{signedPercent(report.prediction.median)}</dd></div>
-            <div><dt>相似日胜率</dt><dd>{percent(report.similarDays.upRate)}</dd></div>
+            <div><dt>原始上涨</dt><dd>{similarDays.upCount}/{similarDays.count} · {percent(similarDays.rawUpRate, 1)}</dd></div>
+            <div><dt>原始 95% 区间（Wilson）</dt><dd>{percent(similarDays.rawUpRateInterval95[0], 1)}～{percent(similarDays.rawUpRateInterval95[1], 1)}</dd></div>
+            <div><dt>加权上涨率</dt><dd>{percent(similarDays.upRate, 1)}</dd></div>
             <div><dt>平均相似度</dt><dd>{percent(report.similarDays.averageSimilarity)}</dd></div>
-            <div><dt>相似日胜率 95% 区间</dt><dd>{percent(report.similarDays.upRateInterval95[0])}～{percent(report.similarDays.upRateInterval95[1])}</dd></div>
           </dl>
         </section>
       </div>
@@ -279,10 +318,13 @@ function NextDayPredictionCard({
             </dl>
           </div>
           <div className="volume-probabilities">
-            <ProbabilityBar label="明显缩量" value={report.volumePrediction.quietProbability} tone="quiet" />
-            <ProbabilityBar label="正常成交" value={report.volumePrediction.normalProbability} tone="normal" />
-            <ProbabilityBar label="明显放量" value={report.volumePrediction.activeProbability} tone="active" />
+            {volumes.map(row => <ProbabilityBar key={row.tone} {...row} />)}
           </div>
+          <details className="prediction-calculation">
+            <summary>各档取整后合计 {roundedTotal}%{roundedTotal !== 100 && "（有舍入差）"} · 查看原始比例</summary>
+            {volumes.map(row => <p key={row.tone}>{row.label} {row.value * 100}%</p>)}
+            <p>未取整合计 {percent(volumeTotal, 8)}。各档独立取整，仅影响显示，模型使用原始值。</p>
+          </details>
         </section>
 
         <section className="next-day-panel next-day-distribution">
@@ -307,7 +349,7 @@ function NextDayPredictionCard({
         {evidenceExpanded ? <section className="next-day-panel next-day-model" id="next-day-evidence">
           <header><div><p className="eyebrow">WALK-FORWARD CHECK</p><h3>模型有效性与动态权重</h3></div><span className={report.modelValidation.panelEnabled || report.modelValidation.mlEnabled ? "is-enabled" : "is-disabled"}>{report.modelValidation.panelEnabled ? "面板 ML 已启用" : report.modelValidation.mlEnabled ? "个股 ML 已启用" : "ML 已降级"}</span></header>
           <div className="model-metrics">
-            <div><span>模型准确率</span><strong>{modelMetric(report.modelValidation.accuracy)}</strong></div>
+            <div><span>个股模型准确率</span><strong>{modelMetric(report.modelValidation.accuracy)}</strong></div>
             <div><span>滚动基准准确率</span><strong>{modelMetric(report.modelValidation.baselineAccuracy)}</strong></div>
             <div><span>ROC-AUC</span><strong>{report.modelValidation.auc == null ? "样本不足" : report.modelValidation.auc.toFixed(3)}</strong></div>
             <div><span>Precision</span><strong>{modelMetric(report.modelValidation.precision)}</strong></div>
@@ -328,7 +370,7 @@ function NextDayPredictionCard({
           <div className="model-weights" aria-label="组合模型权重">
             <WeightBar label="规则模型" value={report.weights.rule} tone="rule" />
             <WeightBar label="历史相似日" value={report.weights.analog} tone="analog" />
-            <WeightBar label="轻量 ML" value={report.weights.ml} tone="ml" />
+            <WeightBar label="个股 ML" value={report.weights.ml} tone="ml" />
             <WeightBar label="跨股票面板" value={report.weights.panel} tone="ml" />
           </div>
           <p>{report.modelValidation.reason}</p>
@@ -341,13 +383,20 @@ function NextDayPredictionCard({
           <div><p className="eyebrow">NEAREST TRADING DAYS</p><h3>历史相似交易日</h3></div>
           <span>共 {report.similarDays.items.length} 个样本 · 点击日期定位到历史 K 线</span>
         </header>
+        <div className={styles.analogEvidence}>
+          <p><b>原始上涨率</b>　{similarDays.upCount}/{similarDays.count} = {percent(similarDays.rawUpRate, 2)}。次日收盘严格上涨才计入分子，平盘计入分母，归为未上涨。原始相似日胜率 95% 区间按未加权计数，用 Wilson 法计算，为 {percent(similarDays.rawUpRateInterval95[0], 2)}～{percent(similarDays.rawUpRateInterval95[1], 2)}。</p>
+          <p><b>加权上涨率</b>　上涨行权重和 {upWeight.toFixed(8)} ÷ 全部权重和 {totalWeight.toFixed(8)} = {percent(similarDays.upRate, 2)}。权重为相似度 ×（0.65 + 0.35 × 时间衰减），按未取整值计算。</p>
+          <p>可信度计算沿用参考范围 {percent(similarDays.upRateInterval95[0], 2)}～{percent(similarDays.upRateInterval95[1], 2)}。当加权上涨率落在原始区间外时，相应端点扩至该值。模型未估算加权上涨率的置信区间。</p>
+        </div>
         <div className={`table-wrap ${styles.similarDays}`} role="region" aria-label="历史相似交易日明细" tabIndex={0}>
           <table>
-            <thead><tr><th>日期</th><th>相似度</th><th>当日涨幅</th><th>次日开盘</th><th>次日收盘</th><th>次日最高</th><th>次日最低</th><th>次日量比</th></tr></thead>
+            <thead><tr><th>日期</th><th>次日方向</th><th>权重</th><th>相似度</th><th>当日涨幅</th><th>次日开盘</th><th>次日收盘</th><th>次日最高</th><th>次日最低</th><th>次日量比</th></tr></thead>
             <tbody>
               {report.similarDays.items.map((item) => (
                 <tr key={item.date}>
                   <td><button type="button" onClick={() => onInspectDate(item.date)}>{item.date}</button></td>
+                  <td>{item.nextCloseReturn > 0 ? "上涨" : item.nextCloseReturn < 0 ? "下跌" : "平盘"}</td>
+                  <td title={String(item.weight)}>{item.weight.toFixed(8)}</td>
                   <td>{percent(item.similarity, 0)}</td>
                   <ReturnCell value={item.currentReturn} />
                   <ReturnCell value={item.nextOpenReturn} />
@@ -455,7 +504,7 @@ function PredictionMetric({ label, value, tone, emphasized = false }: { label: s
 }
 
 function ProbabilityBar({ label, value, tone }: { label: string; value: number; tone: string }) {
-  return <div><span>{label}</span><i><b className={`is-${tone}`} style={{ width: percent(value) }} /></i><strong>{percent(value, 0)}</strong></div>;
+  return <div title={`${label} ${value * 100}%`}><span>{label}</span><i><b className={`is-${tone}`} style={{ width: `${value * 100}%` }} /></i><strong>{percent(value, 0)}</strong></div>;
 }
 
 function WeightBar({ label, value, tone }: { label: string; value: number; tone: string }) {

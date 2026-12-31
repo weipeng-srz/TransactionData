@@ -49,6 +49,13 @@ export type ReviewEntry = {
   id: string;
   date: string;
   title: string;
+  /** Generated fill titles follow the instrument until the author edits them. */
+  autoTitle?: boolean;
+  /** Only an unsubmitted editor snapshot may contain an unresolved instrument change. */
+  priorSecurity?: string;
+  tradeMode?: "ordinary" | "adjustment" | "simulation";
+  adjustmentReason?: string;
+  dateBasis?: "decision" | "confirmed";
   status: "draft" | "complete";
   market: JournalMarket;
   code: string;
@@ -112,7 +119,23 @@ export type TradingStrategy = {
   updatedAt: string;
 };
 
-export type JournalState = { version: 1; entries: ReviewEntry[]; rules: TradingRule[]; strategies: TradingStrategy[] };
+export type JournalBatchItem = {
+  section: "entries" | "rules" | "strategies";
+  id: string;
+  label: string;
+  digest: string | null;
+};
+export type JournalBatch = {
+  id: string;
+  name: string;
+  importedAt: string;
+  items: JournalBatchItem[];
+  withdrawal?: { at: string; removed: number[] };
+};
+export type JournalState = {
+  version: 1; entries: ReviewEntry[]; rules: TradingRule[]; strategies: TradingStrategy[];
+  importBatches?: JournalBatch[];
+};
 export type JournalStorage = Pick<Storage, "getItem" | "setItem">;
 export type TradeMetrics = {
   netPnl: number | null;
@@ -207,8 +230,54 @@ export function canUseQualitativeReview(entry: ReviewEntry): boolean {
     && !entry.entryDate && !entry.exitDate;
 }
 
-export function validateReviewEntry(entry: ReviewEntry, completing = entry.status === "complete"): string[] {
+const operationNames = { buy: "买入", sell: "卖出", add: "加仓", reduce: "减仓", observe: "观察" };
+
+/** Pure checks shared by completion, old account data, backup previews and insight drill-down. */
+export function reviewTradeIssues(entry: ReviewEntry) {
+  const issues: { field: string; message: string; canConfirm?: boolean }[] = [];
+  if (entry.kind !== "trade") return issues;
+  if (entry.tradeMode === "simulation") return issues;
+  if (entry.tradeMode === "adjustment") {
+    if (!entry.adjustmentReason?.trim()) issues.push({ field: "adjustmentReason", message: "请说明特殊调整的原因和依据" });
+  } else if (entry.market === "CN" && positive(entry.quantity) && !Number.isInteger(entry.quantity)) {
+    issues.push({ field: "quantity", message: "普通 A 股成交数量须为整数股。特殊调整请另选类型并说明原因，美股可填碎股" });
+  }
+  const usToday = entry.market === "US" ? exchangeClock("US").date : undefined;
+  for (const [field, label] of [["date", "操作"], ["entryDate", "开仓"], ["exitDate", "平仓"]] as const) {
+    const date = entry[field];
+    if (!date || !validDate(date)) continue;
+    if (usToday && date > usToday) issues.push({ field, message: `${label}日期不能晚于美东今日 ${usToday}` });
+    if (field === "date" && entry.dateBasis === "decision") continue;
+    const close = equitySessionClose(entry.market, date);
+    if (!close) issues.push({ field, message: `${label}日 ${date} ${close === null ? "休市" : "超出交易日历覆盖范围"}，请核对` });
+  }
+  if (!validDate(entry.date)) return issues;
+  const action = operationNames[entry.operation];
+  const opening = (entry.operation === "buy" && entry.direction === "long") || (entry.operation === "sell" && entry.direction === "short");
+  const closing = (entry.operation === "sell" && entry.direction === "long") || (entry.operation === "buy" && entry.direction === "short");
+  const target = opening ? entry.entryDate : closing ? entry.exitDate : "";
+  const beforeOpen = validDate(entry.entryDate) && entry.date < entry.entryDate;
+  if (validDate(entry.exitDate) && entry.date > entry.exitDate) {
+    issues.push({ field: "date", message: `${action}日 ${entry.date} 晚于平仓日 ${entry.exitDate}，请核对操作顺序` });
+  } else if ((beforeOpen || (target && validDate(target) && entry.date !== target)) && !entry.dateBasis) {
+    const reference = beforeOpen ? entry.entryDate : target;
+    const days = Math.abs(Date.parse(entry.date) - Date.parse(reference)) / 86_400_000;
+    issues.push({ field: "date", canConfirm: true, message: `${action}日${entry.date < reference ? "早于" : "晚于"}${beforeOpen || opening ? "开仓" : "平仓"}日 ${days} 天，请核对日期口径` });
+  }
+  return issues;
+}
+
+export function reviewComplete(entry: ReviewEntry) {
+  return entry.status === "complete" && !reviewTradeIssues(entry).length;
+}
+
+export function reviewInPerformance(entry: ReviewEntry) {
+  return entry.kind !== "trade" || !entry.tradeMode || entry.tradeMode === "ordinary";
+}
+
+export function validateReviewEntry(entry: ReviewEntry, completing = entry.status === "complete", restoring = false): string[] {
   const errors: string[] = [];
+  if (entry.priorSecurity) errors.push("换股后请确认沿用原成交信息或清空重填");
   const qualitative = entry.qualitativeReason !== undefined;
   if (qualitative) {
     if (!canUseQualitativeReview(entry)) errors.push("仅定性复核须关联证券，且不能包含报价或成交信息");
@@ -245,6 +314,9 @@ export function validateReviewEntry(entry: ReviewEntry, completing = entry.statu
     if (!entry.nextAction.trim()) errors.push("完成前请明确下一次的行动");
     if ((entry.kind === "trade" || (entry.code.trim() && !qualitative)) && !positive(entry.operationPrice)) errors.push("完成前请记录操作时价格");
     if (entry.kind === "trade") {
+      // Legacy v1 records with questionable fills stay readable. Their effective
+      // status and every performance calculation re-evaluate the same checks.
+      if (!restoring) errors.push(...reviewTradeIssues(entry).map(issue => issue.message));
       if (!entry.code.trim()) errors.push("交易复盘需要股票代码");
       if (!positive(entry.entryPrice)) errors.push("交易复盘需要实际入场价");
       if (!positive(entry.quantity)) errors.push("交易复盘需要数量");
@@ -396,8 +468,14 @@ function parseEntry(value: unknown, validate = true): ReviewEntry {
   // Version 1 predates strategy assignment. Add only that missing field, never normalize existing values.
   const compatible = value && typeof value === "object" && !Array.isArray(value) && !Object.prototype.hasOwnProperty.call(value, "strategyId")
     ? { ...value, strategyId: "" } : value;
-  const optional = ["followUps", "quoteTime", "quoteRecordedAt", "qualitativeReason"].filter((key) => compatible && Object.hasOwn(compatible, key));
+  const optional = ["followUps", "quoteTime", "quoteRecordedAt", "qualitativeReason", "tradeMode", "adjustmentReason", "dateBasis",
+    "autoTitle", ...(!validate ? ["priorSecurity"] : [])].filter((key) => compatible && Object.hasOwn(compatible, key));
   const entry = object(compatible, optional.length ? [...entryKeys, ...optional] : entryKeys, "复盘记录");
+  if ("autoTitle" in entry && typeof entry.autoTitle !== "boolean") throw new Error("自动标题标识无效");
+  if ("priorSecurity" in entry) string(entry.priorSecurity, "原证券", 40, true);
+  if ("tradeMode" in entry) oneOf(entry.tradeMode, ["ordinary", "adjustment", "simulation"], "成交性质");
+  if ("adjustmentReason" in entry) string(entry.adjustmentReason, "调整原因", 300);
+  if ("dateBasis" in entry) oneOf(entry.dateBasis, ["decision", "confirmed"], "日期口径");
   string(entry.id, "复盘 ID", 200, true);
   string(entry.strategyId, "策略 ID", 200);
   for (const key of ["date", "entryDate", "exitDate", "reviewDate"]) string(entry[key], "日期", 10);
@@ -434,7 +512,7 @@ function parseEntry(value: unknown, validate = true): ReviewEntry {
     timestamp(entry.quoteRecordedAt, "观察取价时间");
     if (!entry.quoteTime || !positive(result.operationPrice)) throw new Error("观察取价缺少原始行情时点或价格");
   }
-  const errors = validate ? validateReviewEntry(result) : [];
+  const errors = validate ? validateReviewEntry(result, result.status === "complete", true) : [];
   if (errors.length) throw new Error(`复盘「${result.title || result.id}」：${errors.join("；")}`);
   return result;
 }
@@ -476,6 +554,37 @@ function parseStrategy(value: unknown): TradingStrategy {
   return result;
 }
 
+function parseImportBatch(value: unknown): JournalBatch {
+  const keys = ["id", "name", "importedAt", "items"];
+  if (value && Object.hasOwn(value, "withdrawal")) keys.push("withdrawal");
+  const batch = object(value, keys, "导入批次");
+  string(batch.id, "批次 ID", 200, true);
+  string(batch.name, "文件名", 1000, true);
+  timestamp(batch.importedAt, "导入时间");
+  list(batch.items, "批次新增明细", MAX_ENTRIES + MAX_RULES + MAX_STRATEGIES);
+  const size = batch.items.length;
+  if (!size) throw new Error("导入批次缺少新增明细");
+  const seen = new Set<string>();
+  for (const row of batch.items) {
+    const item = object(row, ["section", "id", "label", "digest"], "批次明细");
+    oneOf(item.section, ["entries", "rules", "strategies"], "批次类别");
+    string(item.id, "批次记录 ID", 200, true);
+    string(item.label, "批次记录说明", 1000, true);
+    const key = `${item.section}:${item.id}`;
+    if (seen.has(key)) throw new Error("批次明细包含重复 ID");
+    seen.add(key);
+    if (item.digest !== null && (typeof item.digest !== "string" || !/^[a-f0-9]{64}$/.test(item.digest))) throw new Error("批次内容摘要无效");
+  }
+  if ("withdrawal" in batch) {
+    const undo = object(batch.withdrawal, ["at", "removed"], "撤回明细");
+    timestamp(undo.at, "撤回时间");
+    list(undo.removed, "已撤回项目", size);
+    if (new Set(undo.removed).size !== undo.removed.length ||
+      undo.removed.some(i => typeof i !== "number" || !Number.isInteger(i) || i < 0 || i >= size)) throw new Error("撤回明细无效");
+  }
+  return structuredClone(batch) as JournalBatch;
+}
+
 /** Accept a parsed JSON value or a JSON string. Never silently recover by deleting history. */
 export function parseJournal(value: unknown): JournalState {
   let input = value;
@@ -484,7 +593,9 @@ export function parseJournal(value: unknown): JournalState {
     try { input = JSON.parse(input); } catch { throw new Error("复盘数据不是有效的 JSON，原始数据已保留"); }
   }
   const compatible = input && typeof input === "object" && !Array.isArray(input) ? { strategies: [], ...input } : input;
-  const state = object(compatible, ["version", "entries", "rules", "strategies"], "复盘数据");
+  const fields = ["version", "entries", "rules", "strategies"];
+  if (compatible && Object.hasOwn(compatible, "importBatches")) fields.push("importBatches");
+  const state = object(compatible, fields, "复盘数据");
   if (state.version !== 1) throw new Error("不支持的复盘数据版本，请使用兼容版本打开");
   list(state.entries, "复盘记录", MAX_ENTRIES);
   list(state.rules, "交易规则", MAX_RULES);
@@ -496,12 +607,36 @@ export function parseJournal(value: unknown): JournalState {
   uniqueIds(rules, "交易规则");
   uniqueIds(strategies, "交易策略");
   const result: JournalState = { version: 1, entries, rules, strategies };
+  if ("importBatches" in state) {
+    list(state.importBatches, "导入批次", MAX_ENTRIES);
+    result.importBatches = state.importBatches.map(parseImportBatch);
+    uniqueIds(result.importBatches, "导入批次");
+  }
   if (JSON.stringify(result).length > MAX_BACKUP_LENGTH) throw new Error("复盘数据超过 20 MB 上限，未删减任何记录");
   return result;
 }
 
 /** File import only. Never accept the archive wrapper as a stored journal or restore other keys. */
-export function parseJournalBackup(value: unknown, userId: string) {
+export function parseJournalBackup(value: unknown, userId: string): {
+  incoming: JournalState;
+  archiveRevision: number | null;
+  metadata?: { sourceId: string | null; exportedAt: string; countsMatch: boolean };
+} {
+  if (value && typeof value === "object" && "metadata" in value && !("userId" in value)) {
+    const { metadata, ...contents } = value;
+    const incoming = parseJournal(contents);
+    const info = object(metadata, ["sourceId", "exportedAt", "recordCount", "ruleCount", "strategyCount"], "复盘备份信息");
+    timestamp(info.exportedAt, "导出时间");
+    if (info.sourceId !== null && (typeof info.sourceId !== "string" || !/^[a-f0-9]{64}$/.test(info.sourceId))) {
+      throw new Error("匿名来源标识无效。");
+    }
+    const { sourceId, exportedAt, recordCount, ruleCount, strategyCount } = info;
+    for (const n of [recordCount, ruleCount, strategyCount]) {
+      if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) throw new Error("备份记录数无效。");
+    }
+    const countsMatch = incoming.entries.length === recordCount && incoming.rules.length === ruleCount && incoming.strategies.length === strategyCount;
+    return { incoming, archiveRevision: null, metadata: { sourceId, exportedAt: String(exportedAt), countsMatch } };
+  }
   if (!value || typeof value !== "object" || !("userId" in value)) {
     return { incoming: parseJournal(value), archiveRevision: null };
   }
@@ -564,7 +699,7 @@ export function freshObservationClock(market: JournalMarket, date: string, time:
   return Date.parse(date + "T" + clock.time + "Z") - Date.parse(date + "T" + time + "Z") <= 120_000;
 }
 
-// Journal dates use Beijing time. A timed observation records the original
+// Observation dates use Beijing time. A timed observation records the original
 // exchange clock, which can still be on the preceding day in New York.
 export function canCompareReviewQuote(entry: Pick<ReviewEntry, "date" | "market" | "quoteTime" | "quoteRecordedAt" | "createdAt" | "qualitativeReason">,
   quote: { asOfDate: string; asOfTime?: string; dailyClose?: boolean } | undefined, today: string) {
@@ -623,6 +758,16 @@ function realizedPnl(entry: number, exit: number, quantity: number, fees: number
   return decimalSum([amount(exit * sign), amount(-entry * sign), decimal(-fees)]);
 }
 
+/** Keep a nonzero decimal visible even below the normal display precision. */
+export function formatReviewMetric(value: number, precision = 2, signed = false, minimum = 0) {
+  if (!Number.isFinite(value)) return "—";
+  const magnitude = Math.abs(value);
+  const sign = signed && value > 0 ? "+" : "";
+  if (magnitude > 0 && magnitude < 1e-8) return sign + value.toExponential(4);
+  const digits = magnitude && magnitude < 10 ** -precision ? Math.ceil(-Math.log10(magnitude)) + 3 : precision;
+  return sign + (value || 0).toLocaleString("zh-CN", { minimumFractionDigits: minimum, maximumFractionDigits: digits });
+}
+
 export function tradeMetrics(entry: ReviewEntry): TradeMetrics {
   const result: TradeMetrics = { netPnl: null, returnPct: null, rMultiple: null, plannedRR: null };
   if (entry.kind !== "trade") return result;
@@ -636,7 +781,7 @@ export function tradeMetrics(entry: ReviewEntry): TradeMetrics {
   if (!positive(entry.entryPrice) || !positive(entry.exitPrice) || !positive(entry.quantity)
     || entry.fees === null || !Number.isFinite(entry.fees) || entry.fees < 0
     || !validDate(entry.entryDate) || !validDate(entry.exitDate) || entry.exitDate < entry.entryDate
-    || entry.exitDate > todayInChina()) return result;
+    || entry.exitDate > todayInChina() || entry.priorSecurity || reviewTradeIssues(entry).length) return result;
   result.netPnl = realizedPnl(entry.entryPrice, entry.exitPrice, entry.quantity, entry.fees, sign);
   if (result.netPnl === null) return result;
   result.returnPct = finite(result.netPnl / (entry.entryPrice * entry.quantity) * 100);
@@ -649,10 +794,11 @@ export function tradeMetrics(entry: ReviewEntry): TradeMetrics {
 
 export function journalStats(entries: ReviewEntry[], market?: JournalMarket): JournalStats {
   const selected = market ? entries.filter((entry) => entry.market === market) : entries;
-  const completed = selected.filter((entry) => entry.status === "complete");
-  const closed = completed.map((entry) => ({ entry, metrics: tradeMetrics(entry) })).filter(({ metrics }) => metrics.netPnl !== null);
+  const completed = selected.filter(reviewComplete);
+  const eligible = completed.filter(reviewInPerformance);
+  const closed = eligible.map((entry) => ({ entry, metrics: tradeMetrics(entry) })).filter(({ metrics }) => metrics.netPnl !== null);
   const wins = closed.filter(({ metrics }) => metrics.netPnl! > 0).length;
-  const checks = completed.flatMap((entry) => entry.ruleChecks);
+  const checks = eligible.flatMap((entry) => entry.ruleChecks);
   const followedChecks = checks.filter((check) => check.result === "followed").length;
   const brokenChecks = checks.filter((check) => check.result === "broken").length;
   const sameCurrency = new Set(closed.map(({ entry }) => entry.market)).size <= 1;
@@ -666,12 +812,15 @@ export function journalStats(entries: ReviewEntry[], market?: JournalMarket): Jo
 }
 
 export const tradeGroupLabels = {
+  pending: "成交待核", simulation: "模拟记录", adjustment: "特殊调整",
   closed: "完整平仓", open: "未平仓", quantity: "缺数量", fees: "待补费用", draft: "待完成草稿", incomplete: "待补成交信息",
 };
 export type TradeGroup = keyof typeof tradeGroupLabels;
 
 export function tradeGroup(entry: ReviewEntry): TradeGroup | null {
   if (entry.kind !== "trade") return null;
+  if (!reviewInPerformance(entry)) return entry.tradeMode === "simulation" ? "simulation" : "adjustment";
+  if (reviewTradeIssues(entry).length) return "pending";
   if (!positive(entry.quantity)) return "quantity";
   if (entry.exitPrice === null && !entry.exitDate) return "open";
   if (!entry.entryPrice || !entry.exitPrice || !entry.entryDate || !entry.exitDate) return "incomplete";
@@ -693,7 +842,7 @@ function sameRuleText(check: RuleCheck, rule: TradingRule) {
 }
 
 export function ruleStats(ruleId: string, entries: ReviewEntry[], version?: number, currentRule?: TradingRule): { followed: number; broken: number; sampleCount: number; executionRate: number | null } {
-  const checks = entries.filter((entry) => entry.status === "complete").flatMap((entry) => entry.ruleChecks).filter((check) => evaluatedCheck(check, ruleId, version, currentRule));
+  const checks = entries.filter(entry => reviewComplete(entry) && reviewInPerformance(entry)).flatMap((entry) => entry.ruleChecks).filter((check) => evaluatedCheck(check, ruleId, version, currentRule));
   const followed = checks.filter((check) => check.result === "followed").length;
   const broken = checks.filter((check) => check.result === "broken").length;
   const sampleCount = followed + broken;
@@ -727,7 +876,8 @@ export function mergeJournal(current: JournalState, incoming: JournalState): {
   const entries = merge(local.entries, imported.entries, "复盘");
   const rules = merge(local.rules, imported.rules, "规则");
   const strategies = merge(local.strategies, imported.strategies, "策略");
-  const state = parseJournal({ version: 1, entries, rules, strategies });
+  // Only this account's actual imports can authorize a withdrawal.
+  const state = parseJournal({ ...local, entries, rules, strategies });
   const byId = new Map(rules.map(rule => [rule.id, rule]));
   let divergentChecks = 0;
   for (const entry of entries.slice(local.entries.length)) {

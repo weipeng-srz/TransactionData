@@ -606,6 +606,9 @@
 .decisionGrid small { color: var(--portfolio-tertiary); font-size: 12px; line-height: 1.55; }
 
 .performanceDecision { align-content: start !important; }
+.decisionBrief[data-watch-only="true"] { margin-block: 0 12px; padding: 12px; }
+.decisionBrief[data-watch-only="true"] .decisionGrid article { min-height: auto; padding: 10px 12px; gap: 4px; }
+.decisionBrief[data-watch-only="true"] > header { padding-bottom: 10px; }
 
 .performanceMetrics {
   display: grid;
@@ -984,7 +987,7 @@
 .exampleStocks button:focus-visible { border-color: color-mix(in srgb, var(--portfolio-blue) 52%, var(--portfolio-border)); }
 .exampleStocks strong { font-size: 12px; font-weight: 640; }
 .exampleStocks span { grid-column: 1; color: var(--portfolio-tertiary); font-size: 12px; }
-.exampleStocks em { grid-column: 2; grid-row: 1 / span 2; align-self: center; color: var(--portfolio-blue); font-size: 18px; font-style: normal; font-weight: 350; }
+.exampleStocks em { grid-column: 2; grid-row: 1 / span 2; align-self: center; color: var(--portfolio-blue); font-size: 13px; font-style: normal; font-weight: 600; }
 
 .footer {
   min-height: 68px;
@@ -1048,6 +1051,8 @@
 .modalIdentity p { margin: 0; color: var(--portfolio-blue); font-size: 12px; font-weight: 700; letter-spacing: .08em; }
 .modalIdentity h2 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -.03em; }
 .modalIdentity small { color: var(--portfolio-tertiary); font-size: 12px; }
+.switchStock { margin-inline-start: auto; flex: none; cursor: pointer; min-height: 44px; min-width: 44px; background: transparent; border: none; color: var(--portfolio-blue); font-size: 14px; }
+.csvGuide { margin: 6px 20px 12px; font-size: 13px; line-height: 1.5; color: var(--portfolio-secondary); }
 
 .modalClose {
   flex-shrink: 0;
@@ -1174,6 +1179,7 @@
 }
 
 .toast > span { min-width: 0; flex: 1 1 auto; }
+.page .toast { bottom: max(24px, var(--account-sync-clearance, 0px)); }
 .toast button { min-height: 36px; padding: 6px 9px; border: 0; border-radius: 8px; background: var(--portfolio-muted-surface); color: var(--portfolio-blue); font-size: 12px; font-weight: 650; cursor: pointer; transition: background 150ms ease, color 150ms ease, transform 150ms ease; }
 .toast button:hover { background: color-mix(in srgb, var(--portfolio-blue) 10%, var(--portfolio-muted-surface)); }
 .toast button:last-child { width: 36px; height: 36px; padding: 0; color: var(--portfolio-tertiary); font-size: 16px; }
@@ -1283,7 +1289,7 @@
   .listActions > button { min-height: 44px; justify-content: center; background: var(--portfolio-surface); }
   .emptyState { min-height: 390px; padding-inline: 12px; background: var(--portfolio-surface); }
   .footer { padding: 20px 4px; display: grid; justify-content: start; gap: 7px; }
-  .toast { bottom: calc(94px + env(safe-area-inset-bottom)); }
+  .page .toast { bottom: max(calc(94px + env(safe-area-inset-bottom)), var(--account-sync-clearance, 0px)); }
   .toast button { min-height: 44px; }
   .toast button:last-child { width: 44px; height: 44px; }
   .modalBackdrop { padding: 12px; }
@@ -1767,9 +1773,11 @@
   .emptyState { min-height: 0; padding: 20px 12px; }
   .emptyArtwork { width: 96px; margin-bottom: 12px; }
   .emptyState h3 { margin-top: 0; }
-  .exampleStocks { width: 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 16px; }
+  .exampleStocks { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 16px; }
   .exampleStocks button { min-width: 0; padding: 10px 6px; gap: 4px 2px; }
   .exampleStocks strong { font-size: 13px; }
+  .exampleStocks span { grid-column: 1 / -1; }
+  .exampleStocks em { grid-row: 1; font-size: 12px; }
 }
 .watchlistCard[data-empty="true"] .listActions :is(label, .refreshQuotes),
 .watchlistCard[data-empty="true"][data-view="watchlist"] .listHeader { display: none; }

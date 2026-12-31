@@ -71,7 +71,7 @@ export default function GuestHome({ onOpenStock }: { onOpenStock: (code: string)
     <SiteBanner activePage="portfolio" appearance={appearance} onToggleAppearance={toggleAppearance} onOpenStock={onOpenStock} statusText="访客 · 股票查询" />
     <main className={styles.main}>
       <section className={styles.hero}>
-        <span className={styles.eyebrow}>个股研究</span>
+        <span className={styles.eyebrow}><strong>TrendSight</strong>个股研究</span>
         <h1>查询 <em>A 股</em>与<em>美股</em></h1>
         <p>输入股票名称或代码，查看行情、财报和新闻。<br />无需登录即可开始研究。</p>
         <button type="button" className={styles.startSearch} aria-keyshortcuts="Meta+K Control+K" onClick={() => window.dispatchEvent(new Event("trendsight:open-search"))}>

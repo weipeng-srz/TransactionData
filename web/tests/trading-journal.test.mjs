@@ -62,7 +62,7 @@ function completedTrade(overrides = {}) {
     ...createReviewEntry("2026-10-13", { code: "600519", name: "贵州茅台", market: "CN" }),
     title: "突破后按计划离场", status: "complete", thesis: "放量突破后等待回踩", lesson: "等待确认可减少追高", nextAction: "回踩确认后入场",
     operation: "buy", operationPrice: 101, plannedEntry: 100, entryPrice: 101, stopLoss: 95, targetPrice: 110, exitPrice: 110, quantity: 100, fees: 10,
-    entryDate: "2026-10-12", exitDate: "2026-10-13", ...overrides,
+    entryDate: "2026-10-13", exitDate: "2026-10-13", ...overrides,
   };
 }
 
@@ -112,7 +112,8 @@ test("restores intermediate editor state without requiring a submittable record"
 
 test("future dates stay drafts and realized returns use the current date in China", (context) => {
   context.mock.timers.enable({ apis: ["Date"], now: new Date("2026-10-13T16:01:00.000Z") });
-  assert.deepEqual(validateReviewEntry(completedTrade({ date: "2026-10-14" })), []);
+  assert.deepEqual(validateReviewEntry(completedTrade({ date: "2026-10-14", entryDate: "2026-10-14", exitDate: "2026-10-14" })), []);
+  assert.match(validateReviewEntry(completedTrade({ date: "2026-10-14" })).join(" "), /晚于平仓/);
   for (const patch of [{ date: "2026-10-15" }, { entryDate: "2026-10-15", exitDate: "" , exitPrice: null }, { exitDate: "2026-10-15" }]) {
     const entry = completedTrade(patch);
     assert.match(validateReviewEntry(entry).join(" "), /不能晚于北京时间今日/);
@@ -392,7 +393,7 @@ test("decimal fills and fees keep break-even trades out of wins without rounding
     completedTrade({ entryPrice: 1.1, exitPrice: 1, direction: "short", quantity: 100, fees: 10, stopLoss: 1.2 }),
     completedTrade({ entryPrice: 10, exitPrice: 10.01, quantity: 100, fees: 1, stopLoss: 9 }),
     completedTrade({ entryPrice: 1.0001, exitPrice: 1.0002, quantity: 0.001, fees: 1e-7, stopLoss: 0.9 }),
-  ];
+  ].map(item => ({ ...item, market: "US", code: "AAPL" }));
   for (const item of flat) {
     const { netPnl, returnPct, rMultiple } = tradeMetrics(item);
     assert.deepEqual([netPnl, returnPct, rMultiple], [0, 0, 0]);
@@ -428,4 +429,67 @@ test("backup equality ignores object insertion order and current rule scores exc
   assert.equal(ruleStats(rule.id, merged.state.entries, rule.version, rule).sampleCount, 0);
   assert.equal(ruleStats(rule.id, merged.state.entries, undefined, rule).sampleCount, 1);
   assert.equal(merged.state.entries[1].ruleChecks[0].action, different.action);
+});
+
+test("A-share fractional quantities from legacy backups stay readable but cannot count as live trades", () => {
+  const rule = validRule();
+  const check = { ...snapshotTradingRule(rule), result: "followed" };
+  for (const quantity of [0.5, 0.1234]) {
+    const old = completedTrade({ quantity, ruleChecks: [check] });
+    const [saved] = parseJournal({ ...emptyJournal(), entries: [old] }).entries;
+    assert.deepEqual(saved, old);
+    assert.deepEqual(validateReviewEntry(saved, false), []);
+    assert.match(validateReviewEntry(saved).join(" "), /整数股/);
+    assert.equal(tradeGroup(saved), "pending");
+    assert.equal(journalStats([saved]).completed, 0);
+    assert.equal(journalStats([saved]).netPnl, null);
+    assert.equal(ruleStats(rule.id, [saved]).sampleCount, 0);
+    const special = { ...saved, tradeMode: "adjustment" };
+    assert.match(validateReviewEntry(special).join(" "), /调整/);
+    for (const entry of [{ ...special, adjustmentReason: "对账单零股调整" }, { ...old, tradeMode: "simulation" }]) {
+      assert.deepEqual(validateReviewEntry(entry), []);
+      assert.equal(journalStats([entry]).closedTrades, 0);
+      assert.equal(journalStats([entry]).executionRate, null);
+      assert.deepEqual(parseJournal({ ...emptyJournal(), entries: [entry] }).entries[0], entry);
+    }
+    assert.equal(journalStats([{ ...saved, quantity: 1 }]).closedTrades, 1);
+  }
+});
+
+test("session gaps, closed dates and conflicting operation order are independent, actionable issues", async () => {
+  const { reviewTradeIssues } = await import("../app/lib/tradingJournal.ts");
+  const closed = completedTrade({ date: "2026-12-28", entryDate: "2026-12-26", exitDate: "2026-12-27" });
+  const reasons = reviewTradeIssues(closed).map(issue => issue.message).join(" ");
+  assert.match(reasons, /开仓日.*休市.*平仓日.*休市.*买入日.*晚于平仓日/);
+  assert.deepEqual(validateReviewEntry(closed, false), []);
+  assert.equal(journalStats([{ ...closed, dateBasis: "confirmed" }]).winRate, null);
+  const gap = completedTrade({ date: "2026-12-23", entryDate: "2026-12-28", exitDate: "2026-12-29" });
+  assert.match(validateReviewEntry(gap).join(" "), /早于开仓日 5 天/);
+  for (const dateBasis of ["decision", "confirmed"]) {
+    const checked = { ...gap, dateBasis };
+    assert.deepEqual(validateReviewEntry(checked), []);
+    assert.equal(journalStats([checked]).closedTrades, 1);
+  }
+  assert.deepEqual(reviewTradeIssues({ ...gap, date: gap.entryDate }), []);
+  assert.match(validateReviewEntry({ ...gap, date: "2024-12-23" }).join(" "), /超出交易日历/);
+  assert.match(validateReviewEntry({ ...gap, operation: "sell", date: gap.entryDate }).join(" "), /早于平仓日/);
+});
+
+test("New York fills retain their trading date and a signed sub-cent net amount at Beijing midnight", async (context) => {
+  const { formatReviewMetric } = await import("../app/lib/tradingJournal.ts");
+  context.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-30T17:00:00.000Z") });
+  const date = "2026-12-30";
+  const fill = completedTrade({ date, entryDate: date, exitDate: date, market: "US", code: "AAPL",
+    entryPrice: 100.12345, operationPrice: 100.12345, exitPrice: 100.12445, quantity: 1.5, fees: 0 });
+  assert.deepEqual(validateReviewEntry(fill), []);
+  assert.match(validateReviewEntry({ ...fill, exitDate: "2026-12-31" }).join(" "), /美东今日/);
+  assert.equal(parseJournal(JSON.stringify({ ...emptyJournal(), entries: [fill] })).entries[0].date, date);
+  for (const [exitPrice, result, printed] of [[100.12445, 0.0015, "+0.0015"], [100.12245, -0.0015, "-0.0015"], [100.12345, 0, "0"]]) {
+    const entry = { ...fill, exitPrice };
+    const metrics = tradeMetrics(entry);
+    assert.equal(metrics.netPnl, result);
+    assert.equal(formatReviewMetric(metrics.netPnl, 2, true), printed);
+    assert.equal(Math.sign(Number(formatReviewMetric(metrics.returnPct, 2, true))), Math.sign(result));
+    assert.equal(journalStats([entry]).wins, result > 0 ? 1 : 0);
+  }
 });

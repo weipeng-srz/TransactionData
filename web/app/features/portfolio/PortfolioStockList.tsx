@@ -4,7 +4,7 @@ import { useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { compactNumber, formatNumber, type Candle, type IntentAnalysis } from "../../lib/market";
 import { calculateHoldingMetrics, type StockHolding, type StockHoldings } from "../../lib/holdings";
-import { positionDayEvidence } from "../../lib/holdingTrades";
+import { dayTradeContribution, positionDayEvidence } from "../../lib/holdingTrades";
 import { currencyOf, marketOf, stockStorageKey, type StockCurrency } from "../../lib/security";
 import type { PortfolioHoldingAnalysis } from "../../lib/portfolioWorkbench";
 import type { WatchlistStock } from "../../lib/watchlist";
@@ -21,11 +21,12 @@ import HoldingDailyLevels from "./HoldingDailyLevels";
 import PriceReviewNote from "../../components/PriceReviewNote";
 import HoldingTurnoverComparison from "./HoldingTurnoverComparison";
 import HoldingTurnoverMetric from "./HoldingTurnoverMetric";
-import { formatCurrency, formatUnitPrice, signedCurrency, signedPercent, probabilityPercent, formatShares, currencyName } from "./formatting";
+import { formatCurrency, formatHoldingCost, formatUnitPrice, holdingReturnPercent, signedCurrency, signedPercent, probabilityPercent, formatShares, currencyName } from "./formatting";
 import styles from "./PortfolioStockList.module.css";
 
 type PortfolioStockListProps = {
   view: "watchlist" | "holdings";
+  receiptFor?: (stock: WatchlistStock) => string;
   stocks: WatchlistStock[];
   quotes: Record<string, PortfolioQuote>;
   feedQuotes?: Record<string, PortfolioQuote>;
@@ -43,7 +44,7 @@ type PortfolioStockListProps = {
   onRetry: (stock: WatchlistStock, target: PortfolioRetryTarget) => void;
 };
 
-export default function PortfolioStockList({ view, stocks, quotes, feedQuotes = quotes, holdings, emptyQuote, referenceDates, evidenceByKey, reviews,
+export default function PortfolioStockList({ view, stocks, quotes, feedQuotes = quotes, holdings, emptyQuote, referenceDates, evidenceByKey, reviews, receiptFor,
   expandedHoldings, onToggleHolding, onOpen, onOpenPrediction, onEdit, onRemove, onRetry }: PortfolioStockListProps) {
   return <div className={styles.stockList} data-view={view}>
     <div className={styles.columnHeader} aria-hidden="true">
@@ -54,6 +55,7 @@ export default function PortfolioStockList({ view, stocks, quotes, feedQuotes = 
     {stocks.map((stock) => <PortfolioRow
       key={stockStorageKey(stock)}
       stock={stock}
+      receipt={view === "watchlist" ? receiptFor?.(stock) : undefined}
       quote={quotes[stockStorageKey(stock)] ?? emptyQuote}
       feedQuote={feedQuotes[stockStorageKey(stock)] ?? emptyQuote}
       holding={holdings[stockStorageKey(stock)] ?? null}
@@ -72,9 +74,10 @@ export default function PortfolioStockList({ view, stocks, quotes, feedQuotes = 
   </div>;
 }
 
-function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, view, holdingEvidence, expanded, onToggle,
+function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, view, holdingEvidence, expanded, onToggle, receipt,
   onOpen, onOpenPrediction, onEdit, onRemove, onRetry }: {
   stock: WatchlistStock; quote: PortfolioQuote; feedQuote: PortfolioQuote;
+  receipt?: string;
   holding: StockHolding | null; newestDate?: string; view: "watchlist" | "holdings";
   review?: PortfolioHoldingAnalysis;
   holdingEvidence?: HoldingRowEvidence; expanded?: boolean; onToggle?: (open: boolean) => void;
@@ -85,8 +88,8 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
   const unexplained = holding && quote.date && positionDayEvidence(holding, quote.date).issue;
   const dayQuote = quote.returnQuote ?? quote;
   const dayProfit = holding && !unexplained ? sessionHoldingProfit(holding, dayQuote) : null;
-  const trades = holding?.trades && dayProfit != null && quote.price != null && quote.previousClose != null
-    ? attributeDay(holding, quote.date, quote.price, quote.previousClose, quote.priceReview?.result?.change ?? quote.price - quote.previousClose) : null;
+  const trades = holding?.trades && dayProfit != null && dayQuote.price != null && dayQuote.previousClose != null
+    ? attributeDay(holding, dayQuote.date, dayQuote.price, dayQuote.previousClose, dayQuote.priceReview?.result?.change ?? dayQuote.price - dayQuote.previousClose) : null;
   const changed = holding?.updatedAt && quote.date && exchangeClock(marketOf(stock), new Date(holding.updatedAt)).date >= quote.date;
   // The reviewed price can be unavailable for valuation while the source quote is valid.
   const evidence = describeQuote(feedQuote, marketOf(stock), newestDate);
@@ -120,7 +123,6 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
         stockName={stock.name}
         hasHolding={Boolean(holding)}
         onOpen={onOpenPrediction}
-        onEdit={onEdit}
       />
   );
   const capitalCell = (
@@ -129,14 +131,14 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
   const holdingCell = (
     <div className={styles.holdingCell}>
         <span className={styles.cellLabel}>持仓 / 市值</span>
-        {holding ? <><strong title={`${holding.shares} 股`}>{formatShares(holding.shares)}</strong><span>市值 {metrics ? formatCurrency(metrics.marketValue, currency) : "—"}</span><small title={`${holding.cost} ${currency}`}>成本 {formatUnitPrice(holding.cost, currency)}</small></> : <><strong>未设置</strong><span>记录后显示盈亏</span><button type="button" onClick={onEdit}>＋ 添加持仓</button></>}
+        {holding ? <><strong title={`${holding.shares} 股`}>{formatShares(holding.shares)}</strong><span>市值 {metrics ? formatCurrency(metrics.marketValue, currency) : "—"}</span><small title={`${holding.cost} ${currency}`}>成本 {formatHoldingCost(holding.cost, currency)}</small></> : <><strong>未设置</strong><span>记录后显示盈亏</span></>}
       </div>
   );
   const profitCell = (
     <div className={styles.profitCell}>
         <span className={styles.cellLabel}>累计浮动盈亏{quote.priceReview?.action && "（不含派现）"}</span>
         <strong className={toneClass(metrics?.profit)}>{metrics ? signedCurrency(metrics.profit, currency) : "—"}</strong>
-        <span className={toneClass(metrics?.profitPct)}>{metrics ? signedPercent(metrics.profitPct) : holding ? valuationStatus : "暂无持仓"}</span>
+        <span className={toneClass(metrics?.profitPct)} title={metrics ? holdingReturnPercent(metrics.profitPct, true) : undefined}>{metrics ? holdingReturnPercent(metrics.profitPct) : holding ? valuationStatus : "暂无持仓"}</span>
       </div>
   );
   const chartCell = (
@@ -147,9 +149,11 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
   return <article className={styles.stockRow} data-view={view} data-portfolio-key={stockStorageKey(stock)}
     aria-label={`${stock.name} ${stock.code}`}>
     <div className={styles.primaryRow}>
-      <button className={styles.stockIdentity} type="button" aria-label={`打开 ${stock.name} ${stock.code} 的股票分析`} onClick={onOpen}>
+      <button className={styles.stockIdentity} type="button" aria-label={`打开 ${stock.name} ${stock.code} 的股票分析`} aria-describedby={receipt ? `watch-receipt-${stockStorageKey(stock)}` : undefined} onClick={onOpen}>
         <span className={styles.stockAvatar}>{stock.name.slice(0, 1)}</span>
-        <span className={styles.stockIdentityText}><strong title={stock.name}>{stock.name}</strong><small>{stock.code} · {marketOf(stock) === "US" ? "美股" : "A股"}</small><em className={styles.quoteStatus} data-kind={evidence.kind}>{feeds.quote.label}</em></span>
+        <span className={styles.stockIdentityText}><strong title={stock.name}>{stock.name}</strong><small>{stock.code} · {marketOf(stock) === "US" ? "美股" : "A股"}</small>
+          {receipt && <small id={`watch-receipt-${stockStorageKey(stock)}`} className={styles.receipt} data-pending={receipt.includes("待同步")}>{receipt}</small>}
+          <em className={styles.quoteStatus} data-kind={evidence.kind}>{feeds.quote.label}</em></span>
       </button>
       <div className={styles.priceCell}>
         <strong>{formatUnitPrice(feedQuote.price, currency)}</strong>
@@ -184,6 +188,7 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
           {trades && (trades.bought || trades.sold) ? <details>
             <summary>{trades.overnight ? "隔夜持仓及当日成交" : "当日新建仓"} · 税费前</summary>
             <small>隔夜 {trades.overnight} 股，买入 {trades.bought} 股 / {trades.purchases.toFixed(2)}，卖出 {trades.sold} 股 / {trades.proceeds.toFixed(2)} {currency}。</small>
+            {dayQuote.price != null && <small>当日成交贡献 {signedCurrency(dayTradeContribution(trades, dayQuote.price), currency)}</small>}
             {trades.sold > 0 && <small>卖出相对平均成本已实现 {signedCurrency(trades.realized, currency)}，当日合计仅计当日变化。</small>}
           </details> : holding && dayProfit != null ? <details>
             <summary>{changed ? "假设上一交易日已持有当前股数" : "查看估算明细"}</summary>
@@ -193,7 +198,9 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
         </div>
       </>}
       <div className={styles.rowActions} role="group" aria-label={`${stock.name} ${stock.code} 操作`}>
-        <button type="button" onClick={onEdit} aria-label={`编辑 ${stock.name} 的持仓`} title="编辑持仓"><EditIcon /></button>
+        <button className={styles.editPosition} type="button" onClick={onEdit} aria-label={`${holding ? "编辑持仓" : "记持仓"} · ${stock.name} ${stock.code}`}>
+          {holding ? "编辑持仓" : "记持仓"}
+        </button>
         {onRemove ? <button type="button" aria-label={`移除 ${stock.name}`} title="移除自选" onClick={(event) => {
           const row = event.currentTarget.closest("article");
           const list = row?.closest("section");
@@ -319,7 +326,6 @@ function WatchlistScoreBadge({
   stockName,
   hasHolding,
   onOpen,
-  onEdit,
 }: {
   priority?: string;
   evidence?: string;
@@ -329,7 +335,6 @@ function WatchlistScoreBadge({
   stockName: string;
   hasHolding: boolean;
   onOpen: () => void;
-  onEdit: () => void;
 }) {
   const [detailsVisible, setDetailsVisible] = useState(false);
   const [popoverPosition, setPopoverPosition] = useState<{ left: number; top: number } | null>(null);
@@ -412,7 +417,6 @@ function WatchlistScoreBadge({
       )}
       <div className={styles.signalActions}>
         <button type="button" onClick={onOpen} aria-label={`查看 ${stockName} 的完整明日预测依据`}>完整预测</button>
-        <button type="button" onClick={onEdit} aria-label={`${hasHolding ? "调整" : "记录"} ${stockName} 的持仓`}>{hasHolding ? "调持仓" : "记持仓"}</button>
       </div>
       {!priority && detailsVisible && prediction && conclusion && popoverPosition ? createPortal((
         <div className={styles.scorePopover} id={popoverId} role={isMobilePopover() ? "region" : "tooltip"}
@@ -490,10 +494,6 @@ function MiniKline({ candles }: { candles: Candle[] }) {
 function toneClass(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value) || value === 0) return styles.neutral;
   return value > 0 ? styles.positive : styles.negative;
-}
-
-function EditIcon() {
-  return <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12.8 4.1 3.1 3.1M4 16l.8-3.6 8.4-8.4a1.3 1.3 0 0 1 1.8 0l1 1a1.3 1.3 0 0 1 0 1.8l-8.4 8.4L4 16Z" /></svg>;
 }
 
 function TrashIcon() {

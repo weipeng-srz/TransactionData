@@ -1,14 +1,14 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { previewSelection, reconcileHoldings, type HoldingChanges } from "../../lib/holdingReconciliation";
-import { holdingProvenance, type HoldingsCsvImport, type StockHoldings } from "../../lib/holdings";
-import { currencyOf, marketOf } from "../../lib/security";
+import { previewSelection, reconcileHoldings, reviewHoldingCsv, type HoldingChanges, type HoldingCsvDecision } from "../../lib/holdingReconciliation";
+import { holdingProvenance, type HoldingImportStock, type HoldingsCsvImport, type StockHoldings } from "../../lib/holdings";
+import { currencyOf, marketOf, stockStorageKey } from "../../lib/security";
 import type { WatchlistStock } from "../../lib/watchlist";
 import styles from "./HoldingSignals.module.css";
 import preview from "./HoldingImportPreview.module.css";
 
-export default function HoldingImportPreview({ csv, filename, holdings, watchlist, revision, pending, busy, active = true, onCancel, onCommit }: {
+export default function HoldingImportPreview({ csv, filename, holdings, watchlist, revision, pending, busy, active = true, lookupName, onCancel, onCommit }: {
   csv: HoldingsCsvImport;
   filename: string;
   holdings: StockHoldings;
@@ -18,9 +18,29 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
   busy: boolean;
   active?: boolean;
   onCancel: () => void;
-  onCommit: (changes: HoldingChanges) => Promise<void>;
+  lookupName?: (stock: HoldingImportStock, signal: AbortSignal) => Promise<string | null>;
+  onCommit: (changes: HoldingChanges, reviewed: HoldingsCsvImport) => Promise<void>;
 }) {
   const [selection, setSelection] = useState(() => previewSelection(csv, holdings));
+  const [decisions, setDecisions] = useState<Record<string, HoldingCsvDecision>>({});
+  const [names, setNames] = useState<Record<string, string | null>>(() => lookupName ? {}
+    : Object.fromEntries(csv.stocks.map(stock => [stockStorageKey(stock), null])));
+  useEffect(() => {
+    if (!lookupName) return;
+    const controller = new AbortController();
+    let offset = 0;
+    async function run(resolve: NonNullable<typeof lookupName>) {
+      while (!controller.signal.aborted && offset < csv.stocks.length) {
+        const stock = csv.stocks[offset++];
+        const name = await resolve(stock, controller.signal).catch(() => null);
+        if (controller.signal.aborted) return;
+        setNames(previous => ({ ...previous, [stockStorageKey(stock)]: name }));
+      }
+    }
+    for (let worker = 0; worker < Math.min(4, csv.stocks.length); worker++) void run(lookupName);
+    return () => controller.abort();
+  }, [csv, lookupName]);
+  const { csv: reviewed, checks } = useMemo(() => reviewHoldingCsv(csv, names, decisions), [csv, decisions, names]);
   const [differencesOnly, setDifferencesOnly] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
   // Preserve row choices across workspace tabs, never the final consent.
@@ -29,10 +49,14 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
   const snapshot = useMemo(() => JSON.stringify([revision, holdings, watchlist]), [revision, holdings, watchlist]);
   const [base, setBase] = useState(snapshot);
   const stale = base !== snapshot;
-  const plan = useMemo(() => reconcileHoldings(csv, holdings, watchlist, selection), [csv, holdings, watchlist, selection]);
+  const plan = useMemo(() => reconcileHoldings(reviewed, holdings, watchlist, selection), [reviewed, holdings, watchlist, selection]);
   const { changes, coverage } = plan;
-  const differences = plan.rows.filter(row => row.difference !== "一致");
+  const differences = plan.rows.filter(row => row.difference !== "一致" || checks[row.key].blocked || csv.conflicts?.[row.key]);
   const matching = plan.rows.length - differences.length;
+  const identity = Object.values(checks);
+  const unresolved = plan.rows.filter(({ key, difference }) => checks[key].blocked && checks[key].status !== "duplicate"
+    && !selection.skipped.includes(key) && (difference !== "一致" || selection.alsoWatch));
+  const corrected = plan.rows.filter(({ key }) => decisions[key]?.name === "correct");
   const visibleRows = differencesOnly && !selection.alsoWatch ? differences : plan.rows;
   const unexplained = Object.keys(changes.updates).filter(key => holdings[key]?.shares !== changes.updates[key].shares);
   const overwrites = plan.rows.filter(row => row.action === "更新").map(row => row.key);
@@ -55,6 +79,12 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
     setAcknowledged(false);
   }
 
+  function decide(key: string, next: HoldingCsvDecision) {
+    setDecisions({ ...decisions, [key]: next });
+    setSelection({ ...selection, skipped: selection.skipped.filter(item => item !== key) });
+    setAcknowledged(false);
+  }
+
   return <section className={styles.panel} aria-label="持仓导入预览" onKeyDown={(event) => {
     if (!busy && event.key === "Escape") onCancel();
   }}>
@@ -68,7 +98,12 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
       <div><dt>一致</dt><dd>{matching}</dd></div>
       <div><dt>仅账户持有</dt><dd>{plan.absent.length}</dd></div>
     </dl>
-    <p>逐条勾选要新增或更新的记录。默认保留文件缺少的持仓和已有成交流水。仅凭余额无法确认当日买卖，股数变化后请在持仓编辑中核对。</p>
+    <p>逐条勾选要新增或更新的记录。A 股和美股持仓仅支持整数股，复盘可记录小数股。平均成本按原币填写。默认保留文件缺少的持仓和已有成交流水。</p>
+    <div className={preview.checks} role="status">
+      <strong>代码与名称核对</strong>
+      <span>相符 {identity.filter(check => check.status === "matched").length} · 名称冲突 {identity.filter(check => check.status === "conflict").length} · 重复待选 {identity.filter(check => check.status === "duplicate").length} · 未核验 {identity.filter(check => check.status === "unverified").length} · 查询中 {identity.filter(check => check.status === "pending").length}</span>
+      <small>下方匹配数仅指账户与导入值一致。参考名称按市场和代码查询，未核验时请自行核实。</small>
+    </div>
     <table className={preview.coverage}>
       <caption>按当前选择预估 · 逐只核对证券、名称、股数和成本</caption>
       <thead><tr><th>市场</th><th>账户</th><th>文件有效</th><th>预计持仓</th><th>预计与文件一致</th></tr></thead>
@@ -78,7 +113,7 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
       </tr>)}</tbody>
     </table>
     <div role="status" className={preview.summary} data-warning={stale || !coverage.complete}>
-      <strong>{stale ? "预览已过期" : coverage.complete ? "预计与 CSV 完全一致" : "尚未完整覆盖 CSV"}</strong>
+      <strong>{stale ? "预览已过期" : coverage.complete ? corrected.length ? "预计与更正后的记录一致" : "预计与文件记录一致" : "尚未完整覆盖 CSV"}</strong>
       <b>持仓 {plan.before} → {plan.after} 只</b>
       <span>拟新增 {plan.additions} · 更新 {overwrites.length} · 清仓 {plan.closed.length}</span>
       <span>未匹配 {coverage.unmatched.length} · 额外保留 {coverage.retained.length} · 错误 {plan.rejected.length}</span>
@@ -99,9 +134,23 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
     </div>}
     <div className={styles.importRows} role="region" aria-label="逐项核对持仓差异" tabIndex={0}>
       {plan.rejected.map((message, index) => <p key={index} className={preview.rejected}>{message}</p>)}
-      {visibleRows.map(({ key, stock, previous, holding, action, difference }) => <div key={key} className={preview.row} data-action={difference}>
+      {visibleRows.map(({ key, stock, previous, holding, action, difference }) => {
+        const check = checks[key];
+        const duplicate = csv.conflicts?.[key];
+        const pendingChoice = check.status === "duplicate";
+        return <div key={key} className={preview.row} data-action={difference}>
+        {duplicate && <fieldset className={preview.choice} disabled={locked}>
+          <legend>{key} 重复记录 · 仅选择一行导入</legend>
+          {duplicate.map(option => <label key={option.line}>
+            <input type="radio" name={"line-" + key} checked={decisions[key]?.line === option.line}
+              onChange={() => decide(key, { line: option.line })} />
+            第 {option.line} 行 {option.holding.name} · {option.holding.shares} 股 × {option.holding.cost} {currencyOf(stock)}
+          </label>)}
+          {pendingChoice && <small>尚未选择，此代码不写入持仓或自选。其他记录可以单独导入。</small>}
+        </fieldset>}
+        {!pendingChoice && <>
         <label>
-          <input type="checkbox" checked={action !== "跳过"} disabled={locked} onChange={() => toggle("skipped", key)} />
+          <input type="checkbox" checked={!selection.skipped.includes(key)} disabled={locked} onChange={() => toggle("skipped", key)} />
           <strong>{difference} · {key} {previous?.name && previous.name !== stock.name ? previous.name + " → " : ""}{stock.name}
             {action === "跳过" ? "（跳过）" : action === "超限" ? "（超限）" : ""}</strong>
         </label>
@@ -111,7 +160,23 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
             {difference === "更新" && ` · 股数差 ${holding.shares - previous.shares} 股 · 每股成本差 ${Number((holding.cost - previous.cost).toPrecision(10))}`}
             {!!previous.trades?.length && ` · 保留 ${previous.trades.length} 笔成交`}</small>}
           {previous?.shares !== holding.shares && <small>{previous ? "股数差待解释" : "隔夜股数待核对"}，导入当日暂停盈亏归因</small>}</span>
-      </div>)}
+        <div className={preview.identityLine} data-conflict={check.status === "conflict"}>
+          {check.line && <>第 {check.line} 行 · </>}
+          {check.status === "pending" ? "正在核对名称…" : check.status === "matched" ? "代码与名称相符" :
+            check.status === "unverified" ? "名称未核验 · 未取得同市场同代码的参考名称" : <>
+              <strong>名称冲突 · 文件为 {check.fileName}，参考名称为 {check.reference}</strong>
+              <div>
+                {check.reference && check.reference.length <= 40 && <button type="button" disabled={locked}
+                  aria-pressed={decisions[key]?.name === "correct"} onClick={() => decide(key, { ...decisions[key], name: "correct" })}>
+                  {key} 改用参考名称</button>}
+                <button type="button" disabled={locked} aria-pressed={decisions[key]?.name === "keep"}
+                  onClick={() => decide(key, { ...decisions[key], name: "keep" })}>{key} 已核实，保留文件名称</button>
+              </div>
+            </>}
+        </div>
+        </>}
+      </div>;
+      })}
       {plan.absent.length ? <>
         <h4>账户中另有 {plan.absent.length} 只，默认保留</h4>
         <p>{plan.canTransfer ? "仅勾选已核实清仓的证券。清仓归档不会录入卖出成交。" : "文件有无效记录，请先修正后再核对清仓项。"}</p>
@@ -139,7 +204,8 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
     </label>
     {selection.alsoWatch ? <p>按文件顺序加入 {plan.watch.length} 只。原有自选保留。
       {plan.skipped.length ? `仅导入持仓 · ${plan.skipped.map(({ key }) => key).join("、")}` : ""}</p> : null}
-    {plan.overCapacity ? <p role="alert">自选名额不足，请减少转入数量或先腾出名额。原持仓保留。</p>
+    {unresolved.length ? <p role="alert">所选记录仍有 {unresolved.length} 条待核对名称，请等待查询或逐行处理冲突。</p>
+      : plan.overCapacity ? <p role="alert">自选名额不足，请减少转入数量或先腾出名额。原持仓保留。</p>
       : needsReview ? <label className={`${styles.alsoWatch} ${preview.confirm}`}>
         <input type="checkbox" disabled={locked} checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />
         <span>
@@ -155,14 +221,15 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
     <div className={`${styles.controls} ${preview.actions}`}>
       {stale && !busy ? <button type="button" disabled={pending} onClick={() => {
         setSelection(previewSelection(csv, holdings));
+        setDecisions({});
         setDifferencesOnly(false);
         setAcknowledged(false);
         setError("");
         setBase(snapshot);
         title.current?.focus();
       }}>重新预览</button> :
-        <button type="button" disabled={unchanged || locked || plan.overCapacity || (needsReview && !acknowledged)}
-          onClick={() => { setError(""); void onCommit(changes).catch((reason) => setError(reason instanceof Error ? reason.message : "无法提交，请重新核对。")); }}>
+        <button type="button" disabled={unchanged || locked || !!unresolved.length || plan.overCapacity || (needsReview && !acknowledged)}
+          onClick={() => { setError(""); void onCommit(changes, reviewed).catch((reason) => setError(reason instanceof Error ? reason.message : "无法提交，请重新核对。")); }}>
           {busy ? "正在核对服务器…" : pending ? "等待持仓同步" : unchanged ? "无待提交变更" :
             `确认导入 · ${changeSummary}`}
         </button>}

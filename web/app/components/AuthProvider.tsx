@@ -4,6 +4,7 @@ import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, u
 import { usePathname, useRouter } from "next/navigation";
 import { authRequest, type AuthUser } from "../lib/authClient";
 import { requiresAccount } from "../lib/accessPolicy";
+import { accountCategory } from "../lib/accountComparison";
 import { clearAccountStorage, exportPendingAccountStorage, flushAccountStorage, getAccountStorageStatus, hydrateAccountStorage, listAccountStorageKeys, retryAccountStorage, subscribeAccountStorage } from "../lib/accountStorage";
 import { AccountSyncNotice } from "./AccountSync";
 import styles from "./Auth.module.css";
@@ -165,7 +166,8 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const reloadRemote = useCallback(async () => {
-    if (!userRef.current || !window.confirm("确定放弃此页面尚未同步的更改，并重新加载数据库中的数据？建议先下载备份。")) return;
+    const pending = listAccountStorageKeys().filter(row => row.editedAt).map(row => accountCategory(row.key));
+    if (!userRef.current || !pending.length || !window.confirm(`确定放弃本页以下 ${pending.length} 类未同步更改并重新加载？\n${pending.join("、")}\n建议先下载备份。此操作不会撤销已保存的更改。`)) return;
     const current = userRef.current;
     generationRef.current += 1;
     requestRef.current = null;
@@ -254,13 +256,12 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
       </div>
     </main> : <Fragment key={user?.id ?? "guest"}>{children}</Fragment>}
     {notice && !(user && (syncStatus === "error" || recoveries.has(user.id))) && <div className={styles.syncNotice} role="status"><span>{notice}</span><button type="button" onClick={() => setNotice(null)} aria-label="关闭提示">×</button></div>}
-    {user && syncStatus === "error" && <AccountSyncNotice key={`sync/${user.id}`}>
-      <span>{syncError || "数据尚未保存到数据库，请重试。"}</span>
+    {user && syncStatus === "error" && <AccountSyncNotice key={`sync/${user.id}`} onDiscard={() => void reloadRemote()}
+      error={syncError || "数据尚未保存到数据库，请重试。"}>
       {listAccountStorageKeys().some((item) => item.error && !item.conflict) && <button type="button" onClick={() => void retrySync().catch(() => {})}>重新同步</button>}
-      {getAccountStorageStatus().pending > 0 && <>
+      {getAccountStorageStatus().pending > 0 &&
         <button type="button" onClick={() => downloadBackup(exportPendingAccountStorage())}>下载未保存备份</button>
-        <button type="button" onClick={() => void reloadRemote()}>放弃更改并重新加载</button>
-      </>}
+      }
     </AccountSyncNotice>}
     {user && syncStatus !== "error" && recoveries.has(user.id) && <div className={styles.syncNotice} role="status"><span>此账号有一份未同步更改的临时备份，请在关闭页面前下载。</span><button type="button" onClick={() => downloadBackup(recoveries.get(user.id)!)}>下载备份</button><button type="button" onClick={() => setRecoveries((current) => { const next = new Map(current); next.delete(user.id); return next; })}>关闭</button></div>}
   </AuthContext.Provider>;

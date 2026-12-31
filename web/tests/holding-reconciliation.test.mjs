@@ -12,7 +12,7 @@ import { recordTrade, positionDayEvidence } from "../app/lib/holdingTrades.ts";
 import { buildSessionProfits, sessionHoldingProfit } from "../app/lib/quoteEvidence.ts";
 import { recordPortfolioEarnings } from "../app/lib/portfolioEarnings.ts";
 import { calculatePortfolioTotals } from "../app/lib/watchlist.ts";
-import { confirmCsvCoverage, defaultSelection, previewSelection, reconcileHoldings, submitHoldingChanges } from "../app/lib/holdingReconciliation.ts";
+import { confirmCsvCoverage, defaultSelection, previewSelection, reconcileHoldings, reviewHoldingCsv, submitHoldingChanges } from "../app/lib/holdingReconciliation.ts";
 
 const stamp = "2026-12-20T05:00:00Z";
 const header = "code,name,shares,cost";
@@ -432,7 +432,7 @@ test("CSV preview requires opt-in changes, resets a partial acknowledgement and 
   };
   const imports = {
     react, "react/jsx-runtime": jsx, "../../lib/security": security, "../../lib/holdings": positions,
-    "../../lib/holdingReconciliation": { reconcileHoldings, previewSelection },
+    "../../lib/holdingReconciliation": { reconcileHoldings, previewSelection, reviewHoldingCsv },
   };
   const exports = {};
   vm.runInNewContext(code, { exports, require: name => name.endsWith(".css") ? { default: {} } : imports[name] });

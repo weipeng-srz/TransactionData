@@ -12,7 +12,7 @@ const sessions = Object.keys(sessionNames) as USSession[];
 const filters = { all: "全部", ...sessionNames };
 type Filter = keyof typeof filters;
 
-export default function USSessionPanel({ code }: { code: string }) {
+export default function USSessionPanel({ code, recovery = false }: { code: string; recovery?: boolean }) {
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
   const [cursor, setCursor] = useState<string>();
@@ -36,8 +36,14 @@ export default function USSessionPanel({ code }: { code: string }) {
   const waiting = loading && !snapshot;
   return <section className={styles.panel} aria-label={code + " 美股分时段 K 线"}>
     <button type="button" className={styles.toggle} aria-expanded={open}
-      aria-controls={open ? bodyId : undefined} onClick={() => setOpen(!open)}>
-      <span className={styles.title}>美股分时段 K 线</span>
+      aria-controls={open ? bodyId : undefined} onClick={event => {
+        setOpen(!open);
+        if (recovery && !open) {
+          const trigger = event.currentTarget;
+          requestAnimationFrame(() => trigger.scrollIntoView({ block: "start" }));
+        }
+      }}>
+      <span className={styles.title}>{recovery && !open ? "打开分时段 · 美股 5 分钟 K 线" : "美股分时段 K 线"}</span>
       <span className={styles.hint}>全部 · 夜盘 · 盘前 · 盘中 · 盘后</span>
       <svg className={styles.chevron} aria-hidden="true" viewBox="0 0 16 16" width="16" height="16"
         fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">

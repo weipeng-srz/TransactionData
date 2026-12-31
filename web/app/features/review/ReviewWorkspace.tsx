@@ -1,6 +1,6 @@
 "use client";
 
-import { accountStorage, flushAccountStorageKey, getAccountStorageStatus, subscribeAccountStorageChanges } from "../../lib/accountStorage";
+import { accountStorage, flushAccountStorageKey, getAccountStorageStatus, getConfirmedAccountEntry, isAccountStorageKeyPending, subscribeAccountStorageChanges } from "../../lib/accountStorage";
 
 import { useEffect, useRef, useState } from "react";
 import { AppSelect, SelectOption } from "../../components/AppSelect";
@@ -9,18 +9,24 @@ import { useAppearance } from "../../components/AppearanceProvider";
 import { WorkspacePanel, WorkspaceTabs } from "../../components/WorkspaceTabs";
 import { useWorkspaceView } from "../../hooks/useWorkspaceView";
 import { parseStockRoute } from "../../lib/security";
+import { isNetworkFailure } from "../../lib/networkRecovery";
 import { appendTradeIntel } from "../../lib/tradeIntel";
+import { backupFilename, journalBackup, journalCounts, journalSourceId } from "../../lib/backupFiles";
+import {
+  entryIdentity, latestImports, planJournalImport, planWithdrawal, previewWithdrawal,
+  recordJournalImport, withdrawJournalImport, type Withdrawal,
+} from "../../lib/journalImport";
 import {
   nextReviewDate, followUpReview, JOURNAL_STORAGE_KEY, createReviewEntry, createTradingRule, emptyJournal, journalStats,
-  canCompareReviewQuote, mergeJournal, parseJournalBackup, parseEditingReviewEntry, priceChange, readJournal, saveJournal, snapshotTradingRule, tradeGroup, tradeGroupLabels, tradeMetrics,
-  validateReviewEntry, validateTradingRule, type JournalState, type ReviewEntry, type TradingRule, type TradingStrategy,
+  canCompareReviewQuote, parseJournalBackup, parseEditingReviewEntry, priceChange, readJournal, saveJournal, snapshotTradingRule, tradeGroup, tradeGroupLabels, tradeMetrics,
+  formatReviewMetric, reviewComplete, reviewInPerformance, reviewTradeIssues, validateReviewEntry, validateTradingRule, type JournalState, type ReviewEntry, type TradingRule, type TradingStrategy,
 } from "../../lib/tradingJournal";
 import { AccountConflicts, AccountDifference } from "../../components/AccountSync";
 import { useJournalCheck } from "./useJournalCheck";
 import { poolReviewContext } from "../screener/researchPoolEvidence";
 import ReviewFollowUp from "./ReviewFollowUp";
 import { MarketSamples, RuleScores, evaluationFilter, type SampleFilter } from "./ReviewInsights";
-import ReviewEditor from "./ReviewEditor";
+import ReviewEditor, { type ReviewEditorMode } from "./ReviewEditor";
 import { emptyTagInputs, prepareReviewTags } from "./reviewTags";
 import ReviewDialog from "./ReviewDialog";
 import { currentObservationQuote, useReviewQuotes } from "./useReviewQuotes";
@@ -34,25 +40,21 @@ const operationLabels = { buy: "买入", sell: "卖出", add: "加仓", reduce: 
 const categoryLabels = { entry: "入场", exit: "离场", risk: "风险", discipline: "纪律" };
 const ruleStatusLabels = { testing: "待验证", active: "使用中", retired: "已停用" };
 const kindLabels = { all: "全部", trade: "交易", observation: "观察" } as const;
-type BackupPreview = ReturnType<typeof parseJournalBackup> & {
+type DeletedReview = { item: ReviewEntry; index: number; userId: string; expires: number };
+const batchTime = (stamp: string) => new Date(stamp).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }) + " 北京时间";
+type BackupFile = ReturnType<typeof parseJournalBackup> & { sourceMatch?: boolean };
+type BackupPreview = BackupFile & ReturnType<typeof planJournalImport> & {
   name: string;
   userId: string;
-  submitted?: boolean;
+  submitted?: JournalState;
   base: JournalState;
-  addedEntries: number;
-  addedRules: number;
-  addedStrategies: number;
-  conflicts: string[];
-  divergentChecks: number;
-  duplicates: number;
+  keep: Set<string>;
 };
 
-function previewBackup(name: string, { incoming, archiveRevision }: ReturnType<typeof parseJournalBackup>, base: JournalState, userId: string): BackupPreview {
-  const { addedEntries, addedRules, addedStrategies, conflicts, divergentChecks, overLimit } = mergeJournal(base, incoming);
-  if (overLimit) throw new Error("合并后的复盘超过账户 2 MiB 保存上限，请减少导入记录后重试。尚未提交更改。");
-  const total = incoming.entries.length + incoming.rules.length + incoming.strategies.length;
-  const duplicates = total - addedEntries - addedRules - addedStrategies - conflicts.length;
-  return { name, userId, incoming, archiveRevision, base, addedEntries, addedRules, addedStrategies, conflicts, duplicates, divergentChecks };
+function previewBackup(name: string, { incoming, archiveRevision, metadata, sourceMatch }: BackupFile, base: JournalState, userId: string, keep = new Set<string>()): BackupPreview {
+  const plan = planJournalImport(base, incoming, keep);
+  if (plan.overLimit) throw new Error("合并后的复盘超过账户 2 MiB 保存上限，请减少导入记录后重试。尚未提交更改。");
+  return { name, userId, incoming, archiveRevision, metadata, sourceMatch, base, keep, ...plan };
 }
 
 function decodeDraft(raw: string) {
@@ -60,15 +62,44 @@ function decodeDraft(raw: string) {
   const entry = parseEditingReviewEntry(draft.entry);
   const base = typeof draft.base === "string" && draft.base ? parseEditingReviewEntry(JSON.parse(draft.base)) : null;
   if (base && base.id !== entry.id) throw new Error("草稿与原记录不匹配");
-  return { entry, base: base ? JSON.stringify(base) : "" };
+  const oldQuickNote = draft.mode === undefined && entry.kind === "observation" && !entry.title && entry.thesis && !entry.lesson && !entry.nextAction;
+  const mode: ReviewEditorMode = !base && (draft.mode === entry.kind || oldQuickNote) ? entry.kind : "full";
+  const field = typeof draft.field === "string" && draft.field.length <= 240 ? draft.field : "";
+  return { entry, base: base ? JSON.stringify(base) : "", mode, field, collapsed: draft.collapsed === true };
 }
 
-type DraftSnapshot = { raw: string | null; id?: string };
+type DraftSnapshot = { raw: string | null; id?: string; userId?: string | null };
+
+async function writeEditingDraft(
+  snapshot: { current: DraftSnapshot }, userId: string | null,
+  draft: ReturnType<typeof decodeDraft>, tags: typeof emptyTagInputs,
+) {
+  const prepared = prepareReviewTags(draft.entry, tags);
+  const tagError = prepared.errors.tagInput || prepared.errors.mistakeInput;
+  if (tagError) throw new Error(`本次更改未暂存。${tagError}`);
+  try { parseEditingReviewEntry(prepared.entry); }
+  catch (reason) { throw new Error(`本次更改未暂存。请修正后重试。${reason instanceof Error ? reason.message : ""}`); }
+  if (!userId || userId !== getAccountStorageStatus().userId || (snapshot.current.userId && snapshot.current.userId !== userId)
+    || snapshot.current.raw !== accountStorage.getItem(draftKey)) {
+    throw new Error("账户或草稿已在其他窗口更新，本次更改未暂存。请核对后保存正文。");
+  }
+  const next = { ...draft, entry: prepared.entry };
+  const raw = JSON.stringify(next);
+  try {
+    accountStorage.setItem(draftKey, raw);
+    snapshot.current = { raw, id: draft.entry.id, userId };
+    await flushAccountStorageKey(draftKey);
+  } catch { throw new Error("编辑暂存尚未同步到个人数据库，内容仍保留，请重试账户同步。"); }
+  if (userId !== getAccountStorageStatus().userId || snapshot.current.raw !== raw || accountStorage.getItem(draftKey) !== raw) {
+    throw new Error("账户或草稿已变化，请核对后再继续。");
+  }
+  return next;
+}
 
 function removeOwnDraft(snapshot: { current: DraftSnapshot }, id: string | undefined, onError: (message: string) => void) {
   try {
     const prior = snapshot.current;
-    if (!prior.raw || prior.id !== id || accountStorage.getItem(draftKey) !== prior.raw) return;
+    if (!prior.raw || prior.id !== id || !prior.userId || prior.userId !== getAccountStorageStatus().userId || accountStorage.getItem(draftKey) !== prior.raw) return;
     accountStorage.removeItem(draftKey);
     snapshot.current = { raw: null };
     void flushAccountStorageKey(draftKey).catch(() => onError("编辑草稿清理尚未同步，请重试账户同步。"));
@@ -76,13 +107,16 @@ function removeOwnDraft(snapshot: { current: DraftSnapshot }, id: string | undef
 }
 
 const today = () => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(new Date());
-const money = (value: number | null, market: string, precision = 4) => value == null ? "—" : `${market === "US" ? "$" : "¥"}${value.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: precision })}`;
+const money = (value: number | null, market: string, precision = 4) => value == null ? "—" : `${market === "US" ? "$" : "¥"}${formatReviewMetric(value, precision, false, 2)}`;
 const percent = (value: number | null) => value == null ? "—" : `${value.toFixed(1)}%`;
-const signed = (value: number, precision = 2) => value.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: precision, signDisplay: "exceptZero" });
+const signed = (value: number, precision = 2) => formatReviewMetric(value, precision, true, 2);
 
 function download(content: string, name: string) {
   const url = URL.createObjectURL(new Blob([content], { type: "application/json;charset=utf-8" }));
-  const link = document.createElement("a"); link.href = url; link.download = name; link.click();
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name.startsWith("TrendSight-") ? name : backupFilename(name.replace(/\.json$/, ""));
+  link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
@@ -111,6 +145,10 @@ export default function ReviewWorkspace() {
   const { appearance, toggleAppearance } = useAppearance();
   const { saveStatus, checkStatus, retryCheck } = useJournalCheck(true);
   const [quickStart, setQuickStart] = useState(false);
+  const [mode, setMode] = useState<ReviewEditorMode>("full");
+  const [lastField, setLastField] = useState("");
+  const [paused, setPaused] = useState<ReturnType<typeof decodeDraft> | null>(null);
+  const [collapsing, setCollapsing] = useState(false);
   const [sample, setSample] = useState<SampleFilter | null>(null);
   const [view, setView] = useWorkspaceView(views, "journal");
   const [state, setState] = useState<JournalState>(emptyJournal);
@@ -124,11 +162,13 @@ export default function ReviewWorkspace() {
   const [baseEntry, setBaseEntry] = useState("");
   const [entryErrors, setEntryErrors] = useState<string[]>([]);
   const [draftSaved, setDraftSaved] = useState(false);
+  const [editsAfterReceipt, setEditsAfterReceipt] = useState(false);
   const [draftError, setDraftError] = useState("");
   const draftSnapshot = useRef<DraftSnapshot>({ raw: null });
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const ownWrites = useRef(new Map<string, string>());
+  const pendingEntry = useRef<{ userId: string; value: string; keepOpen: boolean; input: ReviewEntry; tags: typeof tagInputs } | null>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [rule, setRule] = useState<TradingRule | null>(null);
   const [baseRule, setBaseRule] = useState("");
@@ -149,10 +189,22 @@ export default function ReviewWorkspace() {
   const [dueOnly, setDueOnly] = useState(false);
   const [visibleCount, setVisibleCount] = useState(20);
   const [imported, setImported] = useState<BackupPreview | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const [withdrawal, setWithdrawal] = useState<(Withdrawal & { userId: string; checked: Set<string> }) | null>(null);
+  const [deleted, setDeleted] = useState<DeletedReview[]>([]);
   const [importError, setImportError] = useState("");
   const importSelection = useRef(0);
   const fileRef = useRef<HTMLInputElement>(null);
   const journalResults = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (!deleted.length) return;
+    const timer = setTimeout(() => {
+      const now = Date.now();
+      setDeleted(items => items.filter(item => item.expires > now));
+    }, Math.max(0, deleted[0].expires - Date.now()));
+    return () => clearTimeout(timer);
+  }, [deleted]);
 
 
   useEffect(() => {
@@ -172,12 +224,13 @@ export default function ReviewWorkspace() {
             try { cached = decodeDraft(rawDraft); }
             catch { setError("编辑草稿无法读取。已保存的复盘不受影响，新的暂存将替换损坏的草稿。"); }
           }
-          draftSnapshot.current = { raw: rawDraft, id: cached?.entry.id };
+          draftSnapshot.current = { raw: rawDraft, id: cached?.entry.id, userId: getAccountStorageStatus().userId };
           const recovered = cached?.entry;
           const requested = requestedId || url.searchParams.get("compose") === "1";
           const useRecovered = recovered && requested && (requestedId === recovered.id || !window.confirm("打开此记录会替换上次尚未提交的编辑草稿。是否继续？取消将恢复原草稿。"));
           if (useRecovered) {
             setEntry(recovered); setBaseEntry(cached?.base ?? "");
+            setMode(cached?.mode ?? "full"); setLastField(cached?.field ?? ""); setDraftSaved(true);
             setNotice("已恢复上次未提交的编辑，请检查后保存。");
           } else if (requestedEntry) {
             setEntry(structuredClone(requestedEntry)); setBaseEntry(JSON.stringify(requestedEntry));
@@ -192,8 +245,12 @@ export default function ReviewWorkspace() {
             const saved = stored.entries.find((item) => item.id === recovered.id);
             // A completed write followed by failed draft cleanup must not reopen stale editing.
             if (!saved || JSON.stringify({ ...recovered, status: saved.status, updatedAt: saved.updatedAt }) !== JSON.stringify(saved)) {
-              setEntry(recovered); setBaseEntry(cached.base);
-              setNotice("已恢复上次未提交的编辑，请检查后保存。");
+              if (cached.collapsed) setPaused(cached);
+              else {
+                setEntry(recovered); setBaseEntry(cached.base);
+                setMode(cached.mode); setLastField(cached.field); setDraftSaved(true);
+                setNotice("已恢复上次未提交的编辑，请检查后保存。");
+              }
             }
           }
           if (stock) setStockFilter(stock);
@@ -209,12 +266,49 @@ export default function ReviewWorkspace() {
   const ruleId = rule?.id;
   useEffect(() => {
     const storageChanged = (key: string, reason?: "merged") => {
-      if (key !== JOURNAL_STORAGE_KEY || savingRef.current) return;
+      if ((key !== JOURNAL_STORAGE_KEY && key !== draftKey) || savingRef.current || isAccountStorageKeyPending(key)) return;
       try {
+        const userId = getAccountStorageStatus().userId;
+        const confirmed = getConfirmedAccountEntry(key);
+        if (!userId || !confirmed || confirmed.value !== accountStorage.getItem(key)) return;
+        if (key === draftKey) {
+          const prior = draftSnapshot.current;
+          if (!entry || prior.userId !== userId || prior.id !== entry.id || !prior.raw || prior.raw !== confirmed.value) return;
+          const prepared = prepareReviewTags(entry, tagInputs);
+          if (!Object.keys(prepared.errors).length && JSON.stringify(decodeDraft(prior.raw).entry) === JSON.stringify(prepared.entry)) {
+            setDraftSaved(true); setDraftError("");
+          }
+          return;
+        }
         const latest = readJournal(accountStorage);
         setState(latest);
         setBlocked(false);
         if (blocked) setError("");
+        const saved = latest.entries.find((item) => item.id === editingId);
+        const submission = pendingEntry.current;
+        if (entry && saved && submission?.userId === userId && submission.value === JSON.stringify(saved)) {
+          // Only this exact version was acknowledged. Retain subsequent edits
+          // with the receipt as their new conflict baseline.
+          pendingEntry.current = null;
+          const prepared = prepareReviewTags(submission.input, submission.tags);
+          const matches = !Object.keys(prepared.errors).length &&
+            JSON.stringify({ ...prepared.entry, status: saved.status, updatedAt: saved.updatedAt }) === submission.value;
+          setBaseEntry(submission.value);
+          setError(""); setEntryErrors([]);
+          if (matches) {
+            if (draftTimer.current) clearTimeout(draftTimer.current);
+            removeOwnDraft(draftSnapshot, saved.id, setError);
+            setTagInputs(emptyTagInputs); setDraftError(""); setDraftSaved(false);
+            setEntry(submission.keepOpen ? saved : null);
+            setQuickStart(false);
+            setNotice({ message: "同步已确认，复盘已保存。", entryId: saved.id });
+          } else {
+            setEditsAfterReceipt(true); setDraftError(""); setDraftSaved(false);
+            setEntry({ ...submission.input, status: saved.status, updatedAt: saved.updatedAt });
+            setNotice({ message: "上次提交已保存，仅后续修改尚未提交。", entryId: saved.id });
+          }
+          return;
+        }
         if (reason !== "merged") {
           setNotice("账户记录已更新。正在编辑的内容仍保留，保存时会检查冲突。");
           return;
@@ -222,7 +316,6 @@ export default function ReviewWorkspace() {
         setError("");
         setNotice("独立修改已合并并保存。");
         // Acknowledging a merge must never erase typing that happened after the original save.
-        const saved = latest.entries.find((item) => item.id === editingId);
         if (saved && ownWrites.current.get(`entry:${saved.id}`) === JSON.stringify(saved)) {
           setBaseEntry(JSON.stringify(saved));
           setEntry((current) => current?.id === saved.id ? { ...current, status: saved.status, updatedAt: saved.updatedAt } : current);
@@ -232,7 +325,7 @@ export default function ReviewWorkspace() {
       } catch { setBlocked(true); setError("其他窗口的数据无法读取，已暂停写入。"); }
     };
     return subscribeAccountStorageChanges(storageChanged);
-  }, [editingId, ruleId, blocked]);
+  }, [editingId, ruleId, blocked, entry, tagInputs]);
 
   const saveError = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
@@ -240,7 +333,7 @@ export default function ReviewWorkspace() {
   }, [error]);
 
   useEffect(() => {
-    if (!ready || blocked || !entry || saving || quickStart) return;
+    if (!ready || blocked || !entry || saving || quickStart || collapsing) return;
     if (!hasTagInput && JSON.stringify(entry) === baseEntry) {
       removeOwnDraft(draftSnapshot, entry.id, setError);
       return;
@@ -248,39 +341,20 @@ export default function ReviewWorkspace() {
     const userId = getAccountStorageStatus().userId;
     let current = true;
     draftTimer.current = setTimeout(async () => {
-      const prepared = prepareReviewTags(entry, tagInputs);
-      const tagError = prepared.errors.tagInput || prepared.errors.mistakeInput;
-      if (tagError) {
-        if (current) setDraftError(`本次更改未暂存。${tagError}`);
-        return;
-      }
       try {
-        parseEditingReviewEntry(prepared.entry);
-      } catch (reason) {
-        if (current) setDraftError(`本次更改未暂存。请修正后重试。${reason instanceof Error ? reason.message : ""}`);
-        return;
-      }
-      try {
-        if (!userId || userId !== getAccountStorageStatus().userId || draftSnapshot.current.raw !== accountStorage.getItem(draftKey)) {
-          if (current) setDraftError("账户或草稿已在其他窗口更新，本次更改未暂存。请核对后保存正文。");
-          return;
-        }
-        const raw = JSON.stringify({ entry: prepared.entry, base: baseEntry });
-        accountStorage.setItem(draftKey, raw);
-        draftSnapshot.current = { raw, id: entry.id };
-        await flushAccountStorageKey(draftKey);
+        await writeEditingDraft(draftSnapshot, userId, { entry, base: baseEntry, mode, field: lastField, collapsed: false }, tagInputs);
         if (current) { setDraftSaved(true); setDraftError(""); }
-      } catch { if (current) setDraftError("编辑草稿尚未同步到个人数据库，内容仍保留，请重试保存。"); }
+      } catch (reason) { if (current) setDraftError(reason instanceof Error ? reason.message : "编辑暂存失败，请重试。"); }
     }, 700);
     return () => { current = false; if (draftTimer.current) clearTimeout(draftTimer.current); };
-  }, [entry, tagInputs, hasTagInput, baseEntry, ready, saving, quickStart, blocked]);
+  }, [entry, tagInputs, hasTagInput, baseEntry, ready, saving, quickStart, blocked, mode, lastField, collapsing]);
 
   useEffect(() => {
-    if ((!entry || quickStart) && !rule) return;
+    if ((!entry || quickStart || (draftSaved && !draftError)) && !rule) return;
     const protect = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
     window.addEventListener("beforeunload", protect);
     return () => window.removeEventListener("beforeunload", protect);
-  }, [entry, rule, quickStart]);
+  }, [entry, rule, quickStart, draftSaved, draftError]);
 
   const currentDate = today();
   const reviewOwner = getAccountStorageStatus().userId;
@@ -293,7 +367,7 @@ export default function ReviewWorkspace() {
   const matching = state.entries.filter((item) =>
     (!sample || sample.matches(item)) &&
     (!stockFilter || (item.market === stockFilter.market && item.code === stockFilter.code)) &&
-    (status === "all" || item.status === status) && (market === "all" || item.market === market) &&
+    (status === "all" || (status === "complete" ? reviewComplete(item) : !reviewComplete(item))) && (market === "all" || item.market === market) &&
     (!date || item.date === date) && (!fromDate || item.date >= fromDate) && (!toDate || item.date <= toDate) &&
     (!dueOnly || dueNow(item)) &&
     (!query || [item.title, item.code, item.name, item.setup, item.thesis, item.lesson, item.nextAction, ...item.tags, ...item.mistakes]
@@ -340,7 +414,7 @@ export default function ReviewWorkspace() {
       matches: (item) => item[field].includes(tag),
     });
   }
-  const draftCount = state.entries.filter((item) => item.status === "draft").length;
+  const draftCount = totals.drafts;
 
   async function commit(update: (latest: JournalState) => JournalState) {
     if (!ready || blocked || savingRef.current) return false;
@@ -369,21 +443,50 @@ export default function ReviewWorkspace() {
     window.history.replaceState(window.history.state, "", url);
   }
   function clearDraft() {
+    pendingEntry.current = null;
+    setEditsAfterReceipt(false);
     if (draftTimer.current) clearTimeout(draftTimer.current);
     setTagInputs(emptyTagInputs);
     setDraftError("");
     removeOwnDraft(draftSnapshot, entry?.id, setError);
   }
   function closeEntry() {
-    if (savingRef.current) return;
+    if (savingRef.current || collapsing) return;
     if (entry && !quickStart && (hasTagInput || JSON.stringify(entry) !== baseEntry) && !window.confirm(ownWrites.current.has(`entry:${entry.id}`) && error ? "关闭编辑卡片？保存请求可能仍待同步，关闭不会撤回已提交的保存；之后尚未提交的修改将被放弃。" : "放弃当前尚未提交的编辑？已保存的历史复盘会保留。")) return;
     if (!quickStart) clearDraft();
     clearEntryRoute(); setEntry(null); setQuickStart(false); setEntryErrors([]);
   }
+  async function collapseDraft() {
+    if (!entry || quickStart || savingRef.current || collapsing) return;
+    if (draftTimer.current) clearTimeout(draftTimer.current);
+    setCollapsing(true);
+    try {
+      const stored = await writeEditingDraft(draftSnapshot, reviewOwner, { entry, base: baseEntry, mode, field: lastField, collapsed: true }, tagInputs);
+      setPaused(stored); setEntry(null); setEntryErrors([]); setTagInputs(emptyTagInputs);
+      setDraftError(""); setNotice(""); clearEntryRoute(); setView("journal");
+    } catch (reason) {
+      setDraftError(reason instanceof Error ? reason.message : "暂存失败，已保留输入。");
+    } finally { setCollapsing(false); }
+  }
+  function resumeDraft() {
+    const prior = draftSnapshot.current;
+    if (!paused || !prior.userId || prior.userId !== getAccountStorageStatus().userId || prior.raw !== accountStorage.getItem(draftKey)) {
+      setError("账户或暂存内容已变化，请刷新后核对。"); return;
+    }
+    setEntry(paused.entry); setBaseEntry(paused.base); setMode(paused.mode); setLastField(paused.field);
+    setQuickStart(false); setPaused(null); setDraftSaved(true); setError(""); setView("journal");
+  }
   function openEntry(item?: ReviewEntry) {
     if (savingRef.current) return;
+    if (paused) {
+      if (item?.id === paused.entry.id) return resumeDraft();
+      if (!window.confirm("打开其他记录会替换已收起的暂存内容。是否继续？")) return;
+      removeOwnDraft(draftSnapshot, paused.entry.id, setError);
+      setPaused(null);
+    }
     if (entry && (hasTagInput || JSON.stringify(entry) !== baseEntry) && !window.confirm("切换记录会放弃当前尚未提交的编辑，继续吗？")) return;
     if (entry) clearDraft();
+    setMode("full"); setLastField(""); setEditsAfterReceipt(false);
     setQuickStart(!item);
     setBaseEntry(item ? JSON.stringify(item) : ""); setEntry(item ? structuredClone(item) : createReviewEntry(date || today(), stockFilter ? { market: stockFilter.market as "CN" | "US", code: stockFilter.code, name: state.entries.find((item) => item.code === stockFilter.code && item.market === stockFilter.market)?.name ?? "" } : undefined));
     setEntryErrors([]); setDraftSaved(false); setView("journal");
@@ -391,6 +494,8 @@ export default function ReviewWorkspace() {
   }
   async function persistEntry(complete: boolean, keepOpen = false, source = entry) {
     if (!source) return null;
+    const userId = getAccountStorageStatus().userId;
+    if (!userId || userId !== reviewOwner) { setError("登录账户已变化，请在当前账户重新打开复盘。"); return null; }
     const prepared = prepareReviewTags(source, tagInputs);
     if (Object.keys(prepared.errors).length) { setEntryErrors(Object.values(prepared.errors)); return null; }
     const next = { ...prepared.entry, status: complete ? "complete" as const : "draft" as const, updatedAt: new Date().toISOString() };
@@ -399,15 +504,18 @@ export default function ReviewWorkspace() {
     const saved = await commit((latest) => {
       const existing = latest.entries.find((item) => item.id === next.id);
       assertUnchanged(`entry:${next.id}`, existing, baseEntry, next);
+      pendingEntry.current = { userId, value: JSON.stringify(next), keepOpen, input: source, tags: tagInputs };
       return { ...latest, entries: [next, ...latest.entries.filter((item) => item.id !== next.id)] };
     });
     if (!saved) return null;
+    pendingEntry.current = null;
     setQuickStart(false); clearDraft(); if (!keepOpen) clearEntryRoute(); setBaseEntry(JSON.stringify(next)); setEntry(keepOpen ? next : null);
     const message = complete && next.qualitativeReason !== undefined ? "定性复核已完成。已保留证券和缺价原因，不计算涨跌和盈亏。"
-      : complete ? "复盘已完成。下一次记录时，继续检查你的交易规则。"
+      : complete ? reviewInPerformance(next) ? "复盘已完成。下一次记录时，继续检查你的交易规则。" : "复盘已完成，仅供试算，不计入实盘。"
+      : reviewTradeIssues(next).length ? "待核草稿已保存。核实成交信息前不计入实绩。"
       : next.kind === "observation" && next.code && next.operationPrice == null
         ? "观察草稿已保存，未带入价格。完成时可补填观察价，或选择「仅定性复核」并说明原因。"
-        : "草稿已保存到个人数据库，可以随时继续。";
+        : "已加入待完成，可以随时继续。";
     setNotice({ message, entryId: next.id });
     return next;
   }
@@ -462,19 +570,76 @@ export default function ReviewWorkspace() {
     return saved;
   }
   async function removeEntry(item: ReviewEntry) {
+    if (!reviewOwner || getAccountStorageStatus().userId !== reviewOwner) { setError("登录账户已变化，请重新打开复盘。"); return; }
     if (state.rules.some((r) => r.sourceEntryId === item.id)) { setError("这条复盘是交易规则的来源，需保留以便追溯。"); return; }
-    if (!window.confirm(`删除“${item.title || "未命名复盘"}”？此操作无法撤销，建议先导出备份。`)) return;
+    if (!window.confirm(`删除“${item.title || "未命名复盘"}”？\n${entryIdentity(item)}\n记录 ID · ${item.id}\n删除后可在本页 60 秒内撤销，刷新或离开页面后失效。`)) return;
     if (await commit((latest) => {
+      if (getAccountStorageStatus().userId !== reviewOwner) throw new Error("登录账户已变化，请重新打开复盘。");
       if (latest.rules.some((r) => r.sourceEntryId === item.id)) throw new Error("该复盘已关联规则，不能删除。");
       const current = latest.entries.find((r) => r.id === item.id);
-      if (current && JSON.stringify(current) !== JSON.stringify(item)) throw new Error("该记录已在其他窗口更新，请刷新后重试。");
+      if (!current || JSON.stringify(current) !== JSON.stringify(item)) throw new Error("该记录已在其他窗口更新，请刷新后重试。");
       return { ...latest, entries: latest.entries.filter((r) => r.id !== item.id) };
-    })) { if (entry?.id === item.id) { clearDraft(); setEntry(null); } setNotice("复盘记录已删除。"); }
+    })) {
+      if (entry?.id === item.id) { clearDraft(); setEntry(null); }
+      const undo = { item, index: state.entries.indexOf(item), userId: reviewOwner, expires: Date.now() + 60_000 };
+      setDeleted(rows => [...rows.filter(row => row.item.id !== item.id), undo]);
+      setNotice("");
+    }
+  }
+
+  async function restoreEntry(undo: DeletedReview) {
+    const saved = await commit(latest => {
+      if (getAccountStorageStatus().userId !== undo.userId) throw new Error("登录账户已变化，不能撤销。");
+      if (Date.now() >= undo.expires) throw new Error("已超过 60 秒，不能撤销。");
+      if (latest.entries.some(item => item.id === undo.item.id)) throw new Error("已有相同 ID 的复盘，撤销不会覆盖它。");
+      const entries = [...latest.entries];
+      entries.splice(undo.index, 0, undo.item);
+      return { ...latest, entries };
+    });
+    if (saved) {
+      setDeleted(rows => rows.filter(row => row !== undo));
+      setNotice(`已撤销删除，恢复「${undo.item.title || "未命名复盘"}」及相应统计。`);
+    }
+  }
+
+  async function openWithdrawal(id: string) {
+    if (!reviewOwner || saving || preparing) return;
+    setPreparing(true);
+    try {
+      const preview = await previewWithdrawal(state, id);
+      if (reviewOwner !== getAccountStorageStatus().userId) throw new Error("登录账户已变化，请重新预览。");
+      setWithdrawal({ ...preview, userId: reviewOwner, checked: new Set() });
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "无法预览该批次。"); }
+    finally { setPreparing(false); }
+  }
+
+  async function confirmWithdrawal() {
+    if (!withdrawal || !removeSet?.size) return;
+    const saved = await commit(latest => {
+      if (withdrawal.userId !== getAccountStorageStatus().userId) throw new Error("登录账户已变化，请重新预览。");
+      return withdrawJournalImport(latest, withdrawal, withdrawal.checked);
+    });
+    if (saved) {
+      setNotice(`已撤回「${withdrawal.batch.name}」的 ${removeSet.size} 项新增内容，其他记录已保留。`);
+      setWithdrawal(null);
+    }
   }
 
   function closeRule() {
     if (savingRef.current || !window.confirm("放弃未保存的规则编辑？")) return;
     setRule(null); if (returnToEntry) setView("journal"); setReturnToEntry(false);
+  }
+
+  async function exportBackup() {
+    if (!reviewOwner) return;
+    try {
+      const at = new Date();
+      const file = await journalBackup(state, reviewOwner, at);
+      if (reviewOwner !== getAccountStorageStatus().userId) throw new Error("登录账户已变化，请重新打开复盘。");
+      const name = backupFilename(`复盘单项-${state.entries.length}篇`, at);
+      download(JSON.stringify(file, null, 2), name);
+      setNotice(`已发起下载「${name}」，含 ${journalCounts(state)}。${file.metadata.sourceId ? "" : "当前环境无法生成匿名来源标识。"}`);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "导出失败，请重试。"); }
   }
 
   async function readBackup(file: File) {
@@ -494,21 +659,48 @@ export default function ReviewWorkspace() {
         if (reason instanceof SyntaxError) throw new Error("备份文件不是有效的 JSON，请重新选择从复盘页或个人中心导出的文件。");
         throw reason;
       }
-      setImported(previewBackup(file.name, parseJournalBackup(parsed, userId), readJournal(accountStorage), userId));
+      const backup: BackupFile = parseJournalBackup(parsed, userId);
+      if (backup.metadata?.sourceId) {
+        const expected = await journalSourceId(userId, backup.metadata.exportedAt);
+        if (selection !== importSelection.current) return;
+        if (getAccountStorageStatus().userId !== userId) throw new Error("登录账户已变化，请重新选择文件。");
+        if (expected) backup.sourceMatch = expected === backup.metadata.sourceId;
+      }
+      setImported(previewBackup(file.name, backup, readJournal(accountStorage), userId));
     } catch (reason) {
       if (selection === importSelection.current) setImportError(`导入失败：${reason instanceof Error ? reason.message : "无效的备份文件"}`);
     }
   }
 
+  function selectDuplicate(id: string, checked: boolean) {
+    if (!imported || imported.submitted) return;
+    const keep = new Set(imported.keep);
+    if (checked) keep.add(id); else keep.delete(id);
+    try {
+      setImported(previewBackup(imported.name, imported, imported.base, imported.userId, keep));
+      setImportError("");
+    } catch (reason) {
+      setImportError(reason instanceof Error ? reason.message : "无法保留此记录，请核对文件。");
+    }
+  }
+
   async function confirmBackup() {
-    if (!imported || !hasAdditions) return;
+    if (!imported || !hasAdditions || preparing) return;
+    const selection = importSelection.current;
+    let merged = imported.submitted;
+    if (!merged) {
+      setPreparing(true);
+      try { merged = await recordJournalImport(imported.base, imported.state, imported.name); }
+      catch (reason) { setImportError(reason instanceof Error ? reason.message : "无法生成导入批次，请重试。"); return; }
+      finally { setPreparing(false); }
+    }
+    if (selection !== importSelection.current) return;
     if (getAccountStorageStatus().userId !== imported.userId) {
       setImported(null);
       setImportError("登录账户已变化，请重新选择文件。");
       return;
     }
     const saved = await commit((latest) => {
-      const merged = mergeJournal(imported.base, imported.incoming).state;
       const current = JSON.stringify(latest);
       // An unacknowledged write may already be queued. Only retry its exact content.
       if (imported.submitted && current === JSON.stringify(merged)) return latest;
@@ -516,7 +708,7 @@ export default function ReviewWorkspace() {
         setImported(previewBackup(imported.name, imported, latest, imported.userId));
         throw new Error("复盘数据已更新，已重新计算差异。请核对后再合并。");
       }
-      setImported({ ...imported, submitted: true });
+      setImported({ ...imported, submitted: merged });
       return merged;
     });
     if (!saved) return;
@@ -524,10 +716,28 @@ export default function ReviewWorkspace() {
     setImported(null);
   }
   const hasAdditions = imported && imported.addedEntries + imported.addedRules + imported.addedStrategies > 0;
+  const questionable = imported?.incoming.entries.filter(item => tradeGroup(item) === "pending") ?? [];
+  const sources = latestImports(state);
+  const removeSet = withdrawal && planWithdrawal(withdrawal, withdrawal.checked);
   const readable = ready && !blocked;
   const firstVisit = !state.entries.length && !hasFilters;
   const savedEntry = readable && typeof notice !== "string" ? state.entries.find((item) => item.id === notice.entryId) : undefined;
-  const editorTitle = entry?.status === "complete" ? "编辑已完成复盘" : "记录复盘";
+  const editorTitle = entry && reviewComplete(entry) ? "编辑已完成复盘"
+    : entry && reviewTradeIssues(entry).length ? "编辑待核草稿" : "记录复盘";
+  const sync = getAccountStorageStatus();
+  const syncPanel = sync.phase === "error" && !!sync.userId;
+  // The account panel already describes failed writes and offers recovery.
+  // Keep unrelated editor/validation errors visible, in the active dialog only.
+  const localError = syncPanel && (sync.error === error || (isNetworkFailure(error) && isAccountStorageKeyPending(JOURNAL_STORAGE_KEY)))
+    ? "" : isNetworkFailure(error) ? "网络连接中断，已保留当前编辑。联网后将自动重试同步。" : error;
+  const localDraftError = syncPanel && isAccountStorageKeyPending(draftKey) && draftError.startsWith("编辑暂存尚未同步") ? "" : draftError;
+  const canCollapse = entry && !quickStart && (hasTagInput || JSON.stringify(entry) !== baseEntry);
+  const editingStatus = quickStart ? "选择后自动暂存到账户"
+    : !canCollapse ? "本条记录已保存"
+    : syncPanel && isAccountStorageKeyPending(draftKey) ? "本次编辑暂存待确认，输入仍保留在本页。"
+    : editsAfterReceipt ? "上次提交已保存，仅后续修改尚未提交。"
+    : !draftSaved ? "编辑内容将自动暂存到账户"
+    : baseEntry ? "修改已暂存，尚未更新复盘列表" : "已暂存，尚未加入复盘列表";
 
   return <div className={styles.page}>
     <SiteBanner activePage="review" appearance={appearance} onToggleAppearance={toggleAppearance} statusText="复盘与规则 · 账户同步" />
@@ -542,6 +752,10 @@ export default function ReviewWorkspace() {
         </div>
         <button className={styles.primary} disabled={!ready || blocked || saving} onClick={() => openEntry()}>＋ 写一篇复盘</button>
       </header>
+      {readable && paused && <div className={styles.resume} role="status">
+        <span>已暂存 · {paused.entry.title || paused.entry.thesis.slice(0, 56) || paused.entry.code || "未命名复盘"}</span>
+        <button type="button" onClick={resumeDraft} disabled={saving}>继续编辑</button>
+      </div>}
       {readable && <div className={styles.stats} role="group" aria-label="按统计筛选复盘">
         <button onClick={() => { resetFilters(); setStatus("complete"); revealJournal(); }}>
           <span>已完成复盘</span><strong>{totals.completed}<small> 篇</small></strong>
@@ -564,24 +778,92 @@ export default function ReviewWorkspace() {
         {savedEntry && <button type="button" disabled={saving} onClick={() => openEntry(savedEntry)}>查看刚保存的记录</button>}
         <button aria-label="关闭提示" onClick={() => setNotice("")}>×</button>
       </p>}
-      {error && <div className={styles.error} role="alert">{error}{entry && <button onClick={() => download(JSON.stringify({ version: 1, entries: [entry], rules: state.rules, strategies: state.strategies }, null, 2), "复盘编辑备份.json")}>导出当前编辑</button>}{blocked && <button onClick={() => { try { download(accountStorage.getItem(JOURNAL_STORAGE_KEY) ?? "null", "复盘原始数据.json"); } catch { setError("账户数据暂不可读，无法导出。请稍后重试。"); } }}>备份原始数据</button>}</div>}
+      {localError && !entry && !rule && <div className={styles.error} role="alert">{localError}{blocked && <button onClick={() => { try { download(accountStorage.getItem(JOURNAL_STORAGE_KEY) ?? "null", "复盘原始数据.json"); } catch { setError("账户数据暂不可读，无法导出。请稍后重试。"); } }}>备份原始数据</button>}</div>}
       <div className={styles.toolbar}>
         <WorkspaceTabs id="review" label="复盘工作区" sticky={false} tabs={[{ id: "journal", label: "复盘记录", count: readable ? state.entries.length : undefined }, { id: "strategies", label: "交易策略", count: readable ? state.strategies.length : undefined }, { id: "rules", label: "交易规则", count: readable ? state.rules.length : undefined }, { id: "insights", label: "复盘洞察" }]} value={view} onChange={setView} />
-        <div className={styles.actions}><button disabled={!readable || saving} onClick={() => download(JSON.stringify(state, null, 2), `TrendSight-复盘-${today()}.json`)}>导出备份</button><button disabled={!readable || saving} onClick={() => fileRef.current?.click()}>导入备份</button>
+        <div className={styles.actions}><button disabled={!readable || saving} onClick={exportBackup}>导出备份</button><button disabled={!readable || saving || preparing} onClick={() => fileRef.current?.click()}>导入备份</button>
           <input ref={fileRef} className={styles.hidden} type="file" disabled={!readable || saving} accept=".json,application/json" aria-label="导入复盘备份文件" onChange={(event) => {
             const file = event.target.files?.[0]; event.target.value = ""; if (!file) return;
             return readBackup(file);
           }} />
         </div>
       </div>
+      {readable && deleted.some(row => row.userId === reviewOwner) && <aside className={styles.undo} aria-label="撤销删除">
+        {deleted.filter(row => row.userId === reviewOwner).map(row => <div role="status" key={row.item.id}>
+          <span>已删除「{row.item.title || "未命名复盘"}」 · {entryIdentity(row.item)} · 本页 60 秒内可撤销</span>
+          <button type="button" disabled={saving} onClick={() => restoreEntry(row)}>撤销删除</button>
+        </div>)}
+      </aside>}
+      {readable && !!state.importBatches?.length && <details className={styles.batchHistory}>
+        <summary>导入批次历史 · {state.importBatches.length} 批</summary>
+        {state.importBatches.map(batch => <section className={styles.importBox} key={batch.id} aria-label={`导入批次 ${batch.name}`}>
+          <div>
+            <strong>{batch.name} · 新增 {batch.items.length} 项</strong>
+            <p>{batchTime(batch.importedAt)}</p>
+            {batch.withdrawal && <p>已撤回 {batch.withdrawal.removed.length} 项 · {batchTime(batch.withdrawal.at)}</p>}
+            <ul tabIndex={0} aria-label="批次新增明细">{batch.items.map((item, i) => <li key={i}>
+              {item.label} · ID {item.id}{batch.withdrawal && (batch.withdrawal.removed.includes(i) ? " · 已撤回" : " · 未撤回")}
+            </li>)}</ul>
+            {withdrawal?.batch.id === batch.id && withdrawal.userId === reviewOwner && <div className={styles.withdrawal}>
+              <strong>撤回预览 · 将移除 {removeSet?.size} 项</strong>
+              <p>只撤回本批新增。已编辑的项目默认保留，勾选后将连同修改一起移除。确认后本批不再支持撤回。</p>
+              <ul tabIndex={0} aria-label="撤回预览明细">{withdrawal.rows.map(row => <li key={row.key}>
+                {row.label} · {row.reason || (removeSet?.has(row.key) ? "将撤回" :
+                  row.edited && !withdrawal.checked.has(row.key) ? "保留" : "仍被其他项目引用，保留")}
+                {row.edited && <label className={styles.importChoice}>
+                  <input type="checkbox" checked={withdrawal.checked.has(row.key)} disabled={saving}
+                    onChange={event => {
+                      const checked = new Set(withdrawal.checked);
+                      if (event.target.checked) checked.add(row.key); else checked.delete(row.key);
+                      setWithdrawal({ ...withdrawal, checked });
+                    }} />
+                  已编辑或无法核验，仍撤回「{row.current}」及其修改
+                </label>}
+              </li>)}</ul>
+              <div className={styles.actions}>
+                <button type="button" disabled={saving || !removeSet?.size} onClick={confirmWithdrawal}>确认撤回</button>
+                <button type="button" disabled={saving} onClick={() => setWithdrawal(null)}>取消撤回</button>
+              </div>
+            </div>}
+          </div>
+          {!batch.withdrawal && withdrawal?.batch.id !== batch.id &&
+            <button type="button" disabled={saving || preparing} onClick={() => openWithdrawal(batch.id)}>预览撤回此次合并</button>}
+        </section>)}
+      </details>}
       {importError && <p role="alert" className={styles.error}>{importError}</p>}
       {imported && readable && <section className={styles.importBox} aria-label="复盘备份预览">
         <div>
           <strong>合并预览 · {imported.name}</strong>
-          <p>{imported.archiveRevision === null
-            ? "复盘单项备份 · 文件未标明来源账户，请核对后再合并。"
-            : `账户存档 · 账户标识匹配 · 复盘版本 ${imported.archiveRevision}。仅提取复盘、规则与策略，不改动持仓、独立编辑草稿或其他数据。`}</p>
+          <p>{imported.archiveRevision !== null
+            ? `账户存档 · 账户标识匹配 · 复盘版本 ${imported.archiveRevision}。仅提取复盘、规则与策略，不改动持仓、独立编辑草稿或其他数据。`
+            : imported.sourceMatch === true ? "复盘单项备份 · 来源账户匹配（匿名标识，仅供核对）。"
+            : imported.sourceMatch === false ? "复盘单项备份 · 来源账户不匹配，请先核对文件归属。"
+            : imported.metadata?.sourceId ? "复盘单项备份 · 当前环境无法核验来源账户。"
+            : "复盘单项备份 · 来源未知，文件未标明来源账户，请核对后再合并。"}</p>
+          {imported.metadata && <p>导出于 {batchTime(imported.metadata.exportedAt)} · 文件含 {journalCounts(imported.incoming)}
+            {!imported.metadata.countsMatch && " · 与导出时记录数不符，请核对文件是否改动。"}</p>}
           <p role="status">{hasAdditions ? `新增 ${imported.addedEntries} 篇复盘、${imported.addedRules} 条规则、${imported.addedStrategies} 个策略` : "没有可新增的内容"} · {imported.duplicates} 项重复 · {imported.conflicts.length} 项冲突</p>
+          {imported.suspects.length > 0 && <>
+            <p role="status">疑似重复 {imported.suspects.length} 笔，默认跳过。已选保留 {imported.keep.size} 笔，跳过 {imported.skippedCount} 笔。</p>
+            <ul tabIndex={0} aria-label="疑似重复成交">
+              {imported.suspects.map(({ entry: candidate, match, inFile }) => <li key={candidate.id}>
+                <div>{entryIdentity(candidate)} · {candidate.direction === "long" ? "多头" : "空头"} · 进出价 {candidate.entryPrice} / {candidate.exitPrice ?? "—"} · 费用 {candidate.fees ?? "未确认"}</div>
+                <div>文件「{candidate.title}」与{inFile ? "同文件" : "账户"}「{match.title}」成交相同，ID 不同。</div>
+                <label className={styles.importChoice}>
+                  <input type="checkbox" disabled={saving || preparing || !!imported.submitted} checked={imported.keep.has(candidate.id)}
+                    onChange={event => selectDuplicate(candidate.id, event.target.checked)} />
+                  确认是独立交易，保留两笔（{candidate.id}）
+                </label>
+              </li>)}
+            </ul>
+            {imported.dependentSkips > 0 && <p>另跳过关联的规则或策略 {imported.dependentSkips} 项，避免丢失来源。</p>}
+          </>}
+          {questionable.length > 0 && <details>
+            <summary>文件中有 {questionable.length} 篇成交待核，修正前不计入实盘统计</summary>
+            <ul tabIndex={0} aria-label="待核成交">{questionable.map(item => <li key={item.id}>
+              {entryIdentity(item)} · {reviewTradeIssues(item).map(issue => issue.message).join("、")}
+            </li>)}</ul>
+          </details>}
           {imported.divergentChecks > 0 && <p role="status">{imported.divergentChecks} 项检查的规则内容与当前同版本规则不同，保留原文，仅计入全部版本。</p>}
           {imported.submitted && <p role="status">合并已提交。同步中断时会重试，关闭预览不会撤回已提交的更改。</p>}
           {imported.conflicts.length > 0 && <details>
@@ -590,8 +872,8 @@ export default function ReviewWorkspace() {
           </details>}
         </div>
         <div className={styles.actions}>
-          <button className={styles.primary} disabled={saving || !hasAdditions} onClick={confirmBackup}>确认合并</button>
-          <button disabled={saving} onClick={() => setImported(null)}>{imported.submitted ? "关闭预览" : "取消"}</button>
+          <button className={styles.primary} disabled={saving || preparing || !hasAdditions} onClick={confirmBackup}>确认合并</button>
+          <button disabled={saving || preparing} onClick={() => setImported(null)}>{imported.submitted ? "关闭预览" : "取消"}</button>
         </div>
       </section>}
       <WorkspacePanel id="review" view="journal" active={view}>
@@ -684,8 +966,11 @@ export default function ReviewWorkspace() {
                 const change = comparable ? priceChange(item.operationPrice, quote.price) : null;
                 const metrics = tradeMetrics(item);
                 const group = tradeGroup(item);
+                const issues = reviewTradeIssues(item);
+                const complete = reviewComplete(item);
+                const source = sources.get("entries:" + item.id);
                 return <article key={item.id} className={styles.record}>
-                  <header><div className={styles.recordDate}><time>{item.date}</time><span data-complete={item.status === "complete"}>{item.status === "complete" ? "已完成" : "草稿"}</span>{dueNow(item) && <span>待复核</span>}</div><div className={styles.rowActions}><button aria-label={`编辑${item.title || "未命名复盘"}`} onClick={() => openEntry(item)}>编辑</button><button aria-label={`删除${item.title || "未命名复盘"}`} onClick={() => removeEntry(item)}>删除</button></div></header>
+                  <header><div className={styles.recordDate}><time>{item.date}</time><span data-complete={complete}>{complete ? "已完成" : issues.length ? "待核草稿" : "草稿"}</span>{dueNow(item) && <span>待复核</span>}</div><div className={styles.rowActions}><button aria-label={`编辑${item.title || "未命名复盘"}`} onClick={() => openEntry(item)}>编辑</button><button aria-label={`删除${item.title || "未命名复盘"}`} onClick={() => removeEntry(item)}>删除</button></div></header>
                   <h3><button onClick={() => openEntry(item)}>{item.title || "未命名复盘"}</button></h3>
                   <div className={styles.identity}>
                     {item.code && <a href={`/?stock=${encodeURIComponent(item.market === "US" ? `US:${item.code}` : item.code)}`}>{item.name || item.code} <span>{item.name && `${item.code} · `}{item.market === "US" ? "美股" : "A 股"} ↗</span></a>}
@@ -694,7 +979,11 @@ export default function ReviewWorkspace() {
                       <p>填写标的与操作时价格后可跟踪涨跌。</p>
                     </details>}
                     {item.setup && <span>{item.setup}</span>}
+                    {item.kind === "trade" && <span>{item.market === "US" ? "美东时间" : "北京时间"} · {item.dateBasis === "decision" ? "决策日" : "操作日"}</span>}
+                    {source && <span>导入自 {source.name} · {batchTime(source.importedAt)}</span>}
                   </div>
+                  {issues.length > 0 && <p className={styles.lesson}>成交待核，不计入实绩。{issues.map(issue => issue.message).join("。")}</p>}
+                  {!reviewInPerformance(item) && <p className={styles.lesson}>{item.tradeMode === "simulation" ? "模拟记录" : "特殊调整"}，不计入实绩。{item.adjustmentReason}</p>}
                   {item.qualitativeReason !== undefined
                     ? <p className={styles.lesson}>仅定性复核，不计算涨跌和盈亏。{item.qualitativeReason.trim() || "待补充缺价原因"}</p>
                     : (item.code || item.kind === "trade" || item.operationPrice != null) && <div className={styles.priceStrip}>
@@ -702,8 +991,10 @@ export default function ReviewWorkspace() {
                     <div><span>{quote?.stale ? "上次行情价" : "最新行情价"}</span><strong>{money(quote?.price ?? null, item.market)}</strong></div>
                     <div><span>{item.quoteTime ? "观察报价后涨跌" : "操作后标的涨跌"}</span><strong data-direction={change && change.percent > 0 ? "up" : change && change.percent < 0 ? "down" : ""}>{change ? `${signed(change.percent)}%` : "—"}</strong>{change && <small>{signed(change.amount, 4)} {item.market === "US" ? "USD" : "CNY"}</small>}</div>
                     {group && <div>
-                      <span>{item.status === "draft" ? "净盈亏试算" : "已实现净盈亏"}</span>
+                      <span>{!complete || !reviewInPerformance(item) ? "净盈亏试算" : "已实现净盈亏"}</span>
                       <strong data-direction={metrics.netPnl == null ? "" : metrics.netPnl > 0 ? "up" : metrics.netPnl < 0 ? "down" : ""}>{money(metrics.netPnl, item.market, 2)}</strong>
+                      {metrics.netPnl !== null && Math.abs(metrics.netPnl) > 0 && Math.abs(metrics.netPnl) < 0.01 &&
+                        <details><summary>精确值</summary>{metrics.netPnl} {item.market === "US" ? "USD" : "CNY"}</details>}
                       <small>{group === "closed" ? "按手动录入成交计算" : group === "draft" ? "草稿 · 未计入统计" : tradeGroupLabels[group]}</small>
                     </div>}
                   </div>}
@@ -764,9 +1055,9 @@ export default function ReviewWorkspace() {
         <div className={styles.insightLink}><span>规则执行率只衡量执行情况，不能预测收益。</span><button onClick={() => setView("rules")}>查看我的交易规则 →</button></div>
       </WorkspacePanel>
       <ReviewDialog open={Boolean(rule)} title={baseRule ? "编辑交易规则" : "新建交易规则"} onClose={closeRule} busy={saving}>
-        {rule && <AccountConflicts />}
+        {rule && !syncPanel && <AccountConflicts />}
         {rule && <form className={styles.ruleForm} onSubmit={(e) => { e.preventDefault(); void persistRule(); }}>
-          {error && <p ref={saveError} className={styles.error} role="alert">{error}</p>}
+          {localError && <p ref={saveError} className={styles.error} role="alert">{localError}</p>}
           {ruleErrors.length > 0 && <ul className={styles.error} role="alert">{ruleErrors.map((text) => <li key={text}>{text}</li>)}</ul>}
           <fieldset className={styles.formGrid} disabled={saving}>
             <label className={styles.wide}><span>规则名称 <small>必填</small></span><input required maxLength={120} value={rule.title} onChange={(e) => setRule({ ...rule, title: e.target.value })} placeholder="例如，等待回踩确认" /></label>
@@ -778,29 +1069,45 @@ export default function ReviewWorkspace() {
           </fieldset><div className={styles.actions}><button type="submit" disabled={saving} className={styles.primary}>{saving ? "保存中…" : "保存规则"}</button><button type="button" disabled={saving} onClick={closeRule}>取消</button></div>
         </form>}
       </ReviewDialog>
-      <ReviewDialog open={Boolean(entry) && !rule} title={entry?.code && !quickStart ? `${editorTitle} · ${entry.market === "US" ? "美股" : "A 股"} ${entry.code}` : editorTitle} onClose={closeEntry} busy={saving}>
+      <ReviewDialog open={Boolean(entry) && !rule} title={entry?.code && !quickStart ? `${editorTitle} · ${entry.market === "US" ? "美股" : "A 股"} ${entry.code}` : editorTitle} onClose={canCollapse ? collapseDraft : closeEntry} busy={saving || collapsing}>
         {entry && <div className={styles.editor}>
-          <p className={draftError ? styles.error : styles.draftStatus} role="status">{saving ? "正在保存到个人数据库…" : draftError || (quickStart ? "选择后自动暂存到账户" : !hasTagInput && JSON.stringify(entry) === baseEntry ? "本条记录已保存" : draftSaved ? "编辑草稿已保存 · 提交后进入历史记录" : "编辑内容将自动暂存到账户")}</p>
-          {error && <p ref={saveError} className={styles.error} role="alert">{error}</p>}
-          <AccountConflicts />
+          <div className={styles.draftBar}>
+            <p className={localDraftError ? styles.error : styles.draftStatus} role="status">{collapsing ? "正在暂存…" : saving ? "正在保存到个人数据库…" : localDraftError || editingStatus}</p>
+            {canCollapse && <div className={styles.actions}>
+              <button type="button" onClick={collapseDraft} disabled={saving || collapsing}>暂存并收起</button>
+              {mode !== "full" && <button type="button" onClick={closeEntry} disabled={saving || collapsing}>放弃编辑</button>}
+            </div>}
+          </div>
+          {localError && <p ref={saveError} className={styles.error} role="alert">{localError}
+            <button type="button" onClick={() => download(JSON.stringify({ version: 1, entries: [entry], rules: state.rules, strategies: state.strategies }, null, 2), "复盘编辑备份.json")}>导出当前编辑</button>
+          </p>}
+          {!syncPanel && <AccountConflicts />}
           {changedElsewhere && <details className={styles.followUp}>
             <summary>此记录已在其他窗口更新，请对照后再保存</summary>
             <AccountDifference local={entry} server={latestEntry} />
-            <button type="button" onClick={() => download(JSON.stringify({ ...state, entries: [entry] }, null, 2), "复盘编辑备份.json")}>导出本机编辑</button>
+            <button type="button" onClick={() => download(JSON.stringify({ version: 1, entries: [entry], rules: state.rules, strategies: state.strategies }, null, 2), "复盘编辑备份.json")}>导出本机编辑</button>
             {latestEntry && <button type="button" onClick={() => openEntry(latestEntry)}>重新打开账户版本</button>}
           </details>}
           <ReviewEditor key={entry.id} quickStart={quickStart} observationDate={currentDate}
-            tagInputs={tagInputs} onTagInputsChange={(next) => { setTagInputs(next); setDraftSaved(false); setDraftError(""); }}
+            initialMode={mode} resumeField={lastField} onModeChange={next => { setMode(next); setLastField(next === "observation" ? "thesis" : ""); }} onFieldFocus={setLastField}
+            tagInputs={tagInputs} onTagInputsChange={(next) => {
+              if (pendingEntry.current) pendingEntry.current.tags = next;
+              setTagInputs(next); setDraftSaved(false); setDraftError("");
+            }}
             quote={observationQuote} unavailableQuoteTime={!observationQuote ? entryQuote?.updatedAt : undefined}
-            onQuickSave={(next) => void persistEntry(false, false, next)} entry={entry} strategies={state.strategies} rules={state.rules} saving={saving} onCreateRule={createCustomRule} onChange={(next) => { setQuickStart(false); setEntry(next); setDraftSaved(false); setDraftError(""); }}
+            onQuickSave={(next) => void persistEntry(false, false, next)} entry={entry} strategies={state.strategies} rules={state.rules} saving={saving || collapsing} onCreateRule={createCustomRule} onChange={(next) => {
+              if (pendingEntry.current) pendingEntry.current.input = next;
+              setQuickStart(false); setEntry(next); setDraftSaved(false); setDraftError(""); setEntryErrors([]);
+            }}
             onSave={persistEntry} onCancel={closeEntry} onDeriveRule={deriveRule} errors={entryErrors} />
         </div>}
       </ReviewDialog>
       <footer className={styles.footer}>
         <span>离开前请确认顶部保存状态。行情可能延迟。</span>
         <details className={styles.guide}><summary>同步与备份说明</summary>
-          <p>本页导出复盘单项备份（v1），含已载入的全部复盘、已保存草稿、规则和策略，不含独立编辑草稿或来源账户标识。</p>
-          <p>可导入单项备份或同一账户的已确认数据整包。只合并预览中的新增项，冲突保留账户版本，不会删除记录。</p>
+          <p>复盘单项备份含已载入的全部复盘、已保存草稿、规则和策略，另附导出时间、数量和匿名来源标识。独立编辑草稿、批次历史和明文账户标识不会随单项导出。</p>
+          <p>可导入旧版或新版单项备份，也可从同账户已确认整包提取复盘。匿名标识仅供核对。合并时保留账户中的同 ID 记录，默认跳过疑似重复成交。</p>
+          <p>导入后可在批次历史中预览撤回新增项。删除单篇复盘后，本页 60 秒内可以撤销。</p>
         </details>
       </footer>
     </main>

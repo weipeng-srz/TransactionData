@@ -56,6 +56,8 @@ export type PortfolioQuote = Pick<QuoteEvidence, "code" | "crossCheck" | "minute
   predictionStatus: QuoteStatus;
   prediction: NextDayPredictionReport | null;
   newsItems: NewsItem[];
+  newsRequest?: object;
+  newsReceivedAt?: string;
   newsStatus: QuoteStatus;
   newsError: string;
   technicalSignal: {

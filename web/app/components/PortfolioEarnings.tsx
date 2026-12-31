@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { holdingReturnPercent } from "../features/portfolio/formatting";
+import { workspaceNavigationEvent } from "../lib/workspaceNavigation";
 import type { EarningsCheck } from "../features/portfolio/earningsChecks";
 import type { EarningsRecorderState } from "../hooks/usePortfolioEarningsRecorder";
 import type { StockHoldings } from "../lib/holdings";
@@ -10,6 +12,23 @@ import {
   type EarningsDay,
 } from "../lib/portfolioEarnings";
 import styles from "./PortfolioEarnings.module.css";
+
+function subscribeLocation(notify: () => void) {
+  window.addEventListener("popstate", notify);
+  window.addEventListener(workspaceNavigationEvent, notify);
+  return () => {
+    window.removeEventListener("popstate", notify);
+    window.removeEventListener(workspaceNavigationEvent, notify);
+  };
+}
+
+function locationHref() {
+  return typeof window !== "undefined" ? window.location?.href ?? "" : "";
+}
+
+function validMonth(month: string, currentMonth: string) {
+  return /^\d{4}-(?:0[1-9]|1[0-2])$/.test(month) && month >= "0001-01" && month <= currentMonth;
+}
 
 export default function PortfolioEarnings({ holdings, recorder, review }: {
   holdings: StockHoldings;
@@ -22,9 +41,10 @@ export default function PortfolioEarnings({ holdings, recorder, review }: {
   };
 }) {
   const { history: observed, now, storageError } = recorder;
-  const [selectedCurrency, setSelectedCurrency] = useState<StockCurrency | null>(null);
-  const [selectedMonth, setSelectedMonth] = useState("");
-  const [selection, setSelection] = useState<{ date: string; focusSnapshot: boolean } | null>(null);
+  const href = useSyncExternalStore(subscribeLocation, locationHref, () => "");
+  const params = href ? new URL(href).searchParams : null;
+  const [localPeriod, setLocalPeriod] = useState<{ currency: StockCurrency; month: string }>();
+  const [selection, setSelection] = useState<{ currency: StockCurrency; date: string; focusSnapshot: boolean } | null>(null);
   const snapshot = useRef<HTMLDivElement>(null);
   const [downloadFailed, setDownloadFailed] = useState(false);
 
@@ -38,22 +58,28 @@ export default function PortfolioEarnings({ holdings, recorder, review }: {
   const availableCurrencies = (["CNY", "USD"] as StockCurrency[]).filter((currency) =>
     Object.values(holdings).some((holding) => currencyOf(holding) === currency)
     || observed.days.some((day) => day.currency === currency));
-  const currency = selectedCurrency ?? availableCurrencies[0] ?? "CNY";
+  const market = params?.get("earningsMarket");
+  const preferred = params ? market === "US" ? "USD" : market === "CN" ? "CNY" : null : localPeriod?.currency;
+  const currency = preferred ?? availableCurrencies[0] ?? "CNY";
   const today = now ? earningsMarketDate(currency, now) : "";
   const currentMonth = today.slice(0, 7);
-  const month = selectedMonth || currentMonth;
+  const selectedMonth = (params ? params.get("earningsMonth") : localPeriod?.month) ?? "";
+  const month = validMonth(selectedMonth, currentMonth) ? selectedMonth : currentMonth;
   const summary = summarizeEarnings(observed.days, currency, month);
   const lifetime = summarizeEarnings(observed.days, currency);
   const todayRow = observed.days.find((row) => row.currency === currency && row.date === today);
   const current = recorder.current[currency];
   const retained = todayRow && isRetainedEarningsDay(todayRow, current);
   const positions = Object.values(holdings).filter((holding) => currencyOf(holding) === currency).length;
-  const dailyPct = earningsDayReturn(todayRow);
+  const latest = lifetime.rows.at(-1);
+  const dailyPct = earningsDayReturn(latest);
+  const closeThrough = lifetime.rows.findLast(row => isFinalEarningsDay(row))?.date;
   const months = [...new Set(lifetime.rows.map(row => row.date.slice(0, 7)))].reverse().slice(0, 12)
     .map(item => ({ item, ...summarizeEarnings(lifetime.rows, currency, item) }));
   const magnitude = Math.max(0, ...months.map(item => Math.abs(item.profit ?? 0)));
   const rows = new Map(summary.rows.map((row) => [row.date, row]));
-  const selected = rows.get(selection?.date ?? "") ?? rows.get(today) ?? summary.rows.at(-1);
+  const selected = rows.get(selection?.currency === currency ? selection.date : "") ?? rows.get(today) ?? summary.rows.at(-1);
+  const selectedReturn = earningsDayReturn(selected);
   const checks = review && selected?.profit === null ? review.checksFor(selected) : [];
   const latestIssue = observed.days.reduce<EarningsDay | undefined>((latest, row) =>
     row.priceIssue && (!latest || Date.parse(row.observedAt) >= Date.parse(latest.observedAt)) ? row : latest, undefined);
@@ -72,10 +98,23 @@ export default function PortfolioEarnings({ holdings, recorder, review }: {
     } catch { setDownloadFailed(true); }
   }
 
-  function chooseMonth(next: string) {
-    if (next && (!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(next) || next < "0001-01" || next > currentMonth)) return;
-    setSelectedMonth(next === currentMonth ? "" : next);
+  function changePeriod(unit: StockCurrency, next: string) {
+    if (!now) return;
+    const localMonth = earningsMarketDate(unit, now).slice(0, 7);
+    if (next && !validMonth(next, localMonth)) return;
+    const period = next || localMonth;
     setSelection(null);
+    if (!href) return setLocalPeriod({ currency: unit, month: period });
+    const url = new URL(href);
+    url.searchParams.set("earningsMarket", unit === "USD" ? "US" : "CN");
+    url.searchParams.set("earningsMonth", period);
+    if (url.href === href) return;
+    window.history.pushState(window.history.state, "", url);
+    window.dispatchEvent(new Event(workspaceNavigationEvent));
+  }
+
+  function chooseMonth(next: string) {
+    changePeriod(currency, next);
   }
 
   return (
@@ -89,16 +128,15 @@ export default function PortfolioEarnings({ holdings, recorder, review }: {
           {(["CNY", "USD"] as StockCurrency[]).map((item) => <button type="button" key={item} aria-pressed={currency === item} onClick={() => {
             if (currency === item) return;
             const localMonth = now ? earningsMarketDate(item, now).slice(0, 7) : "";
-            setSelectedCurrency(item);
-            setSelectedMonth(month < localMonth ? month : "");
-            setSelection(null);
+            changePeriod(item, month !== currentMonth && month < localMonth ? month : "");
           }}>{item === "CNY" ? "A 股 · CNY" : "美股 · USD"}</button>)}
         </div>
       </header>
       <div className={styles.metrics}>
-        <Metric label={retained ? "沿用今日完整快照" : todayRow ? earningsStage(todayRow) : "今日持仓估算"} value={money(todayRow?.profit ?? null, currency)} tone={tone(todayRow?.profit)} detail={todayRow && dailyPct !== null ? `${dailyPct >= 0 ? "+" : ""}${dailyPct.toFixed(2)}% · ${snapshotTime(todayRow)} 快照` : dayStatus(todayRow)} />
+        <Metric label={latest ? `最新快照 · ${latest.date}` : "最新快照"} value={money(latest?.profit ?? null, currency)} tone={tone(latest?.profit)}
+          detail={latest && dailyPct !== null ? `${holdingReturnPercent(dailyPct)} · ${retained ? "沿用今日完整快照" : earningsStage(latest)} · ${snapshotTime(latest)}` : dayStatus(latest)} />
         <Metric label={`${month || "本月"} 正式收盘`} value={money(summary.closeProfit, currency)} tone={tone(summary.closeProfit)}
-          detail={`${summary.closeDays} 日 · 累计收盘 ${money(lifetime.closeProfit, currency)}`} />
+          detail={`${summary.closeDays} 日 · 仅统计所选月份`} />
         <Metric label={`${month || "本月"} 估算及待核`} value={money(summary.estimateProfit, currency)} tone={tone(summary.estimateProfit)}
           detail={`${summary.estimateDays} 日估算 · ${summary.unavailableDays} 日不完整，未计入`} />
         <Metric label="所选月盈利 / 亏损日（含估算）" value={summary.recordedDays ? `${summary.winningDays} / ${summary.losingDays}` : "—"} detail={summary.recordedDays ? `盈利日占比 ${(summary.winningDays / summary.recordedDays * 100).toFixed(0)}% · 持平 ${summary.flatDays} 日` : "等待有效日收益"} />
@@ -115,9 +153,8 @@ export default function PortfolioEarnings({ holdings, recorder, review }: {
       {latestIssue && <div className={styles.warning} role="status">
         <strong>最近待核验的记录 · <span>{latestIssue.date} {latestIssue.currency} 收益已失效</span></strong>
         <button type="button" onClick={() => {
-          setSelectedCurrency(latestIssue.currency);
-          setSelectedMonth(latestIssue.date.slice(0, 7));
-          setSelection({ date: latestIssue.date, focusSnapshot: true });
+          changePeriod(latestIssue.currency, latestIssue.date.slice(0, 7));
+          setSelection({ currency: latestIssue.currency, date: latestIssue.date, focusSnapshot: true });
         }}>查看冲突日快照</button>
         <p>{latestIssue.priceIssueReason ?? "价格或权益口径未通过核验，该日暂不计入合计。"}</p>
       </div>}
@@ -159,7 +196,7 @@ export default function PortfolioEarnings({ holdings, recorder, review }: {
                   data-stage={kept ? "kept" : row?.profit != null ? (isFinalEarningsDay(row) ? "final" : "estimate") : undefined}
                   data-pending={!!row && row.profit == null} aria-current={cell.date === today ? "date" : undefined}
                   data-today={cell.date === today} data-future={future} title={label} aria-label={label}
-                  aria-pressed={selected?.date === cell.date} onClick={() => setSelection({ date: cell.date, focusSnapshot: false })}>
+                  aria-pressed={selected?.date === cell.date} onClick={() => setSelection({ currency, date: cell.date, focusSnapshot: false })}>
                   <span>{cell.day}{kept ? " 留" : row?.profit != null ? (isFinalEarningsDay(row) ? " ✓" : " 估") : ""}</span>
                   {row && <strong>{row.profit != null ? calendarMoney(row.profit) : "待核验"}</strong>}
                 </button>
@@ -169,6 +206,9 @@ export default function PortfolioEarnings({ holdings, recorder, review }: {
           {selected && <div className={styles.snapshot} ref={snapshot} tabIndex={-1} aria-live="polite">
             <strong>{selected.date} · {money(selected.profit, currency)}{selected.date === today && retained && " · 沿用快照"}</strong>
             <span>{snapshotDetails(selected)}</span>
+            {selectedReturn != null && <details><summary>当日收益率 {holdingReturnPercent(selectedReturn)}</summary>
+              按当日计算基数 {money(selected.openingValue, currency)} 计算，收益率 {holdingReturnPercent(selectedReturn, true)}。
+            </details>}
             {selected.attribution && selected.attribution !== "balance" && selected.profit !== null &&
               <span>隔夜仓（含理论派现）{money(selected.profit - selected.attribution.tradeProfit, currency)} · 当日成交贡献 {money(selected.attribution.tradeProfit, currency)}
                 （{selected.attribution.fills} 笔，买 {selected.attribution.bought} 股，卖 {selected.attribution.sold} 股）</span>}
@@ -193,8 +233,12 @@ export default function PortfolioEarnings({ holdings, recorder, review }: {
           <p className={styles.caption}>选择有记录的日期查看快照。空白表示未记录，✓ 表示已记录持仓版本、收益归因和全部收盘核验，估表示盘中或待核，留表示沿用完整快照。正式收盘仍为税费前账本收益，未核对券商结算。</p>
         </div>
         <div className={styles.monthPanel}>
+          <section className={styles.lifetime} aria-label="全历史累计">
+            <h3>全历史累计 · {currency}</h3>
+            <p>正式收盘 {money(lifetime.closeProfit, currency)} · {lifetime.closeDays} 日{closeThrough && ` · 截至 ${closeThrough}`}</p>
+            <p>含估算合计 {money(lifetime.profit, currency)} · {lifetime.recordedDays} 日{latest && ` · 截至 ${latest.date}`}</p>
+          </section>
           <h3>月度收益 · 含估算</h3>
-          {lifetime.recordedDays > 0 && <p className={styles.scale}>全部记录合计 {money(lifetime.profit, currency)} · 收盘 {money(lifetime.closeProfit, currency)} · 估算 {money(lifetime.estimateProfit, currency)}</p>}
           {months.length ? <>
             <p className={styles.scale}>最近 {months.length} 个有记录月份 · 同一金额刻度，左亏右盈</p>
             <div className={styles.monthList}>{months.map(({ item, profit, recordedDays, unavailableDays, closeProfit, estimateProfit }) =>

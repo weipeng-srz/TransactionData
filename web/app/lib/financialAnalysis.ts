@@ -4,7 +4,10 @@ import { exchangeClock } from "./quoteEvidence.ts";
 export type FinancialViewMode = "single" | "cumulative" | "ttm";
 
 export type FinancialMetrics = {
+  /** The analytical denominator. The two Chinese statement lines remain independent. */
   revenue: number | null;
+  totalRevenue: number | null;
+  operatingRevenue: number | null;
   operatingCost: number | null;
   grossProfit: number | null;
   operatingProfit: number | null;
@@ -52,6 +55,8 @@ export type DebtPart = { label: string } & (
   | { value: null; status: "unavailable" | "unreported" | "invalid" }
 );
 
+type RevenueBasis = { key: "totalRevenue" | "operatingRevenue" | null; totalField: string };
+
 export type FinancialAnalysisPeriod = {
   reportDate: string;
   noticeDate: string;
@@ -59,6 +64,7 @@ export type FinancialAnalysisPeriod = {
   reportType: string;
   fiscalYear: number;
   quarter: number;
+  revenueBasis?: Record<FinancialViewMode, RevenueBasis>;
   single: FinancialMetrics;
   cumulative: FinancialMetrics;
   ttm: FinancialMetrics;
@@ -91,7 +97,8 @@ type Row = Record<string, unknown>;
 type NullableNumberMap = Record<string, number | null>;
 
 const flowKeys = [
-  "revenue",
+  "totalRevenue",
+  "operatingRevenue",
   "operatingCost",
   "operatingProfit",
   "parentNetProfit",
@@ -148,9 +155,12 @@ export function buildFinancialAnalysis({
     const balanceRow = balanceByDate.get(reportDate) ?? {};
     const cashflowRow = cashflowByDate.get(reportDate) ?? {};
     const indicatorRow = indicatorByDate.get(reportDate) ?? {};
+    const statementTotal = toNumber(incomeRow.TOTAL_OPERATE_INCOME);
+    const totalRevenue = statementTotal ?? toNumber(indicatorRow.TOTALOPERATEREVE);
+    const totalField = statementTotal != null ? "TOTAL_OPERATE_INCOME" : totalRevenue != null ? "TOTALOPERATEREVE" : "";
     const cumulativeRaw: NullableNumberMap = {
-      revenue: toNumber(incomeRow.TOTAL_OPERATE_INCOME) ?? toNumber(incomeRow.OPERATE_INCOME)
-        ?? toNumber(indicatorRow.TOTALOPERATEREVE),
+      totalRevenue,
+      operatingRevenue: toNumber(incomeRow.OPERATE_INCOME),
       operatingCost: toNumber(incomeRow.OPERATE_COST),
       operatingProfit: toNumber(incomeRow.OPERATE_PROFIT),
       parentNetProfit: toNumber(incomeRow.PARENT_NETPROFIT) ?? toNumber(indicatorRow.PARENTNETPROFIT),
@@ -170,6 +180,7 @@ export function buildFinancialAnalysis({
       quarter,
       ordinal: Number(reportDate.slice(0, 4)) * 4 + quarter,
       cumulativeRaw,
+      totalField,
       ...parseBalance(balanceRow, indicatorRow),
       reportedRoe: toNumber(indicatorRow.ROEJQ),
       reportedRoic: toNumber(indicatorRow.ROIC),
@@ -199,12 +210,31 @@ export function buildFinancialAnalysis({
     const yearAgoBalance = rawByOrdinal.get(period.ordinal - 4)?.balance;
     const averageEquity = averageNullable(period.balance.parentEquity, yearAgoBalance?.parentEquity ?? null);
     const ttmRoe = averageEquity != null && averageEquity > 0 ? dividePercent(ttmRaw.parentNetProfit, averageEquity) : null;
+    // Difference and sum each line independently. Never subtract operating
+    // revenue from a prior total or fill one missing line with the other.
+    const singleFields = (item: typeof period) => item.quarter === 1 ? [item.totalField]
+      : [item.totalField, rawByOrdinal.get(item.ordinal - 1)?.totalField ?? ""];
+    const basis = (raw: NullableNumberMap, fields: string[]): RevenueBasis => {
+      const totalField = raw.totalRevenue == null ? "" : [...new Set(fields)].join(" + ");
+      // Keep the original priority of statement total, statement operating
+      // revenue, then the headline indicator, across a comparable period.
+      const key = totalField === "TOTAL_OPERATE_INCOME" ? "totalRevenue"
+        : raw.operatingRevenue != null ? "operatingRevenue"
+        : totalField ? "totalRevenue" : null;
+      return { key, totalField };
+    };
+    const revenueBasis = {
+      cumulative: basis(period.cumulativeRaw, [period.totalField]),
+      single: basis(singleRaw, singleFields(period)),
+      ttm: basis(ttmRaw, trailingPeriods.flatMap(item => item ? singleFields(item) : [])),
+    };
     return {
       ...period,
-      single: deriveMetrics(singleRaw, null, null, period.cashCoverageComparable),
-      cumulative: deriveMetrics(period.cumulativeRaw, period.reportedRoe, period.reportedRoic, period.cashCoverageComparable),
+      revenueBasis,
+      single: deriveMetrics(singleRaw, revenueBasis.single, null, null, period.cashCoverageComparable),
+      cumulative: deriveMetrics(period.cumulativeRaw, revenueBasis.cumulative, period.reportedRoe, period.reportedRoic, period.cashCoverageComparable),
       // The disclosed ROIC covers the reporting period, not a rolling year.
-      ttm: deriveMetrics(ttmRaw, ttmRoe, period.quarter === 4 && trailingPeriods.every(Boolean)
+      ttm: deriveMetrics(ttmRaw, revenueBasis.ttm, ttmRoe, period.quarter === 4 && trailingPeriods.every(Boolean)
         ? period.reportedRoic : null, period.cashCoverageComparable),
     };
   });
@@ -213,6 +243,8 @@ export function buildFinancialAnalysis({
   const periods = prepared.map((period): FinancialAnalysisPeriod => {
     const previous = preparedByOrdinal.get(period.ordinal - 1);
     const yearAgo = preparedByOrdinal.get(period.ordinal - 4);
+    const compare = (mode: FinancialViewMode, prior?: typeof period) =>
+      compareMetrics(period[mode], prior?.[mode], period.revenueBasis[mode].key === prior?.revenueBasis[mode].key);
     return {
       reportDate: period.reportDate,
       noticeDate: period.noticeDate,
@@ -220,15 +252,16 @@ export function buildFinancialAnalysis({
       reportType: period.reportType,
       fiscalYear: period.fiscalYear,
       quarter: period.quarter,
+      revenueBasis: period.revenueBasis,
       single: period.single,
       cumulative: period.cumulative,
       ttm: period.ttm,
-      singleYoY: compareMetrics(period.single, yearAgo?.single),
-      singleQoQ: compareMetrics(period.single, previous?.single),
-      cumulativeYoY: compareMetrics(period.cumulative, yearAgo?.cumulative),
-      cumulativeQoQ: compareMetrics(period.cumulative, previous?.cumulative),
-      ttmYoY: compareMetrics(period.ttm, yearAgo?.ttm),
-      ttmQoQ: compareMetrics(period.ttm, previous?.ttm),
+      singleYoY: compare("single", yearAgo),
+      singleQoQ: compare("single", previous),
+      cumulativeYoY: compare("cumulative", yearAgo),
+      cumulativeQoQ: compare("cumulative", previous),
+      ttmYoY: compare("ttm", yearAgo),
+      ttmQoQ: compare("ttm", previous),
       balance: period.balance,
       debtCoverage: period.debtCoverage,
       balanceYoY: compareBalance(period.balance, yearAgo?.balance),
@@ -302,8 +335,8 @@ function parseBalance(row: Row, indicators: Row) {
   return { balance, debtCoverage };
 }
 
-function deriveMetrics(raw: NullableNumberMap, roe: number | null, roic: number | null, cashCoverageComparable = true): FinancialMetrics {
-  const revenue = raw.revenue ?? null;
+function deriveMetrics(raw: NullableNumberMap, basis: RevenueBasis, roe: number | null, roic: number | null, cashCoverageComparable = true): FinancialMetrics {
+  const revenue = basis.key ? raw[basis.key] : null;
   const operatingCost = raw.operatingCost ?? null;
   const parentNetProfit = raw.parentNetProfit ?? null;
   const deductNetProfit = raw.deductNetProfit ?? null;
@@ -312,6 +345,8 @@ function deriveMetrics(raw: NullableNumberMap, roe: number | null, roic: number 
   const grossProfit = revenue == null || operatingCost == null ? null : revenue - operatingCost;
   return {
     revenue,
+    totalRevenue: raw.totalRevenue ?? null,
+    operatingRevenue: raw.operatingRevenue ?? null,
     operatingCost,
     grossProfit,
     operatingProfit: raw.operatingProfit ?? null,
@@ -368,8 +403,9 @@ export function financialQualityFlags({
   return flags;
 }
 
-function compareMetrics(current: FinancialMetrics, comparison?: FinancialMetrics): FinancialMetrics {
+function compareMetrics(current: FinancialMetrics, comparison: FinancialMetrics | undefined, sameRevenue: boolean): FinancialMetrics {
   return mapObject(current, (key, value) => {
+    if (!sameRevenue && ["revenue", "grossProfit", "grossMargin", "netMargin", "deductMargin", "researchExpenseRatio"].includes(key)) return null;
     const prior = comparison?.[key] ?? null;
     return rateKeys.has(key) ? difference(value, prior) : growth(value, prior);
   });

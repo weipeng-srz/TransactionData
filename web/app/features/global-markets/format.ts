@@ -1,4 +1,4 @@
-import { knownIndexSourceTime, type GlobalIndexQuote, type ShanghaiIndexCandle, type summarizeIndexBreadth } from "../../lib/globalIndexes.ts";
+import { knownIndexSourceTime, type FearGaugeQuote, type GlobalIndexQuote, type ShanghaiIndexCandle, type summarizeIndexBreadth } from "../../lib/globalIndexes.ts";
 import { knownUSCashTime, openBreadthMaxAgeMs, type USIndexSessionQuote } from "../../lib/usMarketIndexes.ts";
 
 export function fearTone(value: number | undefined) { return (value ?? 0) >= 40 ? "is-high" : (value ?? 0) >= 30 ? "is-watch" : "is-calm"; }
@@ -20,6 +20,12 @@ export function cashSourceStamp(quote?: GlobalIndexQuote | USIndexSessionQuote) 
   return quote.timestampKind === "quote" ? `现货${quoteClock(quote)}` : "现货源时间未知";
 }
 
+export function gaugeSource(gauge: FearGaugeQuote) {
+  const source = `${gauge.source} · ${gauge.updatedAt}`;
+  if (gauge.id !== "us-vix" || gauge.source.includes("纽约采集") || /(?:Z|[+-]\d\d:\d\d)$/.test(gauge.updatedAt)) return source;
+  return source + " · 源时区未提供";
+}
+
 function elapsedLabel(ms: number) {
   if (ms < 60_000) return "不足 1 分钟";
   const minutes = Math.floor(ms / 60_000);
@@ -32,6 +38,7 @@ export type CashEvidence = {
   status: string;
   age?: string;
   issue?: string;
+  statusMissing?: boolean;
   reason: string;
 };
 
@@ -45,9 +52,12 @@ export function cashEvidence(
   if (!fetchedAt) return { stamp, status: pending, collection: "", reason: pending };
   const collected = new Date(fetchedAt);
   const now = Math.max(checkedAt, collected.getTime());
-  const phase = breadth.statuses.get(id) ?? pending;
+  const phase = breadth.statuses?.get(id);
   const captured = quote && ("phase" in quote ? quote.phase : quote.marketStatus);
   const collection = `当地采集 ${localCollectionTime(fetchedAt, timezone)}${captured ? " · 采集时" + captured : ""}`;
+  if (!phase || !breadth.includedIds || !breadth.staleOpenIds || !breadth.expiredIds) {
+    return { stamp, collection, status: "当前时段待核验", reason: "市场状态缺失", statusMissing: true };
+  }
   const included = breadth.includedIds.has(id);
   const stale = breadth.staleOpenIds.has(id);
   const epoch = quote && (stale || retained) && ("phase" in quote ? knownUSCashTime(quote, collected) : knownIndexSourceTime(quote));

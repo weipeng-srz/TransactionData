@@ -1,0 +1,15 @@
+.comparison {
+  margin-block: 12px;
+  padding: 12px 16px;
+  border-radius: var(--platform-control-radius);
+  background: color-mix(in srgb, var(--apple-warning) 8%, var(--apple-surface));
+  border: 1px solid var(--apple-border);
+  color: var(--apple-text);
+  font-size: 14px;
+  line-height: 1.65;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.comparison div { margin-block: 4px; display: flex; flex-wrap: wrap; gap: 4px 28px; }
+.comparison p { color: var(--apple-secondary); margin: 0; }

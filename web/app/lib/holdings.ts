@@ -1,4 +1,6 @@
 import { cleanProfit, validBalanceLedger, validTrades, type BalanceChange, type HoldingTrade } from "./holdingTrades.ts";
+import { holdingCostText, maxCost, maxShares, parseHoldingInputs } from "./holdingInputs.ts";
+export { holdingCostText, parseHoldingInputs } from "./holdingInputs.ts";
 import { parseCnStockCode, validMarketDay } from "./cnMarketValidation.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import { parseCsvRecords } from "./csv.ts";
@@ -47,13 +49,14 @@ export type HoldingsCsvImport = {
   holdings: StockHoldings;
   stocks: HoldingImportStock[];
   rejected?: string[];
+  lines?: Record<string, number>;
+  conflicts?: Record<string, { line: number; holding: StockHolding; original: string; rejection?: number }[]>;
+  blockedKeys?: string[];
 };
 
 export const holdingsStorageKey = "ticklens.holdings.v1";
 
 export const maxHoldings = 200;
-const maxShares = 1_000_000_000_000;
-const maxCost = 1_000_000_000;
 
 export function parseHoldings(value: unknown): StockHoldings {
   const candidates = Array.isArray(value)
@@ -183,27 +186,20 @@ export function exportHoldingsCsv(
   stocks: Array<{ code: string; name: string; market?: StockMarket }>,
 ): string {
   const names = new Map(stocks.map((stock) => [stockStorageKey(stock), stock.name]));
-  const includeMarket = Object.values(holdings).some((holding) => marketOf(holding) === "US");
-  // The importer accepts decimal prices, not exponent notation.
-  const costFormat = new Intl.NumberFormat("en-US", { useGrouping: false, maximumSignificantDigits: 17 });
+  const includeMarket = !Object.keys(holdings).length || Object.values(holdings).some((holding) => marketOf(holding) === "US");
   const rows = Object.values(holdings)
     .sort((left, right) => stockStorageKey(left).localeCompare(stockStorageKey(right)))
     .map((holding) => [
       holding.code,
       holding.name?.trim() || names.get(stockStorageKey(holding))?.trim() || holding.code,
       String(holding.shares),
-      costFormat.format(holding.cost),
+      holdingCostText(holding.cost),
       ...(includeMarket ? [marketOf(holding), currencyOf(holding)] : []),
     ]);
   return `\uFEFF${[
     ["股票代码", "股票名称", "持股数量", "平均成本价", ...(includeMarket ? ["市场", "币种"] : [])],
     ...rows,
   ].map((row) => row.map(escapeCsvField).join(",")).join("\r\n")}\r\n`;
-}
-
-function csvHoldingNumber(value: string, integer = false) {
-  if (integer && /\.\d*[1-9]/.test(value)) return NaN;
-  return /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(value) ? Number(value.replaceAll(",", "")) : NaN;
 }
 
 // An unmatched quote in an optional column can swallow later securities.
@@ -259,7 +255,8 @@ export function parseHoldingsCsv(content: string, updatedAt = new Date().toISOSt
   }
   const holdings: StockHoldings = {};
   const stocks: HoldingImportStock[] = [];
-  const seen = new Set<string>();
+  const sourceLines: Record<string, number> = {};
+  const conflicts: NonNullable<HoldingsCsvImport["conflicts"]> = {};
   const rejected: string[] = [];
   records.slice(1).forEach(({ record, line, original }) => {
     const fail = (message: string) => {
@@ -287,20 +284,26 @@ export function parseHoldingsCsv(content: string, updatedAt = new Date().toISOSt
       return fail(`第 ${line} 行 ${code}：成本符号与 ${currency} 不匹配`);
     }
     const name = String(record[indexes.name] ?? "").trim();
-    const shares = csvHoldingNumber(record[indexes.shares]?.trim() ?? "", true);
-    const cost = csvHoldingNumber(costValue.replace(/^[¥￥$]\s*/, ""));
+    const { shares, cost, error } = parseHoldingInputs(record[indexes.shares] ?? "", costValue.replace(/^[¥￥$]\s*/, ""));
     if (!(market === "US" ? isUSStockSymbol(code) : /^\d{6}$/.test(code))) return fail(`第 ${line} 行 ${rawCode || "空代码"}：股票代码与市场不匹配`);
     if (!name || name.length > 40) return fail(`第 ${line} 行 ${code}：股票名称不能为空且不能超过 40 个字符`);
     const key = stockStorageKey({ code, market });
-    if (seen.has(key)) return fail(`第 ${line} 行股票代码 ${code} 重复`);
+    if (error) return fail(`第 ${line} 行 ${code}，${error.replace("单价", "平均成本价")}`);
     const holding = normalizeHolding({ code, name, market, currency, shares, cost, updatedAt });
-    if (!holding) return fail(`第 ${line} 行 ${code}：持股数量或平均成本价无效`);
-    seen.add(key);
+    if (!holding) return fail(`第 ${line} 行 ${code}：持仓记录或更新时间无效`);
+    if (sourceLines[key]) {
+      const options = conflicts[key] ??= [{ line: sourceLines[key], holding: holdings[key],
+        original: records.find(entry => entry.line === sourceLines[key])!.original }];
+      options.push({ line, holding, original, rejection: rejected.length });
+      return fail(`第 ${line} 行股票代码 ${code} 重复（与第 ${sourceLines[key]} 行）`);
+    }
+    sourceLines[key] = line;
     holdings[key] = holding;
     stocks.push(market === "US" ? { code, name, market, currency } : { code, name });
   });
   if (!stocks.length && !rejected.length) throw new Error("CSV 中没有可导入的持仓记录");
-  return { holdings, stocks, ...(rejected.length ? { rejected } : {}) };
+  return { holdings, stocks, ...(rejected.length ? { rejected } : {}),
+    ...(allowPartial ? { lines: sourceLines } : {}), ...(Object.keys(conflicts).length ? { conflicts } : {}) };
 }
 
 export function calculateHoldingMetrics(

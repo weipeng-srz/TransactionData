@@ -179,14 +179,22 @@
 .quick .modeChoice { gap: 8px 16px; }
 .modeChoice button { display: flex; justify-content: center; align-items: center; gap: 8px; }
 .modeChoice svg { flex: none; color: var(--apple-accent); }
-.modeChoice small { color: var(--apple-secondary); line-height: 1.65; font-size: 13px; overflow-wrap: anywhere; text-align: center; }
+.modeChoice small { color: var(--apple-secondary); line-height: 1.65; font-size: 13px; font-weight: 400; text-align: center; text-wrap: balance; }
+.modeChoice small span { display: inline-block; }
 .modeChoice button:enabled:hover { border-color: var(--apple-accent); color: var(--apple-accent); }
-.quick[data-review-quick="choose"] .modeChoice button { min-height: 98px; flex-direction: column; font-size: 16px; font-weight: 620; background: var(--apple-surface); border-radius: 12px; }
+.quick[data-review-quick="choose"] .modeChoice button { align-self: stretch; min-height: 120px; flex-direction: column; font-size: 16px; font-weight: 620; background: var(--apple-surface); border-radius: 12px; }
 .quick[data-review-quick="choose"] .modeChoice svg { width: 28px; height: 28px; }
 .quick[data-review-quick="choose"] .modeChoice button:nth-child(2) svg { color: var(--teal); }
 .quick[data-review-quick="choose"] .modeChoice button:hover { background: color-mix(in srgb, var(--apple-accent) 7%, var(--apple-surface)); }
 .quick[data-review-quick="choose"] .hint { text-align: center; margin-block: 12px 20px; }
 .quick .grid p[role="status"] { align-self: end; padding: 9px 12px; background: var(--apple-fill); border-radius: 8px; overflow-wrap: anywhere; }
+.reviewCheck { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px; margin: 12px 0; font-size: 13px; line-height: 1.65; background: var(--apple-fill); border-inline-start: 3px solid var(--apple-accent); border-radius: 8px; overflow-wrap: anywhere; }
+.reviewCheck :is(p,ul) { width: 100%; margin: 0; }
+.reviewCheck ul { padding-inline-start: 18px; }
+.reviewCheck button { min-height: 44px; }
+.reuseFill { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 16px; }
+.reuseFill p { font-size: 13px; line-height: 1.6; color: var(--apple-secondary); margin: 0; }
+.reuseFill button { min-height: 44px; color: var(--apple-accent); }
 @media (min-width: 320px) and (max-width: 740px) {
   /* Keep quantity and execution price together. Give long observation text its own line. */
   .quick .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 8px; }
@@ -205,6 +213,7 @@
   .quick[data-review-quick="choose"] .modeChoice button { flex-direction: column; }
 }
 @media (max-width: 380px) {
+  .quick .modeChoice small { font-size: 12px; }
   /* Use the full row for a signed amount, keeping the decimal part visible. */
   .metrics { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .metrics > div { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }

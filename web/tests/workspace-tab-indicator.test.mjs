@@ -9,6 +9,7 @@ const compiled = ts.transpileModule(readFileSync(new URL("../app/components/useW
 }).outputText;
 
 function indicatorHarness({ reducedMotion = false, hidden = false, viewportWidth = 500 } = {}) {
+  const document = { activeElement: null };
   const slots = [];
   const effects = [];
   const frames = new Map();
@@ -24,9 +25,12 @@ function indicatorHarness({ reducedMotion = false, hidden = false, viewportWidth
     { id: "first", offsetLeft: 6, width: 120 },
     { id: "second", offsetLeft: 130, width: 180 },
     { id: "third", offsetLeft: 314, width: 150 },
-  ].map((button) => ({ ...button, get offsetWidth() { return concealed ? 0 : this.width; } }));
+  ].map((button) => ({ ...button, get offsetWidth() { return concealed ? 0 : this.width; },
+    focus(options) { this.preventScroll = options.preventScroll; document.activeElement = this; },
+  }));
   const track = {
     dataset: {},
+    contains: node => buttons.includes(node),
     querySelector: () => buttons.find((button) => button.id === selected),
     querySelectorAll: () => buttons,
   };
@@ -59,7 +63,7 @@ function indicatorHarness({ reducedMotion = false, hidden = false, viewportWidth
   };
   const exports = {};
   vm.runInNewContext(compiled, {
-    exports,
+    exports, document,
     window: { matchMedia: () => motion },
     requestAnimationFrame(callback) { frames.set(++frameId, callback); return frameId; },
     cancelAnimationFrame(id) { frames.delete(id); },
@@ -91,7 +95,7 @@ function indicatorHarness({ reducedMotion = false, hidden = false, viewportWidth
   };
   render();
   return {
-    buttons, indicator, track, scroller, frames, motionListeners, observers, scrollCalls,
+    buttons, indicator, track, scroller, frames, motionListeners, observers, scrollCalls, document,
     select: render, tick,
     geometry() {
       const transform = indicator.style.transform.match(/translate3d\(([-\d.e]+)px, 0, 0\) scaleX\(([-\d.e]+)\)/);
@@ -111,6 +115,19 @@ function indicatorHarness({ reducedMotion = false, hidden = false, viewportWidth
     unmount() { slots.forEach((slot) => slot?.cleanup?.()); },
   };
 }
+
+test("browser navigation realigns focus inside the tab rail and leaves the active text field alone", () => {
+  const harness = indicatorHarness();
+  harness.document.activeElement = harness.buttons[2];
+  harness.select("second");
+  assert.equal(harness.document.activeElement, harness.buttons[1]);
+  assert.equal(harness.buttons[1].preventScroll, true);
+  const input = { tagName: "INPUT" };
+  harness.document.activeElement = input;
+  harness.select("first");
+  assert.equal(harness.document.activeElement, input);
+  harness.unmount();
+});
 
 test("tab indicator initializes at the selected tab without an entrance animation", () => {
   const harness = indicatorHarness();

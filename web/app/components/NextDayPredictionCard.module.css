@@ -1,3 +1,54 @@
+.analogEvidence,
+:global(.next-day-card .next-day-trust-summary > small) {
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+:global(.next-day-trust-summary > small[class]) {
+  grid-column: 1 / -1;
+}
+
+:global(.next-day-trust-summary > small b) { color: var(--apple-text); }
+:global(.next-day-card .next-day-range dl > div) { flex-wrap: wrap; gap: 3px 8px; }
+
+@media (max-width: 560px) {
+  :global(.next-day-card .next-day-range dl) { grid-template-columns: 1fr; }
+}
+
+:global(.next-day-core-metrics > .prediction-calculation) {
+  grid-column: 1 / -1;
+  padding: 0 13px 4px;
+  border-top: 1px solid var(--apple-border);
+}
+
+:global(.next-day-card .prediction-calculation) {
+  min-width: 0;
+  color: var(--apple-secondary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+  font-variant-numeric: tabular-nums;
+}
+
+:global(.next-day-card .prediction-calculation > summary) {
+  min-height: 44px;
+  padding-block: 11px;
+  color: var(--apple-accent);
+  cursor: pointer;
+}
+
+:global(.next-day-card .prediction-calculation p) { margin: 0; }
+
+.analogEvidence {
+  font-size: 14px;
+  color: var(--apple-secondary);
+  margin: 10px 15px 16px;
+}
+
+.analogEvidence p { margin: 4px 0; }
+.analogEvidence b { color: var(--apple-text); }
+
 .similarDays {
   max-height: min(56vh, 30rem);
   overflow: auto;

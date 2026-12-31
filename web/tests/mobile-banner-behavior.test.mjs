@@ -301,7 +301,7 @@ test("authenticated search retains adding a suggestion to account watchlist", as
   harness.click("搜索股票");
   harness.change("AAPL");
   await harness.suggest();
-  const add = harness.find((element) => element.type === "button" && element.props.children === "＋ 添加自选");
+  const add = harness.find((element) => element.type === "button" && element.props.children?.[0] === "＋ 添加自选");
   add.props.onClick();
   await harness.complete();
   const saved = JSON.parse(harness.storage.get("ticklens.watchlist.v1"));
@@ -309,6 +309,40 @@ test("authenticated search retains adding a suggestion to account watchlist", as
   assert.equal(saved[0].code, "AAPL");
   assert.equal(saved[0].market, "US");
   assert.equal(harness.header()["data-search-open"], true);
+  harness.unmount();
+});
+
+test("both actions show the exact keyboard target and type, Escape preserves input and Enter follows that target", async () => {
+  const harness = bannerHarness({ fetchStock: async () => ({ ok: true, json: async () => [
+    { code: "AAPL", name: "Apple" }, { code: "AAPLU", name: "Daily AAPL ETF" },
+  ] }) });
+  const move = key => {
+    harness.input().props.onKeyDown({ key, nativeEvent: {}, preventDefault() {} });
+    harness.settle();
+  };
+  const actions = target => {
+    for (const text of ["查看个股", "＋ 添加自选"]) {
+      const button = harness.find(element => element.type === "button" && element.props.children?.[0] === text);
+      assert.equal(button.props.children[1].props.children.trim(), target);
+      assert.equal(button.props["aria-label"], undefined, "button name must come from visible text");
+    }
+  };
+  harness.click("搜索股票");
+  harness.change("AAPL");
+  await harness.suggest();
+  actions("AAPL · 证券类型待核验");
+  move("ArrowDown");
+  actions("AAPLU · ETF");
+  move("ArrowUp");
+  actions("AAPL · 证券类型待核验");
+  harness.key("Escape");
+  assert.equal(harness.input().props.value, "AAPL");
+  harness.click("搜索股票");
+  await harness.suggest();
+  move("ArrowDown");
+  harness.byLabel("快速搜索股票").props.onSubmit({ preventDefault() {} });
+  await harness.complete();
+  assert.deepEqual(harness.opened, ["US:AAPLU"]);
   harness.unmount();
 });
 
@@ -327,13 +361,39 @@ test("a duplicate lookup is a no-op until an existing candidate is explicitly pi
   assert.equal(harness.storage.get(key), original);
   harness.change("AAPL");
   await harness.suggest();
-  harness.find(node => node.props?.children === "置顶").props.onClick();
+  harness.find(node => node.props?.children?.[0] === "置顶").props.onClick();
   await harness.complete();
   assert.deepEqual(JSON.parse(harness.storage.get(key)), [apple, first]);
   harness.change("AAPL");
   await harness.suggest();
-  assert.equal(harness.find(node => node.props?.children === "已在自选首位").props.disabled, true);
+  assert.equal(harness.find(node => node.props?.children?.[0] === "已在自选首位").props.disabled, true);
   harness.unmount();
+});
+
+test("watchlist entry adds any candidate directly or with Shift+Enter, once even on a double click", async () => {
+  for (const keyboard of [false, true]) {
+    const harness = bannerHarness({ fetchStock: async () => ({ ok: true, json: async () => [
+      { code: "AAPL", name: "苹果" }, { code: "AAPLU", name: "Daily AAPL ETF" },
+    ] }) });
+    harness.dispatch("trendsight:open-search", { detail: { watchlist: true } });
+    harness.change("AAPL");
+    await harness.suggest();
+    const add = harness.byLabel("将 AAPLU · ETF 加入自选");
+    if (keyboard) {
+      harness.input().props.onKeyDown({ key: "ArrowDown", nativeEvent: {}, preventDefault() {} });
+      harness.settle();
+      harness.input().props.onKeyDown({ key: "Enter", shiftKey: true, nativeEvent: {}, preventDefault() {} });
+    } else {
+      add.props.onClick();
+      add.props.onClick();
+    }
+    await harness.complete();
+    assert.deepEqual(JSON.parse(harness.storage.get("ticklens.watchlist.v1")).map(security.stockStorageKey), ["US:AAPLU"]);
+    assert.deepEqual(harness.opened, []);
+    assert.equal(harness.requests.length, 1);
+    assert.match(harness.find(element => element.props.role === "status").props.children, /AAPLU.*已加入自选/);
+    harness.unmount();
+  }
 });
 
 test("guest navigation and mobile avatar preserve authentication boundaries", () => {

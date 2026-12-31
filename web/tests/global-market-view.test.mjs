@@ -24,19 +24,21 @@ const compile = (path) => ts.transpileModule(readFileSync(new URL(path, import.m
 const page = compile("../app/global-markets/page.tsx");
 const overview = compile("../app/features/global-markets/MarketOverview.tsx");
 const map = compile("../app/features/global-markets/MarketMap.tsx");
+const boundary = compile("../app/features/global-markets/MarketCardBoundary.tsx");
 
 function mount(context, now = Date.parse("2026-12-14T02:00:00Z"), browser = {}) {
   const state = [], refs = [], timers = [], effects = [], pending = [];
-  let slot = 0, active = "overview", inPage = false, interval, visibility;
-  const document = { visibilityState: "visible", addEventListener(_, fn) { visibility = fn; }, removeEventListener() {} };
+  let slot = 0, active = "overview", inPage = false, interval, visibility, latest;
+  const document = { visibilityState: "visible", addEventListener(_, fn) { visibility = fn; }, removeEventListener() { visibility = undefined; } };
   const window = {
     location: { search: "?stock=US%3AAAPL" },
-    setTimeout(fn) { timers.push(fn); }, setInterval(fn) { interval = fn; }, clearTimeout() {}, clearInterval() {},
+    setTimeout(fn) { timers.push(fn); }, setInterval(fn) { interval = fn; }, clearTimeout() {}, clearInterval() { interval = undefined; },
     ...browser.window,
   };
   Object.assign(document, browser.document);
   // Run the page's real timer callbacks; child panels render with React's server hooks.
   const hooks = {
+    Component: react.Component,
     useState(value) {
       if (!inPage) return react.useState(value);
       const id = slot++;
@@ -53,7 +55,7 @@ function mount(context, now = Date.parse("2026-12-14T02:00:00Z"), browser = {}) 
     "../components/WorkspaceTabs": { WorkspacePanel: ({ view, children }) => view === active ? children : null, WorkspaceTabs: () => null },
     "../hooks/useWorkspaceView": { useWorkspaceView: () => [active, () => {}] },
     "../lib/workspaceNavigation": navigation,
-    "../lib/globalIndexes": indexes, "../lib/usMarketIndexes": usIndexes, "../lib/klineViewport": viewport,
+    "../lib/globalIndexes": browser.indexes ?? indexes, "../lib/usMarketIndexes": usIndexes, "../lib/klineViewport": viewport,
     "../lib/requestDeadline": deadlines, "../lib/security": security, "../lib/equitySessions": sessions,
     "../../lib/robinsonProjection": projection,
     "../features/global-markets/format": format, "./format": format,
@@ -70,20 +72,33 @@ function mount(context, now = Date.parse("2026-12-14T02:00:00Z"), browser = {}) 
   }
   modules["../features/global-markets/MarketOverview"] = load(overview);
   modules["../features/global-markets/MarketMap"] = load(map);
+  modules["../features/global-markets/MarketCardBoundary"] = load(boundary);
   const Page = load(page).default;
   function render(view = "overview") {
     slot = 0;
     active = view;
     inPage = true;
     const element = Page();
+    latest = element;
     inPage = false;
     return renderToStaticMarkup(element);
   }
   render();
   const cleanups = effects.map((fn) => fn());
   context.after(() => cleanups.forEach((fn) => fn?.()));
-  timers.forEach((fn) => fn());
-  return { render, pending, tick: () => interval(), resume: () => visibility(), advance: ms => { now += ms; },
+  timers.splice(0).forEach((fn) => fn());
+  return { render, pending, tick: () => interval?.(), resume: () => visibility?.(), advance: ms => { now += ms; },
+    toggle(label) {
+      const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node?.props ? [node, ...nodes(node.props.children)] : [];
+      const button = nodes(latest).find(node => node.type === "button" && node.props.children === label);
+      assert.ok(button && !button.props.disabled);
+      button.props.onClick();
+      cleanups.splice(0).forEach(fn => fn?.());
+      const first = effects.length;
+      render(active);
+      cleanups.push(...effects.slice(first).map(fn => fn()));
+      timers.splice(0).forEach(fn => fn());
+    },
     layoutQuotes() {
       const index = effects.length;
       render("regions");
@@ -132,6 +147,26 @@ test("a delayed first layout repositions a displaced quote once unless the reade
   }
 });
 
+test("missing regional or US status and incomplete breadth sets preserve the shell and retry within the missing card", async context => {
+  for (const missing of ["dow", "shanghai", "expiredIds"]) {
+    const app = mount(context, undefined, { indexes: { ...indexes, summarizeIndexBreadth(...args) {
+      const result = indexes.summarizeIndexBreadth(...args);
+      if (missing === "expiredIds") delete result.expiredIds;
+      else result.statuses.delete(missing);
+      return result;
+    } } });
+    await setImmediate();
+    app.pending[0].resolve(Response.json(feed));
+    await setImmediate();
+    const regions = app.render("regions");
+    assert.match(regions, /US:AAPL.*<h1>全球市场<\/h1>.*市场状态缺失.*重试/);
+    assert.match(regions, /美洲市场.*欧洲市场.*亚太市场/);
+    if (missing === "dow") assert.match(regions, /3,200\.00.*id="quote-dow".*重试道琼斯/);
+    if (missing === "shanghai") assert.match(regions, /重试上证指数.*美股核心指数/);
+    assert.match(app.render("map"), /现货涨跌幅 1 \/ 5/);
+  }
+});
+
 test("global polling lets a slow body finish, reports partial coverage and keeps dated evidence on failure", async (context) => {
   const app = mount(context);
   await setImmediate();
@@ -162,6 +197,53 @@ test("global polling lets a slow body finish, reports partial coverage and keeps
   app.pending[2].resolve(Response.json({ ...feed, quotes: [null] }));
   await setImmediate();
   assert.match(app.render(), /暂用上次行情.*3,200\.00/);
+});
+
+test("pausing aborts an in-flight poll, keeps the selected regions frozen across cadence and visibility, then refreshes once", async context => {
+  const app = mount(context);
+  await setImmediate();
+  app.pending[0].resolve(Response.json(feed));
+  await setImmediate();
+  app.tick();
+  await setImmediate();
+  app.render("regions");
+  app.toggle("暂停更新");
+  assert.equal(app.pending[1].signal.aborted, true);
+  app.pending[1].resolve(Response.json({ ...feed, quotes: [{ ...feed.quotes[0], price: 9999 }] }));
+  const paused = app.render("regions");
+  assert.match(paused, /已暂停.*可能过期.*恢复更新.*3,200\.00/);
+  for (let tick = 0; tick < 2; tick++) {
+    app.advance(300_000);
+    app.tick();
+    app.resume();
+    await setImmediate();
+  }
+  assert.equal(app.pending.length, 2);
+  assert.equal(app.render("regions"), paused);
+  app.toggle("恢复更新");
+  await setImmediate();
+  assert.equal(app.pending.length, 3);
+  app.pending[2].resolve(Response.json({ ...feed, quotes: [{ ...feed.quotes[0], price: 3201 }] }));
+  await setImmediate();
+  assert.match(app.render("regions"), /暂停更新.*3,201\.00/);
+});
+
+test("stock return validates both pieces of context while VIX source time is never assigned the browser timezone", async context => {
+  const app = mount(context, undefined, { window: { location: { search: "?stock=US%3AAAPL&stockTab=market&private=abc" } } });
+  const fearGauges = indexes.parseFearGaugeQuotes('var hq_str_b_VIX="VIX,17.0400,-1.62,-8.68,,,2026-12-14,16:39:16,17.4800";', [], new Date(feed.fetchedAt));
+  await setImmediate();
+  app.pending[0].resolve(Response.json({ ...feed, fearGauges }));
+  await setImmediate();
+  for (const view of ["overview", "regions", "trend", "map"]) {
+    const html = app.render(view);
+    assert.match(html, /href="\/\?stock=US%3AAAPL&amp;tab=market">返回 AAPL 研究/);
+    assert.match(html, /采集 .*GMT/);
+    assert.doesNotMatch(html, /private=|本地时间/);
+    if (["overview", "regions"].includes(view)) assert.match(html, /源时间 · 2026-12-14 16:39:16 · 源时区未提供/);
+  }
+  const invalid = mount(context, undefined, { window: { location: { search: "?stock=600519&stockTab=https://example.invalid" } } });
+  assert.match(invalid.render(), /href="\/\?stock=600519">返回 600519 研究/);
+  assert.doesNotMatch(mount(context, undefined, { window: { location: { search: "" } } }).render(), /返回 .*研究/);
 });
 
 test("global feed times out a stuck body and ignores it after recovery", async (context) => {

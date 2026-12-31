@@ -18,9 +18,10 @@ function validHistory(value: Snapshot, id: string) {
 }
 
 /** Mounted by index key. A quote refresh cannot substitute for or erase a verified history. */
-export default function USIndexTrend({ index, active, refresh, children }: {
+export default function USIndexTrend({ index, active, paused, refresh, children }: {
   index: { id: string; name: string };
   active: boolean;
+  paused?: boolean;
   refresh: number;
   children: (candles: FearGaugeCandle[], source: string) => ReactNode;
 }) {
@@ -73,7 +74,7 @@ export default function USIndexTrend({ index, active, refresh, children }: {
   const delta = last && previous ? (last.close / previous.close - 1) * 100 : undefined;
   return <section className="global-shanghai-panel us-index-trend" aria-label={index.name + "现货走势"}>
     <header className={styles.historyHeader}>
-      <div><h2>{index.name}</h2><small>现货指数 · 美东交易日 · 点{snapshot && " · 采集 " + localCollectionTime(snapshot.fetchedAt, "America/New_York")}</small></div>
+      <div><h2>{index.name}</h2><small>现货指数 · 美东交易日 · 点{snapshot && " · 纽约采集 " + localCollectionTime(snapshot.fetchedAt, "America/New_York")}</small></div>
       {last && <div className="global-shanghai-latest">
         <span>最近收盘 {last.date}</span><strong>{formatPrice(last.close)}</strong>
         {delta !== undefined && <em className={tone(delta)}>{signedPercent(delta)}</em>}
@@ -81,9 +82,9 @@ export default function USIndexTrend({ index, active, refresh, children }: {
     </header>
     {error && <div className={styles.historyRetry} role="status">
       <span>{error}{snapshot && "已保留上次日线，请核对日期。"}</span>
-      <button type="button" disabled={busy} onClick={() => setRetry(value => value + 1)}>{busy ? "重试中…" : "重试日线"}</button>
+      <button type="button" disabled={busy || paused} onClick={() => setRetry(value => value + 1)}>{paused ? "已暂停" : busy ? "重试中…" : "重试日线"}</button>
     </div>}
     {snapshot ? children(snapshot.candles, snapshot.source) : !error &&
-      <p className={styles.historyLoading} role="status">正在获取{index.name}日线…</p>}
+      <p className={styles.historyLoading} role="status">{paused ? "已暂停，恢复更新后获取" : "正在获取"}{index.name}日线…</p>}
   </section>;
 }

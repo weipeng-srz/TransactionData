@@ -33,6 +33,19 @@ function nodes(node) {
   return Array.isArray(node) ? node.flatMap(nodes) : node?.props ? [node, ...nodes(node.props.children)] : [];
 }
 
+test("the stock title uses one ticker and the unverified overnight quote is labeled next to its neutral price", () => {
+  const Header = load("components/StockWorkspaceHeader.tsx", {}).default;
+  const render = (name, code, extended) => renderToStaticMarkup(jsx.jsx(Header, {
+    name, code, market: "美股", direction: "is-down", price: "$341.20", change: "−1.00%", extended, stats: [],
+  }));
+  const html = render("苹果", "AAPL", { session: "夜盘时段", price: 338.346, tradedAt: null, note: "仅报价，成交时刻未核验" });
+  assert.match(html, /<h1>苹果 · AAPL<\/h1>.*常规盘.*is-down.*−1\.00%.*夜盘时段.*<strong>\$338\.346<\/strong><small>仅报价<\/small>/);
+  assert.match(render("AAPL", "AAPL"), /<h1>AAPL<\/h1><span>美股<\/span>/);
+  assert.doesNotMatch(render("苹果", "AAPL", { session: "盘后", price: 340, tradedAt: "2026-12-30T22:00:00Z", note: "末笔" }), /仅报价/);
+  const styles = readFileSync(new URL("../app/components/StockWorkspace.module.css", import.meta.url), "utf8");
+  assert.match(styles, /\.extended strong \{[^}]*color: var\(--apple-text\)/);
+});
+
 test("watchlist entry requests authentication or adds the confirmed identity once, with explicit pinning and capacity errors", () => {
   const key = "ticklens.watchlist.v1";
   const entries = new Map();

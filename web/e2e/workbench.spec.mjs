@@ -88,7 +88,7 @@ test("02 财报结论与依据展示同一报告期、数值、单位和比较�
   const claims = page.locator("#finance-conclusion article");
   const proof = page.locator("#finance-conclusion-evidence");
   const cases = [
-    ["累计营收同比 +20.00%", "营业收入同比 +20.00%", "本期 48,000,000,000.00 元", "上年同期 40,000,000,000.00 元"],
+    ["累计营收同比 +20.00%", "营业总收入同比 +20.00%", "本期 48,000,000,000.00 元", "上年同期 40,000,000,000.00 元"],
     ["毛利率同比 -2.00 个百分点", "毛利率同比 -2.00 个百分点", "现金含量 0.75×", "经营现金流 7,200,000,000.00 元", "归母净利润 9,600,000,000.00 元"],
     ["应收账款同比 -25.00%", "应收账款同比 -25.00%", "合同负债同比 +10.00%"],
   ];
@@ -102,7 +102,7 @@ test("02 财报结论与依据展示同一报告期、数值、单位和比较�
   for (const label of ["最近8季度", "单季度"]) await choose(label);
   await expect(claims.first()).toContainText("单季度营收同比 -10.00%");
   await claims.first().getByRole("button", { name: "查看依据" }).click();
-  await expect(proof).toContainText("营业收入同比 -10.00%");
+  await expect(proof).toContainText("营业总收入同比 -10.00%");
 });
 
 test("03 两个标签从同一修订选择专业视图，后写者可继续保存", async ({ context, page }) => {
@@ -141,22 +141,25 @@ test("04 历史窗口退出选点后，开高低收、均线和 MACD 对准可�
   async function reading(day, close, ma) {
     const ribbon = page.locator(".ohlc-ribbon");
     await expect(ribbon).toContainText(day);
-    await expect(ribbon).toContainText("收 " + close);
+    await expect(ribbon.locator('[title="收盘相对开盘"]')).toHaveText("收 " + close);
     await expect(page.getByRole("group", { name: day + " 主图指标" })).toContainText("MA5 " + ma);
     await expect(page.locator("#chart-macd-readings")).toHaveAttribute("data-candle", day);
   }
-  const end = () => reading("2026-12-24", "1,563.000", "1,561.000");
+  const end = () => reading("2026-12-24", "1,563.00", "1,561.000");
   await end();
   await chart.press("End");
   await chart.press("ArrowLeft");
-  await reading("2026-12-23", "1,562.000", "1,560.000");
+  await reading("2026-12-23", "1,562.00", "1,560.000");
+  await chart.dispatchEvent("pointerleave", { pointerType: "mouse" });
+  await reading("2026-12-23", "1,562.00", "1,560.000");
   await chart.press("Escape");
   await end();
   await chart.hover();
+  await expect(page.locator(".ohlc-ribbon")).not.toContainText("2026-12-24");
   await page.mouse.move(0, 0);
   await end();
   await page.getByRole("button", { name: "回到最新" }).click();
-  await reading("2026-12-31", "1,568.000", "1,566.000");
+  await reading("2026-12-31", "1,568.00", "1,566.000");
 });
 
 test("05 伦敦地图与区域详情分开显示采集时间和无时区源时间", async ({ page }) => {

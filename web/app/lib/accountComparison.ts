@@ -19,7 +19,7 @@ export function accountCategory(key: string) {
 }
 
 type Difference = { label: string; local: unknown; server: unknown };
-const sections = { entries: "复盘", rules: "规则", strategies: "策略" };
+const sections = { entries: "复盘", rules: "规则", strategies: "策略", importBatches: "导入批次" };
 const parse = (value: string | null | undefined) => value == null ? emptyJournal() : parseJournal(value);
 const equal = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
 
@@ -33,11 +33,12 @@ export function compareJournal(comparison: AccountComparison) {
   const changes: Difference[] = [];
   let overlaps = 0;
   for (const section of Object.keys(sections) as (keyof typeof sections)[]) {
-    type Item = JournalState[typeof section][number];
+    type Item = NonNullable<JournalState[typeof section]>[number];
     const index = (rows: Item[]) => new Map(rows.map((item) => [item.id, item]));
-    const left = index(local[section]);
-    const right = index(server[section]);
-    const previous = index(base[section]);
+    const left = index(local[section] ?? []);
+    const right = index(server[section] ?? []);
+    const previous = index(base[section] ?? []);
+    if (section === "importBatches" && (left.size || right.size)) combined.importBatches = [];
     for (const id of new Set([...right.keys(), ...left.keys()])) {
       const ours = left.get(id);
       const theirs = right.get(id);

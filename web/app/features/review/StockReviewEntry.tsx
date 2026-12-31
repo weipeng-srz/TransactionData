@@ -3,15 +3,15 @@
 import { useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { useJournalCheck } from "./useJournalCheck";
 import { accountStorage, subscribeAccountStorage } from "../../lib/accountStorage";
-import { JOURNAL_STORAGE_KEY, canCompareReviewQuote, priceChange, readJournal, type JournalMarket, type ReviewEntry } from "../../lib/tradingJournal";
+import { JOURNAL_STORAGE_KEY, canCompareReviewQuote, formatReviewMetric, priceChange, readJournal, reviewComplete, reviewTradeIssues, type JournalMarket, type ReviewEntry } from "../../lib/tradingJournal";
 import { useReviewQuotes } from "./useReviewQuotes";
 import styles from "./StockReviewEntry.module.css";
 
 const operationLabels = { buy: "买入", sell: "卖出", add: "加仓", reduce: "减仓", observe: "观察" };
 const snapshot = () => accountStorage.getItem(JOURNAL_STORAGE_KEY);
 const serverSnapshot = () => null;
-const money = (value: number | null, market: JournalMarket) => value == null ? "—" : `${market === "US" ? "$" : "¥"}${value.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
-const signed = (value: number, precision = 2) => value.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: precision, signDisplay: "exceptZero" });
+const money = (value: number | null, market: JournalMarket) => value == null ? "—" : `${market === "US" ? "$" : "¥"}${formatReviewMetric(value, 4, false, 2)}`;
+const signed = (value: number, precision = 2) => formatReviewMetric(value, precision, true, 2);
 const memoFields = [["thesis", "核心论点"], ["counterEvidence", "反方证据"], ["invalidation", "失效条件"], ["reviewDate", "下次复核日期"]] as const;
 const memoChecks = [["source", "已核对原始公告 / SEC 申报"], ["valuation", "已与同业估值和盈利质量比较"], ["downside", "已定义最大可承受损失"], ["catalyst", "已写明催化剂与失效日期"]] as const;
 
@@ -56,7 +56,7 @@ export default function StockReviewEntry({ code, name, market, active, researchT
   const stockQuery = new URLSearchParams({ stock: stockRoute, name });
   const stockReviewUrl = `/review?${stockQuery}`;
   const createUrl = `${stockReviewUrl}&compose=1`;
-  const completed = entries.filter((entry) => entry.status === "complete").length;
+  const completed = entries.filter(reviewComplete).length;
 
   return <section id="research-tools" className={styles.section} aria-labelledby="stock-review-heading">
     <header className={styles.header}>
@@ -77,7 +77,9 @@ export default function StockReviewEntry({ code, name, market, active, researchT
         const comparable = canCompareReviewQuote(entry, quote, today);
         const change = comparable ? priceChange(entry.operationPrice, quote?.price ?? null) : null;
         return <article className={styles.record} key={entry.id}>
-          <div className={styles.recordHeading}><div className={styles.meta}><time dateTime={entry.date}>{entry.date}</time><span>{operationLabels[entry.operation]}</span><span data-complete={entry.status === "complete"}>{entry.status === "complete" ? "已完成" : "草稿"}</span></div><a aria-label={`编辑${entry.title || "未命名复盘"}`} href={`/review?entry=${encodeURIComponent(entry.id)}`}>编辑</a></div>
+          <div className={styles.recordHeading}><div className={styles.meta}><time dateTime={entry.date}>{entry.date}</time><span>{operationLabels[entry.operation]}</span><span data-complete={reviewComplete(entry)}>{reviewComplete(entry) ? "已完成" : reviewTradeIssues(entry).length ? "待核草稿" : "草稿"}</span>
+            {entry.tradeMode === "simulation" && <span>模拟</span>}{entry.tradeMode === "adjustment" && <span>特殊调整</span>}
+          </div><a aria-label={`编辑${entry.title || "未命名复盘"}`} href={`/review?entry=${encodeURIComponent(entry.id)}`}>编辑</a></div>
           <h3><a href={`/review?entry=${encodeURIComponent(entry.id)}`}>{entry.title || "未命名复盘"}</a></h3>
           {entry.qualitativeReason !== undefined
             ? <p className={styles.lesson}>仅定性复核，不计算涨跌和盈亏。{entry.qualitativeReason.trim() || "待补充缺价原因"}</p>

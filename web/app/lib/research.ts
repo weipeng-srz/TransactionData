@@ -3,6 +3,8 @@ import { atGuidePriceLimit, auditExecutions, guideCoverage, nominalPosition, par
 import type { Candle, GuidePoint, IndicatorSet, Timeframe } from "./market.ts";
 import type { NewsItem, NewsSource, ParsedNewsDataset } from "./news.ts";
 import { groupNewsEvents } from "./newsEvents.ts";
+import { publicationTime } from "./predictionNews.ts";
+import { exchangeClock } from "./quoteEvidence.ts";
 import { buildResearchEvidence, evidenceMarkdown, type ResearchEvidence, type ResearchObservations } from "./researchEvidence.ts";
 import type { StockMarket } from "./security.ts";
 import { auditGuidePaths, liftPoints, signalAuditLines, type SignalPathAudit } from "./signalAudit.ts";
@@ -588,7 +590,26 @@ function reportFinancialLines(
   ];
 }
 
-function reportNewsLines(code: string, data: ParsedNewsDataset, load?: ReportLoad): string[] {
+function reportPublication(value: string, market?: StockMarket) {
+  if (!market) return value || "时间未知";
+  const local = publicationTime(value, market);
+  if (!local) return "时间未知";
+  if (local.length === 10) return local + (market === "US" ? "（美东，仅日期）" : "（北京，仅日期）");
+  // A wall clock may occur twice or never on a New York DST transition.
+  // When the provider supplied an offset, preserve which instant it meant.
+  const raw = value.trim().replace(" ", "T");
+  const zoned = /(?:Z|[+-]\d\d:?\d\d)$/.test(raw);
+  const offsets = (market === "CN" ? ["+08:00"] : ["-05:00", "-04:00"]).filter(offset => {
+    const instant = new Date(local.replace(" ", "T") + offset);
+    if (!Number.isFinite(instant.valueOf()) || (zoned && instant.valueOf() !== Date.parse(raw))) return false;
+    const clock = exchangeClock(market, instant);
+    return clock.date + " " + clock.time === local.slice(0, 19);
+  });
+  if (offsets.length === 1) return local + " " + offsets[0];
+  return local + (offsets.length ? "（美东重复时段，偏移不明）" : "（当地时间待核验）");
+}
+
+function reportNewsLines(code: string, data: ParsedNewsDataset, load?: ReportLoad, market?: StockMarket): string[] {
   const issue = reportLoadIssue("新闻", load);
   if (issue) return [`- ${issue}，无法判断舆情。`];
   const { codes, items, summary, skipped } = data;
@@ -609,7 +630,7 @@ function reportNewsLines(code: string, data: ParsedNewsDataset, load?: ReportLoa
     `- 新闻数量：${summary.total}${skipped ? `（另跳过 ${skipped} 条无效记录）` : ""}`,
     `- 综合倾向：${summary.tone}`,
     `- 综合得分：${summary.averageScore.toFixed(3)}`,
-    ...items.slice(0, 5).map((item) => `- ${item.publishedAt || "时间未知"}｜${item.sentiment}｜[${item.title}](${item.url})`),
+    ...items.slice(0, 5).map((item) => `- ${reportPublication(item.publishedAt, market)}｜${item.sentiment}｜[${item.title}](${item.url})`),
   ];
 }
 
@@ -834,7 +855,9 @@ export function buildResearchReport({
     "## K线研判",
     "",
     ...(pause ? ["暂不评价趋势。"] : conclusion ? [
-      `**${conclusion.label}**：${conclusion.summary}`,
+      // The chart summary restates the label and first two evidence points.
+      conclusion.points.length ? `**${conclusion.label}**` : conclusion.summary || conclusion.label,
+      "",
       ...conclusion.points.map((point) => `- ${point}`),
     ] : ["样本不足，暂无法生成研判。"]),
     "",
@@ -857,7 +880,8 @@ export function buildResearchReport({
     ...(evidence ? evidenceMarkdown(evidence) : []),
     "## 舆情",
     "",
-    ...reportNewsLines(code, newsDataset, newsLoad),
+    ...(market ? [market === "US" ? "发布时间按美东时间（America/New_York），逐条注明 UTC 偏移。" : "发布时间按北京时间（Asia/Shanghai），逐条注明 UTC 偏移。", ""] : []),
+    ...reportNewsLines(code, newsDataset, newsLoad, market),
     "",
     `> 本报告由公开数据和规则模型生成，仅供研究参考，不构成投资建议。${method}`,
     "",

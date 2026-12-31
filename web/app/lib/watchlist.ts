@@ -47,6 +47,7 @@ export function planHoldingImport(csv: HoldingsCsvImport, holdings: StockHolding
   let slots = Math.max(0, maxHoldings - Object.keys(holdings).length);
   const rows = csv.stocks.flatMap((stock) => {
     const key = stockStorageKey(stock);
+    if (csv.conflicts?.[key] || csv.blockedKeys?.includes(key)) return [];
     const previous = holdings[key];
     if (!previous && !slots) {
       rejected.push(`${key}：已达到 ${maxHoldings} 只持仓上限`);

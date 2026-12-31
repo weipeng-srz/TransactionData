@@ -1,12 +1,16 @@
 "use client";
 
 import { useId, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import {
   accountStorage, combineAccountJournal, compareAccountStorageKey, getAccountStorageStatus, getConfirmedAccountEntry,
   listAccountStorageKeys, subscribeAccountStorage, type AccountComparison,
 } from "../lib/accountStorage";
 import { accountCategory, compareAccountData, differingFields } from "../lib/accountComparison";
+import { isNetworkFailure } from "../lib/networkRecovery";
+import { backupFilename, categoryCount, journalBackup, journalCounts } from "../lib/backupFiles";
+import { JOURNAL_STORAGE_KEY, parseJournal } from "../lib/tradingJournal";
 import PositionRecovery from "./PositionRecovery";
 import styles from "./Auth.module.css";
 
@@ -15,14 +19,15 @@ function time(value?: string) {
     ? new Date(value).toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" }) : "暂无记录";
 }
 
-function backup(name: string, contents: string) {
+function backup(name: string, contents: string, at = new Date()) {
   try { JSON.parse(contents); } catch { contents = JSON.stringify(contents); }
   const url = URL.createObjectURL(new Blob([contents], { type: "application/json;charset=utf-8" }));
   const link = document.createElement("a");
-  link.download = `TrendSight-${name}-${new Date().toISOString().slice(0, 10)}.json`;
+  link.download = backupFilename(name, at);
   link.href = url;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return link.download;
 }
 
 function display(value: unknown) {
@@ -93,12 +98,77 @@ export function AccountConflicts() {
     <KeyConflict key={`${status.userId}/${key}/${editedAt}`} name={key} editedAt={editedAt} />);
 }
 
-export function AccountSyncNotice({ children }: { children: ReactNode }) {
+// The notice is fixed. Measure the complete obstruction including its safe-area
+// offset, even when a conflict preview grows or the notice is collapsed.
+function reserveSyncSpace(panel: HTMLDivElement | null) {
+  if (!panel) return;
+  const root = document.documentElement;
+  const property = "--account-sync-clearance";
+  let frame = 0;
+  const revealFocus = () => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      const target = document.activeElement;
+      if (!(target instanceof HTMLElement) || target === document.body || panel.contains(target) || target.closest('[aria-modal="true"]')) return;
+      const covered = target.getBoundingClientRect().bottom - panel.getBoundingClientRect().top + 12;
+      if (covered > 0) window.scrollBy({ top: Math.ceil(covered), behavior: "instant" });
+    });
+  };
+  const measure = () => {
+    const height = Math.ceil(window.innerHeight - panel.getBoundingClientRect().top + 12);
+    root.style.setProperty(property, `${height}px`);
+    revealFocus();
+  };
+  const observer = new ResizeObserver(measure);
+  observer.observe(panel);
+  window.addEventListener("resize", measure);
+  document.addEventListener("focusin", revealFocus);
+  measure();
+  return () => {
+    observer.disconnect();
+    window.removeEventListener("resize", measure);
+    document.removeEventListener("focusin", revealFocus);
+    cancelAnimationFrame(frame);
+    root.style.removeProperty(property);
+  };
+}
+
+// Native dialogs make the page inert. Only opt-in dialogs provide a slot for
+// the same recovery actions, so the pending queue and retry handlers stay shared.
+function syncHost() {
+  if (typeof document === "undefined") return null;
+  const hosts = document.querySelectorAll?.<HTMLElement>("dialog[open] [data-account-sync-host]");
+  return hosts?.[hosts.length - 1] ?? null;
+}
+
+function subscribeSyncHost(notify: () => void) {
+  const observer = new MutationObserver(notify);
+  observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["open"] });
+  return () => observer.disconnect();
+}
+
+function revealDialogNotice(panel: HTMLDivElement | null) {
+  if (!panel) return;
+  const frame = requestAnimationFrame(() => {
+    if (!panel.isConnected) return;
+    const field = document.activeElement;
+    if (field?.matches("input, textarea, [contenteditable=true]") && panel.closest("dialog")?.contains(field)) {
+      field.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    panel.scrollIntoView({ block: "start", behavior: "instant" });
+  });
+  return () => cancelAnimationFrame(frame);
+}
+
+export function AccountSyncNotice({ children, onDiscard, error }: { children: ReactNode; onDiscard?: () => void; error?: string | null }) {
   const [expanded, setExpanded] = useState(true);
   const detailsId = useId();
   const status = useSyncExternalStore(subscribeAccountStorage, getAccountStorageStatus, getAccountStorageStatus);
-  const conflicts = status.pending && listAccountStorageKeys().filter((row) => row.conflict).length;
-  return <div className={`${styles.syncNotice} ${styles.syncPanel}`} role="alert">
+  const host = useSyncExternalStore(subscribeSyncHost, syncHost, () => null);
+  const pending = listAccountStorageKeys().filter(row => row.editedAt);
+  const conflicts = pending.filter(row => row.conflict).length;
+  const panel = <div ref={host ? revealDialogNotice : reserveSyncSpace} className={`${styles.syncNotice} ${styles.syncPanel}`} role="alert" data-inline={!!host}>
     <div className={styles.syncHeading}>
       <strong>{conflicts ? `${conflicts} 类数据有版本冲突` : "账户数据未同步"}</strong>
       <button type="button" aria-controls={detailsId} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
@@ -106,14 +176,51 @@ export function AccountSyncNotice({ children }: { children: ReactNode }) {
       </button>
     </div>
     <div id={detailsId} hidden={!expanded} className={styles.syncBody}>
+      {!!pending.length && <ul aria-label="待同步类别" className={styles.pendingList}>
+        {pending.map(({ key, savedAt, conflict }) => <li key={key}>
+          <strong>{accountCategory(key)} · {conflict ? "版本冲突" : "待同步"}</strong>
+          <span>最近确认（北京）{time(savedAt)}</span>
+        </li>)}
+      </ul>}
       <AccountConflicts />
+      {error && <span>{isNetworkFailure(error) ? "更改保留在本页，重新联网后账户自动重试。关闭页面前请先下载备份。" : error}</span>}
       {children}
+      {onDiscard && status.pending > 0 && <div className={styles.discard}>
+        <span>重新加载会放弃本页待同步的 {pending.length} 类更改，包括{pending.map(({ key }) => accountCategory(key)).join("、")}。已发送的更改可能已保存。</span>
+        <button type="button" onClick={onDiscard}>放弃更改并重新加载</button>
+      </div>}
     </div>
   </div>;
+  return host ? createPortal(panel, host) : <>{panel}<div aria-hidden="true" className={styles.syncSpacer} /></>;
 }
 
 export function AccountSyncHistory() {
   const status = useSyncExternalStore(subscribeAccountStorage, getAccountStorageStatus, getAccountStorageStatus);
+  const [receipt, setReceipt] = useState("");
+  async function exportCategory(key: string, label: string, raw: string) {
+    if (!status.userId || getAccountStorageStatus().userId !== status.userId) return;
+    const at = new Date();
+    try {
+      if (key === JOURNAL_STORAGE_KEY) {
+        let journal;
+        try { journal = parseJournal(raw); }
+        catch {
+          const file = backup("账户分类-复盘原始数据", raw, at);
+          setReceipt(`已发起下载「${file}」，含 1 项原始数据。复盘格式异常，无法统计篇数。`);
+          return;
+        }
+        const content = await journalBackup(journal, status.userId, at);
+        if (getAccountStorageStatus().userId !== status.userId) throw new Error("登录账户已变化，请重新打开个人中心。");
+        const file = backup(`账户分类-复盘单项-${journal.entries.length}篇`, JSON.stringify(content), at);
+        setReceipt(`已发起下载「${file}」，含 ${journalCounts(journal)}。${content.metadata.sourceId ? "" : "当前环境无法生成匿名来源标识。"}`);
+      } else {
+        const file = backup(`账户分类-${label}`, raw, at);
+        setReceipt(`已发起下载「${file}」，含 ${categoryCount(key, raw)} 条记录。`);
+      }
+    } catch (reason) {
+      setReceipt(reason instanceof Error ? reason.message : "备份导出失败，请重试。");
+    }
+  }
   const rows = listAccountStorageKeys().map((row) => ({
     ...row,
     entry: getConfirmedAccountEntry(row.key),
@@ -137,7 +244,7 @@ export function AccountSyncHistory() {
       </div>
       <button type="button" className={styles.secondaryButton} disabled={entry?.value == null}
         aria-label={`备份${label}的已确认版本`}
-        onClick={() => { if (entry?.value != null) backup(label, entry.value); }}>{editedAt ? "备份已确认版" : "备份"}</button>
+        onClick={() => entry?.value != null && exportCategory(key, label, entry.value)}>{editedAt ? "备份已确认版" : "备份"}</button>
     </li>;
   });
   return <section className={styles.accountCard} aria-labelledby="data-heading">
@@ -145,7 +252,7 @@ export function AccountSyncHistory() {
       <h2 id="data-heading">数据同步与备份</h2>
       {!!rows.length && <>
         <p>整包仅含本窗口已确认的服务器版本，保留删除标记，不含完整信号库。文件含个人数据，请妥善保管。</p>
-        <p>在<Link href="/review">复盘中心</Link>选择「导入备份」，可从同账户整包中提取复盘、规则与策略，其他类别不会导入。整包超过 8 MiB 时请单独备份该项（v1，不含账户标识）。</p>
+        <p>在<Link href="/review">复盘中心</Link>选择「导入备份」，可从同账户整包中提取复盘、规则与策略，其他类别不会导入。整包超过 8 MiB 时请单独备份该项。新版单项附匿名来源标识和导出时间，旧版不含账户标识。</p>
       </>}
     </div>
     {status.userId && <PositionRecovery key={status.userId} userId={status.userId} entries={entries} pending={status.pending > 0} />}
@@ -156,8 +263,13 @@ export function AccountSyncHistory() {
           {status.pending > 0 && <span className={styles.errorText}> · {status.pending} 类有未同步更改</span>}
         </div>
         <button type="button" className={styles.secondaryButton} disabled={!entries.length}
-          onClick={() => backup("已确认数据", JSON.stringify({ userId: status.userId, entries }, null, 2))}>备份全部已确认数据</button>
+          onClick={() => {
+            if (getAccountStorageStatus().userId !== status.userId) return;
+            const file = backup("账户整包-已确认数据", JSON.stringify({ userId: status.userId, entries }, null, 2));
+            setReceipt(`已发起下载「${file}」，共 ${entries.length} 条已确认记录，含 ${entries.filter(entry => entry.value === null).length} 条删除标记。`);
+          }}>备份全部已确认数据</button>
       </div>
+      {receipt && <p role="status" style={{ overflowWrap: "anywhere" }}>{receipt}</p>}
       <ul className={styles.syncList}>{items.slice(0, visibleCount)}</ul>
       {items.length > visibleCount && <details className={styles.syncMore}>
         <summary>其余 {items.length - visibleCount} 类同步记录</summary>

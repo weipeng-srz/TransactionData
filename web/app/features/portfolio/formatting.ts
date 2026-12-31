@@ -11,6 +11,13 @@ export function formatUnitPrice(value: number | null | undefined, currency?: Sto
   return prefix + (value < 1 ? lowPriceFormatter : priceFormatter).format(value);
 }
 
+// A unit cost may have more digits than the corresponding traded quote.
+const costFormatter = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 20 });
+export function formatHoldingCost(value: number | null | undefined, currency: StockCurrency): string {
+  if (value == null || !Number.isFinite(value) || value <= 0) return "—";
+  return (currency === "USD" ? "$" : "¥") + (value < 1e-6 ? String(value) : costFormatter.format(value));
+}
+
 export function formatCurrency(value: number, currency: StockCurrency = "CNY"): string {
   if (!Number.isFinite(value)) return "—";
   return `${currency === "USD" ? "$" : "¥"}${value.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -24,6 +31,16 @@ export function signedCurrency(value: number, currency: StockCurrency = "CNY"): 
 export function signedPercent(value: number): string {
   if (!Number.isFinite(value)) return "—";
   return `${value >= 0 ? "+" : ""}${formatNumber(value, 2)}%`;
+}
+
+/** Return percentages are already scaled by 100. Never round a gain or
+ * loss to flat. The precise label is separate from the compact row text. */
+export function holdingReturnPercent(value: number, precise = false): string {
+  if (!Number.isFinite(value)) return "—";
+  if (!value) return "0.00%";
+  if (precise) return `${value > 0 ? "+" : ""}${Number(value.toPrecision(9))}%`;
+  if (Math.abs(value) < .01) return `${value > 0 ? "涨" : "跌"}幅不足 0.01%`;
+  return signedPercent(value);
 }
 
 export function probabilityPercent(value: number): string {

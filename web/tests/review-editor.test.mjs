@@ -99,7 +99,7 @@ function field(tree, label) {
 }
 
 function button(tree, label) {
-  const match = nodes(tree, (node) => node.type === "button" && text(node) === label)[0];
+  const match = nodes(tree, (node) => node.type === "button" && (node.props["aria-label"] ?? text(node)) === label)[0];
   assert.ok(match, `Expected button: ${label}`);
   return match;
 }
@@ -108,7 +108,7 @@ function validEntry(overrides = {}) {
   return {
     ...journal.createReviewEntry("2026-10-13", { code: "600519", name: "贵州茅台", market: "CN" }),
     title: "确认后入场", thesis: "回踩支撑后量缩", lesson: "等待确认再执行", nextAction: "跌破支撑则退出",
-    operation: "buy", operationPrice: 100, entryPrice: 98, entryDate: "2026-10-12", quantity: 100,
+    operation: "buy", operationPrice: 100, entryPrice: 98, entryDate: "2026-10-13", quantity: 100,
     ...overrides,
   };
 }
@@ -709,4 +709,103 @@ test("derive-rule guidance names only the missing fields or describes the enable
     assert.equal(text(nodes(box, n => n.type === "p")[0]), expected);
     assert.equal(nodes(box, n => n.type === "button")[0].props.disabled, disabled);
   }
+});
+
+test("a quick fill follows its stock and requires explicit reuse, including after draft recovery", () => {
+  const h = editor(journal.createReviewEntry("2026-10-13"));
+  h.props.quickStart = true;
+  button(h.render(), "记录成交").props.onClick();
+  for (const [label, value] of [["股票代码", "600519"], ["数量", "100"], ["本次成交价", "1500"]]) {
+    const row = nodes(h.render(), n => n.type === "label" && text(n).startsWith(label))[0];
+    nodes(row, n => n.type === "input")[0].props.onChange({ target: { value } });
+  }
+  h.render().props.onSubmit({ preventDefault() {} });
+  field(h.render(), "股票代码").props.onChange({ target: { value: "000001" } });
+  assert.equal(h.props.entry.title, "000001 · 成交");
+  assert.equal(h.props.entry.priorSecurity, "600519");
+  assert.match(nodes(h.render(), node => node.type === "a" && node.props.target === "_blank")[0].props.href, /stock=000001/);
+  const restored = editor(journal.parseEditingReviewEntry(JSON.parse(JSON.stringify(h.props.entry))));
+  button(restored.render(), "保存草稿").props.onClick();
+  assert.deepEqual(restored.saved, []);
+  button(restored.render(), "确认沿用原成交信息").props.onClick();
+  button(restored.render(), "保存草稿").props.onClick();
+  assert.deepEqual(restored.saved, [false]);
+  assert.equal(restored.props.entry.quantity, 100);
+  assert.equal(restored.props.entry.operationPrice, 1500);
+  field(restored.render(), "复盘标题").props.onChange({ target: { value: "我的复盘" } });
+  field(restored.render(), "股票代码").props.onChange({ target: { value: "600519" } });
+  assert.equal(restored.props.entry.title, "我的复盘");
+  button(restored.render(), "清空重填").props.onClick();
+  assert.equal(restored.props.entry.quantity, null);
+  assert.equal(restored.props.entry.operationPrice, null);
+});
+
+test("fractional A shares can be saved as pending, and checked dates reset after edits", () => {
+  const h = editor(validEntry({ date: "2026-12-23", entryDate: "2026-12-28", exitDate: "2026-12-29", exitPrice: 102, quantity: 0.5 }));
+  assert.match(text(h.render()), /早于开仓日 5 天/);
+  button(h.render(), "改为决策日").props.onClick();
+  button(h.render(), "保存草稿").props.onClick();
+  h.render().props.onSubmit({ preventDefault() {} });
+  assert.deepEqual(h.saved, [false]);
+  assert.equal(h.focused.at(-1).field, "quantity");
+  field(h.render(), "成交数量（股）").props.onChange({ target: { value: "1" } });
+  h.render().props.onSubmit({ preventDefault() {} });
+  assert.deepEqual(h.saved, [false, true]);
+  field(h.render(), "开仓日期").props.onChange({ target: { value: "2026-12-29" } });
+  assert.equal(h.props.entry.dateBasis, undefined);
+  assert.match(text(h.render()), /早于开仓日 6 天/);
+});
+
+test("chooser descriptions belong to the clickable buttons and a restored observation stays one field", () => {
+  const item = { ...journal.createReviewEntry("2026-10-13"), kind: "observation", thesis: "下次对照原始披露" };
+  const choose = editor(item);
+  choose.props.quickStart = true;
+  for (const [label, hint] of [["快速观察", "记想法与验证条件"], ["记录成交", "记方向、价格和数量"]]) {
+    const card = button(choose.render(), label);
+    const description = nodes(card, node => node.type === "small")[0];
+    assert.equal(text(description), hint);
+    assert.equal(description.props.id, card.props["aria-describedby"]);
+  }
+  const h = editor(item);
+  const fields = [], modes = [];
+  Object.assign(h.props, { initialMode: "observation", resumeField: "thesis",
+    onModeChange: value => modes.push(value), onFieldFocus: value => fields.push(value) });
+  const form = h.render();
+  assert.equal(form.props["data-review-quick"], "observation");
+  assert.equal(form.props["data-resume-field"], "thesis");
+  assert.equal(nodes(form, node => node.type === "textarea")[0].props.value, item.thesis);
+  assert.equal(button(form, "加入待完成").props.disabled, false);
+  form.props.onFocusCapture({ target: { dataset: { field: "thesis" } } });
+  assert.deepEqual(fields, ["thesis"]);
+  button(form, "完整填写").props.onClick();
+  assert.deepEqual(modes, ["full"]);
+  assert.equal(field(h.render(), "决策依据").props.value, item.thesis);
+});
+
+test("single purchases can reuse precise fills without overwriting a prior average or applying to a sale", () => {
+  const base = validEntry({ market: "US", code: "AAPL", date: "2026-12-31", entryDate: "", entryPrice: null, operationPrice: 100.12345 });
+  for (const prior of [null, 98.8]) {
+    const h = editor({ ...base, entryPrice: prior });
+    button(h.render(), "沿用本次成交价和日期").props.onClick();
+    assert.equal(h.props.entry.entryDate, base.date);
+    assert.equal(h.props.entry.entryPrice, prior ?? base.operationPrice);
+    assert.match(text(h.render()), /多次买入.*均价/);
+    for (const name of ["date", "entryDate", "exitDate"]) assert.match(renderedField(h.render(), name).props.children.at(-1).props.children, /美东时间/);
+    field(h.render(), "实际入场均价（美元）").props.onChange({ target: { value: "100.01" } });
+    assert.equal(h.props.entry.entryPrice, 100.01);
+    assert.equal(h.props.entry.operationPrice, base.operationPrice);
+  }
+  assert.doesNotMatch(text(editor({ ...base, operation: "sell" }).render()), /沿用本次成交价和日期/);
+});
+
+test("a legacy completion awaiting verification never presents itself as an eligible completed review", () => {
+  const item = validEntry({ status: "complete", quantity: 0.1234, date: "2026-12-28", entryDate: "2026-12-26", exitDate: "2026-12-27", exitPrice: 110 });
+  const app = editor(item);
+  const tree = app.render();
+  assert.match(text(tree), /编辑待核草稿/);
+  assert.match(text(tree), /核对并完成复盘/);
+  assert.doesNotMatch(text(tree), /保存已完成复盘|编辑已完成|更新这次复盘/);
+  tree.props.onSubmit({ preventDefault() {} });
+  assert.deepEqual(app.saved, []);
+  assert.equal(item.status, "complete");
 });

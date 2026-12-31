@@ -3,7 +3,7 @@
 import { AppSelect, SelectOption } from "./AppSelect";
 import Link from "next/link";
 import { useEffect, useId, useMemo, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
-import { formatCurrency, formatUnitPrice } from "../features/portfolio/formatting";
+import { formatCurrency, formatUnitPrice, holdingReturnPercent } from "../features/portfolio/formatting";
 import { useCandidateQuotes } from "../features/screener/useCandidateQuotes";
 import { createRequestDeadline } from "../lib/requestDeadline";
 import {
@@ -17,6 +17,7 @@ import { candidateSnapshotIssue } from "../lib/screenerAssessment";
 import { stockRouteKey, stockStorageKey, type StockMarket } from "../lib/security";
 import type { ScreenerFeed } from "../lib/screenerTypes";
 import type { WatchlistStock } from "../lib/watchlist";
+import type { PortfolioInsightSummary } from "../lib/portfolioPresentation";
 import styles from "./PortfolioWorkbenchSummary.module.css";
 
 type MarketLoadState = "idle" | "loading" | "ready" | "error";
@@ -94,6 +95,7 @@ export default function PortfolioWorkbenchSummary({
   active,
   watchlist,
   digest,
+  insights,
   usdCny,
   onOpenStock,
   onAddStock,
@@ -102,6 +104,7 @@ export default function PortfolioWorkbenchSummary({
   active: boolean;
   watchlist: WatchlistStock[];
   digest: PortfolioWorkbenchDigest;
+  insights?: PortfolioInsightSummary;
   usdCny?: number;
   onOpenStock: (code: string) => void;
   onAddStock: (stock: WatchlistStock) => void;
@@ -117,7 +120,10 @@ export default function PortfolioWorkbenchSummary({
   const [holdingQuery, setHoldingQuery] = useState("");
   const [visibleHoldingCount, setVisibleHoldingCount] = useState(holdingPageSize);
   const [lastNews, setLastNews] = useState("");
-  const [mobileChapter, setMobileChapter] = useState<"priority" | "evidence" | "discovery">("priority");
+  const [hidePriceNews, setHidePriceNews] = useState(false);
+  const [selectedChapter, setMobileChapter] = useState<"priority" | "evidence" | "discovery">("priority");
+  const positioned = digest.holdings.length > 0;
+  const mobileChapter = !positioned && selectedChapter === "priority" ? "evidence" : selectedChapter;
   const workbenchId = useId();
   const [reviewTime, setReviewTime] = useState(() => new Date());
   const { CN, US } = discovery.feeds;
@@ -191,6 +197,10 @@ export default function PortfolioWorkbenchSummary({
   const discoveryErrors = markets.flatMap((market) => discovery.errors[market] ? [`${marketName(market)}：${discovery.errors[market]}`] : []);
   const signalKpi = buildPortfolioSignalAvailability(digest.quoteCoverage, digest.technicalSignalCount, digest.evidenceSignalCount);
   const newsKpi = newsKpiValue(digest.newsCoverage, digest.attentionNews.length, digest.negativeNewsCount);
+  const nonPrice = (item: PortfolioWorkbenchDigest["attentionNews"][number]) => item.attention !== "行情报道";
+  const currentNews = hidePriceNews ? digest.attentionNews.filter(nonPrice) : digest.attentionNews;
+  const priorNews = hidePriceNews ? digest.previousNews.filter(nonPrice) : digest.previousNews;
+  const hasPriceNews = digest.attentionNews.some(item => !nonPrice(item)) || digest.previousNews.some(item => !nonPrice(item));
   const retryDiscovery = (failedOnly: boolean) => {
     const requested = failedOnly ? markets.filter((market) => discovery.markets[market] === "error") : markets;
     setDiscovery((current) => {
@@ -219,13 +229,28 @@ export default function PortfolioWorkbenchSummary({
     });
   };
 
+  const renderNews = (item: PortfolioWorkbenchDigest["attentionNews"][number]) => (
+    <a key={item.key} href={item.url} target="_blank" rel="noreferrer" className={styles.newsRow}
+      data-last-read={item.key === lastNews} onClick={() => setLastNews(item.key)}>
+      <span className={`${styles.newsTone} ${item.attention === "风险" ? styles.riskNews : item.attention === "利好" ? styles.positiveNews : ""}`}>{item.attention}</span>
+      <span><b>{item.title}</b>{item.key === lastNews && <small>刚刚查看</small>}<small>
+        {item.publishedAt ? `发布 · ${item.market === "US" ? "美东" : "北京"} ${item.publishedAt.slice(5, 16)}` : "发布时间待核验"}
+        {" · "}{item.eventType} · {item.media} · 来源质量 {item.sourceQuality}</small>
+        {item.eventSummary ? <small title={item.eventSummary}>{item.eventSummary}</small> : null}
+      </span>
+      <i aria-hidden="true">↗</i>
+    </a>
+  );
+
   return (
     <section className={styles.summary} aria-labelledby="workbench-summary-title">
       <header className={styles.header}>
         <h2 id="workbench-summary-title">组合研究复核</h2>
         <div className={styles.asOf}>
           <div className={styles.statusItems}>
-            <strong>可估值 {digest.quoteCoverage.priced}/{digest.quoteCoverage.tracked}</strong>
+            {insights && <strong>本次核验 {insights.validation.verified}/{insights.tracked}</strong>}
+            {!!insights?.retained && <span className={styles.issue}>沿用 {insights.retained} 只旧报价，仅供参考</span>}
+            <span>可估值 {digest.quoteCoverage.priced}/{digest.quoteCoverage.tracked}{insights?.retained ? "（含旧报价）" : ""}</span>
             <span>行情请求成功 {digest.quoteCoverage.ready + digest.quoteCoverage.partial}/{digest.quoteCoverage.tracked}</span>
             {digest.quoteCoverage.partial > 0 && <span>资料不完整 {digest.quoteCoverage.partial} 只</span>}
             {digest.quoteCoverage.loading > 0 && <span>加载中 {digest.quoteCoverage.loading} 只</span>}
@@ -234,17 +259,17 @@ export default function PortfolioWorkbenchSummary({
           </div>
           <details className={styles.guide}>
             <summary>报价与权重说明</summary>
-            <p>共跟踪自选与持仓 {digest.quoteCoverage.tracked} 只。请求成功后仍需核验价格，报价时点见各证券列表。</p>
+            <p>共跟踪自选与持仓 {digest.quoteCoverage.tracked} 只。本次核验统计报价来源和日期、涨跌复算、高低区间三项一致的报价，排除沿用旧值和日 K 回退。收盘定稿另行核对。</p>
             <p>市值按原币列示。仓内权重按同币种市值计算，全部持仓可估值且汇率有效时才显示全仓权重。</p>
           </details>
         </div>
       </header>
 
-      <div className={styles.kpis} aria-label="自选工作台关键数字">
-        <SummaryKpi label="需优先复核" value={`${digest.actionableCount} 只`} detail={digest.holdingConflictCount ? `${digest.holdingConflictCount} 只持仓存在模型分歧` : `${digest.observeCount} 只继续观察`} tone={digest.actionableCount ? "warning" : "neutral"}
-          controls={`${workbenchId}-panel-priority`} onClick={() => jumpTo("priority")} />
-        <SummaryKpi label="持仓股票" value={`${digest.totals.positioned} 只`} detail={currencyTotalsText(digest.totals.byCurrency)}
-          controls={`${workbenchId}-panel-positions`} onClick={() => jumpTo("positions")} />
+      <div className={styles.kpis} data-watch-only={!positioned} aria-label="自选工作台关键数字">
+        {positioned && <SummaryKpi label="需优先复核" value={`${digest.actionableCount} 只`} detail={digest.holdingConflictCount ? `${digest.holdingConflictCount} 只持仓存在模型分歧` : `${digest.observeCount} 只继续观察`} tone={digest.actionableCount ? "warning" : "neutral"}
+          controls={`${workbenchId}-panel-priority`} onClick={() => jumpTo("priority")} />}
+        {positioned && <SummaryKpi label="持仓股票" value={`${digest.totals.positioned} 只`} detail={currencyTotalsText(digest.totals.byCurrency)}
+          controls={`${workbenchId}-panel-positions`} onClick={() => jumpTo("positions")} />}
         <SummaryKpi label="技术 B/S 触发" value={signalKpi.value} detail={signalKpi.detail} tone={signalKpi.tone}
           controls={`${workbenchId}-panel-signals`} onClick={() => jumpTo("signals")} />
         <SummaryKpi label="新闻关注" value={newsKpi.value} detail={newsKpi.detail} tone={digest.newsCoverage.failed ? "risk" : digest.newsCoverage.loading ? "warning" : "neutral"}
@@ -252,15 +277,12 @@ export default function PortfolioWorkbenchSummary({
       </div>
 
       <nav className="platform-mobile-section-nav" aria-label="决策工作台信息分组">
-        <button type="button" aria-pressed={mobileChapter === "priority"} onClick={() => setMobileChapter("priority")}>优先复核</button>
+        {positioned && <button type="button" aria-pressed={mobileChapter === "priority"} onClick={() => setMobileChapter("priority")}>优先复核</button>}
         <button type="button" aria-pressed={mobileChapter === "evidence"} onClick={() => setMobileChapter("evidence")}>信号与新闻</button>
         <button type="button" aria-pressed={mobileChapter === "discovery"} onClick={() => setMobileChapter("discovery")}>研究候选</button>
       </nav>
 
-      <div className={`${styles.primaryGrid} platform-mobile-visibility`} data-active={mobileChapter === "priority"}>
-        <article className={`${styles.panel} ${styles.priorityPanel}`} id={`${workbenchId}-panel-priority`} tabIndex={-1} aria-label="持仓操作复核">
-          <PanelHeader title="持仓操作复核" />
-          {digest.conflicts.length ? (
+      {digest.conflicts.length ? (
             <div className={styles.conflictBanner} role="status">
               <strong>{digest.signalConflictCount} 项模型分歧</strong>
               <ul id={`${workbenchId}-conflicts`}>{visibleConflicts.map((item) =>
@@ -268,7 +290,10 @@ export default function PortfolioWorkbenchSummary({
               )}</ul>
               {digest.conflicts.length > 3 ? <button type="button" aria-expanded={showAllConflicts} aria-controls={`${workbenchId}-conflicts`} onClick={() => setShowAllConflicts((value) => !value)}>{showAllConflicts ? "收起分歧" : `查看全部 ${digest.conflicts.length} 项`}</button> : null}
             </div>
-          ) : null}
+      ) : null}
+      {positioned && <div className={`${styles.primaryGrid} platform-mobile-visibility`} data-active={mobileChapter === "priority"}>
+        <article className={`${styles.panel} ${styles.priorityPanel}`} id={`${workbenchId}-panel-priority`} tabIndex={-1} aria-label="持仓操作复核">
+          <PanelHeader title="持仓操作复核" />
           <div className={`${styles.actionList} ${actionPool.length > actionPageSize ? styles.actionViewport : ""}`} id={`${workbenchId}-actions`}>
             {visibleActions.length ? visibleActions.map((item) => (
               <button key={item.key} className={styles.actionRow} type="button" onClick={() => onOpenStock(stockRouteKey({ code: item.code, market: item.market }))}>
@@ -278,7 +303,7 @@ export default function PortfolioWorkbenchSummary({
                 </span>
                 <span className={styles.actionMeta}><b>{item.referencePrice == null ? item.source : formatUnitPrice(item.referencePrice, item.currency)}</b><small>{item.referenceLabel}{item.source !== "明日模型" || item.confidence == null ? "" : ` · 模型置信分 ${item.confidence}/100`}{item.quoteDate ? ` · 行情 ${item.quoteDate.slice(5)}` : ""}</small></span>
               </button>
-            )) : <EmptyCopy>{digest.observeCount ? "暂无需优先复核的持仓。" : "记录持仓并取得行情后可复核。"}</EmptyCopy>}
+            )) : <EmptyCopy>暂无需优先复核的持仓。</EmptyCopy>}
           </div>
           {actionPool.length > actionPageSize || digest.observeCount ? (
             <div className={styles.listPager}>
@@ -365,7 +390,7 @@ export default function PortfolioWorkbenchSummary({
                 </span>
                 <ActionBadge action={position.action.action} />
               </button>
-            )) : <EmptyCopy>{digest.holdings.length ? "没有符合筛选条件的持仓。" : "在自选中记录股数和成本价后查看分析。"}</EmptyCopy>}
+            )) : <EmptyCopy>没有符合筛选条件的持仓。</EmptyCopy>}
           </div>
           {holdingHasControls ? (
             <div className={styles.listPager}>
@@ -381,7 +406,7 @@ export default function PortfolioWorkbenchSummary({
             </div>
           ) : null}
         </article>
-      </div>
+      </div>}
 
       <div className={`${styles.secondaryGrid} platform-mobile-visibility`} data-active={mobileChapter === "evidence"}>
         <article className={styles.panel} id={`${workbenchId}-panel-signals`} tabIndex={-1} aria-label="B/S 触发与证据倾向">
@@ -403,32 +428,38 @@ export default function PortfolioWorkbenchSummary({
         </article>
 
         <article className={`${styles.panel} ${styles.newsPanel}`} id={`${workbenchId}-panel-news`} tabIndex={-1} aria-label="自选与持仓新闻">
-          <PanelHeader title="自选与持仓新闻" meta={`覆盖 ${digest.newsCoverage.ready}/${digest.newsCoverage.tracked || 0} 只 · 近 14 日重点事件`} />
+          <PanelHeader title="自选与持仓新闻" meta={`本次覆盖 ${digest.newsCoverage.ready}/${digest.newsCoverage.tracked || 0} 只 · 近 14 日重点事件`} />
           {digest.newsCoverage.loading || digest.newsCoverage.failed ? (
             <div className={`${styles.coverageBanner} ${digest.newsCoverage.failed ? styles.coverageError : ""}`} role="status">
-              <span>{digest.newsCoverage.loading ? `${digest.newsCoverage.loading} 只新闻仍在加载` : ""}{digest.newsCoverage.loading && digest.newsCoverage.failed ? " · " : ""}{digest.newsCoverage.failed ? `${digest.newsCoverage.failed} 只新闻获取失败，不能视为无风险` : ""}</span>
+              <span>{digest.newsCoverage.loading ? `${digest.newsCoverage.loading} 只新闻仍在加载` : ""}{digest.newsCoverage.loading && digest.newsCoverage.failed ? " · " : ""}{digest.newsCoverage.failed ? `${digest.newsCoverage.failed} 只本次扫描失败，不能视为无风险` : ""}</span>
               {newsFailedStocks.length ? <button type="button" onClick={() => void retryFailedNews()}>依次重试新闻扫描</button> : null}
             </div>
           ) : null}
-          {digest.attentionNews.length ? (
-            <ReviewGroups items={digest.attentionNews} label="新闻" pageSize={4}>
-              {(item) => (
-              <a key={item.key} href={item.url} target="_blank" rel="noreferrer" className={styles.newsRow}
-                data-last-read={item.key === lastNews} onClick={() => setLastNews(item.key)}>
-                <span className={`${styles.newsTone} ${item.attention === "风险" ? styles.riskNews : item.attention === "利好" ? styles.positiveNews : ""}`}>{item.attention}</span>
-                <span><b>{item.title}</b>{item.key === lastNews && <small>刚刚查看</small>}<small>
-                  {item.publishedAt ? `${item.market === "US" ? "美东" : "北京"} ${item.publishedAt.slice(5, 16)}` : "发布时间待核验"}
-                  {" · "}{item.eventType} · {item.media} · 来源质量 {item.sourceQuality}</small>
-                  {item.eventSummary ? <small title={item.eventSummary}>{item.eventSummary}</small> : null}
-                </span>
-                <i aria-hidden="true">↗</i>
-              </a>
-              )}
-            </ReviewGroups>
-          ) : <EmptyCopy>{newsEmptyText(digest.newsCoverage)}</EmptyCopy>}
+          {hasPriceNews && <label className={styles.priceNewsFilter}>
+            <input type="checkbox" checked={hidePriceNews} onChange={event => setHidePriceNews(event.target.checked)} />
+            隐藏行情报道
+          </label>}
+          {currentNews.length ? (
+            <ReviewGroups items={currentNews} label="新闻" pageSize={4}>{renderNews}</ReviewGroups>
+          ) : digest.attentionNews.length ? <EmptyCopy>本次仅有行情报道，已按筛选条件隐藏。</EmptyCopy>
+          : digest.newsCoverage.ready || !digest.previousScans.length ? <EmptyCopy>{newsEmptyText(digest.newsCoverage)}</EmptyCopy> : null}
+          {!!digest.previousScans.length && <section className={styles.previousNews} aria-label="上次成功扫描">
+            <h4>上次成功扫描 · 仅供回看</h4>
+            <ul aria-label="上次新闻采集时间" tabIndex={0}>
+              {digest.previousScans.map(scan => <li key={scan.key}>{scan.name} · 上次 {scan.count} 条 · {scan.market === "US" ? "美东" : "北京"}{" "}
+                {scan.fetchedAt ? `采集 ${scan.fetchedAt}` : `采集时间未知 · 本页接收 ${marketStamp(scan.market, scan.receivedAt)}`}
+              </li>)}
+            </ul>
+            {priorNews.length ? <ReviewGroups items={priorNews} label="历史新闻" pageSize={4}>{renderNews}</ReviewGroups>
+              : digest.previousNews.length ? <EmptyCopy>上次扫描的行情报道已隐藏。</EmptyCopy> : null}
+          </section>}
         </article>
       </div>
 
+      {!positioned && <details className={styles.holdingHelp}>
+        <summary>记录持仓后可查看持仓分析与操作复核</summary>
+        <p>在自选列表编辑持有股数和成本，或在持仓页导入清单。<a href="#watchlist">前往自选</a> · <a href="#portfolio-overview">前往持仓</a></p>
+      </details>}
       <article className={`${styles.panel} ${styles.discoveryPanel} platform-mobile-visibility`} data-active={mobileChapter === "discovery"}>
         <PanelHeader title="新票研究候选" meta="评分快照最多 5 分钟 · 独立核验最多 2 分钟" />
         <div className={styles.discoveryStatus} role="status">
@@ -523,7 +554,7 @@ function EmptyCopy({ children }: { children: React.ReactNode }) {
 }
 
 function ReviewGroups<T extends { code: string; market: StockMarket; stockName: string }>({ items, label, pageSize, children }: {
-  items: T[]; label: "信号" | "新闻"; pageSize: number; children: (item: T) => ReactNode;
+  items: T[]; label: "信号" | "新闻" | "历史新闻"; pageSize: number; children: (item: T) => ReactNode;
 }) {
   const id = useId();
   const [requestedPage, setPage] = useState(0);
@@ -636,6 +667,7 @@ function percent(value: number | null): string {
 }
 
 function signedPercent(value: number | null): string {
+  if (value != null && Math.abs(value) < .05) return holdingReturnPercent(value);
   return value == null || !Number.isFinite(value) ? "—" : `${value >= 0 ? "+" : ""}${value.toFixed(1)}%`;
 }
 

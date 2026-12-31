@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import test from "node:test";
 import ts from "typescript";
+import * as portfolioFormatting from "../app/features/portfolio/formatting.ts";
 
 const source = readFileSync(new URL("../app/page.tsx", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source.replace("function StockAnalysisPage(", "export function StockAnalysisPage("), {
@@ -53,6 +54,7 @@ function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead =
   };
   const imports = {
     react,
+    "./features/portfolio/formatting": portfolioFormatting,
     "react/jsx-runtime": { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) },
     "next/dynamic": { default: () => component("dynamic") },
     "./components/AppSelect": { AppSelect: component("AppSelect"), SelectOption: component("SelectOption") },
@@ -67,7 +69,7 @@ function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead =
     "./lib/telemetry": { reportTelemetry() {} },
   };
   const exports = {};
-  let download;
+  let download, title = "";
   class DownloadURL extends URL {
     static createObjectURL(blob) { download = blob; return "blob:download"; }
     static revokeObjectURL() {}
@@ -75,7 +77,7 @@ function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead =
   vm.runInNewContext(compiled, {
     exports, window, document: {
       createElement: () => ({ click() {} }),
-      title: "", hidden: false, addEventListener() {}, removeEventListener() {},
+      set title(value) { title = value; }, hidden: false, addEventListener() {}, removeEventListener() {},
       getElementById: () => ({ focus() {}, scrollIntoView() {} }),
     },
     URL: DownloadURL, Blob, URLSearchParams, AbortController, DOMException, Error, Number, Date, performance,
@@ -108,7 +110,7 @@ function harness({ query = "?stock=US:AAPL&tab=overview", fetchImpl, cacheRead =
   };
   const text = () => JSON.stringify(output, (key, value) => typeof value === "function" ? undefined : value);
   render();
-  return { settle, replayEffects, unmount, requests, writes, find, nodes, text, exportCsv };
+  return { settle, replayEffects, unmount, requests, writes, find, nodes, text, exportCsv, title: () => title };
 }
 
 test("daily export marks estimates and never uses a filtered or nonexistent previous close", async context => {
@@ -168,6 +170,35 @@ test("recent queries persist after render and ordinary stock links do not announ
   assert.ok(page.find("./components/StockWorkspaceHeader"));
   assert.ok(page.writes.some(({ key, value }) => key === "ticklens.recent-stocks.v1" && value.includes("AAPL")));
   assert.doesNotMatch(page.text(), /已从分享链接恢复/);
+});
+
+test("the heading and document title recover a verified name when daily data only supplies the code", async context => {
+  for (const origin of ["watchlist", "financials", "wrong-market", "missing"]) {
+    const code = "600519";
+    const account = {
+      getItem(key) {
+        return origin === "watchlist" && key === "ticklens.watchlist.v1"
+          ? JSON.stringify([{ code, name: "贵州茅台", addedAt: "2026-12-01T00:00:00.000Z" }]) : null;
+      },
+      setItem() {}, removeItem() {},
+    };
+    const page = harness({ query: "?stock=600519&tab=financials", account, fetchImpl(endpoint) {
+      if (endpoint.includes("financials")) return jsonResponse({
+        ...libraries["./lib/financials"].emptyFinancialDataset(), code,
+        name: ["financials", "wrong-market"].includes(origin) ? "贵州茅台" : code,
+        valuationEvidence: { code, market: origin === "wrong-market" ? "US" : "CN" },
+        reports: [{ reportDate: "2026-06-30", revenue: 42 }],
+      });
+      if (endpoint.includes("news")) return textResponse("股票代码,情绪倾向,新闻标题,原文链接,情绪得分");
+      return textResponse(csv.replaceAll("AAPL", code).replaceAll("Apple", code));
+    } });
+    context.after(page.unmount);
+    await page.settle();
+    const named = origin === "financials" || origin === "watchlist";
+    assert.equal(page.find("./components/StockWorkspaceHeader").props.name, named ? "贵州茅台" : code);
+    assert.equal(page.title(), named ? "贵州茅台 · 600519 · TrendSight" : "600519 · TrendSight");
+    assert.equal(page.find("./components/SiteBanner").props.currentStockTab, "financials");
+  }
 });
 
 test("the overlay selector can follow or override the shared calculation benchmark independently", async context => {
@@ -309,6 +340,28 @@ test("failed stock refresh retains portfolio quote for display only, then retrie
   assert.match(header().status, /过期快照/);
   assert.equal(header().dayRange, null);
   assert.equal(intervals.has(3000), true);
+});
+
+test("美股页头区分常规盘报价的采集时段和当前扩展时段，不把旧夜盘价带入盘前", async (context) => {
+  context.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-31T09:20:00Z") });
+  const realtimeFeed = libraries["./lib/realtimeFeed"].createRealtimeFeed(async () => jsonResponse({
+    code: "AAPL", market: "US", price: 339.98, open: 331, high: 341, low: 330, volume: 10000, amount: 3399800,
+    date: "2026-12-30", time: "16:00:00", marketStatus: "夜盘时段", fetchedAt: "2026-12-31T08:40:00Z",
+    previousClose: 338, change: 1.98, changePct: 0.59, bids: [], asks: [], minuteCandles: [], source: "常规收盘夹具",
+    usExtended: { session: "夜盘时段", date: "2026-12-31", time: "03:35:00", price: 338.33, volumeVerified: false },
+  }));
+  const page = harness({ realtimeFeed });
+  context.after(page.unmount);
+  await page.settle();
+  await realtimeFeed.request({ market: "US", code: "AAPL" }, new AbortController().signal);
+  await page.settle();
+  const header = page.find("./components/StockWorkspaceHeader").props;
+  assert.match(header.status, /常规盘报价 · 采集时为夜盘时段/);
+  assert.doesNotMatch(header.status, /当前夜盘/);
+  assert.match(header.price, /339\.98/);
+  assert.equal(header.extended.session, "盘前");
+  assert.equal(header.extended.price, null);
+  assert.equal(header.extended.note, "本时段暂无可核验报价");
 });
 
 function failedSourceRetry(tree) {
@@ -988,4 +1041,34 @@ test("panning without a pointer keeps the OHLC ribbon on the last visible candle
   assert.equal(await date(), "2026-10-19");
   chart.props.onHover(null);
   assert.equal(await date(), "2026-10-20");
+});
+
+test("模型页离线合并连接错误，重试只读取待恢复的分支并留在模型页", async t => {
+  let connected = false;
+  const page = harness({
+    query: "?stock=600519&tab=models",
+    fetchImpl(endpoint) {
+      if (endpoint.includes("news")) return textResponse(articlesFor("600519"));
+      if (!connected) throw new Error("Failed to fetch");
+      if (endpoint.includes("financials")) return jsonResponse({
+        ...libraries["./lib/financials"].emptyFinancialDataset(), code: "600519", reports: [{ reportDate: "2026-06-30" }],
+      });
+      return textResponse(csv.replaceAll("AAPL", "600519"));
+    },
+  });
+  t.after(page.unmount);
+  await page.settle();
+  const first = initialScreen(page);
+  assert.doesNotMatch(first.text, /Failed to fetch/);
+  assert.equal(first.text.match(/上次网络请求未完成/g)?.length, 1);
+  assert.match(first.text, /日 K、基本面需手动重试，实时行情自动重试/);
+  assert.match(first.text, /舆情资讯.*已就绪/);
+  connected = true;
+  const before = page.requests.length;
+  first.retry.props.onClick();
+  await page.settle();
+  assert.deepEqual(page.requests.slice(before).map(row => row.endpoint).sort(), ["/api/local-stock-data", "/api/local-stock-financials"]);
+  assert.match(page.text(), /3\/3 项数据已就绪/);
+  assert.doesNotMatch(page.text(), /待手动重试|网络请求未完成|Failed to fetch/);
+  assert.equal(page.find("WorkspaceTabs").props.value, "models");
 });

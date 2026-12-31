@@ -19,7 +19,7 @@ export type ResearchPoolEntry = Pick<ScreenerOpportunity, "market" | "symbol" | 
 };
 
 /** Stored observations remain usable even when the latest market feed fails. */
-export default function ResearchPoolView({ entries, averageRisk, sector, dateLabel, onOpen, onEdit, onRemove, onRenew, onDiscover, latest, previous, feed, scope }: {
+export default function ResearchPoolView({ entries, averageRisk, sector, dateLabel, onOpen, onEdit, onRemove, onRenew, onDiscover, onReview, latest, previous, feed, scope }: {
   entries: ResearchPoolEntry[];
   averageRisk: number;
   sector: string;
@@ -29,6 +29,7 @@ export default function ResearchPoolView({ entries, averageRisk, sector, dateLab
   onRemove?: (entry: ResearchPoolEntry) => void;
   onRenew?: (entry: ResearchPoolEntry) => void;
   onDiscover?: () => void;
+  onReview?: (entry: ResearchPoolEntry, trigger: HTMLAnchorElement) => void;
   latest?: Map<string, ScreenerOpportunity>;
   feed?: ScreenerFeed;
   scope?: string;
@@ -60,7 +61,7 @@ export default function ResearchPoolView({ entries, averageRisk, sector, dateLab
               <small>{change}</small>
             </em>
         </>;
-        return <article key={routeKey} className={styles.poolEntry}>
+        return <article key={routeKey} className={styles.poolEntry} data-pool-key={`${item.market}:${item.symbol}`}>
           {researchOnly ? stock
             ? <button type="button" className={styles.poolIdentity} aria-label={`查看${item.name}机会详情`} onClick={() => onOpen(item)}>{title}</button>
             : <span className={styles.poolIdentity}>{title}</span>
@@ -83,7 +84,10 @@ export default function ResearchPoolView({ entries, averageRisk, sector, dateLab
           {!researchOnly && <ReviewEvents code={item.symbol} market={item.market} sector={item.sector} />}
           {onEdit ? <div>
             <button type="button" onClick={() => onEdit(item)}>编辑记录</button>
-            {!researchOnly && <Link href={`/review?compose=1&from=pool&stock=${encodeURIComponent(routeKey)}&name=${encodeURIComponent(item.name)}`}>转复盘</Link>}
+            {!researchOnly && <Link data-pool-review="" href={`/review?compose=1&from=pool&stock=${encodeURIComponent(routeKey)}&name=${encodeURIComponent(item.name)}`}
+              onClick={event => {
+                if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) onReview?.(item, event.currentTarget);
+              }}>转复盘</Link>}
             <button type="button" onClick={() => onRenew?.(item)}>续期 30 天</button>
             <button className={styles.destructive} type="button" onClick={() => onRemove?.(item)}>移出</button>
           </div> : null}

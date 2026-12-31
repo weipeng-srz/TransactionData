@@ -282,3 +282,13 @@ test("a flat miniature candle is centered and an incomplete neighbouring OHLC ba
   assert.match(unavailable, /K 线待更新/);
   assert.doesNotMatch(unavailable, /class="miniKline"/);
 });
+
+test("each watchlist row has just one visible position action, outside forecasting and details", () => {
+  for (const [holdings, text] of [[{}, "记持仓"], [props.holdings, "编辑持仓"]]) {
+    const html = renderToStaticMarkup(React.createElement(PortfolioStockList, { ...props, holdings, view: "watchlist" }));
+    assert.equal(html.match(/class="editPosition"/g)?.length, 1);
+    assert.match(html, new RegExp('class="rowActions"[^>]*><button class="editPosition"[^>]*>' + text + '</button>'));
+    assert.doesNotMatch(html.split('<details class="rowDetails">')[1], /记持仓|编辑持仓|添加持仓/);
+    assert.doesNotMatch(html, /调持仓|添加持仓/);
+  }
+});

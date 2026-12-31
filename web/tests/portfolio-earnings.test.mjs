@@ -8,6 +8,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 import * as security from "../app/lib/security.ts";
 import * as earnings from "../app/lib/portfolioEarnings.ts";
+import * as formatting from "../app/features/portfolio/formatting.ts";
+import * as navigation from "../app/lib/workspaceNavigation.ts";
 import {
   earningsCalendar, earningsDayReturn, earningsMarketDate,
   parseEarningsHistory, recordPortfolioEarnings, summarizeEarnings,
@@ -160,7 +162,8 @@ test("calendar aligns Monday first and includes leap days without inventing data
 
 const require = createRequire(import.meta.url);
 const source = readFileSync(new URL("../app/components/PortfolioEarnings.tsx", import.meta.url), "utf8");
-const modules = { "../lib/security": security, "../lib/portfolioEarnings": earnings, "./PortfolioEarnings.module.css": {} };
+const modules = { "../lib/security": security, "../lib/portfolioEarnings": earnings, "./PortfolioEarnings.module.css": {},
+  "../features/portfolio/formatting": formatting, "../lib/workspaceNavigation": navigation };
 const sandbox = { exports: {}, require: name => modules[name] ?? require(name) };
 vm.runInNewContext(ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },

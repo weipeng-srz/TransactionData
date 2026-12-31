@@ -10,6 +10,8 @@ export type PortfolioPresentationQuote = {
   priceReview?: import("./corporateActions.ts").PriceReview;
   realtimeFetch?: "loading" | "ready" | "error";
   quoteRefreshFailed?: boolean;
+  retainedClose?: { at: string; reason: string };
+  quoteKind?: "daily-close" | "daily-bar" | "delayed";
   status: "idle" | "loading" | "ready" | "error";
   price: number | null;
   previousClose?: number | null;
@@ -40,6 +42,10 @@ export type CurrencyExposure = {
 export type PortfolioPerformanceLead = {
   stockName: string;
   valuePct: number;
+  retained: boolean;
+  quoteDate: string;
+  quoteTime: string;
+  currency: StockCurrency;
 };
 
 export type PortfolioQuoteVerification = {
@@ -50,15 +56,12 @@ export type PortfolioQuoteVerification = {
 };
 
 export type PortfolioHoldingPerformanceLead = PortfolioPerformanceLead & {
-  currency: StockCurrency;
   shares: number;
   cost: number;
   price: number;
   marketValue: number;
   profit: number;
   dayChangePct: number | null;
-  quoteDate: string;
-  quoteTime: string;
   quoteSource: string;
   holdingUpdatedAt: string;
   verification: PortfolioQuoteVerification;
@@ -76,6 +79,7 @@ export type PortfolioInsightSummary = {
   tracked: number;
   ready: number;
   priced: number;
+  retained: number;
   failed: number;
   completionPct: number;
   latestUpdate: string;
@@ -151,9 +155,20 @@ export function buildPortfolioInsights(
     .map((quote) => `${quote.date}${quote.time ? ` ${quote.time}` : ""}`)
     .sort()
     .at(-1) ?? "";
-  const quoteVerifications = new Map(watchlist.map((stock) => {
+  // A retained close can pass the arithmetic checks on its own. Its raw
+  // request still failed or is pending, so never count it as a new check.
+  const retained = new Set<string>();
+  const quoteVerifications = new Map(watchlist.map((stock, index) => {
     const key = stockStorageKey(stock);
-    return [key, verifyPortfolioQuote(quotes[key])] as const;
+    const quote = quotes[key];
+    let verification = verifyPortfolioQuote(quote);
+    if (valuationPrice(quote) != null && (requests[index] !== "ready" || rawQuotes[key]?.quoteRefreshFailed || quote?.retainedClose)) {
+      retained.add(key);
+      verification = { status: "unavailable", passedChecks: 0, totalChecks: 3, issues: ["沿用旧报价，等待重新核验"] };
+    } else if (quote?.quoteKind === "daily-close" || quote?.quoteKind === "daily-bar") {
+      verification = { status: "unavailable", passedChecks: 0, totalChecks: 3, issues: ["日 K 回退待独立报价核验"] };
+    }
+    return [key, verification] as const;
   }));
   const validation: PortfolioValidationSummary = {
     verified: 0,
@@ -184,6 +199,7 @@ export function buildPortfolioInsights(
     if (!metrics) continue;
     currencyPositions[currency].push({
       stockName: stock.name,
+      retained: retained.has(key),
       currency,
       shares: holding.shares,
       cost: holding.cost,
@@ -219,9 +235,13 @@ export function buildPortfolioInsights(
     .filter((exposure): exposure is CurrencyExposure & { topWeightPct: number } => exposure.topWeightPct != null)
     .sort((left, right) => right.topWeightPct - left.topWeightPct)[0] ?? null;
   const movers = watchlist.flatMap((stock) => {
-    const quote = quotes[stockStorageKey(stock)];
+    const key = stockStorageKey(stock);
+    const quote = quotes[key];
     const changePct = valuationPrice(quote) == null ? null : quote?.changePct;
-    return changePct != null && Number.isFinite(changePct) ? [{ stockName: stock.name, valuePct: changePct }] : [];
+    return quote && changePct != null && Number.isFinite(changePct) ? [{
+      stockName: stock.name, valuePct: changePct, retained: retained.has(key),
+      quoteDate: quote.date, quoteTime: quote.time, currency: currencyOf(stock),
+    }] : [];
   });
   const strongestMove = [...movers].sort((left, right) => Math.abs(right.valuePct) - Math.abs(left.valuePct))[0] ?? null;
   const holdingPerformance = Object.values(currencyPositions).flat();
@@ -237,11 +257,10 @@ export function buildPortfolioInsights(
     const blocked = rows.findIndex((quote) => valuationPrice(quote) == null);
     nextAction = `${watchlist.length - priced} 只暂不可估值。先核对${watchlist[blocked].name}，${rows[blocked]?.priceReview?.issue || "有效报价待核验"}。`;
   }
-  else if (validation.warning || validation.partial) {
+  else if (validation.warning || validation.partial || validation.unavailable) {
     const reviewNames = validation.reviewStocks.slice(0, 2).join("、");
     nextAction = `先复核 ${reviewNames} 的行情时点、来源与涨跌复算，再使用收益结论。`;
   }
-  else if (!positioned) nextAction = "如需组合分析，先记录持股数与成本价；数据按账户保存到数据库。";
   else if (highestConcentration && highestConcentration.topWeightPct >= 60) {
     nextAction = `核验 ${highestConcentration.topStockName} 在${currencyName(highestConcentration.currency)}子组合中的集中风险。`;
   } else if (strongestMove && Math.abs(strongestMove.valuePct) >= 3) {
@@ -252,6 +271,7 @@ export function buildPortfolioInsights(
     tracked: watchlist.length,
     ready,
     priced,
+    retained: retained.size,
     failed,
     completionPct: watchlist.length ? Math.round((ready / watchlist.length) * 100) : 0,
     latestUpdate,

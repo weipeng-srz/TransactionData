@@ -1,5 +1,7 @@
 # TrendSight 手机体验优化产品说明
 
+后续跨页面调整见[十角色优化需求](isolated-optimization-prd-2026-12-31.md)。其中 R12、R19、R20、R47、R54 和 R55 分别覆盖遮挡、图表、透视、分享、访客字标及复盘入口。以下保留原有 50 项说明。
+
 日期：2026-10-13。需求范围：手机端操作体验；覆盖 [功能地图](code-map.md) 的 F01–F13。本文与 [测试方案](mobile-ux-test-plan.md) 一一对应，执行结果由 [验收记录](mobile-ux-acceptance.md) 保存。
 
 ## 目标与边界

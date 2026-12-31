@@ -58,7 +58,8 @@
 .prices small { color: var(--apple-secondary); font-size: 12px; line-height: 1.5; text-wrap: balance; }
 .extended { padding-inline-start: 16px; border-inline-start: 1px solid var(--apple-border); }
 .extended > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; color: var(--teal); font-size: 13px; }
-.extended strong { font-size: 21px; font-weight: 650; }
+.extended strong { color: var(--apple-text); font-size: 21px; font-weight: 650; }
+.extended > div > small { font-weight: 600; white-space: nowrap; }
 /* Two 220px quotes and their gap. A long fund name can leave less room even on desktop. */
 @container stock-quotes (width < 458px) {
   .extended { padding: 8px 0 0; border: 0; border-top: 1px solid var(--apple-border); }
@@ -382,6 +383,18 @@
 /* The professional backtest card still has legacy page-level grid coordinates. */
 .models > :is(:global(.next-day-card), :global(.backtest-card), :global(.advanced-research-panel)) { min-width: 0; grid-area: auto; margin-top: 0; }
 .newsSummary { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; font-size: 12px; }
+.priceNewsFilter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  grid-column: 1 / -1;
+  justify-self: end;
+  min-height: 44px;
+  color: var(--apple-text);
+  cursor: pointer;
+  font-size: 14px;
+}
+.priceNewsFilter input { inline-size: 18px; block-size: 18px; accent-color: var(--apple-accent); }
 .newsSources { margin-top: 10px; font-size: 12px; color: var(--apple-secondary); }
 .newsSources summary { width: fit-content; cursor: pointer; color: var(--apple-accent); padding-block: 5px; font-size: 13px; }
 .newsSources p { margin: 6px 0; font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; }
