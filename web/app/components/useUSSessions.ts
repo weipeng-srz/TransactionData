@@ -4,10 +4,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { providerOk, readBoundedText } from "../lib/boundedText.ts";
 import { createRequestDeadline } from "../lib/requestDeadline.ts";
 import { usStockSymbolPattern } from "../lib/security.ts";
-import { validSessionBar } from "../lib/usSessionClock.ts";
-import type { USSessionData } from "../lib/usSessionTypes.ts";
+import { civilMinute, latestPeriods, validSessionBar } from "../lib/usSessionClock.ts";
+import { sessionNames, type USSession, type USSessionData } from "../lib/usSessionTypes.ts";
 
-type SessionState = { code: string; data: USSessionData | null; loading: boolean; error: string };
+type SessionView = USSessionData & { retained?: Partial<Record<USSession, string>> };
+type SessionState = { code: string; data: SessionView | null; loading: boolean; error: string };
 const invalid = "时段行情未通过核验，请刷新重试。";
 const timeout = "时段行情请求超时，请稍后重试。";
 
@@ -26,12 +27,44 @@ async function readUSSessionData(code: string, signal: AbortSignal): Promise<USS
     || data.issues.some(item => typeof item !== "string" || item.length > 512)) throw new Error(invalid);
   const asOf = new Date(data.asOf);
   if (!(asOf.valueOf() <= Date.now()) || asOf.toISOString() !== data.asOf.replace(/(:\d\d)Z$/, "$1.000Z")) throw new Error(invalid);
+  const periods = latestPeriods(asOf);
+  const sources = new Map<string, string>();
   let end = 0;
   for (const bar of data.bars) {
-    if (!validSessionBar(bar, asOf, code) || Date.parse(bar.at) < end) throw new Error(invalid);
+    if (!validSessionBar(bar, asOf, code) || Date.parse(bar.at) < end || bar.minutes !== 5) throw new Error(invalid);
+    const start = civilMinute(bar.date, bar.time), period = periods.get(bar.session);
+    if (!period || start % 5 || start < period.start || start + 5 > period.end
+      || (sources.has(bar.session) && sources.get(bar.session) !== bar.source)) throw new Error(invalid);
+    sources.set(bar.session, bar.source);
     end = Date.parse(bar.at) + bar.minutes * 60_000;
   }
+  if ("retained" in data || (data.unavailable !== undefined && (!Array.isArray(data.unavailable)
+    || data.unavailable.length > 4 || data.unavailable.some(key => typeof key !== "string"
+      || !Object.hasOwn(sessionNames, key) || sources.has(key))))) throw new Error(invalid);
   return data;
+}
+
+// A partial outage may hide an entire venue while other feeds keep working.
+// Never roll the age forward, carry a prior trading session or overwrite an
+// authoritative empty response. This view lives only in the expanded panel.
+function retainUnavailable(next: USSessionData, prior: SessionView | null): SessionView {
+  if (!next.unavailable?.length || prior?.code !== next.code) return next;
+  const periods = latestPeriods(new Date(next.asOf));
+  const retained: Partial<Record<USSession, string>> = {};
+  const bars = [...next.bars];
+  for (const key of new Set(next.unavailable)) {
+    const stamp = prior.retained?.[key] ?? prior.asOf;
+    const period = periods.get(key);
+    if (!period || Date.parse(next.asOf) - Date.parse(stamp) > 180_000) continue;
+    const old = prior.bars.filter(bar => bar.session === key && civilMinute(bar.date, bar.time) >= period.start);
+    if (old.length) {
+      retained[key] = stamp;
+      bars.push(...old);
+    }
+  }
+  if (bars.length === next.bars.length) return next;
+  bars.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  return { ...next, bars, retained };
 }
 
 /** One outstanding fetch and one retry timer per expanded panel. */
@@ -39,7 +72,7 @@ export function watchUSSessions(code: string, publish: (state: SessionState) => 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let active: ReturnType<typeof createRequestDeadline> | undefined;
   let disposed = false;
-  let data: USSessionData | null = null;
+  let data: SessionView | null = null;
 
   function pause() {
     clearTimeout(timer);
@@ -56,7 +89,7 @@ export function watchUSSessions(code: string, publish: (state: SessionState) => 
       const next = await request.run(() => readUSSessionData(code, request.signal));
       if (request !== active) return;
       if (data && Date.parse(next.asOf) < Date.parse(data.asOf)) throw new Error(invalid);
-      data = next;
+      data = retainUnavailable(next, data);
       publish({ code, data, loading: false, error: "" });
     } catch (error) {
       if (request !== active) return;

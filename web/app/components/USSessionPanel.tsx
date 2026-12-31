@@ -2,6 +2,7 @@
 
 import { useId, useMemo, useState } from "react";
 import { exchangeClock } from "../lib/quoteEvidence";
+import { latestPeriods } from "../lib/usSessionClock";
 import { sessionNames, type USSession, type USSessionBar } from "../lib/usSessionTypes";
 import USSessionChart from "./USSessionChart";
 import USSessionDetail from "./USSessionDetail";
@@ -10,6 +11,7 @@ import styles from "./USSessionPanel.module.css";
 
 const sessions = Object.keys(sessionNames) as USSession[];
 const filters = { all: "全部", ...sessionNames };
+const shares = new Intl.NumberFormat("en-US");
 type Filter = keyof typeof filters;
 
 export default function USSessionPanel({ code, recovery = false }: { code: string; recovery?: boolean }) {
@@ -25,6 +27,19 @@ export default function USSessionPanel({ code, recovery = false }: { code: strin
     for (const bar of all) bySession[bar.session].push(bar);
     return bySession;
   }, [snapshot]);
+  const coverage = useMemo(() => {
+    if (!snapshot) return [];
+    const elapsed = latestPeriods(new Date(snapshot.asOf));
+    return sessions.map(key => {
+      const rows = groups[key], period = elapsed.get(key);
+      const volume = rows.reduce((total, row) => total + row.volume, 0);
+      const prior = snapshot.retained?.[key];
+      const old = prior && exchangeClock("US", new Date(prior));
+      return { key, count: rows.length, slots: period && Math.floor(period.elapsed / 5),
+        old, source: rows[0]?.source ?? (snapshot.unavailable?.includes(key) ? "来源暂不可用" : undefined),
+        volume: rows.length && Number.isSafeInteger(volume) ? shares.format(volume) + " 股" : "—" };
+    });
+  }, [snapshot, groups]);
   const bars = groups[filter];
   const missing = sessions.filter(session => !groups[session].length);
   // Only historical selections are pinned. Returning to the last bar resumes tracking.
@@ -78,6 +93,20 @@ export default function USSessionPanel({ code, recovery = false }: { code: strin
         <span>{filters[filter]} · {bars.length} 根{periods.length > 0 && " · " + periods.join(" / ") + " 分钟"}</span>
       </div>}
       {error && <p className={styles.warning} role="alert">{error}{snapshot && " 当前显示上次成功获取的记录。"}</p>}
+      {snapshot && <div className={styles.coverage}>
+        <div className={styles.caption}>已获 K 线 / 已结束的 5 分钟区间 · 成交量仅合计已获记录</div>
+        <dl className={styles.totals} aria-label="各时段 K 线覆盖与成交量">
+          {coverage.map(({ key, count, slots, source, volume, old }) => <div key={key} data-active={filter === key}>
+            <dt>{sessionNames[key]} <span>{count} / {slots ?? "—"}</span></dt>
+            <dd>{volume}</dd>
+            <dd>{source ?? (slots === 0 ? "首根未结束" : "暂无可核验记录")}</dd>
+            {old && <dd className={styles.retained}>沿用美东 {old.date} {old.time}</dd>}
+          </div>)}
+        </dl>
+      </div>}
+      {snapshot?.retained && <p className={styles.warning} role="status">
+        {sessions.filter(key => snapshot.retained?.[key]).map(key => sessionNames[key]).join("、")}来源暂不可用，沿用上次采集的同场记录。
+      </p>}
       {bar ? <>
         <USSessionDetail bar={bar} />
         <USSessionChart key={code + filter} bars={bars} selected={index < 0 ? undefined : index}
@@ -90,10 +119,10 @@ export default function USSessionPanel({ code, recovery = false }: { code: strin
         {missing.map(session => sessionNames[session]).join("、")}暂无可核验的 K 线。
       </p>}
       {!!snapshot?.issues.length && <details className={styles.issues}>
-        <summary>数据来源与缺口 · {snapshot.issues.length} 项</summary>
+        <summary>数据来源、量价核对与缺口 · {snapshot.issues.length} 项</summary>
         <ul>{snapshot.issues.map((issue, i) => <li key={i}>{issue}</li>)}</ul>
       </details>}
-      <p className={styles.note}>各时段取最近一场，可能跨日。美东时间标注每根 K 线的起点，只展示已结束且有量的区间，缺口不补价。数据源可能修订历史值。
+      <p className={styles.note}>各时段取最近一场，可能跨日。美东时间标注每根 K 线的起点，只展示已结束且有量的区间，缺口不补价。单源成交量可能只覆盖部分场所，空档不能认定为零成交。
         5 分钟 K 仅供查看，不参与估值、收益或交易信号。常规盘 1 分钟 K 按结束时间标注，不能用本图补缺或确认收盘。</p>
     </div>}
   </section>;

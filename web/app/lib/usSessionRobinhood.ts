@@ -7,6 +7,7 @@ import type { USSessionBar } from "./usSessionTypes.ts";
 const minutes = 5;
 const labels = { pre: "pre", regular: "reg", post: "post", overnight: "overnight" };
 let retryAt = 0;
+class Unavailable extends Error {}
 
 function price(value: unknown) {
   return typeof value === "string" && /^\d{1,10}(?:\.\d{1,8})?$/.test(value) ? Number(value) : NaN;
@@ -14,12 +15,12 @@ function price(value: unknown) {
 
 // The 24_5 equity feed reports interval *starts*. Its 24_7 counterpart
 // uses placeholder prices during equity overnight hours, even for active names.
-export function parseRobinhoodSessions(payload: unknown, code: string, now: Date): USSessionBar[] {
+export function parseRobinhoodSessions(payload: unknown, code: string, now: Date, span: "day" | "week" = "day"): USSessionBar[] {
   const data = payload as Record<string, unknown> | null;
   if (typeof code !== "string" || !usStockSymbolPattern.test(code) || data?.symbol !== code
     || (data.currency !== undefined && data.currency !== "USD")
-    || data.interval !== "5minute" || data.span !== "day" || data.bounds !== "24_5"
-    || !Array.isArray(data.historicals) || data.historicals.length > 300) {
+    || data.interval !== "5minute" || data.span !== span || data.bounds !== "24_5"
+    || !Array.isArray(data.historicals) || data.historicals.length > (span === "week" ? 2100 : 300)) {
     throw new Error("Robinhood 证券或时段口径不符");
   }
   const id = data.InstrumentID;
@@ -38,7 +39,7 @@ export function parseRobinhoodSessions(payload: unknown, code: string, now: Date
     if (!local || start.toISOString().slice(0, 19) !== row.begins_at.slice(0, 19)
       || row.session !== labels[local.session]) continue;
     const bar: USSessionBar = {
-      ...local, minutes, source: "Robinhood", at: start.toISOString(), volume: row.volume,
+      ...local, minutes, source: span === "week" ? "Robinhood（周窗口）" : "Robinhood", at: start.toISOString(), volume: row.volume,
       open: price(row.open_price), high: price(row.high_price), low: price(row.low_price), close: price(row.close_price),
     };
     if (!validSessionBar(bar, now, code)) continue;
@@ -52,19 +53,21 @@ export function parseRobinhoodSessions(payload: unknown, code: string, now: Date
   return Array.from(bars.values()).sort((a, b) => a.at.localeCompare(b.at));
 }
 
-export async function fetchRobinhoodSessions(code: string, signal: AbortSignal, now: Date): Promise<USSessionBar[]> {
+export async function fetchRobinhoodSessions(code: string, signal: AbortSignal, now: Date, span: "day" | "week" = "day"): Promise<USSessionBar[]> {
   signal.throwIfAborted();
   if (typeof code !== "string" || !usStockSymbolPattern.test(code)) throw new Error("美股代码无效");
   if (Date.now() < retryAt) throw new Error("Robinhood 暂时限流");
   const url = "https://api.robinhood.com/marketdata/historicals/" + encodeURIComponent(code)
-    + "/?interval=5minute&span=day&bounds=24_5";
-  const deadline = createRequestDeadline(signal, 5_000);
+    + "/?interval=5minute&span=" + span + "&bounds=24_5";
+  // Leave room for both recovery and the independent 1.9s Yahoo deadline.
+  const deadline = createRequestDeadline(signal, span === "week" ? 2200 : 3500);
   try {
     return await deadline.run(async () => {
       const response = await fetch(url, {
         cache: "no-store", signal: deadline.signal, redirect: "manual", headers: { Accept: "application/json" },
       });
       if (!providerOk(response)) {
+        if (response.status >= 500) throw new Unavailable("Robinhood 暂无可用行情");
         if (response.status === 429) {
           const delay = response.headers.get("Retry-After");
           const seconds = delay && /^\d+$/.test(delay) ? Math.max(1, Math.min(60, Number(delay))) : 15;
@@ -72,8 +75,21 @@ export async function fetchRobinhoodSessions(code: string, signal: AbortSignal, 
         }
         throw new Error("Robinhood 暂无可用行情");
       }
-      const body = await readProviderText(response, 128 * 1024, deadline.signal);
-      return parseRobinhoodSessions(JSON.parse(body), code, now);
+      const body = await readProviderText(response, (span === "week" ? 640 : 128) * 1024, deadline.signal);
+      return parseRobinhoodSessions(JSON.parse(body), code, now, span);
     });
   } finally { deadline.dispose(); }
+}
+
+// A different historical window can survive a transient failure of the day
+// endpoint. A denial, rate limit or bad identity must never trigger a retry.
+export async function fetchRobinhoodWithRecovery(code: string, signal: AbortSignal, now: Date) {
+  try {
+    return await fetchRobinhoodSessions(code, signal, now);
+  } catch (error) {
+    signal.throwIfAborted();
+    if (!(error instanceof Unavailable || error instanceof TypeError
+      || (error instanceof Error && error.name === "TimeoutError"))) throw error;
+    return fetchRobinhoodSessions(code, signal, now, "week");
+  }
 }

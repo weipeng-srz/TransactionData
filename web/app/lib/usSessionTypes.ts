@@ -10,4 +10,6 @@ export type USSessionBar = {
 export type USSessionData = {
   code: string; asOf: string; bars: USSessionBar[];
   issues: string[];
+  /** No provider for this session returned a usable response, even an empty one. */
+  unavailable?: USSession[];
 };

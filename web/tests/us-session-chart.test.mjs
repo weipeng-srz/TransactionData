@@ -6,6 +6,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import * as viewport from "../app/lib/klineViewport.ts";
 import * as sessions from "../app/lib/usSessionTypes.ts";
+import * as sessionClock from "../app/lib/usSessionClock.ts";
 import { exchangeClock } from "../app/lib/quoteEvidence.ts";
 
 const require = createRequire(import.meta.url);
@@ -47,11 +48,16 @@ test("US chart tracks new bars after End or 回到最新 and keeps historical in
   const data = { code: "TEST", bars: bars.slice(0, 20), asOf: "2026-12-30T17:00:00Z", issues: [] };
   const chart = mount("USSessionChart", { "../lib/klineViewport": viewport });
   const panel = mount("USSessionPanel", {
+    "../lib/usSessionClock": sessionClock,
     "../lib/quoteEvidence": { exchangeClock }, "./useUSSessions": { useUSSessions: () => ({ data }) },
     "./USSessionChart": { default: chart }, "./USSessionDetail": { default: () => null },
   });
   const render = () => panel({ code: data.code });
   find(render(), node => node.props["aria-expanded"] === false).onClick();
+  const totals = () => find(render(), node => node.props["aria-label"] === "各时段 K 线覆盖与成交量").children;
+  assert.equal(totals()[0].props.children[1].props.children, "—");
+  assert.equal(totals()[2].props.children[1].props.children, "200 股");
+  assert.equal(totals()[2].props.children[0].props.children[2].props.children.join(""), "20 / 30");
   const view = () => chart(find(render(), node => node.type === chart));
   const slider = () => find(view(), node => node.props.role === "slider");
   const window = () => find(view(), node => node.props.type === "range");
@@ -64,6 +70,7 @@ test("US chart tracks new bars after End or 回到最新 and keeps historical in
   press("Home");
   press("ArrowRight");
   data.bars = bars.slice(0, 21);
+  assert.equal(totals()[2].props.children[1].props.children, "210 股");
   assert.equal(position(), 2);
   latest().onClick();
   assert.equal(position(), 21);

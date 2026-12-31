@@ -6,7 +6,7 @@
 
 ## 查看行情
 
-首次展开默认显示「全部」。点「夜盘」「盘前」「盘中」或「盘后」可只看一段。按钮上的数字是已取得的 K 线根数。切换后选中该时段的最后一根。[单根详情](../web/app/components/USSessionDetail.tsx)列出美东日期、起始时间、周期、开高低收（美元）、成交量（股）和来源。面板顶部的采集时间只说明数据截至何时。
+首次展开默认显示「全部」。点「夜盘」「盘前」「盘中」或「盘后」可只看一段。按钮上的数字是已取得的 K 线根数。下方各场分别显示已获根数、已结束的 5 分钟区间数、已获成交股数及来源。比如「13 / 78」表示 78 个时间格中取得 13 根，股数只合计这 13 根。没有合格记录时成交量显示「—」。即使分子等于分母，也不能据此确认覆盖所有成交场所。切换后选中该时段的最后一根。[单根详情](../web/app/components/USSessionDetail.tsx)列出美东日期、起始时间、周期、开高低收（美元）、成交量（股）和来源。面板顶部的采集时间只说明数据截至何时。
 
 | 操作 | 触控和鼠标 | 键盘与滚轮 |
 | --- | --- | --- |
@@ -15,9 +15,9 @@
 | 平移 | 放大后拖动下方滑杆 | 按住 `Shift` 滚动 |
 | 浏览页面 | 纵向滑动 | 直接滚动 |
 
-点「刷新」重新取数。面板展开且页面可见时，每次请求结束后约 60 秒再取一次，隐藏页面或收起面板会停止轮询。历史选点按时间固定。选末根、按 End 或点「回到最新」会恢复跟随新 K 线并保留缩放。采集时间采用美东时间。请求失败若保留同证券上次成功的数据，界面会标出上次采集时间。
+点「刷新」重新取数。面板展开且页面可见时，每次请求结束后约 60 秒再取一次，隐藏页面或收起面板会停止轮询。历史选点按时间固定。选末根、按 End 或点「回到最新」会恢复跟随新 K 线并保留缩放。采集时间采用美东时间。请求整体失败时标出同证券上次采集时间。仅部分时段的全部来源失败时，面板只在同股同场内沿用原采集时点距本轮截止不超过 3 分钟的记录，并标注各自的美东原时点。刷新不会延长该期限。换场、收到有效空结果或收起面板都会结束沿用。
 
-**怎样判断缺口**　[图中](../web/app/components/USSessionChart.tsx)每根等宽，底部短线和「间隔」计数提示当前视窗中相邻 K 线的时间不连续。两根相邻的 K 线可能相隔数小时。休市、无量、数据源未覆盖或记录未通过核验都可能留下空档。某个时段为 0 根时，可展开「数据来源与缺口」查看已有说明。空档不补价格，也不能据此认定没有成交。
+**怎样判断缺口**　[图中](../web/app/components/USSessionChart.tsx)每根等宽，底部短线和「间隔」计数提示当前视窗中相邻 K 线的时间不连续。两根相邻的 K 线可能相隔数小时。休市、无量、数据源未覆盖或记录未通过核验都可能留下空档。展开「数据来源、量价核对与缺口」可查看缺失原因和不同来源对同一批区间的成交量。空档不补价格，也不能据此认定没有成交。
 
 ## 时间与归属
 
@@ -46,30 +46,42 @@
 
 ## 接口与核验
 
-同域请求 [`GET /api/us-sessions?code=TSLA`](../web/app/api/us-sessions/route.ts) 只接受一个 `code` 参数。使用大写美股代码，如 `TSLA`，无需持仓键前缀。响应为 `Cache-Control: no-store`，只传输公开行情。字段以[数据类型](../web/app/lib/usSessionTypes.ts)为准。
+同域请求 [`GET /api/us-sessions?code=TSLA`](../web/app/api/us-sessions/route.ts) 只接受一个 `code` 参数。使用大写美股代码，如 `TSLA`，无需持仓键前缀。响应为 `Cache-Control: no-store`，不传输上游凭据或账户信息。字段以[数据类型](../web/app/lib/usSessionTypes.ts)为准。
 
 | 字段 | 含义 |
 | --- | --- |
 | `code`、`asOf` | 请求证券和本次数据的 UTC 截止时刻 |
 | `bars`、`issues` | 按时间排列的 K 线数组和来源、异常提示列表。成功响应允许空数组 |
+| `unavailable`（可选） | 已经过至少一个完整区间、但没有一个适用来源成功响应的时段名数组。上游正常返回空场时不标记。响应本身不含前端沿用的旧记录 |
 | `at`、`date`、`time` | 同一根 K 线的 UTC 起点、美东自然日和美东时分 |
 | `session`、`minutes`、`source` | 时段标识 `overnight`、`pre`、`regular` 或 `post`，区间分钟数及数据来源 |
 | `open`、`high`、`low`、`close`、`volume` | 开高低收均为正数，最高最低覆盖开收，成交股数为正整数 |
 
-只接收截止时刻已经结束且完全位于同一时段的 K 线。形成中、插值、零量、已知撤销区间和不合格的时间或价量记录不得展示。[浏览器读取](../web/app/components/useUSSessions.ts)还会检查证券、时序和区间重叠，拒绝采集时点倒退的响应。
+只接收截止时刻已经结束且完全位于同一时段的 K 线。形成中、插值、零量、已知撤销区间和不合格的时间或价量记录不得展示。[浏览器读取](../web/app/components/useUSSessions.ts)与服务端共用最近场次划分，拒收串股、跨场、非 5 分钟网格、区间重叠、同场混源以及采集时点倒退的响应。
 
 请求参数异常返回 400，请求取消返回 499，所有已尝试的数据源均失败或路由处理异常返回 502，路由超时返回 504。数据源正常返回但没有有效成交记录时，接口返回 200 和空列表，前端按本次结果显示缺口。
 
 ### 数据来源与降级
 
-- [Robinhood 适配器](../web/app/lib/usSessionRobinhood.ts)读取滚动一天的 5 分钟数据，要求 `bounds=24_5`、`interpolated=false`，源端时段须与本地日历一致。同刻量价冲突时丢弃该批来源。示例见 [TSLA 源端查询](https://api.robinhood.com/marketdata/historicals/TSLA/?interval=5minute&span=day&bounds=24_5)。
-- 最近一场盘中已开始至少 5 分钟且主源没有该场有效记录，才在剩余时限内尝试 [Yahoo Finance](../web/app/lib/usSessionYahoo.ts)。仅接收经核对的盘前、盘中和盘后 5 分钟 K 线。按整场选源，已有该场数据时不跨源补零散缺口。
-- [服务端](../web/app/lib/usSessionService.ts)采集总时限 8 秒。在同一分钟内，Worker 可按证券复用不足 10 秒的已完成结果，保留原 `asOf`。当正在交易的时段已有数据、最后一根的结束时间落后至少 20 分钟时，在 `issues` 中单列提醒。
+[选源服务](../web/app/lib/usSessionService.ts)按整场比较。备用源可接管空场。已有记录时，候选须覆盖所有原时点且增加根数，同刻两根的高低价区间不相交且间距超过较低区间最高价的 1% 时不切换。1% 是本图的异常保护阈值。覆盖相同时保留原源，已开启的授权源可在通过同样价格检查后优先，夜盘同覆盖时优先 BOATS。任一场只取一套 OHLCV，绝不把多源成交量相加，也不按成交量大小选源。
+
+- [Robinhood](../web/app/lib/usSessionRobinhood.ts)读取滚动一天的 5 分钟数据，要求 `bounds=24_5`、`interpolated=false` 和时段一致。同刻量价冲突拒绝整批。网络错误、超时或 5xx 时仅再查一次同源周窗口，仍筛选最近场次。拒绝访问、限流或证券不匹配时不重试。示例见 [TSLA 公开查询](https://api.robinhood.com/marketdata/historicals/TSLA/?interval=5minute&span=day&bounds=24_5)。
+- [新浪美股](../web/app/lib/usSessionSina.ts)在最近一场常规盘已有完整区间时并行读取 5 分钟 K。按请求证券校验 JSONP 外壳及行内显式标识。上游通常不逐行返回代码，回调名只证明请求对应关系。美东结束时标回退 5 分钟，按夏令时、冬令时和提前收盘日复核。即使根数相同，场所覆盖或拍卖归属等差异仍可能造成量差。
+- 盘前、盘中或盘后任一场有未覆盖的完整区间时，尝试 [Yahoo Finance](../web/app/lib/usSessionYahoo.ts) 的 5 日窗口。只采纳当前目标场次。当地访问失败或扩展时段只返回零量时可能没有补充。
+- [Alpaca](../web/app/lib/usSessionAlpaca.ts) 默认关闭。启用后独立请求 [SIP 与 BOATS 的原始 5 分钟历史数据](https://docs.alpaca.markets/us/reference/stockbars)，禁用复权和曾用名映射。使用包含终点的查询时扣除末端 1 毫秒，翻页不完整时不采用该批。延迟模式按已结束至少 15 分钟的区间截取，来源名标延迟。[SIP 夜间交易所数据](https://docs.alpaca.markets/us/docs/nms-exchanges-235-overnight-dec-6-2026-faq)从 2026-12-06 美东 21:00 起按交易日开放，[BOATS](https://docs.alpaca.markets/us/docs/245-trading-for-trading-api) 夜间从 20:00 起。两者分别代表不同场所。配置和展示授权见 [Web 指南](../web/README.md#日常命令)。
+
+服务总时限 8 秒。Robinhood 日窗口 3.5 秒、备用周窗口 2.2 秒，新浪 2.2 秒，授权源各 3 秒，Yahoo 1.9 秒。各次请求与取消独立。Worker 在同一分钟内按证券与授权模式复用不足 10 秒的已完成成功快照，保留原 `asOf`。首根未结束与无可核记录分别说明。交易中的时段已有数据但末根结束时间落后至少 20 分钟时提示。量差只比较同刻区间，详情中的两源小计可能与各自整场总量不同。
+
+### 行业来源对照
+
+[Databento](https://databento.com/overnight-equities) 提供交易所和 Blue Ocean 的分场所数据，适合需要逐笔复核和独立归档的部署。[Massive](https://massive.com/knowledge-base/article/does-massive-offer-pre-market-and-after-hours-data) 提供扩展时段聚合，部分只有零股交易的区间可能没有 K 线。两者本次只作选型对照。选用 Alpaca 作为可选授权源是因为同一历史接口能明确指定 SIP 和 BOATS，适配现有 5 分钟请求。单一场所的量、延迟行情和全市场成交量不能等同。
 
 ### 验证
 
 在 `web/` 运行 `node --experimental-strip-types --test tests/{stock-chart-evidence,us-session-isolation}.test.mjs`。用[分时面板回归](../web/tests/stock-chart-evidence.test.mjs)核对前一交易日、异价、缺口和日 K 备用价，用[隔离回归](../web/tests/us-session-isolation.test.mjs)验证正常及提前收盘时，与常规末分钟同价且时间标签相同的 5 分钟盘后 K 仍不能确认分钟信号。
 
-在 `web/` 运行 `node --experimental-strip-types --test tests/us-session-*.test.mjs`。重点复查[时段边界与夏令时](../web/tests/us-session-clock.test.mjs)、[Robinhood 非插值记录](../web/tests/us-session-robinhood.test.mjs)、[Yahoo Finance 身份和时段](../web/tests/us-session-yahoo.test.mjs)、[跨日分组与去重](../web/tests/us-session-service.test.mjs)、[请求与重试](../web/tests/us-session-client.test.mjs)、[接口输入](../web/tests/us-session-api.test.mjs)和[信号隔离](../web/tests/us-session-isolation.test.mjs)。
+在 `web/` 运行 `node --experimental-strip-types --test tests/us-session-*.test.mjs`。重点复查[新增来源、授权与重试](../web/tests/us-session-providers.test.mjs)、[时段边界与夏令时](../web/tests/us-session-clock.test.mjs)、[Robinhood 非插值记录](../web/tests/us-session-robinhood.test.mjs)、[Yahoo Finance 身份和时段](../web/tests/us-session-yahoo.test.mjs)、[跨日分组与去重](../web/tests/us-session-service.test.mjs)、[请求与重试](../web/tests/us-session-client.test.mjs)、[接口输入](../web/tests/us-session-api.test.mjs)和[信号隔离](../web/tests/us-session-isolation.test.mjs)。
+
+打包后在 `web/` 运行 `TRENDSIGHT_E2E_CHROME=1 pnpm test:e2e us-sessions.spec.mjs`，用[离线浏览器回归](../web/e2e/us-sessions.spec.mjs)复核桌面、小屏、跨午夜股数、切换时段不重复请求、单场中断与空结果恢复。
 
 2026-12-31 美东 01:43，直接调用本地源码中的 GET 处理器读取公开行情。TSLA 的夜盘、盘前、盘中、盘后分别返回 68、66、78、48 根，合计 260 根。AXTC 分别返回 0、1、9、1 根，接口报告夜盘缺失和其余时段空档。这是当次观测，随时间、证券和来源可用性变化。

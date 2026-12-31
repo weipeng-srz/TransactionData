@@ -39,7 +39,7 @@ export function parseYahooSessions(data: YahooChart, code: string, now: Date): U
     throw new Error("Yahoo Finance 证券、币种或时间口径不符");
   }
   const quotes = indicators?.quote;
-  if (!Array.isArray(timestamp) || timestamp.length > 193 || !Array.isArray(quotes) || quotes.length !== 1
+  if (!Array.isArray(timestamp) || timestamp.length > 1500 || !Array.isArray(quotes) || quotes.length !== 1
     || fields.some(field => !Array.isArray(quotes[0]?.[field]) || quotes[0][field]?.length !== timestamp.length)) {
     throw new Error("Yahoo Finance 分钟数据列不完整");
   }
@@ -68,7 +68,7 @@ export function parseYahooSessions(data: YahooChart, code: string, now: Date): U
 export async function fetchYahooSessions(code: string, signal: AbortSignal, now: Date): Promise<USSessionBar[]> {
   signal.throwIfAborted();
   const url = "https://query1.finance.yahoo.com/v8/finance/chart/" + encodeURIComponent(yahooSymbol(code))
-    + "?range=1d&interval=5m&includePrePost=true";
+    + "?range=5d&interval=5m&includePrePost=true";
   if (Date.now() < retryAt) throw new Error("Yahoo Finance 暂停重试");
   const guard = createRequestDeadline(signal, 1900);
   try {

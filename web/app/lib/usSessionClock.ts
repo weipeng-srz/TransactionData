@@ -1,9 +1,43 @@
-import { equitySessionLabel } from "./equitySessions.ts";
+import { clockMinuteOfDay } from "./cnTradingSession.ts";
+import { equitySessionClose, equitySessionLabel, getHoldingDailySession, previousEquitySessions } from "./equitySessions.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import { cancelledUSPrint } from "./usMinuteSession.ts";
 import type { USSession, USSessionBar } from "./usSessionTypes.ts";
 
 const minute = 60_000;
+
+export type Period = { start: number; end: number; elapsed: number };
+
+// Compare New York civil dates and minutes, never reinterpret an exchange
+// timestamp as UTC. All actual instants and bar durations remain in UTC.
+export function civilMinute(date: string, time: string) {
+  return Date.parse(date) / minute + clockMinuteOfDay(time)!;
+}
+
+export function latestPeriods(now: Date) {
+  const session = getHoldingDailySession("US", now);
+  const result = new Map<USSession, Period>();
+  if (!session) return result;
+  const { date, localDate, localTime } = session;
+  const current = civilMinute(localDate, localTime);
+  const tomorrow = new Date(Date.parse(localDate) + 86_400_000).toISOString().slice(0, 10);
+  // Keep the latest *started* occurrence of each session. A rolling 24-hour
+  // response often includes parts of two different overnight sessions.
+  function add(key: USSession, start: number, end: number) {
+    if (current >= start) result.set(key, { start, end, elapsed: Math.min(end, current) - start });
+  }
+  for (const day of [...previousEquitySessions("US", date, 1), date, tomorrow]) {
+    const close = equitySessionClose("US", day);
+    if (!close) continue;
+    const midnight = Date.parse(day) / minute;
+    const bell = civilMinute(day, close);
+    add("overnight", midnight - 240, midnight + 240);
+    add("pre", midnight + 240, midnight + 570);
+    add("regular", midnight + 570, bell);
+    add("post", bell, bell + 240);
+  }
+  return result;
+}
 
 function sessionMinute(instant: Date) {
   const local = exchangeClock("US", instant);

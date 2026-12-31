@@ -325,7 +325,7 @@ node --experimental-strip-types --test tests/{minute-book-evidence,minute-forwar
 ### 四时段、独立估值和被动观测
 
 - 在 `web/` 运行 `node --experimental-strip-types --test tests/us-session-*.test.mjs tests/independent-*.test.mjs tests/observe-workbench.test.mjs`。完整测试用 `pnpm test`，默认最多 3 个测试文件并行。与本机常驻实例共用机器时将类型检查和 lint 分开执行，比较前后探针延迟。
-- [四时段图](../us-session-charts.md)须在打包 Worker 复测真实访客请求。常规盘接口不可用时仍能查看。切股、收起、隐藏和返回时检查请求数、同股旧图和更新时间。滑动时分别核对横向选点与页面纵向滚动。
+- [四时段图](../us-session-charts.md)须在打包 Worker 复测真实访客请求。用相同截止时刻逐场比较时点集合与单源股数，单列空场、来源失败和量差。运行 `TRENDSIGHT_E2E_CHROME=1 pnpm test:e2e us-sessions.spec.mjs` 核对[跨日、窄屏和局部中断](../../web/e2e/us-sessions.spec.mjs)。常规盘接口不可用时仍能查看。切股、收起、隐藏和返回时检查请求数、同股旧图和更新时间。滑动时分别核对横向选点与页面纵向滚动。
 - AXTC 在 `web/` 执行 `node --experimental-strip-types scripts/verify-axtc-archive.mjs <公开响应目录>`。输入含 `robinhood.json`、`ref.json`、`quote.json`、`splits.json`、`stock.json`、`stock-page.html`、`qqkh.json`、`sina.txt`、`sina-daily.txt`、`sina-action.txt`、`cboe-div.html` 的同一批原件。加 `--print` 可对照静态存档。当前在线返回随日变动，不宜替换历史原件。
 - LNOK 用内存账户核对盘中旧分歧、收盘后异议、证据缺失、采集倒退与下一开盘，价格恢复不得导致收益或信号晋级。仅在临时回环服务模拟拒连、超时和恢复，正式环境使用[只读观测](../local-monitor.md#限时独立观测)。
 

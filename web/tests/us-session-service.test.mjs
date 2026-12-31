@@ -29,7 +29,7 @@ test("the four most recent sessions are distinct, sorted, and keep the overnight
   assert.deepEqual(data.bars.slice(-2).map(bar => bar.date), ["2026-12-30", "2026-12-31"]);
   assert.match(data.issues.join(" "), /空档/);
   assert.doesNotMatch(data.issues.join(" "), /暂无|近 20 分钟/);
-  assert.equal(calls, 0);
+  assert.equal(calls, 1, "sparse pre/post sessions need a backup despite a regular print");
 });
 
 test("a half-day afternoon, a holiday and the next Sunday night respect separate trading dates", async () => {
@@ -148,12 +148,59 @@ test("all attempted providers failing rejects, unlike successful responses witho
   const fail = async () => { throw new Error("private diagnostic"); };
   const down = createUSSessionLoader(fail, fail);
   await assert.rejects(down("AAPL", signal, now), /^Error: 美股时段行情源暂不可用$/);
-  // The fallback is not invoked before the first regular bar could have settled.
-  const beforeFirstClose = createUSSessionLoader(fail, reserve);
-  await assert.rejects(beforeFirstClose("AAPL", signal, new Date("2026-12-30T14:31:00Z")), /行情源暂不可用/);
+  // A completed premarket is recoverable even before the first regular bar.
+  const pre = candle(latest[0]);
+  const beforeFirstClose = createUSSessionLoader(fail, async () => [pre, candle(latest[1])]);
+  const opening = await beforeFirstClose("AAPL", signal, new Date("2026-12-30T14:31:00Z"));
+  assert.deepEqual(opening.bars, [pre]);
+  assert.match(opening.issues.join(), /盘中首根/);
   const timeout = createUSSessionLoader(() => new Promise(() => {}), reserve, 20);
   await assert.rejects(timeout("AAPL", signal, now), /行情源暂不可用/);
   const empty = await createUSSessionLoader(reserve, fail)("AAPL", signal, now);
   assert.deepEqual(empty.bars, []);
   assert.match(empty.issues.join(" "), /暂无/);
+});
+
+test("whole-session replacement gains covered timestamps without mixing volumes, retaining the primary on price conflict", async () => {
+  const regular = candle(latest[1]);
+  const primary = async () => [regular, candle(latest[0])];
+  const extra = { ...candle("2026-12-30T14:35"), source: "other", volume: 25 };
+  const shared = { ...regular, source: "other", volume: 200 };
+  const read = rows => createUSSessionLoader(primary, reserve, 500, { sina: async () => rows })("TSLA", signal, now);
+  const full = await read([extra, shared, shared]);
+  assert.deepEqual(full.bars, [candle(latest[0]), shared, extra]);
+  assert.match(full.issues.join(), /盘中.*1 根成交量不同.*30 \/ 200 股/);
+  const conflict = await read([{ ...candle(latest[1], 20), source: "other" }, extra]);
+  assert.match(conflict.issues.join(), /价格区间/);
+  assert.deepEqual(conflict.bars, await primary().then(rows => rows.reverse()));
+  assert.deepEqual((await read([extra])).bars, [candle(latest[0]), regular]);
+  assert.deepEqual((await read([shared])).bars, [candle(latest[0]), regular]);
+});
+
+test("an outage is distinct from a valid response without trades for each session", async () => {
+  const fail = async () => { throw Error("offline"); };
+  const read = (main, alt) => createUSSessionLoader(main, alt, 1000, {
+    sina: async () => [candle(latest[1])],
+  })("NVDA", signal, now);
+  assert.deepEqual((await read(fail, fail)).unavailable, ["overnight", "pre", "post"]);
+  assert.deepEqual((await read(fail, reserve)).unavailable, ["overnight"]);
+  assert.equal((await read(reserve, fail)).unavailable, undefined);
+});
+
+test("a reserve covers missing pre and post periods independently of the regular session", async () => {
+  const read = createUSSessionLoader(async () => [candle(latest[1])],
+    async () => [candle(latest[0]), candle(latest[2]), candle("2026-12-29T21:00")]);
+  assert.deepEqual((await read("SPY", signal, now)).bars, latest.slice(0, 3).map(at => candle(at)));
+});
+
+test("slow optional sources cannot starve a successful primary or leak cancelled requests", async () => {
+  const aborts = [];
+  const hanging = (_code, abort) => new Promise(() => {
+    abort.addEventListener("abort", () => aborts.push(true));
+  });
+  const read = createUSSessionLoader(async () => [candle(latest[1])], reserve, 30, { sina: hanging });
+  const partial = await read("SPY", signal, now);
+  assert.deepEqual(partial.bars, [candle(latest[1])]);
+  assert.match(partial.issues.join(), /新浪.*超时/);
+  assert.deepEqual(aborts, [true]);
 });

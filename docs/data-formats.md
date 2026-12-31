@@ -4,7 +4,7 @@ Web 页面通过同域 API 获取数据。历史行情、成交下载和新闻�
 
 本页记录接口家族与关键口径，完整字段以链接的 TypeScript 类型、请求规范化函数和路由实现为准。修改契约必须同步解析器、测试及本页，不要把文档当成自动生成的 OpenAPI。
 
-公开 [`GET /api/us-sessions?code=AAPL`](us-session-charts.md) 仅接收单个大写美股代码，返回 `{code,asOf,bars,issues}`。每根含 UTC 起点 `at`、美东日期与时间、时段 `session`、美元开高低收、成交股数、周期分钟和来源。状态码 400 参数错误、499 取消、502 所有来源失败或结果不可用、504 路由超时。已取得合法响应但没有有量区间时允许 200 空数组。不会把起始时标写入常规收盘分钟。
+公开 [`GET /api/us-sessions?code=AAPL`](us-session-charts.md) 仅接收单个大写美股代码，返回 `{code,asOf,bars,issues,unavailable?}`。可选的 `unavailable` 是全部适用来源失败且已有完整区间的时段名数组，不含有效空场。旧记录仅在面板内按同场原时点短暂沿用。每场单源，`issues` 中的量差只统计两源共有的时间点。每根含 UTC 起点 `at`、美东日期与时间、时段 `session`、美元开高低收、成交股数、周期分钟和来源。状态码 400 参数错误、499 取消、502 所有来源失败或结果不可用、504 路由超时。已取得合法响应但没有有量区间时允许 200 空数组。不会把起始时标写入常规收盘分钟。
 
 美股接口与 A 股接口相互独立：`/api/us-stock-lookup`、`/api/us-stock-data`、`/api/us-stock-realtime`、`/api/us-stock-news`、`/api/us-stock-financials`。美股行情 CSV 复用现有图表解析字段，并在 `#META` 中明确 `市场=US`、`币种=USD`、`时区=America/New_York`；美股实时源不提供五档或分钟线时返回空数组，不生成模拟盘口。
 

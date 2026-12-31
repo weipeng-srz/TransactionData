@@ -37,6 +37,8 @@ pnpm dev
 
 [四时段图](../docs/us-session-charts.md)走访客可读的同域 `GET /api/us-sessions`。服务端获取行情用 `redirect: "manual"` 并拒绝非成功响应，Workers 不支持 `"error"`。修改请求参数后应实测打包服务，Node 的模拟响应无法发现这类差异。
 
+默认查询 Robinhood、新浪美股及按需使用的 Yahoo Finance。只有已取得对应展示权限的实例才可启用 [Alpaca 历史数据](https://docs.alpaca.markets/us/reference/stockbars)。[普通账户数据不得转发给平台用户](https://alpaca.markets/support/redistribute-alpaca-api)，部署前须按访客可见范围核对授权。将 `APCA_API_KEY_ID` 和 `APCA_API_SECRET_KEY` 配置为服务端运行时密钥，另设 `US_SESSIONS_ALPACA=delayed` 或 `US_SESSIONS_ALPACA=realtime`。前者至少延迟 15 分钟，后者需要相应实时权限。缺少凭据或模式无效时不请求 Alpaca。勿使用客户端环境变量或将密钥写入 URL、源码、构建配置。禁用时取消设置模式即可。
+
 [独立端口观测](../docs/local-monitor.md#限时独立观测)和 [AXTC 离线核对](../docs/us-history-coverage.md#axtc-独立风险历史)均无需数据库迁移。
 
 以下命令在 `web/` 执行，脚本定义见 [package.json](package.json)。
