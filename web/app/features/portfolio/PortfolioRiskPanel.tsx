@@ -18,18 +18,25 @@ function percent(value: number | null) {
 export function PortfolioRiskGroup({ group, open }: { group: Group; open: OpenStock }) {
   const [referenceKey, setReference] = useState(group.rows[0]?.key ?? "");
   const { rows, currency, total, priced, coverage, excluded } = group;
+  const money = (amount: number | null) => amount === null ? "未知" :
+    amount.toLocaleString("zh-CN", { style: "currency", currency, currencyDisplay: "code" });
   const reference = rows.find(row => row.key === referenceKey) ?? rows[0];
   const label = currency === "USD" ? "美股 · USD" : "A 股 · CNY";
   return <section className={styles.group} aria-label={label + " 组合风险"}>
     <header>
       <h3>{label}</h3>
       <span>风险有效报价 {priced}/{total} 只</span>
+      <span>未获有效报价 {group.unpriced} 只</span>
       <span>纳入 {rows.length}/{total} 只</span>
       <span>占有效报价市值 {percent(coverage)}</span>
       {group.sampleDailyVolatility !== null && <span className={styles.volatility} data-partial={excluded.length > 0}>
         {excluded.length ? "样本日波动率" : "日波动率"} <b>{percent(group.sampleDailyVolatility)}</b>
       </span>}
     </header>
+    <p>纳入 {money(group.exposure.includedValue)} / 有效报价市值 {money(group.exposure.denominator)}
+      {" · "}已知排除 {money(group.exposure.knownExcludedValue)}
+      {group.unpriced > 0 && " · 全仓市值覆盖未知"}
+      {excluded.length > 0 && " · 全仓波动率未知"}</p>
     {group.warning && <p><strong className={styles.caution}>{group.warning}</strong></p>}
     {rows.some(row => row.proof) && <details className={styles.issues}>
       <summary>独立收盘补证 · 风险测算依据</summary>
@@ -47,6 +54,7 @@ export function PortfolioRiskGroup({ group, open }: { group: Group; open: OpenSt
       <ul>{excluded.map(row => <li key={row.key}>
         <button type="button" onClick={() => open(row.key)}>{row.name}{row.code !== row.name && " · " + row.code}</button>
         <span>{row.valuationOnly ? "可估值，风险权重待核验" : row.pricedWeight === null ? "市值未知" : "占有效报价市值 " + percent(row.pricedWeight)}
+          {row.excludedValue != null && " · " + money(row.excludedValue)}
           {row.quotedAt && ` · ${row.quotedAt} ${currency === "USD" ? "美东" : "北京"}时间`}</span>
         <span>{row.reason}</span>
       </li>)}</ul>

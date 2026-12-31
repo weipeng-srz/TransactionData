@@ -1,8 +1,10 @@
+import { schedulerFingerprint } from "./monitor-build.mjs";
 import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { recordMetric } from "./workbench-health.mjs";
 
 export function monitorHealth(directory, catchUp = false) {
+  const scheduler = schedulerFingerprint();
   const file = join(directory, "scheduler.json");
   const log = join(directory, "requests.jsonl");
   let since, lastSuccess, lastRecovery, lastWrite = 0, failures = 0, recovering = false;
@@ -14,7 +16,7 @@ export function monitorHealth(directory, catchUp = false) {
   const empty = () => ({ stored: 0, superseded: 0, dailyMissing: 0, quoteMissing: 0, valuationBlocked: 0 });
   let captures = empty();
   function publish(state, fields = {}) {
-    const row = { state, at: new Date().toISOString(), since, lastSuccess, lastRecovery, failures,
+    const row = { scheduler, state, at: new Date().toISOString(), since, lastSuccess, lastRecovery, failures,
       requests, failed, maxMs, totalMs, captures, rssBytes: process.memoryUsage().rss, ...fields };
     recordMetric(log, row);
     try {

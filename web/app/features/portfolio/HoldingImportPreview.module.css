@@ -14,23 +14,23 @@
 .checks { margin-block: 12px; padding: 12px; border-radius: 10px; background: var(--portfolio-muted-surface); }
 .checks small { flex-basis: 100%; color: var(--portfolio-secondary); font-size: inherit; }
 .identityLine { color: var(--portfolio-secondary); }
-.identityLine > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.identityLine > div { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .identityLine[data-conflict="true"], .choice legend { color: var(--portfolio-amber); }
 .choice { margin: 0; padding: 6px; border: 1px solid var(--portfolio-border); border-radius: 8px; box-sizing: border-box; }
 .choice label { flex-basis: 100%; }
 .identityLine button {
   font: inherit;
-  border-radius: 8px;
-  border: 1px solid var(--portfolio-border-strong);
+  border-radius: var(--platform-control-radius);
+  border: 1px solid var(--field-border);
   background: var(--portfolio-surface-solid);
   color: var(--portfolio-blue);
-  min-height: 44px;
+  min-height: var(--control-height);
   padding-inline: 12px;
 }
-.identityLine button[aria-pressed="true"] { background: var(--action-fill); color: white; }
+.identityLine button[aria-pressed="true"] { background: var(--accent-soft); color: var(--portfolio-blue); border-color: currentColor; font-weight: 600; }
 .identityLine button:enabled { cursor: pointer; }
 .differences { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
-.differences div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; border-radius: 8px; padding: 10px 12px; background: var(--portfolio-muted-surface); }
+.differences div { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; border-radius: var(--platform-inset-radius); padding: 10px 12px; background: var(--portfolio-muted-surface); }
 .differences dt { color: var(--portfolio-secondary); font-size: 13px; }
 .differences dd { margin: 0; font-size: 18px; font-weight: 650; }
 .source { overflow-wrap: anywhere; }
@@ -42,9 +42,10 @@
 .coverage th:first-child { text-align: start; white-space: nowrap; }
 .coverage thead th { color: var(--portfolio-secondary); font-weight: 550; text-wrap: balance; }
 .coverage tbody td:last-child { font-weight: 650; }
-.summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 20px; margin-block: 12px; font-size: 14px; }
+.summary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 20px; margin-block: 12px; font-size: 14px; overflow-wrap: anywhere; }
 .summary[data-warning="true"] strong { color: var(--portfolio-amber); }
 .summary span { color: var(--portfolio-secondary); }
+.summary a { display: inline-flex; align-items: center; min-height: var(--control-compact-height); color: var(--portfolio-blue); text-underline-offset: 3px; }
 .watch, .confirm { cursor: pointer; font-size: .875rem; line-height: 1.6; }
 .watch { margin-block: 6px; }
 .confirm { border-radius: 10px; padding: 10px 12px; background: color-mix(in srgb, var(--portfolio-amber) 9%, transparent); }
@@ -83,11 +84,13 @@ p.rejected { color: var(--portfolio-amber); padding: 8px 10px; border-inline-sta
 .row[data-action="一致"] { color: var(--portfolio-secondary); }
 .row[data-action="更新"] strong, .row[data-action="新增"] strong { color: var(--portfolio-blue, #0071e3); }
 .row:has(input:checked):not([data-action="一致"]) { background: color-mix(in srgb, var(--portfolio-blue) 6%, transparent); }
-.actions button {
-  min-height: 38px;
+.actions > button, .executionControls > * { align-self: stretch; }
+.actions > button, .executionControls :is(button, a, .upload) {
+  min-width: 0;
+  min-height: var(--control-height);
   padding: 7px 12px;
-  border-radius: 9px;
-  border: 1px solid var(--portfolio-border-strong);
+  border-radius: var(--platform-control-radius);
+  border: 1px solid var(--field-border);
   background: var(--portfolio-surface-solid);
   color: var(--portfolio-text);
   font-size: .875rem;
@@ -96,22 +99,21 @@ p.rejected { color: var(--portfolio-amber); padding: 8px 10px; border-inline-sta
 }
 .actions button:disabled { color: var(--portfolio-secondary); background: var(--portfolio-muted-surface); cursor: default; }
 .actions button:enabled { cursor: pointer; }
-.actions button:first-child:enabled {
+.actions button:first-child:enabled, .executionControls button:last-child:enabled {
   color: #fff;
   background: var(--action-fill);
   border-color: var(--action-fill);
 }
 .executionControls { margin-block: 6px 10px; }
-.executionControls a, .upload {
+.executionControls :is(a, .upload) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 36px;
-  padding: 5px 10px;
-  color: var(--portfolio-blue);
+  text-decoration: none;
 }
-.executionControls a:hover { text-decoration: underline; }
-.upload { position: relative; background: var(--portfolio-muted-surface); border-radius: 8px; }
+.executionControls :is(a, .upload, button:enabled):hover, .actions button:enabled:hover { border-color: var(--portfolio-blue); }
+.executionControls button:last-child:enabled:hover, .actions button:first-child:enabled:hover { background: var(--action-hover); }
+.upload { position: relative; }
 .upload input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .upload:has(input:focus-visible) { outline: 2px solid var(--portfolio-blue); outline-offset: 2px; }
 .upload:has(input:disabled) { opacity: .55; }
@@ -131,17 +133,18 @@ p.rejected { color: var(--portfolio-amber); padding: 8px 10px; border-inline-sta
 @media (max-width: 820px) {
   .heading h3 { scroll-margin-top: calc(var(--mobile-banner-offset, 124px) + 72px); }
   .differences { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .differences div { padding: 8px; justify-content: space-between; }
+  .differences div { padding: 8px; }
   .row label, .filter label { min-height: 44px; }
   .row span { flex-basis: 100%; text-align: start; padding-inline-start: 25px; }
   .coverage { font-size: .8125rem; }
   .coverage :is(th, td) { padding-inline: .2rem; }
   .source summary { min-height: 44px; }
   .filter span { padding-bottom: 6px; }
-  .actions button { min-height: 44px; overflow-wrap: anywhere; }
-  .executionControls :is(a, .upload, button) { min-height: 44px; }
+  .actions button { overflow-wrap: anywhere; }
 }
 @media (max-width: 520px) {
-  .executionControls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .actions > button, .identityLine button { flex: 1 1 100%; }
+  .identityLine > div { width: 100%; }
+  .executionControls > * { flex: 1 1 calc(50% - 4px); }
   .executionControls :is(a, .upload, button) { padding-inline: 4px; text-align: center; }
 }

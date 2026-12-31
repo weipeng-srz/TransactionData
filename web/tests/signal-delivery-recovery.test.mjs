@@ -208,6 +208,7 @@ test("collapsed signal summary distinguishes a failed delivery from an acknowled
     "../../lib/holdingSignalTimeline": await import("../app/lib/holdingSignalTimeline.ts"),
     "../../lib/quoteEvidence": await import("../app/lib/quoteEvidence.ts"),
     "../../lib/security": await import("../app/lib/security.ts"),
+    "../../lib/monitorContract": await import("../app/lib/monitorContract.ts"),
     "./useHoldingSignalTimeline": await import("../app/features/portfolio/useHoldingSignalTimeline.ts"),
   };
   const source = readFileSync(new URL("../app/features/portfolio/HoldingSignals.tsx", import.meta.url), "utf8");
@@ -222,6 +223,7 @@ test("collapsed signal summary distinguishes a failed delivery from an acknowled
   assert.match(summary, /采集同步失败，2 批待确认/);
   assert.match(markup, /最早入队 2026-12-21 09:32:12 北京时间，涉及 000001/);
   assert.match(markup, /重试同步/);
+  assert.match(markup, /trendsight.brief.v2.*trendsight-monitor-quality-v1/);
   const fallback = render({ syncError: false, delivery: { pending: 0, storageUnavailable: true } });
   assert.match(fallback, /本地暂存不可用/);
   assert.doesNotMatch(fallback, /采集同步失败|重试同步/);

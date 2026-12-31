@@ -1,9 +1,9 @@
 .main {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
-  grid-template-areas: "hero markets" "examples markets" "account account";
+  grid-template-areas: "hero markets" "examples markets" ". markets" "account account";
   align-items: center;
-  gap: 30px clamp(36px, 6vw, 90px);
+  gap: 16px clamp(36px, 6vw, 90px);
   width: min(1192px, 100% - 72px);
   margin: 0 auto;
   padding: clamp(36px, 6.5vh, 76px) 0 36px;
@@ -15,7 +15,7 @@
 .eyebrow {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   color: var(--apple-accent);
   font-size: 15px;
   font-weight: 650;
@@ -37,13 +37,13 @@
 .hero p, .account p { margin: 0; font-size: 15px; line-height: 1.75; color: var(--apple-secondary); text-wrap: pretty; }
 .startSearch {
   display: inline-flex;
-  gap: 10px;
+  gap: 8px;
   align-items: center;
   margin-top: 26px;
   padding: 0 18px 0 22px;
-  min-height: 50px;
+  min-height: 44px;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--platform-control-radius);
   background: var(--action-fill);
   box-shadow: 0 3px 8px color-mix(in srgb, var(--action-fill) 18%, transparent);
   color: white;
@@ -52,7 +52,7 @@
 }
 .startSearch kbd { margin-left: 14px; padding: 2px 7px; border-radius: 5px; border: 1px solid #ffffff52; font: 500 13px/1.5 var(--apple-font); }
 
-.marketRail { grid-area: markets; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.marketRail { grid-area: markets; display: grid; grid-template-columns: minmax(0, 1fr); gap: inherit; }
 .marketRail button {
   --city: var(--apple-accent);
   position: relative;
@@ -68,7 +68,7 @@
   color: var(--apple-text);
   text-align: left;
   border: 1px solid var(--apple-border);
-  border-radius: 18px;
+  border-radius: var(--platform-panel-radius);
   background: linear-gradient(108deg, var(--apple-surface) 18%, color-mix(in srgb, var(--city) 11%, var(--apple-surface)));
   box-shadow: var(--apple-shadow-resting);
 }
@@ -123,26 +123,28 @@
 .localTime { display: grid; gap: 4px; font-size: 14px; font-variant-numeric: tabular-nums; color: var(--apple-secondary); }
 .localTime b { color: var(--apple-text); font-size: 40px; font-weight: 670; line-height: 1.18; letter-spacing: -.03em; }
 .marketLink { gap: 6px; color: var(--city); font-size: 14px; font-weight: 600; white-space: nowrap; }
-.marketRail p { grid-column: 1/-1; margin: -4px 0 0; font-size: 13px; line-height: 1.6; color: var(--apple-secondary); }
+.marketRail p { grid-column: 1/-1; margin: 0; font-size: 13px; line-height: 1.6; color: var(--apple-secondary); }
 
 .examples {
   grid-area: examples;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px 12px;
+  gap: 12px;
 }
 .examples h2, .account h2 { grid-column: 1/-1; margin: 0; font-size: 18px; line-height: 1.45; font-weight: 650; }
 .examples button {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 4px 11px;
+  align-content: center;
+  gap: 4px 10px;
   padding: 11px 10px 11px 12px;
   color: var(--apple-text);
   text-align: left;
   background: var(--apple-surface);
   border: 1px solid var(--apple-border);
-  border-radius: var(--apple-radius-md);
+  border-radius: var(--platform-inset-radius);
+  overflow-wrap: anywhere;
 }
 .examples strong { font-size: 16px; font-weight: 600; }
 .examples span { color: var(--apple-secondary); font-size: 13px; font-variant-numeric: tabular-nums; }
@@ -154,7 +156,7 @@
   height: 36px;
   font-size: 15px;
   font-weight: 650;
-  border-radius: 11px;
+  border-radius: var(--platform-control-radius);
   color: var(--apple-accent);
   background: var(--accent-soft);
 }
@@ -163,31 +165,38 @@
   background: color-mix(in srgb, var(--teal) 10%, var(--apple-surface));
 }
 .examples svg { grid-area: 1/3/3; color: var(--apple-tertiary); }
-.account, .accountInfo, .actions, .actions a { display: flex; align-items: center; }
-.account { grid-area: account; padding: 24px 28px; justify-content: space-between; gap: 18px; border-radius: 16px; border: 1px solid var(--apple-border); background: var(--apple-surface); }
+.account, .accountInfo, .actions a { display: flex; align-items: center; }
+.account { grid-area: account; padding: 24px 28px; justify-content: space-between; gap: 16px; border-radius: var(--platform-panel-radius); border: 1px solid var(--apple-border); background: var(--apple-surface); }
 .accountInfo { gap: 16px; }
 .accountInfo svg { flex: none; width: 48px; height: 48px; padding: 10px; color: var(--apple-accent); background: var(--accent-soft); border-radius: 10px; }
 .account p { margin-top: 4px; font-size: 14px; }
-.actions { gap: 12px; flex-shrink: 0; }
-.actions a { padding: 0 16px; min-height: 44px; justify-content: center; color: var(--apple-accent); border-radius: 8px; text-decoration: none; font-size: 14px; font-weight: 600; }
-.actions a:first-child { color: var(--apple-text); background: var(--apple-surface); border: 1px solid var(--apple-border-strong); }
-.main :is(a, button):focus-visible { outline: 3px solid var(--apple-accent); outline-offset: 3px; }
-.examples button:active, .actions a:active { background: var(--accent-soft); }
+.actions { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; flex-shrink: 0; }
+.actions a { padding: 0 16px; min-height: var(--control-height); justify-content: center; color: var(--apple-text); border: 1px solid var(--field-border); border-radius: var(--platform-control-radius); text-decoration: none; font-size: 14px; font-weight: 600; }
+.actions a:first-child { color: white; background: var(--action-fill); border-color: transparent; }
+.main :is(a, button):focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 3px; }
+.examples button:active, .actions a:last-child:active { background: var(--accent-soft); }
+.actions a:first-child:active { background: var(--action-hover); }
 .marketRail button:active { border-color: var(--city); }
 
 @media (hover: hover) {
   .marketRail button:hover { border-color: var(--city); }
   .examples button:hover { border-color: var(--apple-accent); }
-  .examples button:hover :is(strong, svg), .actions a:hover { color: var(--apple-accent); }
-  .actions a:hover { background: var(--apple-fill); }
-  .startSearch:hover { background: var(--action-hover); }
+  .examples button:hover :is(strong, svg) { color: var(--apple-accent); }
+  .actions a:last-child:hover { color: var(--apple-accent); border-color: currentColor; background: var(--apple-control-fill-hover); }
+  .startSearch:hover, .actions a:first-child:hover { background: var(--action-hover); }
 }
 @media (prefers-reduced-motion: no-preference) {
   .marketRail button, .startSearch, .examples button, .examples button svg, .marketLink svg { transition: border-color .16s, background-color .16s, transform .16s; }
   .examples button:hover svg, .marketRail button:hover .marketLink svg { transform: translateX(3px); }
 }
+@media (min-width: 821px) {
+  /* Share row edges across both columns. The market note has its own track. */
+  .main { grid-template-rows: repeat(2, 1fr) auto auto; }
+  .marketRail { grid-template-rows: subgrid; align-self: stretch; }
+  .examples { align-self: stretch; grid-template-rows: auto repeat(2, 1fr); }
+}
 @media (max-width: 1023px) {
-  .main { width: calc(100% - 48px); gap: 20px 32px; padding-block: 24px; }
+  .main { width: calc(100% - 48px); column-gap: 32px; padding-block: 24px; }
   .hero p { font-size: 14px; }
   .accountInfo svg { display: none; }
   .skyline { width: 63%; }
@@ -202,10 +211,10 @@
   }
   .hero h1 { font-size: 32px; margin: 8px 0; }
   .eyebrow { font-size: 13px; }
-  .startSearch { display: flex; width: 100%; margin-top: 16px; justify-content: center; min-height: 46px; }
+  .startSearch { display: flex; width: 100%; margin-top: 16px; justify-content: center; }
   .startSearch kbd { display: none; }
   .marketRail { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .marketRail button { min-height: 162px; gap: 12px; padding: 14px 14px 53px; border-radius: 14px; }
+  .marketRail button { min-height: 162px; gap: 12px; padding: 14px 14px 53px; }
   .sessionFoot { height: 38px; font-size: 12px; padding: 0 14px; }
   .skyline { bottom: 37px; height: calc(100% - 42px); }
   .marketLink { font-size: 13px; }
@@ -217,13 +226,12 @@
   .skyline { width: min(65%, 100% - 98px); }
   .examples { gap: 8px 10px; }
   .examples button { padding: 8px; gap: 2px 6px; }
-  .examples .ticker { width: 28px; height: 32px; font-size: 13px; border-radius: 8px; }
+  .examples .ticker { width: 32px; height: 32px; font-size: 13px; }
   .examples span { font-size: 12px; }
   .examples strong { font-size: 15px; }
   .examples h2, .account h2 { font-size: 17px; }
   .account { flex-direction: column; align-items: stretch; gap: 14px; padding: 16px; }
   .account p, .marketRail p { text-wrap: balance; }
-  .actions a { flex: 1; }
 }
 @media (max-width: 610px) {
   .marketRail button {
@@ -256,7 +264,7 @@
     text-align: center;
     text-wrap: balance;
   }
-  .sessionFoot > span:first-child { letter-spacing: -.02em; }
+  .sessionFoot > span:first-child { margin-block: auto; letter-spacing: -.02em; }
   .marketLink { font-size: 14px; }
 }
 

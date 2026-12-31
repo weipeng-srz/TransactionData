@@ -1,4 +1,5 @@
 .chart {
+  container-type: inline-size;
   min-width: 0;
   color: var(--apple-text);
   font-variant-numeric: tabular-nums;
@@ -6,7 +7,7 @@
 
 .frame {
   min-width: 0;
-  border-radius: 6px;
+  border-radius: var(--platform-inset-radius);
   background: var(--apple-surface);
   cursor: crosshair;
   touch-action: pan-y pinch-zoom;
@@ -77,16 +78,16 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
   margin-inline-start: auto;
 }
 
 .controls button {
-  min-width: 36px;
-  min-height: 36px;
-  border-radius: 8px;
-  border: 1px solid var(--apple-border);
-  color: var(--apple-accent);
+  min-width: var(--control-height);
+  min-height: var(--control-height);
+  border-radius: var(--platform-control-radius);
+  border: 1px solid var(--field-border);
+  color: var(--apple-text);
   font: 600 16px/1 var(--apple-font);
   cursor: pointer;
   background: var(--apple-surface);
@@ -94,25 +95,26 @@
 
 .controls button:last-child, .controls .latest {
   padding-inline: 10px;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .controls button:disabled { color: var(--apple-secondary); opacity: .55; cursor: default; }
 .controls .latest { color: var(--apple-accent); background: var(--accent-soft); }
 .controls .latest:disabled { opacity: 1; background: var(--apple-surface-soft); border-color: transparent; }
-.controls button:hover:enabled { background: var(--apple-fill-strong); }
+.controls button:hover:enabled { background: var(--accent-soft); color: var(--apple-accent); }
 
 .scrubber {
   display: block;
   width: 100%;
-  height: 36px;
+  height: var(--control-height);
   margin: 0;
   accent-color: var(--apple-accent);
   cursor: ew-resize;
   touch-action: pan-y pinch-zoom;
 }
 
-@media (pointer: coarse) {
-  .controls button { min-width: 44px; min-height: 44px; }
-  .scrubber { height: 44px; }
+@container (max-width: 480px) {
+  .controls > div { width: 100%; }
+  .controls button { flex: 1 0 auto; }
+  .controls .latest, .controls button:last-child { padding-inline: 4px; }
 }

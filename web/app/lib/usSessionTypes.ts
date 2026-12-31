@@ -5,7 +5,7 @@ export type USSessionBar = {
   date: string; time: string; // New York YYYY-MM-DD, HH:mm
   session: USSession;
   open: number; high: number; low: number; close: number; volume: number;
-  minutes: number; source: string;
+  minutes: number; source: string; vwap?: number;
 };
 export type USSessionData = {
   code: string; asOf: string; bars: USSessionBar[];

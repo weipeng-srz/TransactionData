@@ -26,19 +26,19 @@
 .disclosure [data-tone="正面"] { color: var(--apple-rise); }
 .disclosure [data-tone="负面"] { color: var(--apple-fall); }
 
-.disclosure :is(input, button) {
+.disclosure :is(input:not([type="checkbox"]), button) {
   min-width: 0;
-  min-height: 38px;
+  min-height: var(--control-height);
   padding: .375rem .625rem;
-  border: 1px solid var(--apple-border-strong);
-  border-radius: var(--apple-radius-sm);
+  border: 1px solid var(--field-border);
+  border-radius: var(--platform-control-radius);
   background: var(--apple-surface);
   color: var(--apple-text);
   font: inherit;
 }
-.disclosure button { cursor: pointer; font-weight: 600; }
+.disclosure button[type] { cursor: pointer; font-weight: 600; }
 .disclosure button:disabled { cursor: default; opacity: .6; }
-.disclosure button:is([aria-pressed="true"], :hover:not(:disabled)) {
+.disclosure button:hover:not(:disabled) {
   border-color: var(--apple-accent);
   background: var(--accent-soft);
   color: var(--apple-accent);
@@ -50,7 +50,31 @@
   gap: .5rem;
 }
 .controls { margin-block: .625rem; }
-.controls [role="group"] { gap: .25rem; }
+.controls label { min-height: var(--control-height); cursor: pointer; }
+.controls input[type="checkbox"] { width: 18px; height: 18px; margin: 0; }
+.controls [role="group"] {
+  min-height: var(--segment-height);
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--apple-border);
+  border-radius: var(--platform-inset-radius);
+  background: var(--apple-fill);
+}
+.controls [role="group"] button {
+  min-height: var(--control-compact-height);
+  padding: 0 10px;
+  border-color: transparent;
+  border-radius: var(--segment-radius);
+  background: transparent;
+  font-size: 13px;
+  color: var(--apple-secondary);
+}
+.controls [role="group"] button[aria-pressed="true"] {
+  background: var(--apple-surface);
+  border-color: var(--apple-border);
+  color: var(--apple-accent);
+  box-shadow: var(--apple-shadow-card);
+}
 .controls input[type="search"] { flex: 1 1 13rem; max-width: 24rem; }
 :global(html[data-appearance="dark"]) .controls input { color-scheme: dark; }
 
@@ -97,11 +121,11 @@
   outline-offset: 2px;
 }
 
-@media (max-width: 760px), (pointer: coarse) {
-  .disclosure :is(summary, a, input, button) { min-height: 44px; }
-  .controls input { font-size: 16px; }
+@media (max-width: 820px), (pointer: coarse) {
+  .disclosure :is(summary, a) { min-height: 44px; }
+  .controls input:is([type="search"], [type="date"]) { font-size: 16px; }
   .controls label, .controls input[type="date"] { flex: auto; }
   .controls input[type="search"] { flex-basis: 100%; max-width: none; }
-  .controls [role="group"] { flex: auto; }
+  .controls [role="group"] { flex: 1 1 100%; }
   .controls button { flex: auto; }
 }

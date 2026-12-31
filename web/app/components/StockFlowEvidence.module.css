@@ -1,6 +1,7 @@
 .panel {
   min-width: 0;
-  padding: 10px 16px;
+  padding: 12px 16px;
+  overflow-wrap: anywhere;
   border-bottom: 1px solid var(--apple-border);
   color: var(--apple-secondary);
   font-size: 12px;
@@ -12,21 +13,43 @@
 .panel dt, .panel strong, .panel th { color: var(--apple-text); }
 .panel summary, .panel a { color: var(--apple-accent); cursor: pointer; }
 .panel a { text-decoration: underline; text-underline-offset: 2px; }
-.panel summary { width: fit-content; font-size: 13px; }
+.panel summary {
+  width: fit-content;
+  font-size: 13px;
+  min-height: var(--control-compact-height);
+  padding-block: calc((var(--control-compact-height) - 1.55em) / 2);
+}
 .panel p, .row { margin: 6px 0 0; }
+.row { align-items: center; }
 .panel button {
+  min-height: var(--control-compact-height);
   margin-left: auto;
   padding: 5px 10px;
-  border-radius: 8px;
-  background: var(--apple-surface-soft);
+  border-radius: var(--platform-control-radius);
+  background: var(--apple-surface);
   color: var(--apple-accent);
-  border: 1px solid var(--apple-border);
+  border: 1px solid var(--field-border);
+  font: 550 13px/1.35 var(--apple-font);
   cursor: pointer;
 }
-.scroll { overflow: auto; max-height: 270px; margin: 8px 0; }
+.panel button:enabled:hover { background: var(--apple-control-fill-hover); }
+.scroll {
+  overflow: auto;
+  overscroll-behavior-inline: contain;
+  max-height: 270px;
+  margin: 8px 0;
+  border: 1px solid var(--apple-border);
+  border-radius: var(--platform-inset-radius);
+}
 .scroll table { width: 100%; border-collapse: collapse; }
 .scroll td, .scroll th { border-bottom: 1px solid var(--apple-border); padding: 4px 10px; text-align: left; }
+.scroll tbody tr:last-child > * { border-bottom: 0; }
+.scroll tbody th, .scroll tbody td:last-child { min-width: 12em; }
 .scroll th { font-weight: 500; }
 .scroll thead th { position: sticky; top: 0; background: var(--apple-surface-soft); white-space: nowrap; }
 .scroll :is(th, td):nth-child(n+3):nth-child(-n+5) { text-align: right; white-space: nowrap; }
 .scroll mark { color: var(--apple-accent); background: transparent; font-weight: 700; }
+@media (max-width: 820px) {
+  .panel { padding: 10px 12px; }
+  .row button { flex-basis: 100%; }
+}

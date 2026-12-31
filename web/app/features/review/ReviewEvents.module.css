@@ -1,24 +1,24 @@
 .events { margin-block: 8px; line-height: 1.55; font-size: 13px; overflow-wrap: anywhere; }
-.events summary { cursor: pointer; color: var(--apple-accent); padding-block: 8px; min-height: 38px; }
+.events summary { cursor: pointer; color: var(--apple-accent); padding-block: 8px; min-height: var(--control-height); }
 .events[open] { padding-bottom: 12px; border-bottom: 1px solid var(--apple-border); }
 .events p { margin: 6px 0; color: var(--apple-secondary); }
 .events .gaps { color: var(--apple-warning); }
-.controls, .meta { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: flex-end; }
+.controls, .meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
 .controls { margin-block: 12px; max-width: 44rem; }
-.controls > label { display: grid; gap: 3px; flex: 1 1 135px; min-width: 0; font-size: 12px; color: var(--apple-secondary); }
-.events .controls :is(input,[data-select]), .events button { min-width: 0; max-width: 100%; min-height: 36px; padding: 6px 9px; background: var(--apple-surface); color: var(--apple-text); border: 1px solid var(--apple-border); border-radius: 7px; font: inherit; }
-.events button { cursor: pointer; }
+.controls > label { display: grid; gap: 6px; flex: 1 1 160px; min-width: 0; font-size: 13px; color: var(--apple-secondary); }
+.events .controls :is(input,[data-select]), .events button { min-width: 0; max-width: 100%; min-height: var(--control-height); padding: 7px 10px; background: var(--apple-surface); color: var(--apple-text); border: 1px solid var(--apple-border); border-radius: var(--platform-control-radius); font: inherit; line-height: 1.4; }
+.events .controls :is(input,[data-select]) { width: 100%; border-color: var(--field-border); font-size: 14px; }
+.events button:enabled:hover { border-color: var(--apple-accent); background: var(--apple-control-fill-hover); }
 .events button:disabled { opacity: .6; cursor: default; }
 .meta { align-items: center; justify-content: space-between; font-size: 12px; }
 .meta strong { font-weight: 600; }
-.events .meta label { display: flex; flex-direction: row; align-items: center; cursor: pointer; min-height: 30px; }
+.events .meta label { display: flex; flex-direction: row; align-items: center; cursor: pointer; min-height: var(--control-compact-height); }
 .list { list-style: none; padding: 0 6px; margin: 0; max-height: min(410px, 55dvh); overflow: auto; overscroll-behavior: contain; scroll-padding-block: 8px; }
 .list li { padding-block: 9px; border-top: 1px solid var(--apple-border); }
 .citation { display: grid; gap: 3px; line-height: 1.55; margin: 4px 0; font-size: 13px; overflow-wrap: anywhere; }
 .citation a { color: var(--apple-accent); text-decoration: none; }
 .citation a:hover { text-decoration: underline; }
 .citation small { color: var(--apple-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
-@media(max-width: 760px) {
-  .events summary, .events .meta label, .events button, .events .controls :is(input,[data-select]) { min-height: 44px; }
-  .events .controls label { flex-basis: 160px; }
+@media (max-width: 820px) {
+  .events .controls :is(input,[data-select]) { font-size: 16px; }
 }

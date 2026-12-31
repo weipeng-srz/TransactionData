@@ -1,3 +1,4 @@
+import { projectSettlement } from "./monitorClose.ts";
 import { buildPortfolioRisk, type RiskQuote } from "../features/portfolio/portfolioRisk.ts";
 import { holdingsStorageKey, readPositionBook, type StockHolding } from "./holdings.ts";
 import { marketCadence } from "./marketCadence.ts";
@@ -30,11 +31,13 @@ function readQuote(row: MonitorRow, stock: StockHolding, now: Date): RiskQuote |
   const age = now.getTime() - Date.parse(row.captured_at);
   const cadence = marketCadence(marketOf(stock), now);
   if (!Number.isFinite(age) || age < 0 || age > Math.max(60_000, cadence.interval * 2)) return "盯盘快照过期或采集时点异常";
-  const snapshot: Snapshot = JSON.parse(row.payload);
+  const raw = JSON.parse(row.payload);
+  const snapshot: Snapshot = raw.settlement ? projectSettlement(raw, marketOf(stock), now) : raw;
+  if ("settlementStatus" in snapshot && raw.settlement.review) return raw.settlement.review;
   if (snapshot.risk?.version !== 1) return "等待后台采集风险样本";
   const { risk, evidence, quality, date, time, price, previousClose, source, quoteKind, fetchedAt } = snapshot;
   const { history, ...checks } = risk;
-  if (quality.issues?.includes("报价时点倒退")) return "报价时点倒退";
+  if (quality.issues?.includes("报价时点倒退") && !("settlementStatus" in snapshot)) return "报价时点倒退";
   // Keep the conflict attached. markIssue rejects it unless a separate
   // regular close passes every risk-only check on the same series.
   if (quality.valuation !== "verified" && evidence.crossCheck?.status !== "conflict") {

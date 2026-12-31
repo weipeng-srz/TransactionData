@@ -1359,3 +1359,158 @@ test("quality separates heartbeat, feed failure, missing audits, old books and U
   assert.equal(halfDay.delivery.records, 0);
   assert.equal((await inspect("2099-12-24T18:05:00.000Z")).markets[1].status, "日历未覆盖");
 });
+
+test("v2 brief pins all holdings, turnover and latest B/S independently of pagination, with no writes or fetches", async t => {
+  const { db, sql } = fixture(t);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse(now) });
+  const { signalRules } = await import("../app/lib/signalEvidence.ts");
+  const reader = "a".repeat(64);
+  const env = { MONITOR_ACCOUNT: "alice", DB: db, TRENDSIGHT_DEPLOYED_AT: time("00:00:00"),
+    MONITOR_READER_SHA256: createHash("sha256").update(reader).digest("hex") };
+  const request = (query = "", token = reader) => monitorService(new Request("http://127.0.0.1/api/ai/brief" + query,
+    { headers: { Authorization: "Bearer " + token } }), env);
+  const save = sql.prepare("INSERT OR REPLACE INTO monitor_snapshots(user_key,key,revision,captured_at,payload) VALUES('alice',?,1,?,?)");
+  const stock = { ...position, code: "MUU", market: "US" };
+  sql.prepare("UPDATE account_data SET value=? WHERE user_key='alice'").run(JSON.stringify([position, stock]));
+  save.run(key, now, JSON.stringify({ date, time:"09:34:00", fetchedAt:now, price:11,
+    quality:{ valuation:"verified", minuteSignal:true }, evidence:{} }));
+  const record = async (stamp, signal) => {
+    const at = time(stamp);
+    await deliverSignals(db, "alice", crypto.randomUUID(), [{ ...sample, observedAt:at, availableAt:at,
+      ruleVersion:signalRules["1m"], bars:[bar("09:33",signal)] }], at);
+  };
+  await record("01:33:11", buy);
+  const calls = t.mock.method(globalThis, "fetch", () => { throw new Error("upstream"); });
+  const changes = () => sql.prepare("SELECT total_changes() AS n").get().n;
+  const before = changes();
+  const first = await (await request()).json();
+  assert.equal(first.schema, "trendsight.brief.v2");
+  assert.equal(first.version, 2);
+  assert.equal(first.holdings[0].marketEvidence.bs.minute.effective.side, "B");
+  assert.equal(first.holdings[1].marketEvidence.latestTrade, null);
+  assert.equal(first.holdings[0].positionSource.ledger,holdingsStorageKey);
+  const id = "?snapshot_id=" + first.snapshot_id;
+  t.mock.timers.tick(500);
+  assert.deepEqual(await (await request(id)).json(), first);
+  assert.deepEqual((await (await request(id+"&after=0")).json()).holdings,first.holdings);
+  assert.equal((await request("?version=1","b".repeat(64))).status,401);
+  const version = await (await request("?version=1")).json();
+  assert.equal(version.release.schemas.brief, first.schema);
+  assert.equal(version.release.deployedAt,env.TRENDSIGHT_DEPLOYED_AT);
+  assert.equal((await request("?snapshot_id=bad")).status,400);
+  assert.equal(changes(),before);
+  await record("01:34:01",null);
+  assert.equal((await request(id)).status,409);
+  const second = await (await request()).json();
+  const bs = second.holdings[0].marketEvidence.bs.minute;
+  assert.equal(bs.latest.withdrawn,true);
+  assert.equal(bs.effective,null);
+  save.run("turnover-"+key,now,JSON.stringify({error:"missing"}));
+  assert.equal((await request("?snapshot_id="+second.snapshot_id)).status,409);
+  const latest = await (await request()).json();
+  t.mock.timers.tick(60000);
+  assert.equal((await (await request("?snapshot_id="+latest.snapshot_id)).json()).code,"snapshot_expired");
+  assert.equal(calls.mock.callCount(),0);
+});
+
+test("stored US tape and exact venue clock are independent of the regular quote or an old snapshot", async t => {
+  const { sessionEvidence } = await import("../app/lib/monitorTape.ts");
+  const { db,sql } = fixture(t);
+  const at = new Date("2026-12-31T09:10:05Z"), stamp = at.toISOString();
+  const code = "MUU", tradedAt = "2026-12-31T09:09:50.000Z";
+  sql.prepare("UPDATE account_data SET value=? WHERE user_key='alice'").run(JSON.stringify([{...position,code,market:"US"}]));
+  const bars = [[10.81,10.86,10.7616,45058],[10.83,10.84,10.81,7875]].map(([open,high,low,volume],i) =>
+    ({at:"2026-12-31T09:0"+i*5+":00.000Z",date:"2026-12-31",time:"04:0"+i*5,session:"pre",
+      minutes:5,source:"Robinhood",open,high,low,close:10.83,volume}));
+  const tape = sessionEvidence(code,at,{code,bars,asOf:stamp,issues:[]},[]);
+  const ext = {date:"2026-12-31",time:"04:09:50",session:"盘前",price:10.83,source:"Robinhood",tradedAt,fetchedAt:stamp};
+  const store = trade => sql.prepare("INSERT OR REPLACE INTO monitor_snapshots(user_key,key,revision,captured_at,payload) VALUES('alice','US:MUU',1,?,?)")
+    .run(stamp,JSON.stringify({tape,usExtended:trade,quality:{},evidence:{}}));
+  store(ext);
+  const read = async time => (await monitorBrief(db,"alice",time,null)).holdings[0].marketEvidence;
+  const evidence = await read(at);
+  assert.equal(evidence.latestTrade.ageSeconds,15);
+  assert.equal(evidence.latestTrade.session,"pre");
+  assert.deepEqual(evidence.tape.bars.map(b=>b.volume),[45058,7875]);
+  assert.equal((await read(new Date(+at+121000))).latestTrade.stale,true);
+  assert.equal((await read(new Date("2026-12-31T14:31:00Z"))).tape.bars.length,0);
+  store({...ext,tradedAt:undefined});
+  assert.equal((await read(at)).latestTrade,null);
+  assert.match((await read(at)).reasons.join(),/仅报价/);
+});
+
+test("twelve closed CN positions retain prices, daily bars and attribution across 7/10 successful refreshes", async t => {
+  const { db, sql } = fixture(t);
+  const day = "2026-12-31";
+  t.mock.timers.enable({ apis:["Date"], now:Date.parse(day+"T09:08:00Z") });
+  const stocks = Array.from({length:12}, (_,i) => ({...position,code:String(600000+i)}));
+  sql.prepare("UPDATE account_data SET value=? WHERE user_key='alice'").run(JSON.stringify(stocks));
+  const capture = async (stock, mode, price=11) => {
+    const at = new Date().toISOString();
+    const prior = { date:"2026-12-30",open:10,high:10,low:10,close:10,volume:2000 };
+    const candle = { date:day,open:10,high:12,low:10,close:price,volume:5000,amount:53000 };
+    const daily = { history:{code:stock.code,market:"CN",priceBasis:"不复权",covered:true,dataAt:day,updatedAt:at,
+      observedAt:day+" 17:08:00",source:"fixture",bars:new Map([[prior.date,prior],[day,candle]])},candles:[prior,candle],guides:[] };
+    const incoming = {...candle,code:stock.code,price,previousClose:10,change:price-10,changePct:(price-10)*10,
+      volume: mode==="wrong-volume" ? 5001 : 5000, amount: mode==="wrong-amount" ? 53001 : 53000,
+      source:"fixture", time:mode==="regress"?"15:34:58":"15:35:30", fetchedAt:mode==="regress"?day+"T09:07:58Z":at,
+      crossCheck:{status:mode==="conflict"?"conflict":"matched",detail:mode},minuteStatus:"ready",
+      minuteFetchedAt:at,minuteCandles:[{...candle,time:"15:00"}],bids:[],asks:[]};
+    await capturePosition(db,"alice",stock.code,new AbortController().signal,async (p,_,watermark) =>
+      evaluateHolding(p,mode==="timeout"?null:incoming,["timeout","no-daily"].includes(mode)?null:daily,new Date(),watermark));
+  };
+  const read = () => monitorBrief(db,"alice",new Date(),null);
+  for (const stock of stocks) await capture(stock,"ok");
+  const original = await read();
+  assert.equal(original.counts.dayProfits,12);
+  for (const succeeded of [7,10]) {
+    t.mock.timers.tick(30000);
+    for (const [i,stock] of stocks.entries()) await capture(stock,i<succeeded?"ok":["regress","timeout","no-daily"][i%3]);
+    const batch = await read();
+    assert.equal(batch.counts.valuations,12);
+    assert.equal(batch.counts.dayProfits,12);
+    assert.equal(batch.holdings.filter(r=>r.snapshot.latest.quality.dayProfit==="verified").length,succeeded);
+    for (const {snapshot:s} of batch.holdings) {
+      assert.deepEqual([s.profit,s.price,s.settlementStatus.version,s.settlementStatus.volumeFinal,s.settlementStatus.amountFinal],
+        [100,11,1,true,true]);
+      if (s.settlementStatus.retained) assert.equal(s.fetchedAt,original.asOf);
+    }
+  }
+  t.mock.timers.tick(1000);
+  for (const field of ["volume", "amount"]) {
+    await capture(stocks[1],"wrong-"+field);
+    t.mock.timers.tick(1000);
+    await capture(stocks[1],"timeout");
+    const {snapshot:s}=(await read()).holdings[1];
+    assert.equal(s[field],null);
+    assert.match(s.settlementStatus[field+"Issue"],/待复核/);
+    assert.equal(s.settlementStatus[field+"Final"],false);
+    assert.equal(s.settlementStatus.historicalClose[field+"Final"],true);
+    assert.equal(s.settlementStatus[field==="volume"?"amountFinal":"volumeFinal"],true);
+    assert.deepEqual([s.price,s.profit,s.quality.dailySignal],[11,100,false]);
+    t.mock.timers.tick(1000);
+    await capture(stocks[1],"ok");
+    assert.equal((await read()).holdings[1].snapshot.settlementStatus[field+"Final"],true);
+    t.mock.timers.tick(1000);
+  }
+  await capture(stocks[0],"conflict");
+  await capture(stocks[0],"timeout");
+  const disputed = (await read()).holdings[0].snapshot;
+  assert.equal(disputed.price,null);
+  assert.match(disputed.settlementStatus.review,/待复核/);
+  assert.equal(disputed.settlementStatus.profit,100);
+  t.mock.timers.tick(1000);
+  await capture(stocks[0],"ok",12);
+  const updated = (await read()).holdings[0].snapshot;
+  assert.deepEqual([updated.price,updated.settlementStatus.version,updated.settlementStatus.previous.price],[12,2,11]);
+  t.mock.timers.tick(31*60_000);
+  const idle = await read();
+  assert.equal(idle.counts.fresh,0);
+  assert.equal(idle.counts.signalEligible,0);
+  assert.deepEqual(idle.counts.settled,[{market:"CN",date:day,holdings:12,valuations:12,dailyFinal:12,dayProfits:12,review:0}]);
+  t.mock.timers.tick(86400_000);
+  const next = await read();
+  assert.equal(next.counts.dayProfits,0);
+  assert.equal(next.counts.settled[0].dayProfits,0);
+  assert.equal(next.holdings[0].regularStale,true);
+});

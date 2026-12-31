@@ -21,8 +21,9 @@ import { createRequestDeadline } from "./requestDeadline.ts";
 import { sharedDaily } from "./marketSnapshotCache.ts";
 import { marketCadence } from "./marketCadence.ts";
 import { isUSExtendedSession } from "./usMinuteSession.ts";
-import { fetchUSSessionTrade } from "./usSessionTrade.ts";
-import { equitySessionClose, needsCnCloseMinute, previousEquitySessions } from "./equitySessions.ts";
+import { collectSession, type SessionEvidence } from "./monitorTape.ts";
+import { fetchRegularTrade, fetchUSSessionTrade } from "./usSessionTrade.ts";
+import { equitySessionClose, isObservedRegularClose, needsCnCloseMinute, previousEquitySessions } from "./equitySessions.ts";
 import { exchangeClock, hasQuotePrice, provisionalProfitReason, sessionHoldingProfit, staleTradingQuote, unresolvedQuoteConflict,
   type QuoteEvidence } from "./quoteEvidence.ts";
 import { buildSignalObservation, type SignalObservation } from "./holdingSignalTimeline.ts";
@@ -161,6 +162,16 @@ export function evaluateHolding(stock: StockHolding, snapshot: SharedRealtimeSna
   const profitIssue = earnings.priceReview?.issue || attribution.issue || provisionalProfitReason(earnings)
     || (profit == null ? "缺少已核验的交易日盈亏依据" : undefined);
   const last = quote.minuteCandles?.at(-1);
+  const bar = daily?.history.bars.get(quote.date);
+  const candle = daily?.candles.findLast(b => b.date === quote.date);
+  const amount = snapshot && !("quoteUnavailable" in snapshot) && !snapshot.amountEstimated && quote.amount && quote.amount > 0
+    ? quote.amount : null;
+  const independent = quote.crossCheck?.secondary;
+  const priceVerified = close.verified || (close.postClose && !close.conflict && quote.date === close.date
+    && quote.crossCheck?.status === "matched" && !!independent && independent.date === quote.date && independent.code === stock.code
+    && independent.price === quote.price && independent.time === equitySessionClose(market, quote.date)
+    && Date.parse(independent.fetchedAt) <= now.valueOf() && isObservedRegularClose(quote, market, exchangeClock(market, now)));
+  const dailyAmount = candle && !candle.amountEstimated && !candle.amountOutOfRange && candle.amount > 0 ? candle.amount : null;
   return {
     observations,
     snapshot: {
@@ -169,7 +180,9 @@ export function evaluateHolding(stock: StockHolding, snapshot: SharedRealtimeSna
       closeMinutePending: market === "CN" && quote.realtimeFetch === "ready" && !close.conflict
         && needsCnCloseMinute(quote, now) || undefined,
       date: quote.date, time: quote.time, fetchedAt: quote.fetchedAt, price: view.price, rawPrice: quote.price, quoteKind: quote.quoteKind,
-      usExtended: quote.usExtended,
+      usExtended: quote.usExtended, amount,
+      tape: undefined as SessionEvidence | undefined,
+      regularTrade: undefined as Awaited<ReturnType<typeof fetchRegularTrade>>,
       previousClose: view.previousClose, changePct: view.changePct, volume: quote.volume, source: quote.source,
       profit: profitIssue ? null : profit, estimatedProfit: profitIssue ? profit : null, profitIssue, attribution,
       quality: {
@@ -183,8 +196,11 @@ export function evaluateHolding(stock: StockHolding, snapshot: SharedRealtimeSna
         valuation: view.valuationProof,
         dayProfit: view.returnQuote?.proof,
         distribution: market === "US" ? distributionEvidence(stock, view, now, close.verified ? close.date : "", !profitIssue) : undefined,
-        feeds, book, crossCheck: quote.crossCheck, close: { verified: close.verified, conflict: close.conflict, reason: close.reason,
-          dailyPrice: daily?.history.bars.get(quote.date)?.close, minutePrice: last?.close },
+        feeds, book, crossCheck: quote.crossCheck, close: { priceVerified, verified: close.verified, conflict: close.conflict, reason: close.reason,
+          dailyPrice: bar?.close, minutePrice: last?.close,
+          daily: bar && { ...bar, amount: dailyAmount, observedAt: daily?.history.observedAt, source: daily?.history.source },
+          volumeFinal: close.verified && !!bar?.volume && bar.volume === quote.volume,
+          amountFinal: close.verified && !!dailyAmount && dailyAmount === amount },
         minuteCoverage: minuteCoverage(market, snapshot),
         minuteCount: quote.minuteSignals?.count ?? 0, firstMinute: quote.minuteSignals?.firstTime,
         lastMinute: last?.time, minuteFetchedAt: quote.minuteFetchedAt,
@@ -193,7 +209,7 @@ export function evaluateHolding(stock: StockHolding, snapshot: SharedRealtimeSna
   };
 }
 
-export async function collectHolding(stock: StockHolding, signal: AbortSignal, watermark?: QuoteWatermark) {
+export async function collectHolding(stock: StockHolding, signal: AbortSignal, watermark?: QuoteWatermark, priorTape?: SessionEvidence) {
   // Invoke the same provider routes and feed validation without a loopback HTTP
   // fetch. Never share an in-flight request across Worker execution contexts.
   const feed = createRealtimeFeed(async (url, init) => {
@@ -202,16 +218,20 @@ export async function collectHolding(stock: StockHolding, signal: AbortSignal, w
   }, 18_000);
   const deadline = createRequestDeadline(signal, 20_000);
   try {
-    const [snapshot, daily, distribution] = await Promise.all([
+    const [snapshot, daily, distribution, tape, regularTrade] = await Promise.all([
       feed.request(stock, deadline.signal).catch(() => null),
       deadline.run(() => loadDaily(stock, deadline.signal)).catch(() => null),
       marketOf(stock) === "CN" ? fetchDistributionDay(deadline.signal).catch(() => undefined) : undefined,
+      marketOf(stock) === "US" ? collectSession(stock.code, deadline.signal, priorTape).catch(() => undefined) : undefined,
+      marketOf(stock) === "US" ? fetchRegularTrade(stock.code, deadline.signal) : undefined,
     ]);
     // If even the regular fallback failed there is no complete feed snapshot.
     // Keep a venue trade independently, without inventing a valuation.
     const trade = !snapshot && marketOf(stock) === "US" ? await fetchUSSessionTrade(stock.code, deadline.signal) : undefined;
     signal.throwIfAborted();
     const result = evaluateHolding(stock, snapshot, daily, new Date(), watermark, distribution);
+    result.snapshot.tape = tape;
+    result.snapshot.regularTrade = regularTrade;
     if (trade) result.snapshot.usExtended = trade;
     return result;
   } finally { deadline.dispose(); }

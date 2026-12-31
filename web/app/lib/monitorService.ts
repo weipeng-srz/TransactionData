@@ -1,3 +1,4 @@
+import { releaseInfo, snapshotTTL } from "./monitorContract.ts";
 import { candidatePage } from "./monitorScan.ts";
 import { finalizeMonitorEarnings } from "./monitorEarnings.ts";
 import { signalArchive } from "./signalArchive.ts";
@@ -8,6 +9,7 @@ import { parseStockRoute, stockStorageKey } from "./security.ts";
 
 type MonitorEnv = {
   DB: D1Database;
+  TRENDSIGHT_DEPLOYED_AT?: string;
   MONITOR_ACCOUNT?: string;
   MONITOR_WRITER_SHA256?: string;
   MONITOR_READER_SHA256?: string;
@@ -63,13 +65,30 @@ export async function monitorService(request: Request, env: MonitorEnv) {
       return await signalArchive(db, user, params.get("cursor"));
     }
     if (read) {
+      const release = releaseInfo(env.TRENDSIGHT_DEPLOYED_AT);
+      if (params.size === 1 && params.get("version") === "1") {
+        const heartbeat = await db.prepare("SELECT captured_at FROM monitor_snapshots WHERE user_key=? AND key='heartbeat'")
+          .bind(user).first<{ captured_at: string }>();
+        const age = now.valueOf() - Date.parse(heartbeat?.captured_at ?? "");
+        return reply({ schema: "trendsight.version.v1", release, asOf: now.toISOString(),
+          health: { worker: "ok", database: "ok", heartbeat: heartbeat?.captured_at ?? null,
+            running: age >= 0 && age <= 90_000 } });
+      }
       if (params.size === 1 && params.get("quality") === "1") {
         const { readMonitorQuality } = await import("./monitorQuality.ts");
-        return reply(await readMonitorQuality(db, user, now));
+        return reply({ ...await readMonitorQuality(db, user, now), release });
       }
       const after = params.get("after");
-      if (params.size !== Number(after !== null) || (after !== null && !validCursor(after))) return bad();
-      return reply(await monitorBrief(db, user, now, after));
+      const id = params.get("snapshot_id");
+      if (params.size !== Number(after !== null) + Number(id !== null) || (after !== null && !validCursor(after))
+        || (id !== null && !/^\d{13}\.[0-9a-f]{64}$/.test(id))) return bad();
+      const clock = id ? new Date(Number(id.slice(0, 13))) : now;
+      const age = now.valueOf() - clock.valueOf();
+      const expired = () => reply({ code: "snapshot_expired", error: "简报快照已过期或版本已变，请重新读取" }, 409);
+      if (age < 0 || age >= snapshotTTL) return expired();
+      const brief = await monitorBrief(db, user, clock, after, env.TRENDSIGHT_DEPLOYED_AT);
+      if (id && id !== brief.snapshot_id) return expired();
+      return reply({ ...brief, release });
     }
     if (!params.size) return reply(await planMonitor(db, user, now));
     if (params.size !== 1) return bad();

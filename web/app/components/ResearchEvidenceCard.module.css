@@ -4,7 +4,7 @@
   color: var(--apple-text);
   background: var(--apple-surface);
   border: 1px solid var(--apple-border);
-  border-radius: 14px;
+  border-radius: var(--platform-panel-radius);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
   font-size: 13px;
@@ -17,12 +17,18 @@
 .items {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
-  align-items: start;
-  gap: 10px;
+  gap: 12px;
   margin: 12px 0;
 }
-.items details { min-width: 0; background: var(--apple-fill); border-radius: 10px; }
-.items summary { padding: 12px; cursor: pointer; }
+.items:has(details[open]) { align-items: start; }
+.items details {
+  min-width: 0;
+  background: var(--apple-surface-soft);
+  border: 1px solid var(--apple-border);
+  border-radius: var(--platform-inset-radius);
+}
+.items summary { padding: 12px; min-height: var(--control-height); cursor: pointer; }
+.items summary:focus-visible { border-radius: inherit; outline-offset: -2px; }
 .items strong { color: var(--apple-accent); margin-inline-start: 10px; }
 .items [data-status="conflict"] strong { color: var(--apple-rise); }
 .items [data-status="unavailable"] strong { color: var(--apple-secondary); }

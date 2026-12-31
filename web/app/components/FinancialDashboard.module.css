@@ -1,9 +1,80 @@
 .dashboard {
+  container: finance-dashboard / inline-size;
   font-variant-numeric: tabular-nums;
+}
+
+.dashboard :global(.finance-filter-bar) {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) repeat(2, minmax(0, 1fr)) minmax(0, 1.15fr);
+  gap: 12px 16px;
+  padding: 12px 20px;
+  background: var(--apple-surface);
+}
+
+.dashboard :global(.finance-filter-group) {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dashboard :global(.finance-filter-group) > span {
+  font-family: var(--apple-font);
+  letter-spacing: normal;
+}
+
+.dashboard :global(.finance-filter-group) > div {
+  min-height: var(--segment-height);
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--apple-border);
+  border-radius: var(--platform-inset-radius);
+  background: var(--apple-fill);
+}
+
+.dashboard :global(.finance-filter-group) button {
+  flex: 1 0 auto;
+  height: auto;
+  min-height: var(--control-compact-height);
+  padding-inline: 8px;
+  border: 1px solid transparent;
+  border-radius: var(--segment-radius);
+  font: 590 13px/1.2 var(--apple-font);
+}
+
+.dashboard :global(.finance-filter-group) button:hover:not(:disabled, [aria-pressed="true"]) {
+  background: var(--apple-fill);
+  color: var(--apple-text);
+}
+
+.dashboard :global(.finance-filter-group) button[aria-pressed="true"] {
+  background: var(--apple-surface);
+  border-color: var(--apple-border);
+  box-shadow: var(--apple-shadow-card);
+  color: var(--apple-accent);
+  font-weight: 660;
+}
+
+.dashboard :global(.finance-filter-group) button:focus-visible {
+  outline: 2px solid var(--apple-accent);
+  outline-offset: -2px;
+}
+
+@container finance-dashboard (max-width: 1040px) {
+  .dashboard :global(.finance-filter-bar) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container finance-dashboard (max-width: 680px) {
+  .dashboard :global(.finance-filter-bar) { grid-template-columns: minmax(0, 1fr); padding-inline: 12px; }
+}
+@container finance-dashboard (max-width: 340px) {
+  .dashboard :global(.finance-filter-group)[aria-label="周期"] > div {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .revenueBasis {
   margin: 8px 0;
+  padding-inline: 16px;
   color: var(--apple-secondary);
   font-size: 13px;
   line-height: 1.6;
@@ -116,13 +187,13 @@
 
 .dashboard :global(.finance-conclusion-card) article button,
 .evidenceActions button {
-  min-height: 38px;
+  min-height: var(--control-height);
   padding: 6px 12px;
   font-size: 13px;
   color: var(--apple-accent);
   background: var(--apple-surface);
-  border: 1px solid var(--apple-border);
-  border-radius: var(--apple-radius-sm);
+  border: 1px solid var(--field-border);
+  border-radius: var(--platform-control-radius);
   cursor: pointer;
 }
 
@@ -187,10 +258,18 @@
   font-weight: 650;
 }
 
+/* Desktop grids already draw dividers through their 1px gap. */
+@media (min-width: 821px) {
+  .dashboard :global(.finance-kpi-grid .finance-kpi),
+  .dashboard :global(.valuation-support-strip) > div { border: 0; }
+  .dashboard :global(.finance-kpi):nth-child(7):last-child { grid-column: span 2; }
+}
+
 /* Keep the sparkline clear of the two change rates and long quality notes. */
 .dashboard :global(.finance-kpi) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(22px, auto);
   align-content: start;
   align-items: center;
   gap: 8px;
@@ -238,20 +317,33 @@
   border-radius: var(--platform-inset-radius);
 }
 
+.dashboard :global(.finance-peer-search),
+.dashboard :global(.finance-detail-card) > header > div:last-child {
+  gap: 8px;
+  margin: 0;
+}
+
 .dashboard :global(.finance-peer-search) input,
 .dashboard :global(.finance-peer-search) button,
 .dashboard :global(.finance-detail-card) > header button {
   height: auto;
-  min-height: 36px;
-  border-color: var(--apple-border-strong);
-  border-radius: 9px;
-  background: var(--apple-surface-soft);
-  font-size: 12px;
+  min-height: var(--control-height);
+  border-color: var(--field-border);
+  border-radius: var(--platform-control-radius);
+  background: var(--apple-surface);
+  color: var(--apple-text);
+  font: 600 13px/1.4 var(--apple-font);
+}
+
+.dashboard :global(.finance-peer-search) input {
+  font-size: 14px;
+  font-weight: 450;
 }
 
 .dashboard :global(.finance-peer-search) button {
   flex: none;
   color: white;
+  border-color: transparent;
   background: var(--action-fill);
 }
 
@@ -342,10 +434,10 @@
 }
 
 .dashboard .periodJumps button {
-  min-height: 36px;
+  min-height: var(--control-compact-height);
   padding-inline: 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--platform-control-radius);
   background: var(--accent-soft);
   color: var(--apple-accent);
   font-size: 12px;
@@ -433,9 +525,10 @@
 .dashboard :global(.expanded-metric-chart) > div:first-child button {
   margin-inline-start: auto;
   padding-inline: 12px;
-  min-height: 36px;
-  background: var(--apple-surface-soft);
-  border-color: var(--apple-border);
+  min-height: var(--control-compact-height);
+  border-radius: var(--platform-control-radius);
+  background: var(--apple-surface);
+  border-color: var(--field-border);
   color: var(--apple-accent);
 }
 
@@ -448,29 +541,20 @@
 
 @media (max-width: 820px) {
   .reportingDates { gap: 4px 14px; padding: 8px 12px; }
-  .dashboard :global(.finance-filter-bar) { flex-direction: row; flex-wrap: wrap; gap: 10px; }
-  .dashboard :global(.finance-filter-group) { min-width: 0; width: 100%; max-width: 100%; }
-  .dashboard :global(.finance-filter-group) > div { display: flex; flex-wrap: wrap; width: 100%; }
-  .dashboard :global(.finance-filter-group) button { flex: 1 0 auto; padding-inline: 8px; font-size: 13px; }
-  .dashboard :global(.finance-filter-group)[aria-label="周期"] > div { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .revenueBasis { padding-inline: 12px; }
+  .dashboard :global(.finance-kpi-grid), .dashboard :global(.valuation-support-strip) { gap: 8px; }
+  .dashboard :global(.finance-kpi-grid .finance-kpi),
+  .dashboard :global(.valuation-support-strip) > div {
+    border: 1px solid var(--apple-border);
+    border-radius: var(--platform-inset-radius);
+  }
   .dashboard :global(.finance-detail-card) > header > div:last-child {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
     width: 100%;
   }
   .dashboard :global(.finance-detail-card) > header button[aria-expanded] { grid-column: 1 / -1; }
-  .dashboard :global(.finance-filter-group) button,
-  .dashboard :global(.finance-conclusion-card) article button,
-  .evidenceActions button,
-  .dashboard .periodJumps button,
-  .dashboard :global(.finance-detail-card) > header button,
-  .dashboard :global(.expanded-metric-chart) > div:first-child button,
-  .dashboard :global(details.finance-table-note) summary,
-  .dashboard :global(.finance-peer-search) input,
-  .dashboard :global(.finance-peer-search) button {
-    min-height: 44px;
-  }
+  .dashboard :global(details.finance-table-note) summary { min-height: 44px; }
   .dashboard :global(.finance-peer-search) input { font-size: 16px; min-width: 0; }
   .dashboard :global(.finance-filing-timeline) { grid-template-columns: minmax(0, 1fr); }
   .dashboard :global(.finance-filing-timeline) > div { border-right: 0; }

@@ -1,11 +1,68 @@
 /* The viewport toolbar, line keys and crosshair belong to the main price chart. */
 #stock-market :is(.ohlc-ribbon, .focus-price) .is-flat { color: var(--apple-secondary); }
+
+/* Periods, quick ranges and lower indicators are single-choice controls. */
+.chart-card .segmented,
+.market-chart-frame .chart-quick-range {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: var(--segment-height);
+  padding: 2px;
+  border: 1px solid var(--apple-border);
+  border-radius: var(--platform-inset-radius);
+  background: var(--apple-fill);
+}
+.chart-card .segmented button,
+.market-chart-frame .chart-quick-range button {
+  height: auto;
+  min-height: var(--control-compact-height);
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: var(--segment-radius);
+  color: var(--apple-secondary);
+  background: transparent;
+  font: 600 13px/1.2 var(--apple-font);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.chart-card .segmented button.active[aria-pressed="true"],
+.market-chart-frame .chart-quick-range button[aria-pressed="true"] {
+  color: var(--apple-accent);
+  background: var(--apple-surface);
+  border-color: var(--apple-border);
+  box-shadow: var(--apple-shadow-card);
+}
+.chart-card .segmented button:focus-visible,
+.market-chart-frame .chart-quick-range button:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Keep the main indicators before export controls, matching keyboard order. */
+.chart-card .study-toolbar .indicator-toggles { order: 0; gap: 8px; }
+.chart-card .study-toolbar .indicator-toggles button,
+.realtime-panel .realtime-header-meta > button {
+  min-height: var(--control-height);
+  height: auto;
+  border: 1px solid var(--field-border);
+  border-radius: var(--platform-control-radius);
+  background: var(--apple-surface);
+}
+.chart-card .study-toolbar .indicator-toggles button.active {
+  color: var(--apple-accent);
+  border-color: currentColor;
+  background: var(--accent-soft);
+}
+.chart-card .dual-range { height: var(--segment-height); }
+.chart-card .dual-range input { height: 100%; border: none; }
+
 .market-chart-frame {
   font-variant-numeric: tabular-nums;
   background: var(--apple-surface);
 }
 
 .market-chart-frame .market-chart-control-dock {
+  --control-height: var(--segment-height);
   flex-wrap: wrap;
   gap: 8px 16px;
   padding: 8px 16px;
@@ -31,24 +88,45 @@
 }
 
 .market-chart-frame .market-chart-control-actions {
+  align-self: flex-start;
   margin-inline-start: auto;
+  max-width: 100%;
+  flex-wrap: wrap;
 }
 
-.market-chart-frame .kline-viewport-controls,
+.market-chart-frame .chart-pan-controls { gap: 8px; }
 .market-chart-frame .chart-nudge {
+  width: var(--control-height);
+  height: var(--segment-height);
+  border-radius: var(--platform-control-radius);
+  border: 1px solid var(--field-border);
   background: var(--apple-surface);
-  border-radius: 8px;
-  border: 1px solid var(--apple-border-strong);
+  box-shadow: none;
+}
+
+:is(.market-chart-frame, .realtime-chart-frame) .kline-viewport-controls {
+  min-height: var(--segment-height);
+  padding: 2px;
+  background: var(--apple-surface);
+  border: 1px solid var(--field-border);
+  border-radius: var(--platform-inset-radius);
   box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-
-.market-chart-frame .kline-viewport-controls button { color: var(--apple-text); font-size: 16px; }
-.market-chart-frame .kline-viewport-controls > span,
-.market-chart-frame .kline-viewport-controls button.is-reset { font-size: 13px; }
-.market-chart-frame .kline-viewport-controls > span small { color: var(--apple-secondary); font-size: 12px; }
-.market-chart-frame .kline-viewport-controls button:enabled:hover,
+:is(.market-chart-frame, .realtime-chart-frame) .kline-viewport-controls button {
+  min-width: var(--control-compact-height);
+  min-height: var(--control-compact-height);
+  border-radius: var(--segment-radius);
+  color: var(--apple-text);
+  font-size: 16px;
+}
+:is(.market-chart-frame, .realtime-chart-frame) .kline-viewport-controls > span,
+:is(.market-chart-frame, .realtime-chart-frame) .kline-viewport-controls button.is-reset { font-size: 13px; }
+:is(.market-chart-frame, .realtime-chart-frame) .kline-viewport-controls > span small { color: var(--apple-secondary); font-size: 12px; }
+:is(.market-chart-frame, .realtime-chart-frame) .kline-viewport-controls button:enabled:hover,
+.chart-card .segmented button[aria-pressed="false"]:hover,
+.market-chart-frame .chart-quick-range button[aria-pressed="false"]:enabled:hover,
 .market-chart-frame .chart-nudge:enabled:hover { color: var(--apple-accent); background: var(--accent-soft); }
 .market-chart-frame .chart-stage { background: var(--apple-surface); }
 .chart-inspection { position: relative; }
@@ -180,11 +258,6 @@
 .market-chart-frame .chart-day-meta { flex-wrap: wrap; }
 .market-chart-frame .chart-day-guide { font-size: 12px; border-radius: 5px; max-width: 100%; }
 
-@media (min-width: 821px) {
-  .market-chart-frame .chart-nudge { width: 36px; height: 36px; }
-  .market-chart-frame .kline-viewport-controls { padding: 2px; }
-  .market-chart-frame .kline-viewport-controls button { min-width: 32px; min-height: 30px; }
-}
 @media (max-width: 820px) {
   .market-chart-frame .market-chart-control-dock { padding: 8px; }
   .market-chart-frame .market-chart-control-actions { justify-content: space-between; }
@@ -352,28 +425,19 @@
   }
 }
 
-.market-chart-frame .chart-quick-range,
-.kline-export {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-.market-chart-frame .market-chart-control-actions { max-width: 100%; flex-wrap: wrap; }
-.market-chart-frame .chart-quick-range button,
 .expanded-market-chart > header button,
 #expanded-chart-settings button {
-  border-radius: 8px;
+  border-radius: var(--platform-control-radius);
   background: var(--apple-surface);
   color: var(--apple-text);
-  border: 1px solid var(--apple-border-strong);
+  border: 1px solid var(--field-border);
   font: 600 13px var(--apple-font);
-  min-height: 36px;
+  min-height: var(--control-height);
   padding-inline: 9px;
   white-space: nowrap;
   cursor: pointer;
 }
-.market-chart-frame .chart-quick-range button:is(:hover, [aria-pressed="true"]),
+.expanded-market-chart > header button[aria-expanded="true"],
 #expanded-chart-settings button[aria-pressed="true"] {
   color: var(--apple-accent);
   border-color: currentColor;
@@ -393,14 +457,18 @@
 .chart-identity strong i { width: 18px; height: 18px; background: center / contain no-repeat url("/trendsight-mark.svg"); }
 .chart-identity > span:last-child { margin-inline-start: auto; }
 .chart-card .kline-export {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
   width: 100%;
-  gap: 6px 14px;
+  gap: 8px 16px;
   padding-block-start: 8px;
   border-block-start: 1px solid var(--apple-border);
   font-size: 13px;
 }
 .kline-export output { color: var(--apple-secondary); font-variant-numeric: tabular-nums; }
-.kline-export label { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; }
+.kline-export label { display: inline-flex; align-items: center; gap: 8px; min-height: var(--control-height); }
 .kline-export input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--apple-accent); }
 .kline-export button:disabled { opacity: .6; }
 body:has(.expanded-market-chart[open]) { overflow: hidden; }
@@ -438,15 +506,27 @@ body:has(.expanded-market-chart[open]) { overflow: hidden; }
   line-height: 1.4;
   color: var(--apple-secondary);
 }
-#expanded-chart-settings > div { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 12px; }
+#expanded-chart-settings > div { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 12px; }
 .expanded-market-chart .chart-stage { height: clamp(360px, 100dvh - 340px, 940px); }
 @media (max-width: 820px) {
-  .market-chart-frame .chart-quick-range { width: 100%; }
+  .research-page .chart-card .chart-toolbar > .segmented { padding-block: 2px; }
+  .chart-card .study-toolbar .indicator-toggles {
+    display: grid;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    padding: 0;
+  }
+  .chart-card .study-toolbar .indicator-toggles button { justify-content: center; padding-inline: 2px; }
+  .market-chart-frame .chart-pan-controls,
+  .market-chart-frame .kline-viewport-controls { flex: 1 0 auto; justify-content: space-between; }
+  .market-chart-frame .chart-nudge { flex: 1 0 44px; }
+  .market-chart-frame .kline-viewport-controls .is-reset { min-width: 48px; }
+  .market-chart-frame .chart-quick-range { width: 100%; gap: 8px; }
   .market-chart-frame .chart-quick-range button,
   .expanded-market-chart > header button,
   #expanded-chart-settings button { min-height: 44px; min-width: 44px; }
   .market-chart-frame .chart-quick-range button { flex: 1; padding-inline: 1px; }
-  .chart-card .kline-export label { min-height: 44px; }
+  .chart-card .chart-footer-controls .segmented { width: 100%; }
+  .chart-card .segmented button { flex: 1 0 auto; padding-inline: 6px; }
   .expanded-market-chart .chart-stage { height: 360px; }
   .expanded-market-chart .chart-line-readings {
     flex-wrap: nowrap;
@@ -457,7 +537,7 @@ body:has(.expanded-market-chart[open]) { overflow: hidden; }
   .expanded-market-chart .chart-hint { display: none; }
   .expanded-market-chart .chart-line-readings > span { flex: 0 0 auto; }
   .expanded-market-chart .chart-window-stats > span:first-child { font-size: 12px; }
-  .expanded-market-chart .market-chart-control-actions { gap: 6px 8px; }
+  .expanded-market-chart .market-chart-control-actions { gap: 8px; }
   .chart-card .chart-footer-controls .range-control {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -467,7 +547,14 @@ body:has(.expanded-market-chart[open]) { overflow: hidden; }
   .chart-card .range-control .dual-range { width: 100%; grid-column: 1 / -1; grid-row: 2; }
   .chart-card .range-control > span:last-child { text-align: end; }
 }
+@media (max-width: 719px) {
+  .chart-card .study-toolbar .indicator-toggles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 359px) {
+  .chart-card .study-toolbar .indicator-toggles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 620px) {
+  .chart-card .kline-export > button { width: 100%; justify-content: center; }
   #stock-market .study-toolbar .study-presets > small:first-of-type {
     grid-column: span 2;
     text-align: center;

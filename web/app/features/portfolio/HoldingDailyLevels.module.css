@@ -5,7 +5,7 @@
   gap: 8px;
   padding: 10px 12px;
   border: 1px solid var(--portfolio-border);
-  border-radius: 9px;
+  border-radius: var(--platform-inset-radius);
   background: var(--portfolio-muted-surface);
   font-size: .875rem;
 }

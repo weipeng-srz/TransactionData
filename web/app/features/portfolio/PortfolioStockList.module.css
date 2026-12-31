@@ -90,7 +90,6 @@
 }
 .stockIdentity .receipt { color: var(--portfolio-secondary); white-space: normal; font-size: 12px; }
 .stockIdentity .receipt[data-pending="true"] { color: var(--portfolio-amber); font-weight: 650; }
-.stockRow[data-view="holdings"] .rowActions { gap: 8px; }
 .stockRow :is(.rowActions button, .retryLink):focus-visible {
   color: var(--portfolio-blue);
   outline: 2px solid currentColor;
@@ -250,10 +249,10 @@
 .signalActions { display: grid; grid-template-columns: 1fr; gap: 5px; }
 .signalActions button {
   min-width: 0;
-  min-height: 32px;
+  min-height: var(--control-compact-height);
   padding: 0 5px;
   border: 1px solid var(--portfolio-border);
-  border-radius: 6px;
+  border-radius: var(--platform-control-radius);
   background: var(--portfolio-surface-solid);
   color: var(--portfolio-secondary);
   font-size: 13px;
@@ -342,10 +341,10 @@
 .holdingCell button,
 .retryLink {
   width: fit-content;
-  min-height: 32px;
+  min-height: var(--control-compact-height);
   padding: 0 6px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--platform-control-radius);
   background: transparent;
   color: var(--portfolio-blue);
   font-size: 12px;
@@ -400,22 +399,22 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 5px;
+  gap: 8px;
 }
 .rowActions button {
-  width: 36px;
-  height: 36px;
+  width: var(--control-compact-height);
+  min-height: var(--control-compact-height);
   padding: 0;
   display: grid;
   place-items: center;
   border: 1px solid var(--portfolio-border);
-  border-radius: 9px;
+  border-radius: var(--platform-control-radius);
   background: var(--portfolio-surface-solid);
   color: var(--portfolio-secondary);
   cursor: pointer;
   transition: border-color 150ms ease, background 150ms ease, color 150ms ease;
 }
-.rowActions button:hover { border-color: currentColor; color: var(--portfolio-blue); }
+.rowActions button:hover { border-color: currentColor; color: var(--portfolio-blue); background: var(--apple-control-fill-hover); }
 .rowActions .editPosition {
   width: auto;
   flex: 0 0 auto;
@@ -434,7 +433,7 @@
   .stockRow[data-view="holdings"] .primaryRow { grid-template-columns: minmax(140px, 1fr) minmax(125px, .9fr) minmax(140px, 1fr) minmax(125px, 1fr) minmax(125px, 1fr) 122px; }
   .rowActions .openStock { display: grid; }
   .rowActions button { flex-shrink: 0; }
-  .rowActions .openStock { background: color-mix(in srgb, var(--portfolio-blue) 7%, transparent); color: var(--portfolio-blue); }
+  .rowActions .openStock { background: var(--accent-soft); color: var(--portfolio-blue); }
   .primaryRow { min-height: 84px; padding-block: 10px 4px; }
   .primaryRow :is(.profitCell, .holdingCell) > span { font-size: 14px; }
   .rowDetails { padding-bottom: 4px; }
@@ -444,7 +443,6 @@
     font-size: 17px; line-height: 1.35; font-variant-numeric: tabular-nums;
   }
   .primaryRow .priceCell > span { font-size: 14px; font-weight: 550; }
-  .retryGroup .retryLink { min-height: 30px; font-size: 13px; }
   .stockRow:focus-within,
   .stockRow:hover { background: color-mix(in srgb, var(--portfolio-blue) 3%, transparent); }
   .stockIdentity strong,
@@ -590,7 +588,6 @@
 /* Mobile review M16-M20: readable identities, complete amounts and safe popovers. */
 @media (max-width: 820px) {
   .stockIdentity strong { white-space: normal; overflow-wrap: anywhere; line-height: 1.45; }
-  .rowActions { gap: 8px; }
   .primaryRow { column-gap: 10px; }
   .rowActions button { flex: 0 0 44px; }
   .priceCell strong, .capitalCell strong, .profitCell strong, .holdingCell strong,
@@ -609,7 +606,7 @@
     max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
     overscroll-behavior: contain; scroll-padding-block: 12px;
   }
-  .scorePopoverClose { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: center; min-height: 44px; width: 100%; padding: 8px 12px; border: 1px solid var(--portfolio-border-strong); border-radius: 9px; background: var(--portfolio-surface-solid); color: var(--portfolio-blue); font: inherit; font-size: 13px; cursor: pointer; }
+  .scorePopoverClose { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: center; min-height: 44px; width: 100%; padding: 8px 12px; border: 1px solid var(--field-border); border-radius: var(--platform-control-radius); background: var(--portfolio-surface-solid); color: var(--portfolio-blue); font: inherit; font-size: 13px; cursor: pointer; }
   .scorePopoverClose:focus-visible { outline: 2px solid var(--portfolio-blue); outline-offset: 2px; }
   .scorePopover header strong { white-space: normal; overflow-wrap: anywhere; }
 }
@@ -619,6 +616,7 @@
   .stockIdentity .stockAvatar { display: none; }
   /* Keep the sign and currency together on multi-million positions. */
   .stockRow[data-view="holdings"] .primaryRow {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) max-content;
     grid-template-areas: "identity identity identity actions" "price price price price"
       "holding holding holding holding" "profit profit profit profit" "day day day day";
   }
@@ -668,11 +666,11 @@
 .feedStatus dd { margin: .2rem 0 0; overflow-wrap: anywhere; color: var(--portfolio-secondary); }
 .holdingEvidence {
   display: grid;
-  align-items: start;
   grid-template-columns: minmax(10rem, 0.65fr) minmax(0, 3fr);
-  gap: 10px;
+  gap: 8px;
   margin: 4px 20px 8px;
 }
+.holdingEvidence > section { min-width: 0; align-content: start; border-radius: var(--platform-inset-radius); }
 
 .signalEvidence {
   display: grid;

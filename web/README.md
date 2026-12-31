@@ -50,7 +50,7 @@ pnpm dev
 | `pnpm start` | 预览已有构建；先运行 `pnpm build` |
 | `pnpm lint` | ESLint，忽略 `dist/` 和 `.next/` |
 | `pnpm test` | 先构建，再执行全部 `tests/*.test.mjs`，限制 3 个并行测试文件以减少与常驻服务争用内存 |
-| `pnpm test:e2e` | 使用已构建的 Worker、隔离 D1 和固定响应执行 [Playwright 浏览器回归](e2e/workbench.spec.mjs) |
+| `pnpm test:e2e` | 使用已构建的 Worker、隔离 D1 和固定响应执行[工作流](e2e/workbench.spec.mjs)与[跨页面控件布局](e2e/control-layout.spec.mjs)等 Playwright 回归，见[桌面与触控验收](../docs/ai/verification.md#桌面布局与交互) |
 | `node --experimental-strip-types --test tests/network-integrity.test.mjs` | 只跑公共缓存与共享行情测试，不自动构建 |
 | `pnpm exec tsc --noEmit --incremental false` | 单独做 TypeScript 类型检查 |
 | `pnpm db:generate` | 从 `db/*.ts` 生成 Drizzle 迁移文件；不会应用迁移 |
@@ -117,6 +117,8 @@ node --experimental-strip-types --test tests/{auth-session-reliability,account-s
 浏览器用独立项目副本、本地测试账户和固定行情，按[页面与故障复验](../docs/ai/verification.md#页面与故障复验)检查失败前、失败时和恢复后的数据与操作。公开数据源抽样、浏览器模拟和线上验收分开记录。
 
 ## 本地常驻盯盘
+
+用 `node scripts/monitor.mjs --version` 查看已运行服务、CLI 和调度版本，另用 `--quality` 核对心跳及覆盖。见[量价简报 v2](../docs/monitor-brief-v2.md)和[发布核对与回滚](../docs/local-monitor.md#发布核对与回滚)。
 
 [部署说明](../docs/local-monitor.md)覆盖 D1 迁移至 0010、独立账户凭据、Worker 配置和 macOS LaunchAgent。先备份原 D1。配置后用 `node scripts/monitor.mjs --brief` 读取当前摘要，`node scripts/monitor.mjs --history` 读取原始信号首页，`node scripts/monitor.mjs --archive | node scripts/verify-signal-archive.mjs` 只读校验全量信号。`pnpm monitor --once` 发起一次到期采集并写库，若有到期收盘任务也可能更新收益日历。持续调度才会逐批完成选股。不要对同一目录运行多个 Wrangler。生产构建不包含服务凭据，升级后需重新关联本机配置。新表见 [monitorSchema.ts](db/monitorSchema.ts)，恢复及隔离回归见 [monitor-service.test.mjs](tests/monitor-service.test.mjs)。
 

@@ -72,9 +72,13 @@ async function fetchStockBars(code: string, limit: number, signal?: AbortSignal)
   if (payload.some(row => !row || typeof row !== "object" || !matchesCnSeries(row, symbol))) {
     throw new Error("五分钟行情与证券代码不匹配");
   }
-  return parseBars(payload, (raw) => {
-    const row = raw as Record<string, unknown> | null;
-    return [row?.day, row?.close, row?.amount, row?.volume];
+  return payload.flatMap(row => {
+    const bar = parseTurnoverBar(row.day, row.close, row.amount, row.volume);
+    if (!bar) return [];
+    const price = (v: unknown) => typeof v === "number" || typeof v === "string" ? Number(v) : NaN;
+    const open = price(row.open), high = price(row.high), low = price(row.low);
+    return low > 0 && low <= Math.min(open, bar.close) && high >= Math.max(open, bar.close) && Number.isFinite(high)
+      ? [{ ...bar, open, high, low }] : [bar];
   });
 }
 
@@ -173,7 +177,10 @@ export function fetchHoldingTurnover(code: string, now = new Date(), signal?: Ab
       ? capital.reason?.name === "TimeoutError" ? "腾讯流通股本请求超时" : "腾讯流通股本拉取失败"
       : "缺少同日可核验流通 A 股本";
     const turnover = compareHoldingTurnover(bars.status === "fulfilled" ? bars.value : [], date, latest, profile);
-    if (bars.status === "fulfilled") return { ...base, profile, profileError, turnover };
+    if (bars.status === "fulfilled") {
+      const bars5m = bars.value.filter(b => b.date === date && b.time <= turnover.time && b.time !== "13:00");
+      return { ...base, profile, profileError, turnover, bars5m };
+    }
     const turnoverError = bars.reason?.name === "TimeoutError" ? "同刻量额请求超时" : "同刻量额拉取失败";
     return { ...base, profile, profileError, turnover, turnoverFailed: true, turnoverError };
   }, (reading) => !reading.turnoverFailed && !reading.turnover.delayed && !reading.profileError, signal);

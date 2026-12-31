@@ -84,11 +84,7 @@
 
 .similarDays table th:first-child { z-index: 3; }
 .similarDays table td:first-child { z-index: 1; background: var(--apple-surface); }
-.similarDays table td:first-child button { min-height: 42px; }
-
-@media (max-width: 820px) {
-  .similarDays table td:first-child button { min-height: 44px; }
-}
+.similarDays table td:first-child button { min-height: var(--control-height); }
 
 @media print {
   .similarDays { max-height: none; overflow: visible; }

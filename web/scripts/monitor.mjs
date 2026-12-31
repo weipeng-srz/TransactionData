@@ -1,3 +1,4 @@
+import { schedulerFingerprint } from "./monitor-build.mjs";
 import { pipeline } from "node:stream/promises";
 import { execFile, execFileSync } from "node:child_process";
 import { randomBytes, createHash, createHmac } from "node:crypto";
@@ -22,8 +23,10 @@ const archive = flags.includes("--archive");
 const history = flags.includes("--history") || archive;
 const research = flags.includes("--research");
 const quality = flags.includes("--quality");
+const version = flags.includes("--version");
+if (version && flags.length !== 1) throw new Error("版本查询请单独运行 --version");
 if (quality && flags.length !== 1) throw new Error("盯盘质量概览请单独运行 --quality");
-const reader = quality || research || history || flags.includes("--brief");
+const reader = version || quality || research || history || flags.includes("--brief");
 // A misspelled read command must never drop into the long-running writer.
 if (!reader && flags.some(flag => !["--init", "--install", "--notify", "--once"].includes(flag))
   || reader && flags.some(flag => ["--init", "--install", "--notify", "--once"].includes(flag))) {
@@ -320,7 +323,24 @@ async function qualityReport() {
   }
 }
 
-if (quality) await qualityReport();
+if (version) {
+  const local = schedulerFingerprint();
+  const health = readMonitorHealth(directory);
+  const scheduler = /^[0-9a-f]{16}$/.test(health.scheduler) ? health.scheduler : null;
+  try {
+    const result = await call({ version: 1 });
+    if (result?.schema !== "trendsight.version.v1") throw new Error("unsupported");
+    const matches = result.release.scheduler === local && result.release.schemas.brief === "trendsight.brief.v2"
+      && result.release.schemas.quality === "trendsight-monitor-quality-v1";
+    console.log(JSON.stringify({ ...result, local, scheduler, cliMatches: matches,
+      schedulerMatches: scheduler ? result.release.scheduler === scheduler : null,
+      schedulerState: ["running","degraded","recovering","stale"].includes(health.state) ? health.state : "unknown" }));
+    if (!matches || (scheduler && scheduler !== result.release.scheduler)) process.exitCode = 1;
+  } catch {
+    console.log(JSON.stringify({ local, scheduler, release: null, status: "服务版本未知，请核对运行目录、只读凭据和 Worker" }));
+    process.exitCode = 1;
+  }
+} else if (quality) await qualityReport();
 else if (research) await researchReport();
 else if (flags.includes("--init")) init();
 else if (flags.includes("--install")) {
@@ -333,7 +353,19 @@ else if (history) {
   console.log(JSON.stringify(await call(cursor ? { cursor } : {})));
 } else if (reader) {
   const after = flags.find(flag => flag.startsWith("--after="))?.slice(8);
-  console.log(JSON.stringify(await call(after ? { after } : {})));
+  const pins = flags.filter(flag => flag.startsWith("--snapshot-id="));
+  if (pins.length > 1 || flags.some(flag => flag !== "--brief" && !flag.startsWith("--after=") && !pins.includes(flag)))
+    throw new Error("简报参数无效");
+  const snapshot_id = pins[0]?.slice("--snapshot-id=".length);
+  try {
+    const result = await call({ ...(after ? { after } : {}), ...(pins.length ? { snapshot_id } : {}) });
+    if (pins.length && (!snapshot_id || result.snapshot_id !== snapshot_id)) throw new Error("HTTP 409");
+    console.log(JSON.stringify(result));
+  } catch (error) {
+    if (error.message !== "HTTP 409") throw error;
+    console.log(JSON.stringify({ code: "snapshot_expired", status: 409 }));
+    process.exitCode = 1;
+  }
 } else if (flags.includes("--once")) {
   await cycle();
   await Promise.all(running.values());

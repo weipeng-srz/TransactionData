@@ -1,3 +1,7 @@
+import { briefSchema, snapshotId, snapshotTTL } from "./monitorContract.ts";
+import { signalSummary, latestSignals, type StoredSignal } from "./monitorSignals.ts";
+import { projectSettlement } from "./monitorClose.ts";
+import { cnTape, usTape } from "./monitorTape.ts";
 import { holdingsStorageKey, readPositionBook } from "./holdings.ts";
 import { positionDayEvidence } from "./holdingTrades.ts";
 import { describeSignalCoverage, signalTradeDates, type StoredSignalCoverage } from "./holdingSignalCoverage.ts";
@@ -5,7 +9,7 @@ import { currencyOf, marketOf, stockStorageKey } from "./security.ts";
 import { monitorCadence } from "./monitorMarket.ts";
 import { dailyReviewSession } from "./holdingDailyLevels.ts";
 import { currentExtendedQuote } from "./usMinuteSession.ts";
-import { staleTradingQuote } from "./quoteEvidence.ts";
+import { exchangeClock, staleTradingQuote } from "./quoteEvidence.ts";
 import { usScoreEvidence } from "./screenerSession.ts";
 import type { MonitorRow, PositionRow } from "./monitorStore.ts";
 import type { TimelineSignal } from "./holdingSignalTimeline.ts";
@@ -33,15 +37,16 @@ function event(row: Change) {
 
 export const validCursor = (cursor: string) => cursor === "0" || /^\d{16}:[\w.:|-]{1,90}:\d{8}$/.test(cursor);
 
-export async function monitorBrief(db: D1Database, user: string, now: Date, after: string | null) {
+export async function monitorBrief(db: D1Database, user: string, now: Date, after: string | null, deployedAt?: string) {
   const dates = signalTradeDates(now);
   // Use the immutable per-transition revision. Reading only the current record
   // would skip confirmations withdrawn between two reads. Break batch ties by
   // event and change index, so a page boundary never drops the rest of a batch.
-  const [account, snapshots, timeline, events, coverage, notices, history, earnings] = await db.batch([
+  const [account, snapshots, timeline, events, coverage, notices, history, earnings, states] = await db.batch([
     db.prepare("SELECT value,revision FROM account_data WHERE user_key=? AND key=?").bind(user, holdingsStorageKey),
-    db.prepare(`SELECT key,revision,captured_at,json_remove(payload,'$.risk','$.earnings','$.progress','$.lastFinished') AS payload,
-      delivery_id FROM monitor_snapshots WHERE user_key=? AND key NOT LIKE 'turnover-%'`).bind(user),
+    db.prepare(`SELECT key,revision,captured_at,json_remove(payload,'$.risk','$.earnings','$.settlement.mark.risk','$.settlement.mark.earnings',
+      '$.progress','$.lastFinished','$.reading.turnover.samples') AS payload,
+      delivery_id FROM monitor_snapshots WHERE user_key=? ORDER BY key`).bind(user),
     db.prepare("SELECT revision,started_at FROM holding_signal_timelines WHERE user_key=?").bind(user),
     db.prepare(`WITH history AS (
       SELECT printf('%016d:%s:%08d',c.value->>'revision',r.timeline_key,c.key) AS cursor,
@@ -84,7 +89,11 @@ export async function monitorBrief(db: D1Database, user: string, now: Date, afte
       payload->>'closeVerified' IS 1 AS verified,payload->>'profit' AS profit,payload->>'priced' AS priced,
       payload->>'positions' AS positions,payload->>'observedAt' AS observedAt,payload->>'priceIssueReason' AS issue
       FROM monitor_earnings WHERE user_key=? ORDER BY trade_date DESC,calendar_revision DESC LIMIT 20`).bind(user),
+    db.prepare(latestSignals).bind(user, dates.US, dates.CN),
   ]);
+  // Exclude the cursor page: its source is pinned by the timeline revision.
+  const snapshot_id = await snapshotId(now, [user, deployedAt, account.results, snapshots.results, timeline.results,
+    coverage.results, notices.results, history.results, earnings.results, states.results]);
   const totals = history.results![0] as Record<string, number>;
   const complete = totals.missingRecords === 0 && totals.missingChanges === 0;
   const book = account.results?.[0] as PositionRow | undefined;
@@ -98,7 +107,8 @@ export async function monitorBrief(db: D1Database, user: string, now: Date, afte
     const matched = row && row.revision === book?.revision;
     const capturedMs = matched ? Date.parse(row.captured_at) : NaN;
     const age = now.getTime() - capturedMs;
-    const data = matched ? JSON.parse(row.payload) : null;
+    const storedData = matched ? JSON.parse(row.payload) : null;
+    const data = storedData?.settlement ? projectSettlement(storedData, market, now) : storedData;
     // Recheck pre-upgrade snapshots as well. A fresh capture time cannot
     // turn a same-day imported balance into an overnight position.
     if (data?.date) {
@@ -113,7 +123,7 @@ export async function monitorBrief(db: D1Database, user: string, now: Date, afte
     const ext = data?.usExtended;
     const sessionQuote = market === "US" ? currentExtendedQuote({ code: stock.code, fetchedAt: data?.fetchedAt,
       usExtended: Date.parse(ext?.fetchedAt ?? data?.fetchedAt) <= capturedMs ? ext : undefined }, captureStale, now) : null;
-    const regularStale = captureStale || !data?.fetchedAt || !(Date.parse(data.fetchedAt) <= capturedMs) || (market === "US"
+    const regularStale = (market === "CN" && data?.date !== cadence.date) || captureStale || !data?.fetchedAt || !(Date.parse(data.fetchedAt) <= capturedMs) || (market === "US"
       ? !usRegular || data.date !== usRegular.date
         || (cadence.active && (data.quoteKind !== "delayed" || !data.time || !data.price || staleTradingQuote(data, market, now)))
       : (cadence.active || cadence.session === "午休") && (data.date !== cadence.date || !data.time || staleTradingQuote(data, market, now)));
@@ -121,7 +131,41 @@ export async function monitorBrief(db: D1Database, user: string, now: Date, afte
     // session describes snapshot.price. marketSession describes the clock.
     const session = market !== "US" ? cadence.session : !data?.date ? null
       : data.quoteKind === "daily-close" || data.quoteKind === "daily-bar" ? "日 K 备用" : "常规盘";
+    const turnover = stored.get("turnover-" + stockKey);
+    const sample = turnover && turnover.revision === book?.revision && Date.parse(turnover.captured_at) <= now.valueOf()
+      ? JSON.parse(turnover.payload) : null;
+    const tape = market === "US" ? usTape(data?.tape?.code === stock.code ? data.tape : undefined, now)
+      : cnTape(sample?.reading, now, sample?.error);
+    const trade = tape.session === "regular" ? data?.regularTrade : sessionQuote;
+    const tradeMs = Date.parse(trade?.tradedAt ?? "");
+    const validTrade = market === "US" && tape.session && trade?.price > 0 && tradeMs <= Date.parse(trade.fetchedAt)
+      && Date.parse(trade.fetchedAt) <= capturedMs && capturedMs <= now.valueOf()
+      && (tape.session !== "regular" || trade.tradedAt.slice(0,10) === tape.day);
+    const delay = validTrade ? Math.floor((now.valueOf() - tradeMs) / 1000) : null;
+    const conflict = data?.evidence?.close?.conflict || data?.settlementStatus?.review
+      || data?.evidence?.crossCheck?.status === "conflict";
+    const latestTrade = validTrade ? { price: trade.price, tradedAt: trade.tradedAt, fetchedAt: trade.fetchedAt,
+      source: trade.source, session: tape.session, ageSeconds: delay, stale: captureStale || delay! > 120 || !!trade.stale,
+      delaySeconds: Math.floor((Date.parse(trade.fetchedAt) - tradeMs) / 1000) } : null;
+    const reasons = [...new Set([...tape.reasons,
+      ...(data?.date && data.date !== cadence.date ? ["常规报价非当地当日"] : []), ...(!matched ? [row ? "持仓版本过期" : "尚未采集"] : []),
+      ...(!validTrade ? [sessionQuote?.price || data?.price ? "仅报价，无可核验的本场末笔时间" : "本场末笔缺失"] : []),
+      ...(captureStale || latestTrade?.stale ? ["采集或成交延迟"] : []), ...(conflict ? ["数据冲突，待复核"] : []),
+      ...(data?.settlementStatus?.volumeDisputedAt ? [data.settlementStatus.volumeIssue] : []),
+      ...(data?.settlementStatus?.amountDisputedAt ? [data.settlementStatus.amountIssue] : []),
+      ...(data?.quality?.issues ?? [])])];
+    const ready = !regularStale && !conflict && !tape.reasons.some(r => /冲突|待复核/.test(r)) && !row?.delivery_id && data?.quality.valuation === "verified";
+    const clock = exchangeClock(market, now);
+    const lag = Date.parse(clock.date + "T" + clock.time + "Z") - Date.parse(data?.date + "T" + data?.time + "Z");
+    const timely = lag >= 0 && lag <= 120_000;
+    if (cadence.active && !timely) reasons.push("常规报价超过两分钟或时刻缺失，暂停当前分钟确认");
+    const bs = signalSummary(states.results as StoredSignal[], stockKey, now,
+      ready && cadence.active && timely && data.quality.minuteSignal, ready && data.quality.dailySignal && data.evidence.close?.verified);
+    if (data) { delete data.tape; delete data.regularTrade; }
     return {
+      positionSource: { ledger: holdingsStorageKey, revision: book?.revision, origin: stock.origin ?? "unknown",
+        recordRevision: stock.recordRevision ?? null, lastBalanceChange: stock.balanceChanges?.at(-1) ?? null },
+      marketEvidence: { latestTrade, tape, bs, reasons },
       stockKey, market, currency: currencyOf(stock), name: stock.name, shares: stock.shares, cost: stock.cost,
       positionUpdatedAt: stock.updatedAt, marketSession: cadence.session, session, sessionQuote,
       capturedAt: matched ? row.captured_at : null, captureStale, regularStale,
@@ -151,12 +195,26 @@ export async function monitorBrief(db: D1Database, user: string, now: Date, afte
   if (after === null) changes.reverse();
   // Valuation, returns and minute coverage remain regular-session metrics.
   const fresh = holdings.filter(row => !row.regularStale && row.snapshot);
+  // Closed evidence can outlive the scheduler freshness window. Preserve
+  // the original live counters and never promote a stale row to a fresh one.
+  const settled = (["CN", "US"] as const).flatMap(market => {
+    const group = holdings.filter(row => row.market === market);
+    if (!group.length) return [];
+    const marks = group.filter(row => row.snapshot?.settlementStatus?.priceVerified
+      && Date.parse(row.snapshot.settlementStatus.capturedAt) <= Date.parse(row.capturedAt!)
+      && Date.parse(row.capturedAt!) <= now.valueOf());
+    return [{ market, date: marks[0]?.snapshot.settlementStatus.date ?? null, holdings: group.length,
+      valuations: marks.length, dailyFinal: marks.filter(row => row.snapshot.settlementStatus.dailyFinal).length,
+      dayProfits: marks.filter(row => row.snapshot.settlementStatus.profitVerified && row.snapshot.quality.dayProfit === "verified").length,
+      review: group.filter(row => row.snapshot?.settlementStatus?.review).length }];
+  });
   const heartbeat = stored.get("heartbeat")?.captured_at ?? null;
   const age = now.valueOf() - Date.parse(heartbeat ?? "");
   return {
+    schema: briefSchema, version: 2, snapshot_id, expiresAt: new Date(now.valueOf() + snapshotTTL).toISOString(),
     asOf: now.toISOString(), tradeDates: dates, holdingsRevision: book?.revision ?? 0,
     monitor: { heartbeat, running: age >= 0 && age <= 90_000 },
-    counts: { holdings: holdings.length, fresh: holdings.filter(row => !row.stale).length,
+    counts: { holdings: holdings.length, settled, fresh: holdings.filter(row => !row.stale).length,
       extendedFresh: holdings.filter(row => row.sessionQuote?.stale === false).length,
       valuations: fresh.filter(row => row.snapshot.quality.valuation === "verified").length,
       dayProfits: fresh.filter(row => row.snapshot.quality.dayProfit === "verified").length,

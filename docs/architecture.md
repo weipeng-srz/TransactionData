@@ -39,6 +39,14 @@ flowchart LR
 
 浏览器通过同域 API 请求数据。上游行情协议、请求头与响应解析集中在服务端适配模块。用户点击新闻原文等外链不属于这条数据获取链路。
 
+## 控件与面板布局
+
+[共享样式](../web/app/apple-refinement.css)定义控件的最小高度。普通操作、输入框和下拉框使用 `--control-height`（40px），紧凑工具及分段按钮使用 `--control-compact-height`（34px）。在 820px 及以下或粗指针设备上，两者均为 44px。登录注册页的整组表单统一为 44px，容纳密码显示按钮。
+
+- [视图切换](../web/app/components/ViewModeSwitch.module.css)的外框高度 `--segment-height` 包含按钮、两侧各 2px 内边距和 1px 边框，桌面为 40px，触控为 50px。同排操作对齐外框。选中项用面板底色、强调色文字和细边框，切换时保留相同的边框宽度。导航页签仍使用[活动下划线](../web/app/components/WorkspaceTabs.module.css)。
+- 普通控件、内嵌信息框与外层面板分别使用 `--platform-control-radius`、`--platform-inset-radius` 和 `--platform-panel-radius`。同排卡片随内容伸展，标题、读数和操作需跨卡片对齐时可共享网格行。窄屏允许换行，长提示和错误信息应保留完整内容。
+- 检查[全站布局回归](../web/e2e/control-layout.spec.mjs)时分别量取外框和内部点击区域。图表标记、表格内联操作和滚动页签有独立的定位约束，需按[验证指南](ai/verification.md#桌面布局与交互)复查。
+
 ## 页面到数据的主要链路
 
 - 复盘沿用 v1 正文和独立暂存键。[导入计划和撤回校验](../web/app/lib/journalImport.ts)在浏览器本地完成，提交继续走同一账户的版本检查及写入队列。只有匹配该次提交的确认才能结束编辑。无需新增 D1 表。复盘对话框打开时，同一份[同步面板](../web/app/components/AccountSync.tsx)通过 React Portal 挂在对话框内，保留重试、放弃确认和键盘焦点。关闭对话框后回到页面。
@@ -255,6 +263,8 @@ flowchart LR
 - `ticklens.*` 存储键、缓存名与部分响应头是兼容性标识。产品名为 TrendSight，不能仅为统一命名而批量替换它们。
 
 ## 构建与迁移边界
+
+[简报 v2](monitor-brief-v2.md)不增加数据库迁移。持仓采集沿用 `monitor_snapshots` 的账户、持仓修订及并发条件写入，载荷增补场次和同日收盘证据。沪深五分钟线跟随同刻量额快照。reader 在一次 D1 批读中取得各行，按版本、部署与计算时钟生成快照 ID，无行情请求。浏览器和 Worker 由 Vite 注入同一构建信息，调度在启动时记录脚本指纹。见[发布核对与回滚](local-monitor.md#发布核对与回滚)。
 
 `pnpm dev` 先运行 [migrate-local-d1.mjs](../web/scripts/migrate-local-d1.mjs)，通过 [wrangler.local.jsonc](../web/wrangler.local.jsonc) 幂等应用本地 SQL 迁移，再启动服务。本地默认存储根是 `.wrangler/state`，Wrangler 在其下使用 `v3/d1`。
 

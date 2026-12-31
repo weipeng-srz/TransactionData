@@ -2,9 +2,9 @@
 .dialog::backdrop { background: rgb(10 21 37 / 46%); }
 .frame { display: flex; flex-direction: column; max-height: calc(100dvh - 50px); min-height: 0; }
 .header { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; gap: 20px; padding: 16px 24px; background: var(--apple-surface); border-bottom: 1px solid var(--apple-border); }
-.header h2 { margin: 0; font-size: 18px; line-height: 1.4; font-weight: 600; letter-spacing: -.02em; }
-.close { display: grid; place-items: center; flex-shrink: 0; width: 40px; min-height: 40px; padding: 0; background: var(--apple-fill); color: var(--apple-secondary); border: 1px solid var(--apple-border); border-radius: 10px; font: inherit; font-size: 25px; cursor: pointer; }
-.close:hover:not(:disabled) { background: var(--apple-surface); color: var(--apple-text); }
+.header h2 { margin: 0; font-size: 18px; line-height: 1.4; font-weight: 600; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.dialog .close { display: grid; place-items: center; flex-shrink: 0; width: var(--control-height); min-height: var(--control-height); padding: 0; border: none; border-radius: var(--platform-control-radius); background: var(--apple-fill); color: var(--apple-secondary); font-size: 22px; line-height: 1; }
+.close:hover:not(:disabled) { background: var(--accent-soft); color: var(--apple-accent); }
 .close:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 3px; }
 .close:disabled { opacity: .5; cursor: not-allowed; }
 .content { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; scroll-padding-block: 24px 150px; padding: 24px; }
@@ -14,14 +14,12 @@
   .content { position: relative; }
   .content:has(form footer) { padding-bottom: 0; }
   .dialog:has([data-review-quick]) { max-width: 730px; }
-  .dialog .close { padding: 0; border: none; background: var(--apple-fill); color: var(--apple-secondary); font-size: 22px; }
 }
 @media (max-width: 740px) {
-  .dialog { width: calc(100vw - 24px); max-height: calc(100dvh - 24px); border-radius: 16px; }
+  .dialog { width: calc(100vw - 24px); max-height: calc(100dvh - 24px); }
   .frame { max-height: calc(100dvh - 26px); }
   .header { padding: 12px 14px; gap: 12px; }
   .header h2 { font-size: 17px; }
-  .close { width: 44px; min-height: 44px; }
   .content { padding: 14px 12px 0; scroll-padding-block: 16px 170px; }
 }
 

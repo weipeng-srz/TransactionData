@@ -2,26 +2,34 @@
   width: min(440px, 100vw - 28px);
   max-height: min(680px, 100dvh - 48px);
   box-sizing: border-box;
-  padding: 18px;
+  padding: 16px;
   color: var(--portfolio-text);
   background: var(--portfolio-surface-solid);
-  border-radius: 16px;
+  border-radius: var(--platform-panel-radius);
   border: 1px solid var(--portfolio-border);
+  box-shadow: var(--apple-shadow-float);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.picker::backdrop { background: rgb(0 0 0 / .35); }
+.picker::backdrop { background: rgb(16 17 20 / .42); }
 .picker header, .picker section button { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.picker header { margin-bottom: 12px; }
 .picker h2 { font-size: 18px; margin: 0; }
 .picker button {
   color: var(--portfolio-blue);
-  min-height: 44px;
+  min-height: var(--control-height);
   background: transparent;
   font-size: 14px;
   border: none;
   cursor: pointer;
 }
-.picker input { width: 100%; padding: 10px; font-size: 16px; min-height: 44px; border-radius: 10px; }
+.picker header button, .picker input {
+  border: 1px solid var(--field-border);
+  border-radius: var(--platform-control-radius);
+  padding-inline: 12px;
+}
+.picker input { width: 100%; font-size: 16px; min-height: var(--control-height); }
 .picker p, .picker h3, .picker span { color: var(--portfolio-secondary); font-size: 13px; }
-.picker section button { width: 100%; text-align: start; overflow-wrap: anywhere; border-top: 1px solid var(--portfolio-border); }
-.picker button:is(:hover, :focus-visible) { background: var(--portfolio-muted-surface); }
+.picker section button { width: 100%; min-height: 44px; padding: 8px; text-align: start; overflow-wrap: anywhere; border-top: 1px solid var(--portfolio-border); }
+.picker section span { flex: none; max-width: 55%; text-align: end; }
+.picker button:is(:hover, :focus-visible) { background: var(--apple-control-fill-hover); }

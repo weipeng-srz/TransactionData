@@ -127,7 +127,8 @@ export function createUSSessionLoader(primary: Provider, reserve: Provider, time
         signal.throwIfAborted();
         failed = true;
         const timedOut = guard.signal.aborted || (error instanceof Error && error.name === "TimeoutError");
-        issues.push(name + (timedOut ? " 请求超时" : " 行情暂不可用"));
+        const conflict = error instanceof Error && error.message === "Robinhood 同刻量价冲突";
+        issues.push(name + (conflict ? " 同刻量价冲突" : timedOut ? " 请求超时" : " 行情暂不可用"));
         return new Map<USSession, USSessionBar[]>();
       } finally { guard.dispose(); }
     }
@@ -153,7 +154,7 @@ export function createUSSessionLoader(primary: Provider, reserve: Provider, time
       signal.throwIfAborted();
       // A valid response with no qualifying trades can clear a previous
       // session. Transport failures must leave the last visible snapshot intact.
-      if (!available.size) throw new Error("美股时段行情源暂不可用");
+      if (!available.size) throw new Error(issues.find(issue => issue.endsWith("同刻量价冲突")) ?? "美股时段行情源暂不可用");
       const unavailable = sessions.filter(key => !available.has(key) && !groups.has(key) && (periods.get(key)?.elapsed ?? 0) >= 5);
       const bars = [...groups.values()].flat().sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
       const reusable = groups.has("regular") && !failed;

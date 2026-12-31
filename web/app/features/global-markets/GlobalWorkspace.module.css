@@ -20,7 +20,7 @@
 .marketTitle a {
   display: inline-flex;
   align-items: center;
-  min-height: 44px;
+  min-height: var(--control-height);
   font-size: 14px;
   font-weight: 600;
   color: var(--apple-accent);
@@ -29,17 +29,26 @@
 }
 .marketTitle a:hover { text-decoration: underline; }
 .feedControls { flex-wrap: nowrap; flex-shrink: 0; gap: 8px; }
-.pause {
-  min-height: 44px;
-  background: var(--apple-fill);
-  color: var(--apple-text);
-  font-size: 14px;
-  font-weight: 600;
-  border: 0;
-  border-radius: 8px;
+.feedControls > button,
+.cardIssue button,
+.historyRetry button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: var(--control-height);
   padding-inline: 12px;
+  border: 1px solid var(--field-border);
+  border-radius: var(--platform-control-radius);
+  background: var(--apple-surface);
+  color: var(--apple-accent);
+  font: 600 14px/1.3 var(--apple-font);
   cursor: pointer;
 }
+.feedControls .pause { color: var(--apple-text); }
+.feedControls > button:enabled:hover,
+.cardIssue button:enabled:hover,
+.historyRetry button:enabled:hover { border-color: var(--apple-accent); background: var(--apple-control-fill-hover); }
 .pause:disabled { cursor: default; color: var(--apple-tertiary); }
 @media (max-width: 520px) {
   .shell :global(.global-workspace-heading) { grid-template-columns: minmax(0, 1fr); }
@@ -60,19 +69,11 @@
   font-size: 14px;
   overflow-wrap: anywhere;
 }
-.cardIssue button {
-  border: 0;
-  border-radius: 8px;
-  padding-inline: 10px;
-  min-height: 44px;
-  color: var(--apple-accent);
-  background: var(--apple-fill);
-  cursor: pointer;
-}
+.shell section.cardIssue { border: 1px solid var(--apple-border); border-radius: var(--platform-panel-radius); }
 
 .breadth { display: flex; height: 6px; border-radius: 4px; overflow: hidden; color: var(--apple-tertiary); }
 .breadth i, .movers i { display: block; background: currentColor; }
-.sample { display: grid; gap: 3px; }
+.sample { display: grid; gap: 3px; order: 1; }
 .shell :global(.global-summary) .sample { color: var(--apple-text); font-size: 13px; font-weight: 600; }
 .sample a { width: fit-content; line-height: 1.65; }
 .gaps {
@@ -80,7 +81,7 @@
   padding: 0 14px;
   background: color-mix(in srgb, var(--apple-warning) 6%, var(--apple-surface));
   border: 1px solid color-mix(in srgb, var(--apple-warning) 23%, var(--apple-border));
-  border-radius: 10px;
+  border-radius: var(--platform-inset-radius);
   font-size: 13px;
   color: var(--apple-warning);
 }
@@ -89,7 +90,7 @@
 .gaps p { margin-block: 10px 6px; font-weight: 600; color: var(--apple-text); }
 .gaps a small { display: block; color: var(--apple-secondary); font-size: 12px; line-height: 1.5; }
 .gaps a div { padding-block: 8px; overflow-wrap: anywhere; }
-.gaps summary span { margin-inline-start: 12px; color: var(--apple-accent); font-weight: 500; }
+.gaps summary span { display: inline-block; margin-inline-start: 12px; color: var(--apple-accent); font-weight: 500; }
 .gaps nav { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(156px, 100%), 1fr)); gap: 0 20px; }
 .gaps a {
   display: flex;
@@ -105,7 +106,7 @@
 .movers {
   margin-top: 14px;
   border: 1px solid var(--apple-border);
-  border-radius: 14px;
+  border-radius: var(--platform-panel-radius);
   background: var(--apple-surface);
 }
 .movers > div { min-width: 0; padding: 14px 16px 8px; }
@@ -122,7 +123,7 @@
   font-size: 14px;
   color: var(--apple-text);
   text-decoration: none;
-  border-radius: 6px;
+  border-radius: var(--platform-control-radius);
 }
 .movers a + a { border-top: 1px solid var(--apple-divider); }
 .movers a:is(:hover, :focus-visible), .gaps a:focus-visible { background: var(--apple-fill); }
@@ -137,8 +138,8 @@
 .movers, .highlights {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
 }
+.highlights { gap: 12px; }
 
 .highlights a {
   display: grid;
@@ -148,7 +149,7 @@
   gap: 8px;
   padding: 16px;
   border: 1px solid var(--apple-border);
-  border-radius: 12px;
+  border-radius: var(--platform-panel-radius);
   background: var(--apple-surface);
   color: var(--apple-text);
   text-decoration: none;
@@ -156,7 +157,14 @@
 
 .highlights a:is(:hover, :focus-visible) { border-color: var(--apple-accent); box-shadow: var(--apple-shadow-card); }
 .highlights a > :is(span, strong, small) { grid-column: 1; }
-.highlights a > span { color: var(--apple-secondary); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.highlights a > span {
+  color: var(--apple-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  text-spacing-trim: space-all;
+}
 .highlights a > span:first-child { color: var(--apple-text); font-size: 17px; font-weight: 650; }
 .highlights strong { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 10px; font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .highlights em {
@@ -195,13 +203,7 @@
 .note summary { cursor: pointer; }
 .note p { margin: 4px 0; }
 
-.regions:global(.global-region-board) { margin-top: 0; }
 .regions > :global(.global-a-share-board) { grid-column: 1 / -1; margin: 0; }
-.regions :global(.global-region-jumps) a { min-height: 44px; border-radius: 7px; background: var(--apple-fill); }
-.regions :global(.global-region-jumps) a:is(:hover, :focus-visible, :active) {
-  color: var(--apple-accent);
-  background: color-mix(in srgb, var(--apple-accent) 10%, var(--apple-surface));
-}
 .regions article[id] { font-variant-numeric: tabular-nums; }
 .regions article[id]:is(:target, :focus-visible) {
   background: color-mix(in srgb, var(--apple-accent) 6%, var(--apple-surface));
@@ -214,7 +216,7 @@
   padding: 7px 8px;
   background: var(--apple-fill);
   border: 1px dashed var(--apple-border-strong);
-  border-radius: 7px;
+  border-radius: var(--platform-control-radius);
   line-height: 1.45;
 }
 .regions :global(.global-us-close-row.is-proxy) span { min-width: 0; overflow-wrap: anywhere; }
@@ -222,14 +224,28 @@
 
 /* Group the two historical charts separately from the cash snapshot ranking. */
 @media (min-width: 1024px) {
-  .dashboard:has(.movers) { display: grid; grid-template-columns: 1.05fr 1fr; gap: 16px; }
-  .dashboard:has(.movers) .highlights, .movers { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .dashboard:has(.movers) { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 16px; }
+  .dashboard:has(.movers) .highlights, .movers {
+    grid-row: span 2;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: subgrid;
+  }
+  .dashboard:has(.movers) .highlights { gap: 16px; }
   .highlights a { padding: 20px; }
   .highlights strong { font-size: 29px; }
   .dailyPreview { width: clamp(180px, 18vw, 268px); }
   .movers { margin-top: 0; gap: 0; }
   .movers > div { padding: 16px 20px 10px; }
   .movers > div + div { border-inline-start: 0; border-top: 1px solid var(--apple-border); }
+}
+
+/* Keep the name, value and source on the same lines even if only one
+   of the two cards has a daily chart. */
+@media (min-width: 601px) and (max-width: 1023px) {
+  .highlights a { grid-row: span 4; grid-template-rows: subgrid; }
+}
+@media (min-width: 601px) and (max-width: 960px) {
+  .highlights:has(.dailyPreview) a { grid-row: span 5; }
 }
 
 @media (min-width: 601px) and (max-width: 960px), (max-width: 430px) {
@@ -240,12 +256,11 @@
 @media (max-width: 600px) {
   .gaps nav { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
   .movers, .highlights { grid-template-columns: minmax(0, 1fr); }
-  .movers { gap: 0; margin-bottom: 12px; }
+  .movers { margin-bottom: 12px; }
   .movers > div + div { border-inline-start: none; border-top: 1px solid var(--apple-border); }
   .highlights a { padding: 16px; }
   .highlights strong { font-size: 23px; }
   .scope summary, .note summary { min-height: 44px; padding-block: 10px; }
-  .regions :global(.global-region-jumps) { grid-template-columns: 1fr 1.35fr repeat(3, 1fr); }
 }
 
 /* Each half of the tablet ranking can be narrower than a phone. Put
@@ -260,34 +275,52 @@
 }
 
 .trendSwitch {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  display: grid;
+  min-height: var(--segment-height);
+  width: fit-content;
+  max-width: 100%;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
   margin: 0 0 14px;
+  border: 1px solid var(--apple-border);
+  border-radius: var(--platform-inset-radius);
+  background: var(--apple-fill);
   scroll-margin-top: calc(var(--mobile-banner-offset, var(--desktop-banner-offset)) + 68px);
 }
-.trendSwitch button, .historyRetry button {
-  min-height: 36px;
-  padding: 6px 16px;
-  border: 1px solid var(--apple-border);
-  border-radius: 9px;
-  background: var(--apple-surface);
-  color: var(--apple-text);
-  font: inherit;
-  font-size: 14px;
-  font-weight: 550;
+.trendSwitch button {
+  min-height: var(--control-compact-height);
+  padding: 4px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--segment-radius);
+  background: transparent;
+  color: var(--apple-secondary);
+  font: 600 13px/1.3 var(--apple-font);
   cursor: pointer;
 }
-.trendSwitch button:hover, .historyRetry button:hover { background: var(--apple-fill); }
+.trendSwitch button:hover:not([aria-pressed="true"]) { color: var(--apple-text); background: var(--apple-fill); }
 .trendSwitch button[aria-pressed="true"] {
   color: var(--apple-accent);
-  border-color: color-mix(in srgb, var(--apple-accent) 50%, transparent);
-  background: color-mix(in srgb, var(--apple-accent) 10%, var(--apple-surface));
+  border-color: var(--apple-border);
+  background: var(--apple-surface);
   font-weight: 650;
-  box-shadow: inset 0 -2px currentColor;
+  box-shadow: var(--apple-shadow-card);
 }
-.trendLink { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; border-radius: 7px; background: var(--apple-fill); font-size: 13px; font-weight: 550; color: var(--apple-accent); }
-.trendLink:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 3px; }
+.trendLink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: auto;
+  min-height: var(--control-compact-height);
+  border: 1px solid var(--apple-border);
+  border-radius: var(--platform-control-radius);
+  background: var(--apple-surface-soft);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--apple-accent);
+  text-decoration: none;
+}
+.trendLink:is(:hover, :focus-visible) { border-color: var(--apple-accent); background: var(--accent-soft); }
 .historyHeader, .historyRetry {
   display: flex;
   flex-wrap: wrap;
@@ -302,12 +335,12 @@
 .historyLoading { padding: 40px 16px; text-align: center; }
 .historyRetry { color: var(--apple-warning); font-size: 14px; }
 @media (max-width: 560px) {
-  .trendSwitch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .trendSwitch { width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .trendSwitch button { padding-inline: 5px; }
   .historyHeader, .historyRetry { padding: 12px; }
 }
 @media (max-width: 820px), (pointer: coarse) {
-  .trendSwitch button, .trendLink, .historyRetry button, .scope summary, .note summary { min-height: 44px; }
+  .scope summary, .note summary { min-height: 44px; }
 }
 @media (forced-colors: active) {
   .trendSwitch button[aria-pressed="true"] { border-color: Highlight; text-decoration: underline; }

@@ -51,7 +51,9 @@ export default function RiskCoverage({ holdings, quotes, feeds, paused, retry }:
       {!!group.independent.length && <p>风险权重采用独立收盘。持仓市值另核对股数和报价来源，交易日收益单独核验。</p>}
       {excluded.length > 0 && <p>这里固定展示 60 日覆盖。短历史持仓可在「持仓」的「组合风险贡献与相关性」切换到近 20 个交易日查看。</p>}
       {!!excluded.length && <>
-        <p>风险有效报价 {priced}/{total}。覆盖率只以能用于风险计权的市值为分母。样本波动率与贡献仅适用于已纳入持仓。</p>
+        <p>风险有效报价 {priced}/{total}。未获有效报价 {unpriced} 只。纳入市值 {group.exposure.includedValue.toFixed(2)} /
+          分母 {group.exposure.denominator?.toFixed(2) ?? "未知"}，已知排除 {group.exposure.knownExcludedValue.toFixed(2)}
+          {" "}{market === "US" ? "USD" : "CNY"}。{unpriced > 0 && "全仓市值覆盖未知。"}覆盖率只以能用于风险计权的市值为分母。样本波动率与贡献仅适用于已纳入持仓。</p>
         {excluded.map(({ key, code, reason, pricedWeight, valuationOnly, quotedAt }) => <div className={styles.row} key={key}>
           <span><b>{code}</b>　{valuationOnly ? "可估值，风险权重待核验" : pricedWeight === null ? "市值未知" : percent(pricedWeight)}
             {quotedAt && ` · ${quotedAt} ${market === "US" ? "美东" : "北京"}时间`} · {reason}</span>

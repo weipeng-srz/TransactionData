@@ -70,7 +70,7 @@ pnpm --dir web dev
 - **[分钟回放核对](./docs/replay-consistency.md)**　在持仓信号时间线查看实时变更、账户入库结果和历史回放之间的差异。遇到明确冲突会暂停该证券的模拟成交。
 - **交易复盘**　记录交易理由、费用和执行结果，按策略或规则复核。可备份复盘记录，也可从个股页的「交易复盘 → 研究工具与历史记录」导出 Markdown 报告或打印为 PDF。页面与报告都能查看[常规收盘与市净率的原始输入和核对结果](./docs/research-evidence.md)。
 
-需要在关闭浏览器后继续跟踪持仓，可单独配置 [macOS 本地盯盘服务](./docs/local-monitor.md)。它使用独立凭据访问本机 Worker，支持通知、历史信号导出、按持仓版本保存收盘观察和只读查询。
+需要在关闭浏览器后继续跟踪持仓，可单独配置 [macOS 本地盯盘服务](./docs/local-monitor.md)。它使用独立凭据访问本机 Worker，支持通知、历史信号导出、按持仓版本保存收盘观察和只读查询。Trade Intel 可按[持仓简报 v2](./docs/monitor-brief-v2.md)一次读取同批量价证据。
 
 [后台榜单](./docs/monitor-rankings.md)可直接在选股页按版本筛选。用[只读研究接口](./docs/monitor-research.md)查看持仓量能、分时分档、风险和回放覆盖。复盘页支持[只读联查 Trade Intel](./docs/trade-intel.md)，已确认成交不会进入草稿导入。
 

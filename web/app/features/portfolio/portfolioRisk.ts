@@ -152,8 +152,8 @@ export function buildRiskCoverage(
   holdings: StockHoldings, quotes: Record<string, RiskQuote>, feedQuotes: Record<string, RiskQuote>, now = new Date(),
 ) {
   return reviewedGroups(holdings, quotes, feedQuotes, 60, now).map(
-    ({ market, total, priced, unpriced, excluded, coverage, inputs }) =>
-      ({ market, total, priced, unpriced, excluded, coverage, count: inputs.length,
+    ({ market, total, priced, unpriced, excluded, coverage, inputs, exposure }) =>
+      ({ market, total, priced, unpriced, excluded, coverage, exposure, count: inputs.length,
         valuationOnly: excluded.filter(row => row.valuationOnly).length,
         independent: inputs.filter(input => input.proof?.kind === "regular-close").map(input => input.code) }),
   );
@@ -205,9 +205,9 @@ function reviewedGroups(holdings: StockHoldings, quotes: Record<string, RiskQuot
         ...(history ? { proof: history.proof } : checked && checked.proof.date >= dates[0] ? { proof: checked.proof } : {}) });
     }
     // Rank known gaps by exposure, never count an unpriced holding as zero.
-    // The shares and monetary values stay local to this calculation.
+    // Unknown market values remain null, including on a fully priced subset.
     const gaps = excluded.sort((a, b) => (b.value ?? -1) - (a.value ?? -1))
-      .map(({ value, ...item }) => ({ ...item, pricedWeight: value === null ? null : value / known }));
+      .map(({ value, ...item }) => ({ ...item, excludedValue: value, pricedWeight: value === null ? null : value / known }));
     const scope = !gaps.length ? "full" : inputs.length ? "partial" : "none";
     const unpriced = group.length - priced;
     const valuationOnly = gaps.filter(row => row.valuationOnly).length;
@@ -223,6 +223,13 @@ function reviewedGroups(holdings: StockHoldings, quotes: Record<string, RiskQuot
       market, currency: market === "US" ? "USD" as const : "CNY" as const,
       scope, warning, total: group.length, priced, unpriced, excluded: gaps,
       coverage: known > 0 ? included / known : null,
+      exposure: {
+        basis: "纳入市值 / 风险有效报价市值，未报价部分金额未知",
+        denominator: known || null, includedValue: included,
+        knownExcludedValue: gaps.reduce((sum, row) => sum + (row.excludedValue ?? 0), 0),
+        excludedValue: unpriced ? null : known - included,
+        fullCoverage: !unpriced && known > 0 ? included / known : null,
+      },
       quoteDate: session?.date, first: dates[0], last: dates.at(-1), days: inputs.length ? days : 0,
       inputs, included,
     }];

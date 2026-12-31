@@ -12,14 +12,23 @@
 .panel > summary { font-size: 15px; }
 .panel p, .panel small { color: var(--apple-secondary); }
 .panel small { display: block; font-size: 12px; font-weight: 400; }
-.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 .actions button {
+  min-height: var(--control-height);
   padding: 6px 12px;
-  border: 1px solid var(--apple-material-border);
-  border-radius: 10px;
-  color: var(--apple-text);
-  background: var(--screener-raised);
+  border: 1px solid var(--apple-control-stroke);
+  border-radius: var(--platform-control-radius);
+  background: var(--apple-surface);
 }
+.actions button:not([data-select]) {
+  font-weight: 600;
+  color: var(--apple-accent);
+}
+.actions button:enabled:hover {
+  background: var(--apple-control-fill-hover);
+  border-color: var(--apple-accent);
+}
+.actions > span { color: var(--apple-secondary); overflow-wrap: anywhere; }
 .panel button { cursor: pointer; }
 .panel button:disabled { opacity: .55; cursor: default; }
 .panel a, .method summary, .scroll button { color: var(--apple-accent); }
@@ -35,7 +44,7 @@
 }
 .scroll thead { position: sticky; z-index: 1; top: 0; background: var(--apple-page); }
 .scroll tr:is(:hover, :focus-within) td { background: var(--screener-raised); }
-.scroll button { min-height: 28px; background: transparent; border: 0; padding: 0; text-align: left; }
+.scroll button { min-height: var(--control-compact-height); background: transparent; border: 0; padding: 0; text-align: left; }
 .scroll button:hover, .scroll button:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
 .method { margin: 12px 0; }
 .history { border-top: 1px solid var(--apple-material-border); }
@@ -54,7 +63,9 @@
 
 @media (max-width: 820px) {
   .panel { padding: 12px; }
-  .panel summary, .actions button { min-height: 44px; }
-  .actions { gap: 8px; }
+  .panel summary { min-height: 44px; }
   .actions [data-select] { max-width: 100%; font-size: 16px; }
+}
+@media (max-width: 480px) {
+  .actions > button { width: 100%; }
 }

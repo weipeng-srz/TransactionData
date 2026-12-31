@@ -155,3 +155,38 @@ test("quality CLI is reader-only, reports an outage and recovery, and never prin
   assert.equal(result.scheduler.lastInterval.failed, 0);
   assert.equal(requested, 2);
 });
+
+test("version compares the running scheduler, CLI and Worker without starting collection or trusting an old response", async t => {
+  const directory = home(t);
+  writeFileSync(join(directory,"reader"),"reader-secret");
+  monitorHealth(directory).ready();
+  const scheduler = readMonitorHealth(directory).scheduler;
+  assert.match(scheduler,/^[0-9a-f]{16}$/);
+  let reported = scheduler;
+  const server = createServer((request,response) => {
+    assert.equal(request.method,"GET");
+    assert.equal(request.url,"/api/ai/brief?version=1");
+    assert.equal(request.headers.authorization,"Bearer reader-secret");
+    response.end(JSON.stringify(reported ? {schema:"trendsight.version.v1",
+      release:{scheduler:reported,schemas:{brief:"trendsight.brief.v2",quality:"trendsight-monitor-quality-v1"}}}
+      : {holdings:["private"]}));
+  });
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  t.after(()=>server.close());
+  for(const value of [scheduler,"different",null]) {
+    reported=value;
+    const proc=spawn(process.execPath,[fileURLToPath(new URL("../scripts/monitor.mjs",import.meta.url)),"--version"],
+      {env:{MONITOR_HOME:directory,MONITOR_PORT:String(server.address().port)}});
+    let text="";
+    proc.stdout.on("data",data=>{text+=data;});
+    const [code]=await once(proc,"close");
+    const output=JSON.parse(text);
+    assert.equal(code,value===scheduler?0:1);
+    assert.doesNotMatch(text,/private|reader-secret/);
+    if(value) {
+      assert.equal(output.cliMatches,value===scheduler);
+      assert.equal(output.schedulerMatches,value===scheduler);
+    } else assert.equal(output.release,null);
+  }
+});

@@ -1,6 +1,7 @@
 .switch {
-  min-height: 40px;
-  padding: 3px;
+  min-height: var(--segment-height);
+  min-width: 0;
+  padding: 2px;
   display: inline-grid;
   grid-template-columns: repeat(2, minmax(64px, 1fr));
   gap: 2px;
@@ -10,10 +11,10 @@
 }
 .switch button {
   min-width: 0;
-  min-height: 32px;
+  min-height: var(--control-compact-height);
   padding-inline: 12px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: var(--segment-radius);
   color: var(--apple-secondary);
   background: transparent;
   font: 590 13px/1.2 var(--apple-font);
@@ -37,7 +38,6 @@
 .switch button:active { background: var(--accent-soft); }
 @media (max-width: 560px) {
   .switch { width: 100%; grid-template-columns: repeat(2, 1fr); }
-  .switch button { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) { .switch button { transition: none; } }
 @media (forced-colors: active) { .switch button[aria-pressed="true"] { border: 2px solid Highlight; } }

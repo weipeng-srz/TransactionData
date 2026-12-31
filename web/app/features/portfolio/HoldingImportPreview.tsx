@@ -60,6 +60,13 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
   const visibleRows = differencesOnly && !selection.alsoWatch ? differences : plan.rows;
   const unexplained = Object.keys(changes.updates).filter(key => holdings[key]?.shares !== changes.updates[key].shares);
   const overwrites = plan.rows.filter(row => row.action === "更新").map(row => row.key);
+  const conflicts = plan.rows.filter(({ previous, holding }) => previous &&
+    (previous.shares !== holding.shares || previous.cost !== holding.cost));
+  const audit = conflicts.map(({ key, previous, holding, action }) => ({
+    key, currency: currencyOf(holding), source: holdingProvenance(previous!), updatedAt: previous!.updatedAt,
+    before: { shares: previous!.shares, cost: previous!.cost },
+    proposed: { shares: holding.shares, cost: holding.cost }, line: checks[key].line, action,
+  }));
   const unchanged = !plan.changeCount && !changes.watch.length;
   const changeSummary = [
     plan.changeCount && `持仓变更 ${plan.changeCount} 只`,
@@ -98,6 +105,13 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
       <div><dt>一致</dt><dd>{matching}</dd></div>
       <div><dt>仅账户持有</dt><dd>{plan.absent.length}</dd></div>
     </dl>
+    {!!audit.length && <div className={preview.summary} data-warning="true" role="status">
+      <strong>余额冲突 {audit.length} 只 · 待人工核对</strong>
+      <span>账户账本 v{revision} 与文件「{filename}」比较。差异默认跳过，核实后逐项勾选并确认。余额调整不会补造买卖。</span>
+      {!stale && <a download={`持仓对账-v${revision}.json`} href={"data:application/json;charset=utf-8," + encodeURIComponent(
+        JSON.stringify({ schema: "trendsight.reconciliation.v1", status: "preview", revision, filename, audit }, null, 2))}>
+        下载差异记录（提交前）</a>}
+    </div>}
     <p>逐条勾选要新增或更新的记录。A 股和美股持仓仅支持整数股，复盘可记录小数股。平均成本按原币填写。默认保留文件缺少的持仓和已有成交流水。</p>
     <div className={preview.checks} role="status">
       <strong>代码与名称核对</strong>

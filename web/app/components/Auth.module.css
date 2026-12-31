@@ -1,5 +1,7 @@
-.authPage, .accountPage, .sessionScreen { color: var(--apple-text); font-family: var(--sans); }
+.authPage, .accountPage, .sessionScreen { color: var(--apple-text); font-family: var(--apple-font); }
 .authPage {
+  /* Keep all authentication fields level with the full-height password toggle. */
+  --control-height: 44px;
   --cover: 43%;
   --edge: clamp(4.5vw, (100vw - 1400px) / 2, 15vw);
   display: grid;
@@ -9,7 +11,7 @@
     radial-gradient(ellipse at 12% 22%, #2454a2 0%, transparent 76%) left / var(--cover) 100% no-repeat,
     linear-gradient(to right, #102953 var(--cover), var(--apple-surface) var(--cover));
 }
-.authHeader { display: flex; align-items: center; gap: 12px; padding: 24px var(--edge); }
+.authHeader { display: flex; align-items: center; gap: 8px; padding: 24px var(--edge); }
 .brand {
   display: inline-flex;
   align-items: center;
@@ -23,9 +25,9 @@
   letter-spacing: -.035em;
 }
 .brandMark { display: block; width: 36px; height: 36px; flex: none; background: url("/trendsight-mark.svg") center / contain no-repeat; }
-.backLink, .appearance { display: inline-flex; min-height: 44px; align-items: center; gap: 8px; padding: 0 12px; border-radius: 8px; color: var(--apple-secondary); text-decoration: none; font-size: 14px; }
-.appearance { justify-content: center; border: 1px solid var(--apple-border); background: var(--apple-surface); }
-.backLink:hover, .appearance:hover { background: var(--apple-fill); color: var(--apple-accent); }
+.backLink, .appearance { display: inline-flex; min-height: var(--control-height); align-items: center; gap: 8px; padding: 0 12px; border-radius: var(--platform-control-radius); color: var(--apple-secondary); text-decoration: none; font-size: 14px; font-weight: 550; }
+.appearance { justify-content: center; flex: none; width: var(--control-height); padding: 0; border: 1px solid var(--field-border); background: var(--apple-surface); }
+.backLink:hover, .appearance:hover { background: var(--apple-control-fill-hover); color: var(--apple-accent); }
 .authLayout { display: grid; grid-template-columns: var(--cover) minmax(0, 1fr); }
 .introduction {
   display: flex;
@@ -43,31 +45,30 @@
 .featureList svg, .accountNav svg { flex-shrink: 0; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .featureList svg { width: 22px; height: 22px; color: #9cc9ff; }
 .formCard { place-self: center; width: min(400px, 100% - 72px); padding: 20px 0 clamp(32px, 9vh, 96px); }
-.formCard h1 { margin: 0 0 8px; font-size: 28px; line-height: 1.32; letter-spacing: -.03em; font-weight: 680; }
-.formIntro { margin: 0 0 26px; color: var(--apple-secondary); font-size: 14px; line-height: 1.6; }
+.formCard h1, .pageTitle h1 { margin: 0; font: 680 28px/1.32 var(--apple-display-font); letter-spacing: -.025em; }
+.formIntro { margin: 8px 0 24px; color: var(--apple-secondary); font-size: 14px; line-height: 1.6; }
 .formIntro strong { margin-inline-start: .4em; font-weight: 600; color: var(--apple-accent); white-space: nowrap; }
 .form {
-  --input-stroke: color-mix(in srgb, var(--apple-text) 49%, var(--apple-surface));
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
-:global(html[data-appearance="dark"]) .form { --input-stroke: color-mix(in srgb, var(--apple-text) 38%, var(--apple-surface)); }
-.field { display: flex; flex-direction: column; gap: 7px; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.5; }
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.5; }
 .field input, .field textarea {
+  display: block;
   width: 100%;
   min-width: 0;
-  min-height: 44px;
+  min-height: var(--control-height);
   margin: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--input-stroke, var(--apple-border-strong));
-  border-radius: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--field-border);
+  border-radius: var(--platform-control-radius);
   color: var(--apple-text);
   background: var(--apple-surface);
-  font: 400 15px/1.5 var(--sans);
+  font: 400 15px/1.5 var(--apple-font);
   transition: border-color 160ms, box-shadow 160ms;
 }
-.field textarea { resize: vertical; min-height: 80px; }
+.field textarea { resize: vertical; min-height: 80px; padding-block: 10px; }
 .form textarea {
   field-sizing: content;
   min-height: calc(3lh + 22px);
@@ -76,51 +77,50 @@
 .form input:is([type="email"], [autocomplete="nickname"]):not(:focus) { text-overflow: ellipsis; }
 .form :is(input, textarea) { scroll-margin-block: 44px 64px; }
 .field input::placeholder, .field textarea::placeholder { color: var(--apple-tertiary); font-size: 14px; }
-.field input:focus, .field textarea:focus { outline: 2px solid transparent; border-color: var(--apple-accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.field input:focus, .field textarea:focus { outline: 2px solid transparent; border-color: var(--apple-accent); box-shadow: var(--apple-focus-ring); }
 .field input[aria-invalid="true"] { border-color: var(--apple-rise); box-shadow: 0 0 0 3px color-mix(in srgb, var(--apple-rise) 12%, transparent); }
 .field input:disabled, .field textarea:disabled { opacity: .65; }
 .field small, .helper { color: var(--apple-secondary); font-size: 13px; line-height: 1.6; font-weight: 400; }
 .helper { margin: -9px 0 0; }
 .field small[data-confirmed="true"], .helper[data-confirmed="true"] { color: var(--apple-fall); }
 .passwordInput { position: relative; min-width: 0; }
-/* Leave room for the 44px toggle and its insets even with the mobile input minimum. */
-.passwordInput input { padding: 14px 68px 14px 12px; }
+.passwordInput input { padding-inline-end: 64px; }
 .passwordInput button {
   position: absolute;
-  right: 4px;
-  top: 4px;
-  bottom: 4px;
+  right: 0;
+  inset-block: 0;
   min-width: 52px;
-  min-height: 44px;
+  min-height: var(--control-height);
   padding: 0 8px;
-  border: 0;
-  border-radius: 6px;
-  background: var(--apple-surface-soft);
+  border: 1px solid transparent;
+  border-left-color: var(--apple-border);
+  border-radius: 0 var(--platform-control-radius) var(--platform-control-radius) 0;
+  background: var(--apple-surface-soft) padding-box;
   color: var(--apple-accent);
   font-size: 13px;
+  font-weight: 600;
   cursor: pointer;
 }
-.passwordInput button:hover, .passwordInput button[aria-pressed="true"] { background: var(--accent-soft); }
-.passwordInput button[aria-pressed="true"] { font-weight: 600; }
+.passwordInput button:hover, .passwordInput button[aria-pressed="true"] { background-color: var(--accent-soft); }
 .primaryButton, .secondaryButton {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 44px;
-  padding: 10px 18px;
+  min-height: var(--control-height);
+  padding: 6px 16px;
   border: 1px solid transparent;
-  border-radius: 8px;
-  font: 600 14px/1.45 var(--sans);
+  border-radius: var(--platform-control-radius);
+  font: 600 14px/1.45 var(--apple-font);
   text-decoration: none;
   cursor: pointer;
   transition: background 150ms, opacity 150ms;
 }
 .primaryButton { color: #fff; background: var(--action-fill); }
 .primaryButton:hover:enabled { background: var(--action-hover); }
-.formCard .primaryButton { min-height: 46px; margin-top: 6px; font-size: 15px; }
-.secondaryButton { color: var(--apple-text); border-color: var(--apple-border-strong); background: var(--apple-surface); }
-.secondaryButton:hover:enabled { background: var(--apple-fill); }
+.formCard .primaryButton { margin-top: 4px; font-size: 15px; }
+.secondaryButton { color: var(--apple-text); border-color: var(--field-border); background: var(--apple-surface); }
+.secondaryButton:hover:enabled { border-color: var(--apple-accent); background: var(--apple-control-fill-hover); }
 .primaryButton:disabled, .secondaryButton:disabled { opacity: .6; cursor: not-allowed; }
 .form[aria-busy="true"] button[type="submit"] { cursor: progress; }
 .primaryButton:focus-visible, .secondaryButton:focus-visible, .backLink:focus-visible, .appearance:focus-visible, .switchMode a:focus-visible, .passwordInput button:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 3px; }
@@ -143,17 +143,21 @@
 :global(html):has(.accountPage) { scroll-padding-top: var(--desktop-banner-offset); }
 .accountPage { width: min(1140px, 100% - 48px); margin: 0 auto; padding: 18px 0 64px; }
 .pageTitle { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
-.pageTitle h1 { margin: 0; font-size: 28px; line-height: 1.32; font-weight: 680; letter-spacing: -.025em; }
-.accountLayout { display: grid; grid-template-columns: 292px minmax(0, 1fr); align-items: start; gap: 20px; }
+.accountLayout { display: grid; grid-template-columns: 292px minmax(0, 1fr); gap: 16px; }
+.profileSummary, .accountCard {
+  min-width: 0;
+  padding: 24px;
+  border: 1px solid var(--apple-border);
+  border-radius: var(--platform-panel-radius);
+  background: var(--apple-surface);
+  box-shadow: var(--apple-shadow-card);
+}
 .profileSummary {
   position: sticky;
   top: calc(var(--desktop-banner-offset) + 10px);
   max-height: calc(100dvh - var(--desktop-banner-offset) - 24px);
   overflow-y: auto;
-  padding: 22px;
-  border: 1px solid var(--apple-border);
-  border-radius: 14px;
-  background: linear-gradient(var(--accent-soft), transparent 148px), var(--apple-surface);
+  background-image: linear-gradient(var(--accent-soft), transparent 148px);
 }
 .profileIdentity { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 12px; align-items: center; }
 .avatar { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: var(--accent-soft); color: var(--apple-accent); font-size: 19px; font-weight: 650; }
@@ -166,7 +170,7 @@
 .accountDetails strong { font-weight: 550; }
 .accountDetails strong[data-sync="ready"]::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; background: var(--apple-fall); border-radius: 50%; vertical-align: 1px; }
 .accountNav { display: grid; gap: 4px; }
-.accountNav a { display: flex; align-items: center; gap: 10px; padding: 10px; min-height: 44px; border-radius: 8px; color: var(--apple-secondary); font-size: 14px; font-weight: 550; text-decoration: none; }
+.accountNav a { display: flex; align-items: center; gap: 8px; padding: 6px 10px; min-height: var(--control-height); border-radius: var(--platform-control-radius); color: var(--apple-secondary); font-size: 14px; font-weight: 550; text-decoration: none; }
 .accountNav a::after { content: ""; width: 7px; height: 7px; margin-inline-start: auto; border: solid currentColor; border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); }
 .accountNav a[data-issue="true"] { color: var(--apple-rise); font-weight: 650; }
 .accountLayout:has(:global(#profile-heading):target) a[href="#profile-heading"],
@@ -174,11 +178,17 @@
 .accountLayout:has(:global(#password-heading):target) a[href="#password-heading"],
 .accountLayout:has(:global(#sign-out-heading):target) a[href="#sign-out-heading"],
 .accountNav a:hover, .accountNav a:focus-visible { color: var(--apple-accent); background: var(--accent-soft); }
-.accountForms { display: grid; gap: 16px; min-width: 0; }
-.accountCard { min-width: 0; padding: 24px; border: 1px solid var(--apple-border); border-radius: 14px; background: var(--apple-surface); box-shadow: var(--apple-shadow-card); }
+/* Let the sticky overview and the first form share the same grid row. */
+.accountForms { display: contents; }
+@media (min-width: 821px) {
+  .accountForms > .accountCard { grid-column: 2; }
+  .accountCard:first-child { display: flex; flex-direction: column; }
+  .accountCard:first-child .form { flex: 1; align-content: space-between; }
+}
 .accountCard:has(h2:target) { border-color: var(--apple-accent); }
 .accountCard h2 { scroll-margin-top: 36px; }
-.cardHeading { margin-bottom: 18px; }
+.cardHeading { margin-bottom: 16px; }
+.cardHeading a { color: var(--apple-accent); font-weight: 550; text-underline-offset: 3px; }
 .cardHeading h2, .signOutCard h2 { margin: 0; font-size: 18px; font-weight: 650; line-height: 1.45; }
 .cardHeading p, .signOutCard p { margin: 6px 0 0; color: var(--apple-secondary); font-size: 14px; line-height: 1.65; }
 .fieldTitle { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
@@ -188,7 +198,7 @@
 .fieldRow { display: grid; gap: 16px; }
 .profileFields { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
 .passwordFields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.formActions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: flex-end; }
+.formActions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-end; }
 .unsaved { margin-right: auto; color: var(--apple-warning); font-size: 13px; }
 .profileConflict { min-width: 0; padding: 14px 16px; border: 1px solid color-mix(in srgb, var(--apple-warning) 40%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--apple-warning) 8%, var(--apple-surface)); color: var(--apple-text); font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
 .profileConflict strong { color: var(--apple-warning); }
@@ -198,10 +208,11 @@
 .emptyHistory { margin: 0; padding: 14px 16px; font-size: 14px; color: var(--apple-secondary); background: var(--apple-surface-soft); border-radius: 8px; line-height: 1.6; }
 .signOutCard { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
 .signOutCard > button { flex-shrink: 0; color: var(--apple-rise); border-color: color-mix(in srgb, var(--apple-rise) 50%, transparent); }
-.signOutCard > button:hover:enabled { background: color-mix(in srgb, var(--apple-rise) 9%, transparent); }
+.signOutCard > button:hover:enabled { border-color: var(--apple-rise); background: color-mix(in srgb, var(--apple-rise) 9%, transparent); }
 .signOutCard .error { margin-top: 14px; color: var(--apple-rise); }
-.syncNotice { position: fixed; z-index: 250; bottom: 20px; left: 50%; display: flex; align-items: center; gap: 16px; width: max-content; max-width: calc(100% - 32px); padding: 14px 18px; border: 1px solid var(--apple-border-strong); border-radius: 14px; background: var(--apple-surface); color: var(--apple-text); box-shadow: var(--apple-shadow-float); font: 14px/1.6 var(--sans); transform: translateX(-50%); }
-.syncNotice button { flex-shrink: 0; min-height: 36px; padding: 4px 10px; border: 0; border-radius: 6px; background: var(--accent-soft); color: var(--apple-accent); cursor: pointer; }
+.syncNotice { position: fixed; z-index: 250; bottom: 20px; left: 50%; display: flex; align-items: center; gap: 8px; width: max-content; max-width: calc(100% - 32px); padding: 14px 18px; border: 1px solid var(--apple-border-strong); border-radius: var(--platform-panel-radius); background: var(--apple-surface); color: var(--apple-text); box-shadow: var(--apple-shadow-float); font: 14px/1.6 var(--apple-font); transform: translateX(-50%); }
+.syncNotice button { flex-shrink: 0; min-width: var(--control-height); max-width: 100%; min-height: var(--control-height); padding: 4px 10px; border: 1px solid transparent; border-radius: var(--platform-control-radius); background: var(--accent-soft); color: var(--apple-accent); font: 600 14px/1.45 var(--apple-font); cursor: pointer; }
+.syncNotice button:hover:enabled { border-color: currentColor; }
 
 @media (min-width: 821px) and (max-height: 820px) {
   .authHeader { padding-block: 14px; }
@@ -212,7 +223,7 @@
   .authFooter { padding-top: 12px; margin-top: 8px; }
 }
 @media (max-width: 990px) {
-  .accountLayout { grid-template-columns: 254px minmax(0, 1fr); gap: 16px; }
+  .accountLayout { grid-template-columns: 254px minmax(0, 1fr); }
   .profileSummary, .accountCard { padding: 18px; }
   .fieldRow { grid-template-columns: minmax(0, 1fr); }
 }
@@ -224,38 +235,33 @@
   .authHeader .backLink { font-size: 13px; gap: 4px; padding-inline: 2px; }
   .brand { font-size: 17px; gap: 8px; color: var(--apple-text); }
   .brandMark { width: 32px; height: 32px; }
-  .appearance { width: 44px; padding: 0; }
   .authLayout { display: block; }
   .introduction { display: none; }
   .formCard { width: min(416px, 100% - 40px); margin-inline: auto; padding: clamp(22px, 4vh, 48px) 0; }
-  .formCard h1 { font-size: 25px; }
+  .formCard h1, .pageTitle h1 { font-size: 24px; }
   .formCard .form { gap: 14px; }
   .formIntro { margin-bottom: 18px; }
   .switchMode { margin-top: 12px; }
   .authFooter { padding-top: 12px; margin-top: 8px; }
   .accountPage { width: min(620px, 100% - 24px); padding-top: 14px; }
   .pageTitle { margin-bottom: 12px; }
-  .pageTitle h1 { font-size: 24px; }
   .pageTitle .backLink { font-size: 13px; }
   .accountLayout { grid-template-columns: minmax(0, 1fr); }
   .profileSummary { position: static; max-height: none; padding: 16px; }
   .accountDetails { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); padding: 12px 0; margin: 14px 0 12px; }
   .accountDetails > div { display: grid; gap: 6px; }
-  .accountNav { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .accountNav { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .accountNav a { padding: 6px 8px; gap: 6px; background: var(--apple-surface-soft); font-size: 13px; }
   .accountNav a::after { display: none; }
   .accountCard { padding: 20px 16px; }
   .accountCard h2 { scroll-margin-top: 32px; }
   .signOutCard { align-items: stretch; flex-direction: column; gap: 18px; }
-  .field { gap: 6px; }
   .field input, .field textarea { font-size: 16px; }
   .profileFields input[type="email"] { padding-inline: 9px; }
-  .passwordInput button { min-width: 48px; }
   .profileConflict > button { width: 100%; }
   .formActions > :is(.primaryButton, .secondaryButton) { width: 100%; }
-  .syncNotice { bottom: calc(12px + env(safe-area-inset-bottom)); justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 12px; max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain; }
+  .syncNotice { bottom: calc(12px + env(safe-area-inset-bottom)); justify-content: flex-end; flex-wrap: wrap; padding: 12px; max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain; }
   .syncNotice > span { flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; }
-  .syncNotice button { min-width: 44px; min-height: 44px; }
 }
 @media (max-width: 380px) {
   .authHeader { padding-inline: 12px; gap: 6px; }
@@ -288,8 +294,7 @@
 }
 .syncHeading { display: flex; align-items: center; justify-content: space-between; gap: 12px; overflow-wrap: anywhere; }
 .syncHeading strong { color: var(--apple-warning); }
-.syncHeading button { min-height: 44px; }
-.syncBody:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 4px 4px 8px; min-width: 0; min-height: 0; overflow-y: auto; overflow-wrap: anywhere; overscroll-behavior: contain; }
+.syncBody:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 4px 4px 8px; min-width: 0; min-height: 0; overflow-y: auto; overflow-wrap: anywhere; overscroll-behavior: contain; }
 .syncBody > span { flex-basis: 100%; color: var(--apple-secondary); }
 .pendingList { list-style: none; margin: 0; padding: 0; width: 100%; font-size: 13px; }
 .pendingList li, .discard { display: flex; align-items: center; justify-content: space-between; gap: 4px 12px; flex-wrap: wrap; }
@@ -317,7 +322,7 @@
 .syncMore summary:focus-visible, .comparison summary:focus-visible, .diffColumns pre:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 2px; border-radius: 6px; }
 .syncMore summary, .comparison summary { scroll-margin-block: 96px 20px; overflow-wrap: anywhere; }
 .syncMore[open] > summary, .comparison details[open] > summary { color: var(--apple-accent); }
-.syncRow button { padding-inline: 12px; min-width: 68px; }
+.syncRow button { padding-inline: 12px; min-width: 8em; min-height: var(--control-compact-height); }
 .syncNotice button:focus-visible, .accountNav a:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 2px; }
 @media (max-width: 500px) {
   .syncTools button { width: 100%; }
@@ -325,12 +330,15 @@
 }
 .conflict, .comparison { flex: 1 1 100%; min-width: 0; }
 .conflict strong { flex: 1 1 100%; }
+.comparison { display: flex; flex-wrap: wrap; gap: 8px; }
+.comparison > :is(p, details) { flex: 1 1 100%; min-width: 0; }
 .comparison details { border-top: 1px solid var(--apple-border); }
 .comparison summary { cursor: pointer; font-weight: 600; padding-block: 10px; min-height: 44px; line-height: 1.65; }
 .comparison summary::marker { color: var(--apple-accent); }
 .comparison .diffColumns { margin-bottom: 12px; }
-.diffColumns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 10px; }
-.diffColumns pre { max-height: 220px; margin: 6px 0 0; padding: 10px; border-radius: 8px; overflow: auto; background: var(--apple-fill); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
+.diffColumns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 12px; }
+.diffColumns > div { display: grid; grid-template-rows: auto 1fr; min-width: 0; }
+.diffColumns pre { max-height: 220px; margin: 6px 0 0; padding: 10px; border-radius: var(--platform-inset-radius); overflow: auto; background: var(--apple-fill); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
 
 .recovery { margin-bottom: 16px; padding: 16px; border-radius: 12px; border: 1px solid var(--apple-border-strong); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
 .recovery p { margin: 0 0 12px; font-variant-numeric: tabular-nums; }

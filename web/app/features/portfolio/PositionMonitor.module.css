@@ -1,16 +1,16 @@
 .audit {
   scroll-margin-top: 150px;
   display: flex;
-  align-items: start;
+  align-items: center;
   flex-wrap: wrap;
   min-width: 0;
   gap: 4px 20px;
   padding: 6px 16px;
   border: 1px solid var(--portfolio-border);
-  border-radius: 12px;
+  border-radius: var(--platform-panel-radius);
   background: var(--portfolio-surface);
   font-size: 13px;
-  line-height: 1.5;
+  line-height: 1.55;
   font-variant-numeric: tabular-nums;
 }
 .audit:where(:not(:first-child)) { margin-top: 12px; }
@@ -22,7 +22,7 @@
 .audit[data-warning="true"] > span { color: var(--portfolio-amber); font-weight: 600; }
 .audit details { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .audit details[open] { flex: 0 0 100%; padding-bottom: 6px; }
-.audit summary { cursor: pointer; font-weight: 600; padding-block: 7px; }
+.audit summary { cursor: pointer; font-weight: 600; min-height: var(--control-compact-height); padding-block: 6px; align-content: center; }
 .audit summary:hover, .audit details[open] > summary { color: var(--portfolio-blue); }
 .inventory summary span, .breakdown { color: var(--portfolio-secondary); font-weight: 400; }
 .inventory summary span { margin-inline-start: 5px; }
@@ -38,25 +38,27 @@
   background: var(--portfolio-muted-surface);
 }
 .securityLinks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 12rem), 1fr)); gap: 2px 10px; padding: 5px 8px; }
-.securityLinks button { text-align: left; min-height: 34px; overflow-wrap: anywhere; }
+.securityLinks button { text-align: left; min-height: var(--control-compact-height); overflow-wrap: anywhere; }
 .securityLinks button:hover { background: var(--portfolio-surface-solid); border-radius: 6px; }
 .closedPositions > div { padding: 8px 12px; }
 .closedPositions > div + div { border-top: 1px solid var(--portfolio-border); }
 .audit details > p { margin: 8px 0; color: var(--portfolio-secondary); }
 .monitor > summary { color: var(--portfolio-blue); }
-.filters { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-block: 8px; }
+.filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-block: 8px; }
 .filters label { display: flex; align-items: center; min-width: 0; gap: 8px; white-space: nowrap; }
-.filters [data-select] {
+.audit .filters > button, .filters [data-select] {
   min-width: 0;
-  min-height: 34px;
-  padding: 4px 8px;
-  border: 1px solid var(--portfolio-border-strong);
-  border-radius: 8px;
+  min-height: var(--control-height);
+  padding: 4px 10px;
+  border: 1px solid var(--field-border);
+  border-radius: var(--platform-control-radius);
   background: var(--portfolio-surface-solid);
   color: var(--portfolio-text);
   font: inherit;
   cursor: pointer;
 }
+.audit .filters > button { color: var(--portfolio-blue); font-weight: 600; }
+.audit .filters > button:hover { text-decoration: none; background: var(--apple-control-fill-hover); }
 .filters > span, .scroll small { color: var(--portfolio-secondary); }
 .scroll {
   overflow: auto;
@@ -65,7 +67,7 @@
   margin-top: 8px;
   scroll-padding-top: 36px;
   border: 1px solid var(--portfolio-border);
-  border-radius: 9px;
+  border-radius: var(--platform-inset-radius);
 }
 .scroll table { width: 100%; border-spacing: 0; font-size: 13px; text-align: left; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .scroll th, .scroll td { padding: 4px 9px; text-align: start; border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent); }
@@ -82,17 +84,18 @@
 .scroll .numeric { text-align: right; }
 .scroll .issue { color: var(--portfolio-amber); }
 .scroll b { color: var(--portfolio-blue, #0071e3); }
-.conditions { min-width: 0; max-width: 100%; background: var(--portfolio-surface-solid); font-variant-numeric: tabular-nums; }
-.conditions summary { font-weight: 600; }
+.conditions { min-width: 0; max-width: 100%; border-radius: var(--platform-panel-radius); background: var(--portfolio-surface-solid); font-variant-numeric: tabular-nums; }
+.conditions summary { font-weight: 600; font-size: 13px; line-height: 1.55; }
 .conditions p { margin: 8px 0; color: var(--portfolio-secondary); }
 .conditions p[data-warning="true"] { color: var(--portfolio-amber); font-weight: 600; }
 .conditions p.effective { margin-top: 14px; color: var(--portfolio-text); font-weight: 600; }
 .conditions > p[role="status"] { padding: 7px 10px; background: var(--portfolio-muted-surface); border-radius: 7px; }
 .conditions > p[data-warning="true"] { background: color-mix(in srgb, var(--portfolio-amber) 8%, var(--portfolio-surface-solid)); }
-.conditions form { display: flex; justify-content: flex-start; align-items: end; flex-wrap: wrap; gap: 10px; }
+.conditions form { display: flex; justify-content: flex-start; align-items: end; flex-wrap: wrap; gap: 8px; }
 .conditions form label { display: grid; flex: 1 1 148px; min-width: 0; gap: 4px; color: var(--portfolio-secondary); }
 .conditions form label:first-child { flex-basis: 225px; }
-.conditions form :is(input, button) { min-height: 38px; padding-inline: 12px; border-radius: 8px; }
+.conditions form :is(input, button) { min-height: var(--control-height); padding-inline: 12px; border-radius: var(--platform-control-radius); }
+.conditions form button:not([data-select]) { font-weight: 600; }
 .conditions form :is([data-select], input) { width: 100%; min-width: 0; color: var(--portfolio-text); }
 .conditions form button[type="button"]:not([data-select]) { color: var(--portfolio-red); }
 .conditions form button:disabled { opacity: .65; cursor: default; }
@@ -112,7 +115,7 @@
   .audit { padding: 6px 14px; gap: 0 16px; }
   .audit summary { min-height: 44px; padding-block: 12px; }
   .audit button { min-height: 44px; }
-  .filters { gap: 6px; }
+  .filters { gap: 8px; }
   .filters label { display: grid; gap: 4px; color: var(--portfolio-secondary); }
   .filters label:first-child { flex: 1 1 100px; }
   .filters label:nth-child(2) { flex: 2 1 165px; }
@@ -120,8 +123,10 @@
   .filters [data-select] { min-height: 44px; font-size: 16px; }
   .conditions form :is(button, input), .conditions summary { min-height: 44px; align-content: center; }
   .conditions form :is(input, [data-select]) { font-size: 16px; }
-  .conditions form label:first-child { flex-basis: 100%; }
-  .conditions form button { flex: 1 1 auto; }
+  .conditions form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .conditions form label:first-child,
+  .conditions form label:nth-child(2):last-of-type,
+  .conditions form button[type="submit"]:last-child { grid-column: 1 / -1; }
   .rule { grid-template-columns: minmax(0, 1fr); }
 }
 

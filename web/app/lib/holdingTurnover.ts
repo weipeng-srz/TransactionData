@@ -1,7 +1,7 @@
 import { cnTradingMinuteOffset, clockMinuteOfDay } from "./cnTradingSession.ts";
 import { getHoldingDailySession, previousEquitySessions } from "./equitySessions.ts";
 
-export type TurnoverBar = { date: string; time: string; close: number; amount: number | null; volume?: number | null };
+export type TurnoverBar = { date: string; time: string; open?: number; high?: number; low?: number; close: number; amount: number | null; volume?: number | null };
 export type TurnoverSample = { date: string; amount: number | null; volume: number | null };
 export type TurnoverProfile = { date: string; time: string; listedAShares: number; quotedTurnoverPct: number | null };
 
@@ -36,6 +36,7 @@ export type TurnoverFreshness = {
 };
 
 export type HoldingTurnoverReading = {
+  bars5m?: TurnoverBar[];
   turnover: TurnoverComparison;
   turnoverFailed: boolean;
   turnoverError?: string;

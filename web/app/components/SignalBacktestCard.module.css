@@ -57,7 +57,7 @@
     padding: 10px;
     gap: 8px;
     border: 1px solid var(--apple-border);
-    border-radius: 12px;
+    border-radius: var(--platform-inset-radius);
   }
   .study tbody tr th { grid-column: 1 / -1; }
   .study tbody tr :is(td, th) { padding: 0; border: 0; text-align: left; }
@@ -103,6 +103,7 @@
 }
 
 .directionHero {
+  container-type: inline-size;
   min-width: 0;
   padding: 14px;
   display: grid;
@@ -113,6 +114,12 @@
   border-radius: var(--platform-inset-radius);
   background: var(--apple-surface);
   font-variant-numeric: tabular-nums;
+}
+
+/* Keep the paired B/S labels, figures and explanations on shared baselines. */
+@media (min-width: 721px) {
+  .directionGrid { row-gap: 5px; }
+  .directionHero { grid-row: span 3; grid-template-rows: subgrid; }
 }
 
 .directionHero > span,
@@ -196,13 +203,13 @@
 }
 
 .costControl {
-  min-height: 40px;
-  padding: 5px 8px;
+  min-height: var(--segment-height);
+  padding: 2px 10px;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  border: 1px solid var(--apple-control-stroke);
-  border-radius: 10px;
+  gap: 8px;
+  border: 1px solid var(--field-border);
+  border-radius: var(--platform-inset-radius);
   color: var(--apple-secondary);
   background: var(--apple-surface-soft);
   font-size: var(--apple-caption-size);
@@ -211,16 +218,15 @@
 
 .costControl input {
   width: 76px;
-  min-height: 32px;
+  min-height: var(--control-compact-height);
   padding: 0 6px;
-  border: 1px solid var(--apple-border);
-  border-radius: 7px;
+  border: 1px solid var(--field-border);
+  border-radius: var(--segment-radius);
   color: var(--apple-text);
   background: var(--apple-surface);
   font: 650 var(--apple-caption-size) var(--apple-mono);
   text-align: right;
   font-variant-numeric: tabular-nums;
-  transition: border-color 150ms ease, box-shadow 150ms ease, background 150ms ease;
 }
 
 .costControl input[aria-invalid="true"] {
@@ -229,12 +235,15 @@
   background: color-mix(in srgb, var(--apple-warning) 8%, var(--apple-surface));
 }
 
-.costControl span {
-  color: var(--apple-tertiary);
+.costControl + :global(.calc-badge) {
+  padding: 4px 8px;
+  color: var(--apple-accent);
+  background: var(--accent-soft);
+  letter-spacing: normal;
 }
 
 @media (max-width: 820px) {
-  .costControl input { min-height: 44px; font-size: 16px; }
+  .costControl input { font-size: 16px; }
   .directionHero { padding: 12px; }
 }
 @media (max-width: 760px) {
@@ -249,7 +258,7 @@
     justify-content: space-between;
   }
 }
-@media (max-width: 380px) {
+@container (max-width: 300px) {
   .directionHero dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .directionHero dl > div:last-child { grid-column: 1 / -1; display: flex; align-items: baseline; justify-content: space-between; }
 }
@@ -257,11 +266,10 @@
 .costControl:focus-within {
   border-color: color-mix(in srgb, var(--apple-accent) 60%, var(--apple-control-stroke));
   background: var(--apple-control-fill-hover);
-  box-shadow: var(--apple-focus-ring);
 }
 
 .costControl input:focus-visible {
   outline: 2px solid var(--apple-accent);
-  outline-offset: 2px;
-  box-shadow: var(--apple-focus-ring);
+  outline-offset: -2px;
+  box-shadow: none;
 }

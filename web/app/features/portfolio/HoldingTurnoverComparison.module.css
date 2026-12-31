@@ -20,9 +20,21 @@
 .metric dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 4px 0 0; }
 .metric small, .metric details { flex-basis: 100%; }
 .metric details { min-width: 0; overflow-x: auto; font-size: .8125rem; }
-.metric summary { cursor: pointer; }
+.metric summary { cursor: pointer; min-height: var(--control-compact-height); align-content: center; }
 .metric p { margin: 6px 0; line-height: 1.5; }
 .metric table { width: 100%; border-collapse: collapse; font-size: inherit; }
 .metric td, .metric th { text-align: right; padding: 3px 6px; white-space: nowrap; border-bottom: 1px solid var(--portfolio-border, currentColor); }
 .metric tr > :first-child { text-align: left; padding-left: 0; }
-.metric button, .panel button { justify-self: start; cursor: pointer; font: inherit; }
+.metric button, .panel button {
+  justify-self: start;
+  cursor: pointer;
+  min-height: var(--control-compact-height);
+  padding: 4px 10px;
+  border: 1px solid var(--field-border);
+  border-radius: var(--platform-control-radius);
+  background: var(--apple-surface);
+  color: var(--apple-accent);
+  font: inherit;
+  font-weight: 600;
+}
+.metric button:hover, .panel button:hover { border-color: currentColor; }

@@ -15,7 +15,7 @@
 }
 .values {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(76px, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
   margin: 8px 0;
   font-variant-numeric: tabular-nums;
@@ -23,26 +23,46 @@
 .values dd { margin: 0; font-size: 15px; font-weight: 600; }
 .values dt, .description { color: var(--apple-secondary); }
 .study .description { margin: 6px 0 10px; }
-.controls { display: flex; align-items: center; flex-wrap: wrap; gap: 0 16px; }
-.controls label { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; }
-.periods { display: inline-flex; gap: 4px; padding-block: 4px; }
-.periods button {
-  min-height: 40px;
-  min-width: 52px;
-  border-radius: 8px;
-  color: inherit;
-  background: transparent;
+.controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+.controls label, .controls a { display: inline-flex; align-items: center; gap: 8px; min-height: var(--segment-height); }
+.periods {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(52px, 1fr);
+  min-height: var(--segment-height);
+  gap: 2px;
+  padding: 2px;
   border: 1px solid var(--apple-border);
+  border-radius: var(--platform-inset-radius);
+  background: var(--apple-fill);
+}
+.periods button {
+  min-height: var(--control-compact-height);
+  padding-inline: 10px;
+  border-radius: var(--segment-radius);
+  color: var(--apple-secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  font: 590 13px/1.2 var(--apple-font);
   cursor: pointer;
 }
+.periods button:hover { color: var(--apple-text); background: var(--apple-fill); }
 .periods button[aria-pressed="true"] {
-  border-color: var(--apple-accent);
+  border-color: var(--apple-border);
   color: var(--apple-accent);
-  background: color-mix(in srgb, var(--apple-accent) 10%, transparent);
-  font-weight: 650;
+  background: var(--apple-surface);
+  box-shadow: var(--apple-shadow-card);
+  font-weight: 660;
 }
 .controls input { flex: none; width: 16px; height: 16px; }
-.controls a { display: inline-flex; align-items: center; min-height: 44px; color: var(--apple-accent); text-underline-offset: 3px; }
+.controls a { color: var(--apple-accent); text-underline-offset: 3px; }
 .study :is(a, summary, button, input):focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 2px; }
+@media (forced-colors: active) {
+  .periods button[aria-pressed="true"] { border: 2px solid Highlight; }
+}
 .scroll { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; font-variant-numeric: tabular-nums; }
 .scroll :is(th, td) { white-space: nowrap; }
+@media (max-width: 420px) {
+  .values { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .periods { width: 100%; }
+}

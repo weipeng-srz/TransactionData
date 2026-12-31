@@ -1,3 +1,4 @@
+import { settleCapture } from "./monitorClose.ts";
 import { holdingsStorageKey, readPositionBook } from "./holdings.ts";
 import { marketOf, stockStorageKey, type StockMarket } from "./security.ts";
 import { collectHolding, monitorCadence } from "./monitorMarket.ts";
@@ -41,7 +42,7 @@ export async function capturePosition(db: D1Database, user: string, key: string,
   const prior = await db.prepare("SELECT payload,captured_at,revision FROM monitor_snapshots WHERE user_key=? AND key=?")
     .bind(user, key).first<MonitorRow>();
   const previous = prior && JSON.parse(prior.payload);
-  const { observations, snapshot } = await collect(stock, signal, previous?.watermark);
+  const { observations, snapshot } = await collect(stock, signal, previous?.watermark, previous?.tape);
   const now = new Date().toISOString();
   // HTTP success can still leave a missing feed. Give each new outage one
   // early retry, without polling every 30 seconds during a prolonged failure.
@@ -81,6 +82,21 @@ export async function capturePosition(db: D1Database, user: string, key: string,
   if (regressed || !snapshot.earnings) {
     snapshot.earnings = priorClose?.date === evidenceDate(marketOf(stock), new Date(now)) ? priorClose : undefined;
   }
+  const settlement = settleCapture(snapshot, prior?.revision === revision ? previous?.settlement : undefined,
+    marketOf(stock), new Date(now), Boolean(regressed));
+  if (settlement?.volumeDisputedAt || settlement?.amountDisputedAt) {
+    observations.length = 0;
+    snapshot.quality.dailySignal = snapshot.quality.minuteSignal = false;
+  }
+  if (settlement?.review) {
+    observations.length = 0;
+    snapshot.quality.dailySignal = snapshot.quality.minuteSignal = false;
+    if (!snapshot.earnings?.priceReview?.issue && snapshot.earnings?.crossCheck?.status !== "conflict") {
+      snapshot.earnings = priorClose && { ...priorClose, crossCheck: { status: "conflict" } };
+    }
+  } else if (settlement?.mark.earnings && !snapshot.earnings?.priceReview?.issue) {
+    snapshot.earnings = settlement.mark.earnings;
+  }
   const next = regressed || !snapshot.fetchedAt ? watermark : {
     date: snapshot.date, time: snapshot.time, fetchedAt: snapshot.fetchedAt,
     ...(snapshot.evidence.crossCheck?.status === "conflict" ? { crossCheck: snapshot.evidence.crossCheck, quoteKind: snapshot.quoteKind } : {}),
@@ -104,7 +120,7 @@ export async function capturePosition(db: D1Database, user: string, key: string,
     WHERE monitor_snapshots.pending IS NULL AND monitor_snapshots.captured_at=?9
       AND (monitor_snapshots.payload->>'captureId') IS ?10
     RETURNING captured_at`)
-    .bind(user, key, revision, now, JSON.stringify({ ...snapshot, watermark: next, captureId, retryFeed: retryFeed || undefined }), id ? JSON.stringify(batch) : null, id ?? null,
+    .bind(user, key, revision, now, JSON.stringify({ ...snapshot, settlement, watermark: next, captureId, retryFeed: retryFeed || undefined }), id ? JSON.stringify(batch) : null, id ?? null,
       holdingsStorageKey, prior?.captured_at ?? "", previous?.captureId ?? null);
   let acceptedAt: string | undefined;
   if (!book) acceptedAt = (await write.all<{ captured_at: string }>()).results?.[0]?.captured_at;

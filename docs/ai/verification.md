@@ -180,6 +180,10 @@ TRENDSIGHT_D1_PERSIST_PATH="$trendsight_migration_dir" pnpm db:migrate:local
 
 ## 桌面布局与交互
 
+在 `web/` 执行 `pnpm build` 后，可用 `TRENDSIGHT_E2E_CHROME=1 pnpm test:e2e control-layout.spec.mjs` 定向运行[全站布局回归](../../web/e2e/control-layout.spec.mjs)。使用 Playwright 自带 Chromium 时省略环境变量。用例使用临时账户和固定行情，分别以 1440×960 桌面视口和 390×844 触控视口访问 8 个路由，首页另查访客、持仓及个股状态。
+
+用例比较同排控件或卡片的上下边界，换行时按行比较，单列表单检查左右边界及高度，允许 1 个 CSS 像素的舍入差。分段组要同时核对[外框与点击区域](../architecture.md#控件与面板布局)。切换选项后轮询最终计算样式，避免把过渡动画中的颜色当作选中态。深色主题、极窄屏与中间断点需另行核对。
+
 从 320、390、820、900、1440 像素分别检查两种主题下的持仓、收益、选股、全球市场、复盘、账户及个股页。检查整页无横向溢出，宽表可横滑且允许竖滑。日 K、分钟、上证和 VIX 图表模拟第二指介入、非持有指针抬起和丢失捕获。财务趋势图起手竖滑不应更换报告期，轻触完成后才选期。物理设备验收与浏览器模拟分别记录。
 
 性能复测固定持仓数量、市场、交易日和历史窗口，预热后取多次中位数，核对样本和完整结果。页面首载另查浏览器资源与回放模块网络请求。以 `web/` 为工作目录运行 `node --experimental-strip-types --test tests/{daily-transport,market-upstream-resilience,page-performance,holding-daily-levels,quote-signal-evidence}.test.mjs`。
@@ -294,6 +298,8 @@ node --experimental-strip-types --test tests/{review-quotes,review-editor,review
 最终说明改了什么、实际执行哪些验证、结果及未验证边界；不要把“已添加测试”写成“测试已通过”。功能/契约变化同步 [文档维护规则](documentation-maintenance.md) 指定的地图与专题页；命令或测试入口变化同步本页和 [Web README](../../web/README.md)。
 
 ## 本地盯盘回归
+
+在独立工作副本的 `web/` 用 Node 22 运行 `node --experimental-strip-types --test tests/{monitor-tape,monitor-service,monitor-risk,monitor-health,corporate-actions,signal-delivery-recovery}.test.mjs`。先构建，再运行 `TRENDSIGHT_E2E_CHROME=1 pnpm run test:e2e`，其中 [monitor-evidence](../../web/e2e/monitor-evidence.spec.mjs) 核对预览取消、明确确认和服务端留痕。只用测试账户和独立持久化目录。按[契约](../monitor-brief-v2.md)检查同 ID 重读、写入后旧 ID 返回 409、缺口不补、跨场清空、冲突待复核和版本错配。
 
 在 `web/` 执行 `node --experimental-strip-types --test tests/{workbench-health,monitor-health,monitor-service,holding-reconciliation,portfolio-risk,short-history-risk,verified-risk-closes,skhu-distribution,us-gap-archive,us-historical-proof}.test.mjs`。健康测试在临时回环端口模拟故障，验证降级、六槽补采、失败日志脱敏和过期。监听消失只在独立临时端口、独立 Wrangler 进程和临时持久化目录上模拟，禁止终止在用的监听进程做实验。检查 `workerd-exit`、连续拒连、`listener-lost` 和父进程退出顺序。升级后用 `node scripts/monitor.mjs --health`、`--brief` 与 `--research --section=risk` 比对，调度恢复与上游证据完整性分别记录。
 

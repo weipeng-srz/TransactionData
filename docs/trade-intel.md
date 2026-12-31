@@ -1,5 +1,7 @@
 # Trade Intel 观察日志联查
 
+行情消费另见[持仓简报 v2](monitor-brief-v2.md)。Trade Intel 只需本机 reader 即可一次取得全仓量价证据，日志联查绑定与行情读取互相独立。
+
 在 [交易复盘](trading-review.md) 的「复盘记录」页签展开「Trade Intel 观察日志」。点击「检查联查绑定」可先确认是否为当前登录账户配置了来源。检查只访问 TrendSight，不读取 Trade Intel 内容。点击「在线只读联查」才实际读取一次日志。也可在本机选择保存的完整 `/journal` HTML、JSON 或 JSONL 文件。文件只在浏览器内解析。重新选择、清除预览或切换账户会使上次读取失效。
 
 ## 核对理由与后续验证

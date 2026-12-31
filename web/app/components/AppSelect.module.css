@@ -6,9 +6,9 @@
   min-width: 0;
   max-width: 100%;
   gap: 6px;
-  min-height: 34px;
-  border: 1px solid var(--apple-border-strong);
-  border-radius: 9px;
+  min-height: var(--control-height);
+  border: 1px solid var(--apple-control-stroke);
+  border-radius: var(--platform-control-radius);
   padding: 5px 10px;
   background: var(--apple-surface);
   color: var(--apple-text);
@@ -57,8 +57,8 @@
   border: 1px solid var(--apple-border-strong);
   background: var(--apple-surface);
   color: var(--apple-text);
-  box-shadow: 0 8px 32px rgb(0 0 0 / 16%), 0 2px 5px rgb(0 0 0 / 6%);
-  border-radius: 13px;
+  box-shadow: var(--apple-shadow-float);
+  border-radius: var(--platform-panel-radius);
   font: 450 14px / 1.45 var(--apple-font);
   text-align: left;
 }
@@ -66,9 +66,9 @@
   position: relative;
   display: flex;
   align-items: center;
-  min-height: 34px;
-  padding: 7px 12px 7px 29px;
-  border-radius: 8px;
+  min-height: var(--control-compact-height);
+  padding: 6px 12px 6px 29px;
+  border-radius: var(--platform-control-radius);
   cursor: pointer;
   user-select: none;
   overflow-wrap: anywhere;
@@ -92,7 +92,7 @@
   outline-offset: -2px;
 }
 @media (hover: hover) {
-  .option[aria-disabled="false"]:hover { background: var(--apple-fill-strong); }
+  .option[aria-disabled="false"]:not([data-active="true"]):hover { background: var(--apple-fill-strong); }
   .trigger:enabled:hover { border-color: var(--apple-accent); }
 }
 @media (max-width: 820px) {

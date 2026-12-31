@@ -24,6 +24,8 @@
 
 ## 盯盘、覆盖与恢复
 
+[Trade Intel 持仓简报 v2](monitor-brief-v2.md)列出只读命令、快照失效条件、末笔成交、五分钟 K、同刻量比、B/S、收盘证据和风险分母，并附隔离账户 JSON。
+
 | 任务 | 专题 |
 | --- | --- |
 | 美股为何能估值但未计收益或风险 | [价格精度](us-price-verification.md)、[历史与权益](us-history-coverage.md)、[收益撤销](earnings-recovery.md) |

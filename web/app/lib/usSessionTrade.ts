@@ -3,7 +3,7 @@ import { equitySessionLabel } from "./equitySessions.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { isUSStockSymbol } from "./security.ts";
-import { currentExtendedQuote, extendedQuote, isUSExtendedSession, type USExtendedQuote } from "./usMinuteSession.ts";
+import { cancelledUSPrint, currentExtendedQuote, extendedQuote, isUSExtendedSession, type USExtendedQuote } from "./usMinuteSession.ts";
 
 // venue_last_non_reg_trade_time is the time of the trade. updated_at, bid/ask
 // times and last_trade_price describe other events and cannot fill either field.
@@ -27,6 +27,32 @@ export function parseUSSessionTrade(payload: { results?: unknown }, code: string
 export async function fetchUSSessionTrade(code: string, signal: AbortSignal) {
   const clock = exchangeClock("US");
   if (!isUSStockSymbol(code) || !isUSExtendedSession(equitySessionLabel("US", clock.date, clock.time))) return;
+  return readVenue(code, signal, parseUSSessionTrade);
+}
+
+export function parseRegularTrade(payload: { results?: unknown }, code: string, now: Date) {
+  if (!isUSStockSymbol(code) || !Array.isArray(payload?.results) || payload.results.length !== 1) return;
+  const [row] = payload.results;
+  const tradedAt = row?.venue_last_trade_time, value = row?.last_trade_price;
+  if (row?.symbol !== code || row.state !== "active" || row.trading_halted !== false
+    || row.has_traded !== true || (row.currency != null && row.currency !== "USD")
+    || typeof tradedAt !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(tradedAt)
+    || typeof value !== "string" || !/^\d{1,10}(?:\.\d{1,10})?$/.test(value) || !(Number(value) > 0)) return;
+  const trade = new Date(tradedAt);
+  if (!(trade <= now) || trade.toISOString().slice(0, 19) !== tradedAt.slice(0, 19)) return;
+  const { date, time } = exchangeClock("US", trade);
+  if (date !== exchangeClock("US", now).date || equitySessionLabel("US", date, time) !== "常规盘"
+    || cancelledUSPrint(code, date, time)) return;
+  return { tradedAt, price: Number(value), fetchedAt: now.toISOString(), source: "Robinhood 常规末笔" };
+}
+
+export function fetchRegularTrade(code: string, signal: AbortSignal) {
+  const clock = exchangeClock("US");
+  if (isUSStockSymbol(code) && equitySessionLabel("US", clock.date, clock.time) === "常规盘")
+    return readVenue(code, signal, parseRegularTrade);
+}
+
+async function readVenue<T>(code: string, signal: AbortSignal, parse: (payload: object, code: string, now: Date) => T) {
   const deadline = createRequestDeadline(signal, 1_500);
   try {
     return await deadline.run(async () => {
@@ -35,7 +61,7 @@ export async function fetchUSSessionTrade(code: string, signal: AbortSignal) {
       });
       if (!providerOk(response)) return;
       const body = await readProviderText(response, 48 * 1024, deadline.signal);
-      return parseUSSessionTrade(JSON.parse(body), code, new Date());
+      return parse(JSON.parse(body), code, new Date());
     });
   } catch {
     // A missing extended feed must not block a regular close or its verification.

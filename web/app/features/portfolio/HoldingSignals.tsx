@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { build, briefSchema, qualitySchema } from "../../lib/monitorContract";
 import { AppSelect, SelectOption } from "../../components/AppSelect";
 import SignalInspection from "../../components/SignalInspection";
 import { reviewHoldingMinute } from "./holdingRowEvidence";
@@ -282,6 +283,9 @@ export default function HoldingSignals({ userId, stocks, quotes, sync, active, o
       {updating && <p role="status">账户与列表版本不同，当前显示列表快照。同步后可标记已读。</p>}
       <details className={styles.latency}>
         <summary>本机盯盘质量 · 按市场日核对覆盖与送达</summary>
+        <p>页面版本 {build.commit?.slice(0, 10) ?? "未知"}{build.dirty && "（含本地变更）"} · 构建 {build.builtAt ?? "未知"}
+          <br />{briefSchema} · {qualitySchema} · 调度 {build.scheduler ?? "未知"}</p>
+        <p>运行 <code>node web/scripts/monitor.mjs --version</code> 对照 Worker 启动时间、调度版本和心跳。</p>
         <p>已配置本机盯盘的用户可在项目根目录运行 <code>node web/scripts/monitor.mjs --quality</code>。
           只读概览按北京和美东日期统计，隐藏证券与金额，不改变已读状态。</p>
         <p>分钟覆盖按当前持仓核对，含页面与后台采集。送达按全账户当天分钟记录核对，含自选，不受这里的筛选和分页影响。

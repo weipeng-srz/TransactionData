@@ -4,6 +4,8 @@
 
 ## 从仓库根目录查询
 
+逐只读取末笔、五分钟线及 B/S 用[持仓简报 v2](monitor-brief-v2.md)。风险窗口另读 `risk`，核对持仓修订和采集时点。用 `exposure.denominator` 解释报价市值覆盖，未报价金额未知。两次请求独立，不能共用快照 ID。
+
 ```sh
 node web/scripts/monitor.mjs --research
 node web/scripts/monitor.mjs --research --section=risk

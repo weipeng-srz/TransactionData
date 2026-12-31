@@ -249,3 +249,27 @@ test("all active positions fit without dropping the tail or exposing stored samp
   assert.ok(result.windows.every(w => w.groups[0].rows.length === maxHoldings));
   assert.ok(Buffer.byteLength(JSON.stringify(result)) < 256_000);
 });
+
+test("risk coverage reports the actual denominator, known exclusions and the unknown whole book", async t => {
+  const stocks = Array.from({length:13},(_,i)=>({...position("TEST"+String.fromCharCode(65+i),"US"),
+    shares:i<10?70:i===10?82:109}));
+  const {write,read}=fixture(t,stocks);
+  for(const [i,stock] of stocks.entries()){
+    const s = capture(stock);
+    if(i>=11) s.risk.dailyFetch="error";
+    write(stock,s);
+  }
+  const group = async () => (await read()).windows[0].groups[0];
+  const all = await group();
+  assert.deepEqual([all.total,all.priced,all.included,all.unpriced,all.coverage],[13,13,11,0,.782]);
+  assert.deepEqual([all.exposure.denominator,all.exposure.includedValue,all.exposure.excludedValue],[100000,78200,21800]);
+  assert.equal(all.dailyVolatility,null);
+  write(stocks[12],capture(stocks[12]),{revision:3});
+  const partial=await group();
+  assert.equal(partial.unpriced,1);
+  assert.equal(partial.exposure.fullCoverage,null);
+  assert.equal(partial.exposure.excludedValue,null);
+  assert.equal(partial.exposure.knownExcludedValue,10900);
+  assert.equal(partial.excluded[0].excludedValue,10900);
+  assert.equal(partial.excluded[1].excludedValue,null);
+});

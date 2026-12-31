@@ -1,4 +1,4 @@
-.holding-risk-summary { margin: 12px 0; padding: 15px 17px; border: 1px solid var(--apple-border); border-radius: 12px; background: var(--apple-surface); overflow-wrap: anywhere; }
+.holding-risk-summary { margin: 12px 0; padding: 16px; border: 1px solid var(--apple-border); border-radius: var(--platform-inset-radius); background: var(--apple-surface); overflow-wrap: anywhere; }
 .holding-risk-heading, .holding-risk-heading > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .holding-risk-heading { justify-content: space-between; }
 .holding-risk-heading strong { font-size: 15px; }
@@ -7,7 +7,7 @@
 .holding-risk-status.is-profit { color: var(--apple-rise); }
 .holding-risk-status.is-risk { color: var(--apple-fall); }
 .holding-risk-levels { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 15px 0 12px; }
-.holding-risk-levels > div { display: grid; align-content: start; gap: 4px; }
+.holding-risk-levels > div { display: grid; grid-row: span 3; grid-template-rows: subgrid; min-width: 0; gap: 4px; }
 .holding-risk-levels span { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .holding-risk-levels i { width: 14px; border-top: 2px dashed currentColor; }
 .holding-risk-levels strong { font-size: 20px; font-variant-numeric: tabular-nums; font-weight: 650; }
@@ -15,7 +15,7 @@
 .holding-risk-cost > span, .holding-risk-cost > strong { color: var(--apple-accent); }
 .holding-risk-profit > span, .holding-risk-profit > strong { color: var(--apple-rise); }
 .holding-risk-stop > span, .holding-risk-stop > strong { color: var(--apple-fall); }
-.holding-risk-method summary { cursor: pointer; line-height: 1.6; }
+.holding-risk-method summary { cursor: pointer; min-height: var(--control-compact-height); align-content: center; line-height: 1.6; }
 .holding-risk-method p { margin: 8px 0 0; line-height: 1.7; }
 .holding-risk-adjustment { margin: 8px 0 0; font-size: 13px; line-height: 1.6; color: var(--apple-secondary); }
 @media (max-width: 540px) {

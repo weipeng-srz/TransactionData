@@ -414,6 +414,8 @@ A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次�
 
 ## 本机盯盘接口
 
+原有字段和 `after` 增量保留。参见[简报 v2 的 JSON 与字段表](monitor-brief-v2.md)。`GET /api/ai/brief?version=1` 独立返回 `trendsight.version.v1`、构建与健康信息。简报可附 `snapshot_id`，同批重读的上限为 60 秒，超时或证据版本变化返回 HTTP 409 与 `snapshot_expired`。
+
 [迁移 0010](../web/drizzle/0010_signal_confirmation_window.sql)为 `holding_signal_records(user_key, period, first_confirmed_at)` 建索引，不改业务记录或 API 参数。快照的可选 `closeMinutePending` 只供沪深收盘补采使用。旧快照缺失时按未标记处理，收益与信号仍分别核验。
 
 `POST /api/monitor/tick?stock=…` 成功返回 `ok: true`。当前持仓另有 `capture` 回执，`stored: false` 表示写保护挡下本轮。成功落库才统计 `dailyMissing`、`quoteMissing` 和 `valuationBlocked`。仅处理已移除持仓的待投递项时可无此对象。内部每次持仓快照生成独立 `captureId`，写入时与旧时间及旧标识一并比较，旧行缺标识按空值比较。
@@ -426,7 +428,7 @@ A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次�
 
 - `GET /api/ai/research` 只用 reader。详见[研究接口参数与分母](monitor-research.md)。默认五段为 `risk`、`replay`、`versions`、`turnover`、`l1`。单项传 `section`。L1 无 `stock` 时提供持仓查询目录，有代码时才请求该股公开源。版本文件只能由本地脚本离线读取。
 - `section=risk` 的 `windows` 保留 60、120 日及原顺序，新增同结构 `shortWindow`（20 日）。每个窗口的结果按市场区分 `scope=full|partial|none`。`coverage` 为已纳入市值占有效报价市值的比例，同时核对 `priced`、`unpriced` 和 `excluded[].pricedWeight`。覆盖不全时 `dailyVolatility=null`，`sampleDailyVolatility` 和风险贡献仅描述纳入样本。
-- `snapshot.evidence.valuation` 可附独立常规盘收盘的 `date/marketTime/price/source/observedAt/kind`。原始报价和冲突仍存在，`quality.valuation` 与 `quality.dayProfit` 分开读取。采集时点倒退清除估值并排除风险样本。
+- `snapshot.evidence.valuation` 可附独立常规盘收盘的 `date/marketTime/price/source/observedAt/kind`。原始报价和冲突仍存在，`quality.valuation` 与 `quality.dayProfit` 分开读取。采集时点倒退会使本轮报价失效。同交易日、同持仓修订若已有独立核验的收盘和配套历史，仍可用于估值与风险审核。争议证据暂停使用。
 - `rows[].proof` 的 `independent-history` 另列区间开始日 `first`、根数 `count` 与重点分歧日 `differences`，`date/price` 对应独立区间末日。
 - `rows[].proof` 仅在该窗口采用独立价格时出现。包含 `date`、`price`、`source`、可用时刻 `observedAt`（UTC）和 `kind`。历史收盘使用 `historical-close`，本期独立收盘使用 `regular-close` 并保留 `marketTime`（美东）。`quoteAt`、`fetchedAt` 沿用实际原始报价。风险快照可附带常规报价开高低与股数，旧快照缺字段时不满足补证条件，下一轮重新采集。
 - `section=replay` 可传 `stock`、`date`、`ruleVersion`，按首次变更的规则版本筛选，`unknown` 表示未编号。[回放](../web/app/lib/monitorReplay.ts)按 `window.offset`、`loaded`、`through`、`total` 标明进度，`stopReason` 指页数、盘口或变更预算。续读时保留筛选项并将 `window.next` 作为 `cursor` 传回，账户、修订或筛选改变后从首页重读。分页或筛选时 `simulation=null`，不得跨窗口累加成交或推算全量胜率。
@@ -434,7 +436,7 @@ A 股和美股 NDJSON 主批均发 `X-TrendSight-Round: new`，可用的轮次�
 - `GET /api/ai/brief` 只用 reader，通过一次 D1 批读取得 `asOf`、`tradeDates`、`monitor`、`holdingsRevision`、`counts`、`holdings`、`signals`、`notices`、`candidates`、`closeObservations`。不启动扫描、不写库、不标已读。每只持仓按当前版本返回原币价格、实际价格来源、逐通道质量、日 K 和分钟末价、已有盘口、当日盈亏及已存覆盖。未采集或版本不匹配时 `snapshot=null`。采集时间异常或超过两倍当前采集间隔（下限 60 秒）时 `captureStale=true`。`regularStale` 另查常规报价时点和交易日。
 - 美股 `holdings[].marketSession` 表示当前时段，`session` 说明 `snapshot.price` 来自常规盘或日 K 备用，缺数据时为空。[盘前、夜盘、盘后末笔](../web/app/lib/usSessionTrade.ts)单列 `sessionQuote`，用 `date/time`（美东）、`tradedAt`（实际成交）、`fetchedAt`（采集）、`ageSeconds`、`source`、`price` 核对。无可信成交时间或超出 120 秒均不能算新鲜。`stale` 优先取 `sessionQuote.stale`，无扩展时段对象时取 `regularStale`。
 - `closeObservations` 按交易日和日历修订倒序返回最多 20 条收盘观察，含 `market`、`tradeDate`、`currency`、`holdingsRevision`、`calendarRevision`、`observedAt`、`status`、`verified`（0/1）、`profit`、`priced`、`positions` 和 `issue`。同日同市场可能保留不同持仓版本，不可累加。
-- `counts` 的持仓分母为活跃持仓。`fresh` 按 `stale=false`，`extendedFresh` 仅计新鲜扩展时段末笔。估值、日收益、盘口和分钟指标都按 `regularStale=false` 筛选。`continuousMinutes` 计从 09:31 开始、通过连续性核验的序列，`minutes` 还要求分钟通道处于可用或已收盘状态，`signalEligible` 计本批能提交分钟观察的证券。后者可含零信号。估值、盘口及待确认批次数独立统计。
+- `counts` 的持仓分母为活跃持仓。`fresh` 按 `stale=false`，`extendedFresh` 仅计新鲜扩展时段末笔。估值、日收益、盘口和分钟指标都按 `regularStale=false` 筛选。`continuousMinutes` 计从 09:31 开始、通过连续性核验的序列，`minutes` 还要求分钟通道处于可用或已收盘状态，`signalEligible` 计本批能提交分钟观察的证券。后者可含零信号。估值、盘口及待确认批次数独立统计。`counts.settled[]` 单列同一持仓版本各市场的收盘证据日期、持仓数、核验价格数、日 K 定稿数、核验盈亏数及收盘争议数。它不受调度心跳刷新，不能代表实时覆盖。
 - `valuations` 按网页同一复核视图中有效正价格计数。`quality.valuation` 为 verified 或 unavailable，`quality.dayProfit` 另有 provisional（待核验）。仅 verified 计入 `dayProfits` 和正式 `profit`。待核验原因见 `profitIssue`，`estimatedProfit` 可为空。不能使用 `rawPrice` 覆盖被隔离的收盘价。
 - `snapshot.attribution` 按报价交易日列出 `basis`、`confirmedFills`、`bought`、`sold` 和 `unexplainedShares`。余额导入保留已确认流水，净差为空不证明期初余额已核实。归因存疑时 `profit` 和 `estimatedProfit` 同时置空，原因见 `profitIssue`，旧快照在读取时同样复查。
 - 美股 `snapshot.evidence.distribution` 分列 `previousSession` 的原始前收 `rawPreviousClose` 和 `exDate` 的除息参考价 `exReference`。按 `eligibleOvernightShares` 和 `cashPerOldShare` 计算理论税前额 `theoreticalGrossCash`，`includedInDayProfit` 指示是否计入除息日收益。`scheduledPayDate` 只是计划发放日，未经券商确认的 `actualCashReceived` 为空，发放日不重复计入。

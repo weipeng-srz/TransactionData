@@ -13,6 +13,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535 || !metrics || !isAbsolu
 const stop = supervise(metrics, port);
 const options = {
   config: "dist/server/wrangler.json", sendMetrics: false,
+  defaultBindings: { TRENDSIGHT_DEPLOYED_AT: { type: "plain_text", value: new Date().toISOString() } },
   dev: {
     inspector: false, remote: false, persist, watch: false, liveReload: false,
     server: { hostname: "127.0.0.1", port }, logLevel: "warn",

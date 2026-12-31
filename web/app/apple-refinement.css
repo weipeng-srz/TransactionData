@@ -67,7 +67,19 @@
   --page-gutter: clamp(20px, 3vw, 48px);
   --section-gap: clamp(22px, 2.4vw, 34px);
   --content-max: none;
-  --control-height: 42px;
+  /* Match the outside edge of a segmented control to its toolbar neighbours.
+     Its two 1px edges and 2px insets sit outside the button hit areas. */
+  --control-height: 40px;
+  --control-compact-height: var(--apple-compact-hit);
+  --segment-height: calc(var(--control-compact-height) + 6px);
+  --segment-radius: 6px;
+}
+
+@media (max-width: 820px), (pointer: coarse) {
+  :root {
+    --control-height: 44px;
+    --control-compact-height: 44px;
+  }
 }
 
 @media (max-width: 820px) {
@@ -1463,6 +1475,7 @@ input:disabled,
 
 .valuation-support-strip {
   grid-template-columns: minmax(180px, 1.6fr) repeat(6, minmax(92px, 1fr)) !important;
+  align-items: stretch;
   gap: 1px;
   background: var(--apple-border);
 }
@@ -1474,6 +1487,11 @@ input:disabled,
 .valuation-support-copy,
 .valuation-support-metric {
   background: var(--apple-surface);
+}
+
+.valuation-support-metric {
+  display: grid;
+  align-content: center;
 }
 
 .finance-chart-grid {
@@ -2928,7 +2946,7 @@ input:disabled,
   button,
   summary,
   [data-select],
-  input:not([type="range"]):not([type="checkbox"]):not([type="radio"]) {
+  input:where(:not([type="range"], [type="checkbox"], [type="radio"])) {
     min-height: 44px;
   }
 
@@ -3269,6 +3287,7 @@ input:disabled,
   .research-page .query-sources {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: stretch;
     gap: 6px;
   }
 
@@ -3287,8 +3306,11 @@ input:disabled,
   }
 
   .research-page .source-icon {
-    width: 28px;
+    width: auto;
+    min-width: 28px;
+    padding-inline: 5px;
     height: 28px;
+    white-space: nowrap;
   }
 
   .research-page .source-title-row {
@@ -3301,8 +3323,20 @@ input:disabled,
 }
 
 @media (max-width: 520px) {
+  .research-page .query-source {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    align-content: start;
+    gap: 4px;
+    text-align: center;
+  }
   .research-page .query-source strong { display: none !important; }
-  .research-page .source-title-row { justify-items: center; }
+  .research-page .source-title-row {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    overflow-wrap: anywhere;
+  }
+  .research-page .source-title-row a { display: grid; align-items: center; min-height: var(--control-height); }
 }
 
 /* Next-day probability: use the same surfaces, spacing, and semantic colors as the research cards. */
@@ -4034,6 +4068,16 @@ summary:active,
 .method-note,
 .finance-source-note { font-size: 12px; line-height: 1.6; }
 
+.conclusion-card label.method-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  border-top: 0;
+  margin-top: 0;
+  padding-top: 0;
+}
+
 /*
  * Unified platform borders. Large surfaces follow the generous rounded frame
  * from the market overview; nested cards use the same stroke with a tighter
@@ -4345,7 +4389,7 @@ button:active:not(:disabled) {
   font-variant-numeric: tabular-nums;
 }
 :where(button, [data-select], input:not([type]), input[type="search"], input[type="text"], input[type="email"], input[type="password"], input[type="number"], input[type="date"]) {
-  min-height: 34px;
+  min-height: var(--control-compact-height);
 }
 :where(input[type="radio"], input[type="checkbox"], input[type="range"], progress) { accent-color: var(--apple-accent); }
 :where(input, textarea)::placeholder { color: var(--apple-tertiary); opacity: 1; }
@@ -4540,52 +4584,47 @@ body:has(.research-page)::before, body:has(.research-page)::after { content: non
 }
 
 .trade-fields, .price-monitor {
-  display: block;
+  min-width: 0;
   margin-block: 12px;
   padding: 12px;
-  border: 1px solid color-mix(in srgb, currentColor 15%, transparent);
-  border-radius: 12px;
+  border: 1px solid var(--apple-border);
+  border-radius: var(--platform-inset-radius);
   font-size: 13px;
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
 .price-monitor form {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
   margin-block: 6px;
 }
 .price-monitor summary, .price-monitor button { cursor: pointer; }
 .price-monitor summary span { font-weight: 600; }
-.price-monitor input { width: 7em; }
-.trade-fields :is([data-select],input), .price-monitor :is([data-select],input,button) {
+.trade-fields :is([data-select], input), .price-monitor :is(input, button) {
   max-width: 100%;
-  padding: 5px 8px;
-  border-radius: 6px;
+  min-height: var(--control-height);
+  padding: 5px 10px;
+  border-radius: var(--platform-control-radius);
   font: inherit;
   color: inherit;
-  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
-  background-color: transparent;
+  border: 1px solid var(--apple-control-stroke);
+  background-color: var(--apple-surface);
 }
-
 
 .trade-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
-  gap: 6px 14px;
+  align-items: end;
+  gap: 8px 12px;
   padding: 14px;
   background: var(--apple-surface-soft);
 }
 .trade-fields label { display: grid; min-width: 0; gap: 4px; font-weight: 600; }
 .trade-fields label :is(input, [data-select]) {
-  min-height: 38px;
+  min-width: 0;
   width: 100%;
-  background: var(--apple-surface);
-  border: 1px solid var(--field-border);
-  border-radius: var(--platform-control-radius);
   font-weight: 450;
+}
+@media (max-width: 820px) {
+  .trade-fields label :is(input, [data-select]) { font-size: 16px; }
 }
 .trade-fields :is(small, details) {
   grid-column: 1 / -1;

@@ -37,7 +37,7 @@ launchctl print "gui/$(id -u)/local.trendsight.monitor"
 
 - 首次请求看最新 100 条变更。增量消费者保存 `signals.next`，以后传 `--after=<上次游标>`。按 `cursor` 去重，处理成功后推进游标。带版本变更从 0 开始，有 `hasMore` 就继续。先查 `signals.history.complete`，缺版本的历史只能从原始快照取得。回执可能晚于游标，另核对 `notices`。
 - 先查 `monitor.heartbeat`，90 秒内有调度心跳才显示 `running`。然后逐只看 `stale`、`capturedAt`、`snapshot.date` 和实际行情时间。心跳只能说明调度在工作。美股 `marketSession` 表示时钟所处时段，`session` 标明常规价格口径。核对盘前、夜盘和盘后报价要看 `sessionQuote.tradedAt`、`ageSeconds` 和 `stale`。只有采集时间、没有可核实的末笔成交时间时，不能算作 `counts.extendedFresh`。
-- 分开核对可估值 `counts.valuations` 与可计入日盈亏 `dayProfits`。对照 `counts.holdings`、已解释时点 `accountedMinutes`、`continuousMinutes`、`minutes` 和 `signalEligible`。连续的前一交易日分钟可以用于检查完整性。未开盘时当前分钟判断可为零。缺少 `coverage` 表示对应交易日没有保存的分钟评估证据。以上指标按 `regularStale` 排除常规行情过期项。20、60、120 日风险另查 `scope`、未报价数及排除原因。`partial` 的覆盖比例以有报价的市值为分母，样本波动和贡献不能代表全仓。
+- 分开核对可估值 `counts.valuations` 与可计入日盈亏 `dayProfits`。对照 `counts.holdings`、已解释时点 `accountedMinutes`、`continuousMinutes`、`minutes` 和 `signalEligible`。连续的前一交易日分钟可以用于检查完整性。未开盘时当前分钟判断可为零。缺少 `coverage` 表示对应交易日没有保存的分钟评估证据。以上指标按 `regularStale` 排除常规行情过期项。查同日已核验的历史收盘及盈亏用 `counts.settled`，按市场与日期核对。停采不会延长报价和信号的有效期。20、60、120 日风险另查 `scope`、未报价数及排除原因。`partial` 的覆盖比例以有报价的市值为分母，样本波动和贡献不能代表全仓。
 - 看 `counts.pending` 检查 Worker 已落库但尚未确认的采集批次。该数字不包含浏览器尚未上传的批次。到时间线对照首次确认、入队、账户接收和 macOS 通知送达。未确认通知送达时保持未知。分钟变更按 `timing.status` 区分及时、迟到、初始化、补缺和未知。`lateStage` 可定位首次超出 120 秒的环节，`retried` 和 `noticeLate` 分别检查重传和系统通知迟到。
 - 新仓核对 `holdingsRevision`、`positionUpdatedAt`、交易日和币种。检查当日成交录入后 `snapshot.profit` 是否按买入成交价归因。缺日 K 或前收证据时看 `estimatedProfit` 和 `profitIssue`。跨日历史账本、税费与券商对账不在本服务内。导入余额后看 `snapshot.attribution`，未解释的数量变化会同时阻止正式盈亏和估算。美股除息核对 `snapshot.evidence.distribution` 的原始前收、除息参考价和理论税前现金。计划发放日不代表券商已入账。
 
@@ -59,6 +59,8 @@ launchctl print "gui/$(id -u)/local.trendsight.monitor"
 4. 检查榜单版本、切换板块请求数、预热截点和日志预览。用已登录网页会话请求 `HEAD /api/trade-intel`，204 仅表明绑定有效。另用 GET 预览验证日志来源，无需确认导入。已有持仓若不符合严格读写契约，应先[导出并预览修复](position-recovery.md)。
 
 ## 首次部署
+
+首次使用前先核对[发布版本](#发布核对与回滚)。
 
 先确认工作台使用的账户 ID 和本地 D1 目录。用单独的本地测试账户验证后再切换。下列命令在 `web/` 运行，适用于新的本地实例。已有实例须沿用原目录、配置和端口，在停服备份后应用新增迁移。不要启动第二个指向同一持久化目录的 Wrangler 实例。
 
@@ -143,3 +145,10 @@ macOS 常驻实例使用 [workbench.mjs](../web/scripts/workbench.mjs) 启动构
 [后台持仓采集](../web/app/lib/monitorStore.ts)在独立美股证据实质变化后触发[同签名复核](earnings-recovery.md#同额复核与跨午夜更新)。日历只修复或撤销已有的前一交易日记录，不允许调用者指定历史持仓或价格。报价原样保留，日收益读取专门的核验结果。
 
 排查 3000 时对照探针、监听进程、应用进程与采集记录。TCP 已连接后 HTTP 超时应单列，不能记成拒绝连接。发布起止另记在观测目录的 `maintenance.log`，保留完整采样，区分计划切换和意外掉线。
+
+## 发布核对与回滚
+
+1. 在独立目录从已审阅的提交构建。核对 `git rev-parse HEAD` 和 `git status --short`。Vite 从 Git 读取提交和工作区状态。无 Git 的归档构建须按实际来源传入完整的 `TRENDSIGHT_COMMIT` 和 `TRENDSIGHT_DIRTY=0` 或 `1`。无可靠来源时保留未知。隔离测试使用独立端口、账户、凭据和 D1，禁止复用正式写入目录。
+2. 获准后在维护窗口按原升级流程备份原构建、链接、调度配置和 D1。已迁移到 0010 的实例无需新迁移。在同一发布目录准备 UI、Worker、脚本和配置。暂停原调度，切换构建，启动 Worker 后再启动同一发布目录的调度。无需改动其他应用或另起第二个调度。
+3. 在仓库根目录用目标版本的 `node web/scripts/monitor.mjs --version` 检查 `release.commit/dirty/builtAt/deployedAt/schemas`。本机 workbench 的 `deployedAt` 是本次服务启动时间。无此绑定时为空。比对页面「本机盯盘质量」中的提交、构建时间和指纹。检查 `cliMatches`、`schedulerMatches` 均为 true，调度状态正常，`health.running` 为 true。缺指纹或旧服务时不能宣称一致。再运行 `--quality` 和 `--brief`，等首轮采集核对[证据和同批重读](monitor-brief-v2.md)。
+4. 验收失败时暂停新调度与 Worker，保存故障现场，切回原构建、配置和调度脚本，按原顺序恢复并复查心跳。保留现有账户数据库，不用旧备份覆盖新流水。旧版本可能忽略或在重采时丢失新增证据，回切前保留快照，调用方停止消费 v2 字段。

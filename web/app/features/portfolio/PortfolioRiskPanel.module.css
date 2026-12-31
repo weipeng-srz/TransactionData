@@ -3,15 +3,15 @@
   margin-block: 10px;
   padding: 0 16px;
   border: 1px solid var(--portfolio-border);
-  border-radius: 12px;
+  border-radius: var(--platform-panel-radius);
   background: var(--portfolio-surface);
   font-size: 13px;
   font-variant-numeric: tabular-nums;
-  line-height: 1.6;
+  line-height: 1.55;
   overflow-wrap: anywhere;
 }
 .panel[open] { padding-bottom: 8px; }
-.panel summary { cursor: pointer; padding-block: 11px; font-weight: 600; }
+.panel summary { cursor: pointer; padding-block: 11px; font-weight: 600; min-height: 44px; }
 .panel > summary > span { margin-inline-start: 10px; font-weight: 400; color: var(--portfolio-secondary); }
 .panel :is(summary, .scroll, button):focus-visible { outline: 2px solid var(--portfolio-blue); outline-offset: 1px; }
 .panel summary:hover, .panel[open] > summary { color: var(--portfolio-blue); }
@@ -20,10 +20,10 @@
 .panel [data-select] {
   min-width: 0;
   max-width: 16rem;
-  min-height: 36px;
-  padding: 4px 8px;
-  border: 1px solid var(--portfolio-border-strong);
-  border-radius: 8px;
+  min-height: var(--control-height);
+  padding: 4px 10px;
+  border: 1px solid var(--field-border);
+  border-radius: var(--platform-control-radius);
   background: var(--portfolio-surface-solid);
   color: inherit;
 }
@@ -39,7 +39,7 @@
 .scroll, .issues ul { overflow: auto; max-height: min(48vh, 440px); margin: 10px 0; }
 .scroll {
   border: 1px solid var(--portfolio-border);
-  border-radius: 10px;
+  border-radius: var(--platform-inset-radius);
   overscroll-behavior-x: contain;
   scroll-padding-block-start: 3rem;
 }
@@ -86,6 +86,8 @@
   .issues li { grid-template-columns: minmax(0, 1fr) auto; }
   .issues li span:last-child { grid-column: 1 / -1; }
   .panel { padding-inline: 10px; }
+  .panel label { width: 100%; }
+  .panel [data-select] { flex: 1; max-width: none; font-size: 16px; }
   .group header { gap: 6px; }
   .group header span { padding-inline: 6px; }
   .panel > summary > span { display: block; margin-left: 1em; }

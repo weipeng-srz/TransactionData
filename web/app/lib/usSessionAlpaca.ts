@@ -44,7 +44,9 @@ export function parseAlpacaSessions(payload: unknown, code: string, feed: Feed, 
       || (local.time >= "20:00" && local.time < "21:00"))) continue;
     const bar = { ...local, minutes: 5, source, at: start.toISOString(), open: row.o, high: row.h,
       low: row.l, close: row.c, volume: row.v };
-    if (validSessionBar(bar, cutoff, code)) bars.push(bar);
+    if (validSessionBar(bar, cutoff, code)) {
+      bars.push(Number.isFinite(row.vw) && row.vw >= bar.low && row.vw <= bar.high ? { ...bar, vwap: row.vw } : bar);
+    }
   }
   return bars;
 }

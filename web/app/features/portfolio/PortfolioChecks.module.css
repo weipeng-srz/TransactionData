@@ -1,9 +1,9 @@
 .check {
   min-width: 0;
-  margin-block: 8px;
-  padding-inline: 14px;
+  margin-block: 10px;
+  padding-inline: 16px;
   border: 1px solid var(--portfolio-border);
-  border-radius: 12px;
+  border-radius: var(--platform-panel-radius);
   background: var(--portfolio-surface);
   font-size: 13px;
   line-height: 1.65;
@@ -11,29 +11,30 @@
   font-variant-numeric: tabular-nums;
 }
 .check[open] { padding-bottom: 12px; }
-.check summary { cursor: pointer; padding-block: 11px; }
+.check summary { cursor: pointer; min-height: 44px; padding-block: 11px; }
 .check summary:hover { color: var(--portfolio-blue); }
 .check p { margin: 6px 0 10px; color: var(--portfolio-secondary); }
 .check .warn, .warn { color: var(--portfolio-amber); }
-.row, .actions { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+.row, .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .row { padding-block: 8px; border-top: 1px solid var(--portfolio-border); }
 .row > span { flex: 1 1 230px; min-width: 0; }
 .check label { cursor: pointer; }
 .check input { min-width: 0; max-width: 100%; }
 .check textarea, .check button {
-  border: 1px solid var(--portfolio-border-strong);
-  border-radius: 8px;
+  border: 1px solid var(--field-border);
+  border-radius: var(--platform-control-radius);
   background: var(--portfolio-surface-solid);
   color: inherit;
   font: inherit;
 }
 .check textarea { width: 100%; box-sizing: border-box; padding: 9px; resize: vertical; }
-.check button { cursor: pointer; color: var(--portfolio-blue); padding: 5px 10px; min-height: 36px; }
+.check button { cursor: pointer; color: var(--portfolio-blue); padding: 5px 10px; min-height: var(--control-height); font-weight: 600; }
+.check button:enabled:hover { border-color: var(--portfolio-blue); }
 .check button:disabled { opacity: .55; cursor: default; }
 .check :focus-visible { outline: 2px solid var(--portfolio-blue); outline-offset: 2px; }
-@media (max-width: 600px) {
+@media (max-width: 820px) {
+  .check { padding-inline: 12px; }
   .check textarea { font-size: 16px; }
-  .check button { min-height: 44px; }
 }
 
 .coverage {

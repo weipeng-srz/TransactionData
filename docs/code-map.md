@@ -32,6 +32,7 @@
 | --- | --- |
 | 查 8 个页面、29 个应用 API、5 个本机服务路径 | [接口矩阵](../web/tests/api-endpoint-matrix.test.mjs)、[应用路由](../web/app/api)、[Worker](../web/worker/index.ts)、[服务路径清单](../web/worker/monitorRoutes.ts)、[监控接口](../web/app/lib/monitorService.ts) |
 | 离线浏览器回归 | [六条工作流](../web/e2e/workbench.spec.mjs)、[固定响应](../web/e2e/fixtures.mjs)、[本地 Worker 与临时 D1](../web/e2e/worker.mjs)、[Playwright 配置](../web/e2e/playwright.config.mjs)、[执行说明](ai/verification.md#离线浏览器回归) |
+| 8 个路由的桌面与触控布局 | [控件尺寸与面板规则](architecture.md#控件与面板布局)、[全局样式](../web/app/apple-refinement.css)、[顶栏](../web/app/components/SiteBanner.module.css)、[下拉](../web/app/components/AppSelect.module.css)、[分段切换](../web/app/components/ViewModeSwitch.module.css) → [控件与卡片对齐回归](../web/e2e/control-layout.spec.mjs)、[运行方法](ai/verification.md#桌面布局与交互) |
 | 请求限制、非 UTF-8 输入、重复参数、读取超时 | [requestBody.ts](../web/app/lib/requestBody.ts) → [boundedText.ts](../web/app/lib/boundedText.ts) 和 [requestDeadline.ts](../web/app/lib/requestDeadline.ts) → [输入回归](../web/tests/api-request-integrity.test.mjs) |
 | 上游来源、降级和复用 | [数据来源](data-sources.md)、[沪深适配器回归](../web/tests/cn-provider-integrity.test.mjs)、[美股适配器回归](../web/tests/us-provider-integrity.test.mjs)、[财报回归](../web/tests/financial-integrity.test.mjs) |
 | 两市行情异常与恢复 | [Worker 复用](../web/app/lib/marketSnapshotCache.ts)、[美股分钟归档](../web/app/lib/usMinuteArchive.ts) → [上游超时与恢复](../web/tests/market-upstream-resilience.test.mjs)。[共享行情](../web/app/lib/realtimeFeed.ts) → [分钟隔离和缓存淘汰](../web/tests/realtime-resilience.test.mjs)。[个股页](../web/app/page.tsx) → [分支重试与收盘复核](../web/tests/stock-page-lifecycle.test.mjs) |
@@ -213,6 +214,10 @@
 - 美股分批结果经 [mergeRound](../web/app/lib/scanRanking.ts) 合并，再按[策略事件](../web/app/lib/strategyEvidence.ts)重算统计。沪深个股新闻页的[历史查询](../web/app/features/portfolio/HistoricalNews.tsx)独立于评分。
 
 ### 盯盘数据的采集、复用与恢复
+
+- [简报 v2](monitor-brief-v2.md)由 [monitorBrief](../web/app/lib/monitorBrief.ts) 批读。查场次与缺口看 [monitorTape](../web/app/lib/monitorTape.ts)，查 B/S 确认与撤回看 [monitorSignals](../web/app/lib/monitorSignals.ts)，查收盘保留与冲突看 [monitorClose](../web/app/lib/monitorClose.ts)。回归见[时段回放](../web/tests/monitor-tape.test.mjs)、[服务契约](../web/tests/monitor-service.test.mjs)。
+- 版本及快照校验见 [monitorContract](../web/app/lib/monitorContract.ts)、[构建入口](../web/vite.config.ts)、[调度脚本指纹](../web/scripts/monitor-build.mjs)和[健康检查](../web/tests/monitor-health.test.mjs)。[持仓信号面板](../web/app/features/portfolio/HoldingSignals.tsx)显示页面所用版本。
+- 组合风险分母及排除额见 [PortfolioRiskPanel](../web/app/features/portfolio/PortfolioRiskPanel.tsx) 与[风险测试](../web/tests/monitor-risk.test.mjs)。余额冲突导出见 [HoldingImportPreview](../web/app/features/portfolio/HoldingImportPreview.tsx) 和[隔离对账测试](../web/e2e/monitor-evidence.spec.mjs)。
 
 [提醒索引](../web/drizzle/0010_signal_confirmation_window.sql)与[持仓信号表](../web/db/holdingSignalSchema.ts)对应。[盯盘计划](../web/app/lib/monitorStore.ts)与[公共缓存](../web/app/lib/marketSnapshotCache.ts)的收盘补采见[服务测试](../web/tests/monitor-service.test.mjs)。[行情指标与格式化](../web/app/lib/market.ts)、[隔日模型](../web/app/lib/nextDayPrediction.ts)分别见[计算回归](../web/tests/calculation-performance.test.mjs)与[隔日测试](../web/tests/next-day-prediction.test.mjs)。
 

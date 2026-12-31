@@ -289,3 +289,23 @@ test("issuer pay date is not a second return and does not verify a broker credit
   assert.equal(event.actualCashReceived, null);
   assert.equal(event.includedInDayProfit, false);
 });
+
+test("same-day buys and sales retain the verified overnight dividend exactly once through a failed poll", async t => {
+  const { settleCapture, projectSettlement } = await import("../app/lib/monitorClose.ts");
+  const at = new Date(exDate + "T21:05:00Z");
+  const daily = parseMonitorDaily(await distributionCsv(t, at, [day(priorDate, 39.64), day(exDate, 39.49)]), soxl, at);
+  for (const side of ["buy", "sell"]) {
+    const stock = { ...soxl, shares: side === "buy" ? 15 : 5,
+      trades: [{ date: exDate, before: 10, side, shares: 5, price: 39.5, priorCost: 35 }] };
+    const initial = evaluateHolding(stock, regularQuote(exDate,39.49,39.64,at), daily,at).snapshot;
+    const settlement = settleCapture(initial, undefined, "US", at, false);
+    const later = new Date(+at + 60000);
+    const timeout = evaluateHolding(stock, null, null, later).snapshot;
+    const retained = projectSettlement({ ...timeout, settlement: settleCapture(timeout,settlement,"US",later,false) }, "US", later);
+    assert.equal(retained.settlementStatus.retained,true);
+    close(retained.evidence.distribution.theoreticalGrossCash,1.5176);
+    close(retained.profit,10*(39.49+0.15176-39.64)+(side==="buy"?-0.05:0.05));
+    assert.equal(retained.quality.minuteSignal,false);
+    assert.equal(retained.quality.dailySignal,false);
+  }
+});

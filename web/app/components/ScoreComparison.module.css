@@ -1,7 +1,7 @@
 .comparison {
   margin-block: 12px;
   padding: 12px 16px;
-  border-radius: var(--platform-control-radius);
+  border-radius: var(--platform-panel-radius);
   background: color-mix(in srgb, var(--apple-warning) 8%, var(--apple-surface));
   border: 1px solid var(--apple-border);
   color: var(--apple-text);
@@ -11,5 +11,12 @@
   overflow-wrap: anywhere;
 }
 
-.comparison div { margin-block: 4px; display: flex; flex-wrap: wrap; gap: 4px 28px; }
+.comparison div {
+  margin-block: 6px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: 4px 16px;
+}
+.comparison div span { color: var(--apple-secondary); }
+.comparison div strong { display: inline-block; color: var(--apple-text); }
 .comparison p { color: var(--apple-secondary); margin: 0; }

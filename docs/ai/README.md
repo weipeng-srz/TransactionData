@@ -24,7 +24,7 @@
 | 核对估值、历史覆盖与权益缺口 | [精度](../us-price-verification.md)、[历史](../us-history-coverage.md)、[更正](../earnings-recovery.md) | `usQuoteCrossCheck.ts`、`usDailySupplement.ts`、`portfolioEarnings.ts` |
 | 后台榜单、同刻预热、回放采集 | [榜单](../monitor-rankings.md)、[量能](../monitor-turnover.md)、[盘口](../minute-forward-evidence.md) | `monitorScan.ts`、`monitorTurnover.ts`、`minuteBookEvidence.ts` |
 | 只读研究与日志联查 | [AI 摘要](../monitor-research.md)、[版本](../monitor-versions.md)、[观察日志](../trade-intel.md) | `monitorResearch.ts`、`api/trade-intel/route.ts` |
-| 关页盯盘、投递、历史快照、续评与 AI 只读接口 | [本机服务](../local-monitor.md)、[接口契约](../data-formats.md#本机盯盘接口)、[验证](verification.md#本地盯盘回归) | `scripts/monitor.mjs`、`worker/index.ts`、`monitorService.ts`、`signalArchive.ts`、`monitorScan.ts`、`signalOutbox.ts` |
+| 关页盯盘、投递、历史快照、续评与 AI 只读接口 | [本机服务](../local-monitor.md)、[量价简报 v2](../monitor-brief-v2.md)、[接口契约](../data-formats.md#本机盯盘接口)、[验证](verification.md#本地盯盘回归) | `scripts/monitor.mjs`、`worker/index.ts`、`monitorService.ts`、`signalArchive.ts`、`monitorScan.ts`、`signalOutbox.ts` |
 | 除息、持仓对账、信号可用时间、盘口回放、评分分批 | [工作流与验收](../market-workflows.md)、[领域约束](domain-invariants.md)、[验证指南](verification.md) | `corporateActions.ts`、`holdingReconciliation.ts`、`minuteReplay.ts`、`screenerScan.ts` |
 | 行情、实时轮询、K 线、MACD、成交明细 | [研究地图](../feature-research-map.md)、[数据格式](../data-formats.md)、[约束](domain-invariants.md)、[交互验证](verification.md#展开布局与-macd) | `web/app/lib/market.ts`、`remoteMarket.ts`、`realtimeMarket.ts`、`dailyTrades.ts`、`usIndexHistory.ts` |
 | L1 漏行、重复、金额与净差暂停 | [行情与成交核验](../quote-trade-verification.md)、[F03 排障](../feature-research-map.md#f03-实时行情与成交下载) | `dailyTrades.ts`、`tencentTradeBatches.ts`、`tradeIntegrity.ts`、`levelOneFlow.ts` |
