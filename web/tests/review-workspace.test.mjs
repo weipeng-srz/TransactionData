@@ -361,6 +361,16 @@ test("strategy saves report false on persistence failure and succeed after a ret
   assert.equal(journal.readJournal(harness.accountStorage).strategies[0].name, strategy.name);
 });
 
+test("an archived strategy receipt preserves history without inviting reuse in a new review", async () => {
+  const harness = workspace();
+  const library = nodes(harness.render(), node => node.type === StrategyLibrary)[0];
+  const strategy = { ...journal.createTradingStrategy(), name: "历史策略", status: "archived" };
+  assert.equal(await library.props.onSave(strategy, ""), true);
+  const receipt = text(harness.render());
+  assert.match(receipt, /策略已停用.*历史复盘与规则关联仍然保留/);
+  assert.doesNotMatch(receipt, /可直接载入策略与规则/);
+});
+
 test("an entry link restores newer edits for that entry and consuming its URL protects them on reload", async () => {
   const storage = memoryStorage();
   const saved = validEntry({ id: "same-entry", status: "complete" });
@@ -569,6 +579,20 @@ test("record type filters count the current scope and search includes observatio
   button(harness.render(), "重置筛选").props.onClick();
   assert.equal(records().length, 3);
   assert.equal(button(kinds(), "全部 3").props["aria-pressed"], true);
+});
+
+test("review search includes follow-up results and retains the record type filter", () => {
+  const storage = memoryStorage();
+  const reviewed = journal.followUpReview(validEntry({ reviewDate: "2026-10-15", status: "complete" }), "done", "复核 Cash 回款情况", "");
+  const other = validEntry({ id: "other" });
+  journal.saveJournal(storage, { ...journal.emptyJournal(), entries: [reviewed, other] });
+  const h = workspace(storage);
+  const search = nodes(h.render(), node => node.type === "input" && node.props.type === "search")[0];
+  search.props.onChange({ target: { value: "  cash 回款  " } });
+  const found = nodes(h.render(), node => node.type === ReviewFollowUp).map(node => node.props.entry.id);
+  assert.deepEqual(found, [reviewed.id]);
+  button(h.render(), "观察 0").props.onClick();
+  assert.equal(nodes(h.render(), node => node.type === ReviewFollowUp).length, 0);
 });
 
 test("record counts in insight charts drill down by exact tag and field", () => {

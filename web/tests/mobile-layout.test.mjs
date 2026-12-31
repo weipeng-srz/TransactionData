@@ -9,6 +9,19 @@ const workspaceStyles = readFileSync(new URL("../app/components/WorkspaceTabs.mo
 const bannerStyles = readFileSync(new URL("../app/components/SiteBanner.module.css", import.meta.url), "utf8");
 const bannerSource = readFileSync(new URL("../app/components/SiteBanner.tsx", import.meta.url), "utf8");
 
+test("horizontal button rails and data tables allow page swipes and pinch zoom on phones", () => {
+  const mobileStyles = readFileSync(new URL("../app/mobile.css", import.meta.url), "utf8");
+  const start = appleStyles.indexOf("/* Mobile touch target and spacing guard. */");
+  const guard = appleStyles.slice(start, appleStyles.indexOf("/* Final shell precedence", start));
+  assert.match(guard, /@media \(max-width: 820px\)/);
+  const rules = [...guard.matchAll(/([^{}]+)\{([^{}]+)\}/g)]
+    .filter(([, , body]) => body.includes("touch-action: manipulation;"))
+    .flatMap(([, selectors]) => selectors.split(","));
+  for (const name of [".workspace-nav", ".segmented", ".indicator-toggles", ".range-control", ".table-wrap", ".finance-table-wrap"])
+    assert.ok(rules.some(selector => selector.trim().endsWith(name)), name);
+  assert.doesNotMatch(guard + mobileStyles, /touch-action:\s*pan-x(?:\s+pan-y)?\s*;/);
+});
+
 test("keeps the shared stock banner and search touch-friendly on mobile", () => {
   const mobileChrome = bannerStyles.slice(bannerStyles.indexOf("/* Mobile chrome is deliberately isolated"));
   assert.match(pageSource, /<SiteBanner activePage="stock"/);

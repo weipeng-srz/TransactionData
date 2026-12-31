@@ -10,6 +10,7 @@ export type SignalSample = {
   industry: string;
   volatility: string;
   outcome: Outcome | null;
+  dailyIssue?: "unfinished" | "provisional" | "volume" | "close";
 };
 export type Breakdown = "score" | "industry" | "volatility";
 
@@ -35,16 +36,22 @@ function trailingVolatility(candles: Candle[], index: number) {
   return deviation >= 0.02 ? "波动 ≥ 2%" : "波动 < 2%";
 }
 
+function dailyPath(path: Candle[], truncated: boolean): Pick<SignalSample, "outcome" | "dailyIssue"> {
+  if (path.length < 11) return { outcome: null, dailyIssue: truncated ? "provisional" : "unfinished" };
+  if (path.some(row => !Number.isFinite(row.volume) || row.volume <= 0)) return { outcome: null, dailyIssue: "volume" };
+  const outcome = observedPath(path.map(row => row.close), path[10].date);
+  return outcome ? { outcome } : { outcome: null, dailyIssue: "close" };
+}
+
 export function dailySignalSamples(candles: Candle[], guides: Array<GuidePoint | null>, market: StockMarket): SignalSample[] {
   const boundary = candles.findIndex(row => row.provisional);
   const final = boundary < 0 ? candles : candles.slice(0, boundary);
   return collectGuideSignals(guides.slice(0, final.length)).flatMap(({ index, guide }) => {
-    if (guide.type !== "buy" || ![3, 4, 5].includes(guide.score)) return [];
+    if (guide.type !== "buy" || !Number.isInteger(guide.score) || guide.score < 3) return [];
     const path = final.slice(index, index + 11);
     return [{
       date: path[0].date, market, score: guide.score, industry: "", volatility: trailingVolatility(final, index),
-      outcome: path.length === 11 && path.every(row => row.volume > 0)
-        ? observedPath(path.map(row => row.close), path[10].date) : null,
+      ...dailyPath(path, boundary >= 0),
     }];
   });
 }
@@ -59,25 +66,52 @@ function metrics(rows: Outcome[]) {
   };
 }
 
-// A day's forecasts are frozen before that session. Outcomes closing today
-// or later cannot participate, even when the signal itself is much older.
+type SettlementDay = { endDate: string; count: number; wins: number };
+
+// At a tie on the oldest included date, split the remaining weight evenly
+// across that entire day's observations. No ticker or input order wins a tie.
+function priorWinRate(days: SettlementDay[], cursor: number) {
+  let count = 0;
+  let wins = 0;
+  for (let i = cursor - 1; i >= 0 && count < 20; i--) {
+    const day = days[i];
+    const weight = Math.min(day.count, 20 - count);
+    wins += day.wins * weight / day.count;
+    count += weight;
+  }
+  return count >= 5 ? wins / count : null;
+}
+
 function validateGroup(samples: SignalSample[]) {
-  const completed = samples.flatMap(({ date, outcome }) => outcome ? [{ date, outcome }] : [])
-    .sort((a, b) => a.date.localeCompare(b.date));
+  const missing = { unfinished: 0, provisional: 0, volume: 0, close: 0, date: 0 };
+  const completed = samples.flatMap(({ date, outcome, dailyIssue }) => {
+    if (dailyIssue) missing[dailyIssue]++;
+    if (outcome && outcome.endDate < date) missing.date++;
+    return outcome && outcome.endDate >= date ? [{ date, outcome }] : [];
+  });
+  // Canonical addition order keeps even floating-point means and Brier scores reproducible.
+  completed.sort((a, b) => a.date.localeCompare(b.date) || a.outcome.returnPct - b.outcome.returnPct);
   const settled = completed.map(row => row.outcome).sort((a, b) => a.endDate.localeCompare(b.endDate));
+  const days: SettlementDay[] = [];
+  for (const { endDate, returnPct } of settled) {
+    if (days.at(-1)?.endDate !== endDate) days.push({ endDate, count: 0, wins: 0 });
+    const day = days[days.length - 1];
+    day.count++;
+    if (returnPct > 0) day.wins++;
+  }
   const validation: Outcome[] = [];
   let cursor = 0;
   let squaredError = 0;
   for (const { date, outcome } of completed) {
-    while (cursor < settled.length && settled[cursor].endDate < date) cursor++;
-    if (cursor < 5) continue;
-    const prior = settled.slice(Math.max(cursor - 20, 0), cursor);
-    const probability = prior.filter(row => row.returnPct > 0).length / prior.length;
+    // Freeze before the session, including for minute observations settling today.
+    while (cursor < days.length && days[cursor].endDate < date) cursor++;
+    const probability = priorWinRate(days, cursor);
+    if (probability == null) continue;
     squaredError += (probability - Number(outcome.returnPct > 0)) ** 2;
     validation.push(outcome);
   }
   return {
-    total: samples.length, all: metrics(settled), validation: metrics(validation),
+    total: samples.length, missing, all: metrics(settled), validation: metrics(validation),
     brier: validation.length ? squaredError / validation.length : null,
   };
 }
@@ -86,7 +120,8 @@ export function summarizeSignalPerformance(samples: SignalSample[], breakdown: B
   const groups = new Map<string, SignalSample[]>();
   for (const sample of samples) {
     const dimension = breakdown === "score" ? "" : " · " + (sample[breakdown] || "未知");
-    const key = (sample.market === "CN" ? "A 股" : "美股") + " B" + sample.score + dimension;
+    const score = sample.score >= 6 ? "6+" : sample.score;
+    const key = (sample.market === "CN" ? "A 股" : "美股") + " B" + score + dimension;
     const group = groups.get(key) ?? [];
     group.push(sample);
     groups.set(key, group);

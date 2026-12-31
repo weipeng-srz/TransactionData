@@ -49,3 +49,54 @@ test("empty and disabled menus are inoperable and overflow tabs retain their tri
   assert.match(overflow, /<button [^>]+disabled=""/);
   assert.match(overflow, />更多<\/span>/);
 });
+
+test("open lists consume page keys without committing, and blur or temporary disable clears the popup", () => {
+  let menu = null;
+  const refs = [], changes = [], exports = {};
+  let cursor = 0;
+  const hooks = {
+    ...React,
+    useId: () => "test",
+    useLayoutEffect() {},
+    useMemo: compute => compute(),
+    useRef: initial => refs[cursor++] ??= { current: initial },
+    useState: () => [menu, next => { menu = next; }],
+  };
+  vm.runInNewContext(code, {
+    exports, document: { body: {} },
+    require: name => ({
+      react: hooks, "react/jsx-runtime": jsx, "react-dom": { createPortal: element => element },
+      "./AppSelect.module.css": { default: {} },
+    })[name],
+  });
+  const children = Array.from({ length: 7 }, (_, i) => h(SelectOption, { key: i, value: i, disabled: i === 2 }, String(i)));
+  function button(disabled = false) {
+    cursor = 0;
+    const tree = exports.AppSelect({ value: 0, children, disabled, onChange: event => changes.push(event.target.value) });
+    const [trigger, , list] = tree.props.children;
+    trigger.props.ref.current = { focus() {}, closest: () => null };
+    if (list) list.props.ref.current = { clientHeight: 132, children: children.map(() => ({ clientHeight: 44 })) };
+    return trigger.props;
+  }
+  function press(key, handled = true) {
+    let prevented = false;
+    button().onKeyDown({ key, nativeEvent: {}, stopPropagation() {}, preventDefault() { prevented = true; } });
+    assert.equal(prevented, handled);
+    return button()["aria-activedescendant"];
+  }
+  press("PageDown", false);
+  press("Enter");
+  assert.equal(press("PageDown"), "test-4");
+  assert.equal(press("PageDown"), "test-6");
+  assert.equal(press("PageUp"), "test-3");
+  assert.equal(press("PageUp"), "test-0");
+  button().onBlur();
+  assert.equal(button()["aria-expanded"], false);
+  press("End");
+  button(true);
+  assert.equal(button()["aria-expanded"], false);
+  assert.deepEqual(changes, []);
+  press("End");
+  press("Enter");
+  assert.deepEqual(changes, ["6"]);
+});

@@ -3,7 +3,9 @@ import { parseCsvRecords } from "./csv.ts";
 import { marketNumber, validMarketDay, validMarketTime } from "./cnMarketValidation.ts";
 import { cnStockCodePattern, usStockSymbolPattern } from "./security.ts";
 import { checkUSDistributionScale, readCorporateAction, type CorporateAction } from "./corporateActions.ts";
+import { attachSinaDailyInputs, priorSignalVolume, signalVolumeMa, type DailySignalInputs } from "./dailySignalInputs.ts";
 import { calculateV3Guides, type GuideSetup } from "./signalGuideV3.ts";
+import { reviewUSActionGaps } from "./usActionReview.ts";
 
 export type Timeframe = "1d" | "60m" | "30m" | "15m" | "5m" | "1m";
 export type LowerIndicator = "VOL" | "MACD" | "KDJ" | "RSI";
@@ -12,6 +14,7 @@ export type TradeSession = "开盘集合竞价" | "连续竞价" | "收盘集合
 export type DailyContext = {
   date: string;
   amountEstimated?: boolean;
+  amountOutOfRange?: boolean;
   rawPriceDigits?: Record<"open" | "high" | "low" | "close", number>;
   action?: CorporateAction;
   actionUnverified?: boolean;
@@ -21,6 +24,7 @@ export type DailyContext = {
 };
 
 export type TickRow = {
+  dailyInputs?: DailySignalInputs;
   date: string;
   time: string;
   code: string;
@@ -39,7 +43,7 @@ export type TickRow = {
   shareCapitalDate?: string;
 };
 
-export type Candle = {
+export type Candle = DailySignalInputs & {
   provisional?: boolean;
   key: string;
   label: string;
@@ -135,6 +139,7 @@ export type KlineConclusion = {
 
 export type ParsedDataset = {
   adjustmentSource?: string;
+  adjustmentEvidence?: string;
   rows: TickRow[];
   codes: string[];
   stockNames: Record<string, string>;
@@ -241,6 +246,7 @@ export function parseMarketCsv(content: string): ParsedDataset {
         dailyContexts.set(date, {
           date,
           ...(values.get("成交金额估算") === "1" ? { amountEstimated: true } : {}),
+          ...(values.get("成交金额越界") === "1" ? { amountOutOfRange: true } : {}),
           ...(open ? { rawPriceDigits: { open, high, low, close } } : {}),
           ...(action ? { action } : {}),
           ...(values.has("权益待核验") || (values.has("权益来源") && !action) ? { actionUnverified: true } : {}),
@@ -376,6 +382,7 @@ export function parseMarketCsv(content: string): ParsedDataset {
     const parsedSequence = sequenceIndex >= 0 ? Number(record[sequenceIndex]) : index - headerRowIndex;
     const listedAShares = daily?.listedAShares ?? (Number.isSafeInteger(globalShares) && globalShares > 0 ? globalShares : undefined);
     rows.push({
+      ...(syntheticDay && headers[amountIndex]?.includes("估算") ? { dailyInputs: { amountEstimated: true } } : {}),
       date,
       time,
       code,
@@ -408,8 +415,13 @@ export function parseMarketCsv(content: string): ParsedDataset {
 
   rows.sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`) || a.sequence - b.sequence);
   const usDaily = dailyAggregate && market === "US" && priceBasis.startsWith("新浪美股日K");
-  if (usDaily) checkUSDistributionScale(rows[0].code, rows, dailyContexts);
-  const pendingActions = usDaily && [...dailyContexts.values()].some(day => day.actionUnverified);
+  if (usDaily) {
+    checkUSDistributionScale(rows[0].code, rows, dailyContexts);
+    reviewUSActionGaps(rows, dailyContexts);
+    if (splitUSAmount && rawPriceIndex >= 0) attachSinaDailyInputs(rows, dailyContexts);
+  }
+  const pendingActions = usDaily && (metadata.get("复权源")?.includes("未取得")
+    || [...dailyContexts.values()].some(day => day.actionUnverified));
   const listedAShares = globalShares;
   const fileAmountBasis = sourceAmountBasis || (headers[amountIndex]?.includes("估算") ? "文件估算成交额（代理）" : "文件成交额");
   const amountBasis = estimatedAmounts
@@ -431,6 +443,7 @@ export function parseMarketCsv(content: string): ParsedDataset {
     shareCapitalDate: metadata.get("流通股本生效日") || undefined,
     priceBasis: pendingActions ? "新浪美股日K · 权益待核验" : priceBasis || undefined,
     ...(metadata.has("复权源") ? { adjustmentSource: metadata.get("复权源") } : {}),
+    ...(metadata.has("权益核对") ? { adjustmentEvidence: metadata.get("权益核对") } : {}),
   };
 }
 
@@ -531,6 +544,7 @@ export function aggregateCandles(rows: TickRow[], code: string, timeframe: Timef
     const existing = buckets.get(key);
     if (!existing) {
       buckets.set(key, {
+        ...(timeframe === "1d" ? row.dailyInputs : undefined),
         key,
         label,
         date: row.date,
@@ -952,8 +966,8 @@ export function calculateIndicators(candles: Candle[], guidePolicy: SignalGuideP
   const rsi14 = rsi(closes, 14);
   const nineTurn = calculateNineTurn(candles);
   const atr14 = atr(candles, 14);
-  const volumeMa5 = sma(candles.map((candle) => candle.volume), 5);
-  const volumeMa10 = sma(candles.map((candle) => candle.volume), 10);
+  const volumeMa5 = candles.map((_, i) => signalVolumeMa(candles, i, 5));
+  const volumeMa10 = candles.map((_, i) => signalVolumeMa(candles, i, 10));
   const values = { ma5, bollUpper, bollLower, macdHist, rsi: rsi14, k, d, nineTurn, volumeMa5 };
   const guidePoints = guidePolicy.version === "v3"
     ? calculateV3Guides(candles, { ...values, ma20, atr14 }, guidePolicy.benchmark)
@@ -1095,9 +1109,11 @@ function boll(values: number[], period: number, multiplier: number) {
       lower.push(null);
       continue;
     }
-    const slice = values.slice(index - period + 1, index + 1);
     const mean = mid[index] as number;
-    const deviation = Math.sqrt(slice.reduce((sum, value) => sum + (value - mean) ** 2, 0) / period);
+    // Keep the same addition order near signal thresholds without copying every window.
+    let squares = 0;
+    for (let i = index - period + 1; i <= index; i++) squares += (values[i] - mean) ** 2;
+    const deviation = Math.sqrt(squares / period);
     upper.push(mean + multiplier * deviation);
     lower.push(mean - multiplier * deviation);
   }
@@ -1131,9 +1147,11 @@ function kdj(candles: Candle[], period: number) {
   const d: number[] = [];
   const j: number[] = [];
   for (let index = 0; index < candles.length; index += 1) {
-    const slice = candles.slice(Math.max(0, index - period + 1), index + 1);
-    const low = Math.min(...slice.map((candle) => candle.low));
-    const high = Math.max(...slice.map((candle) => candle.high));
+    let low = Infinity, high = -Infinity;
+    for (let i = Math.max(0, index - period + 1); i <= index; i++) {
+      low = Math.min(low, candles[i].low);
+      high = Math.max(high, candles[i].high);
+    }
     const rsv = high === low ? 50 : ((candles[index].close - low) / (high - low)) * 100;
     const currentK = ((index ? k[index - 1] : 50) * 2 + rsv) / 3;
     const currentD = ((index ? d[index - 1] : 50) * 2 + currentK) / 3;
@@ -1229,7 +1247,7 @@ function calculateGuidePoints(
     if (values.bollUpper[index] !== null && candles[index].high >= (values.bollUpper[index] as number) && candles[index].close < candles[index].open) { sellScore += 1; sellReasons.push("BOLL上轨受压"); }
 
     const hasBuyQualityAnchor = buyReasons.includes("RSI超卖回升") || buyReasons.includes("BOLL下轨承接");
-    const previousVolumeMa5 = values.volumeMa5[index - 1];
+    const previousVolumeMa5 = priorSignalVolume(candles, index);
     const hasVolumeConfirmation = previousVolumeMa5 !== null
       && previousVolumeMa5 > 0
       && candles[index].volume >= previousVolumeMa5;
@@ -1319,8 +1337,17 @@ export function createDemoDataset(): ParsedDataset {
   };
 }
 
+// Cache only the common display precisions, never the values or arbitrary input keys.
+const displayFormats: Intl.NumberFormat[] = [];
+
 export function formatNumber(value: number, digits = 2): string {
   if (!Number.isFinite(value)) return "—";
+  if (Number.isInteger(digits) && digits >= 0 && digits <= 6) {
+    const format = displayFormats[digits] ??= new Intl.NumberFormat("zh-CN", {
+      minimumFractionDigits: digits, maximumFractionDigits: digits,
+    });
+    return format.format(value);
+  }
   return value.toLocaleString("zh-CN", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 }
 

@@ -208,7 +208,7 @@ function csvHoldingNumber(value: string, integer = false) {
 
 // An unmatched quote in an optional column can swallow later securities.
 // Fail the whole file if row boundaries are ambiguous, even in partial mode.
-function checkHoldingCsvQuotes(content: string) {
+export function checkHoldingCsvQuotes(content: string) {
   let line = 1;
   let quotedAt = 0;
   for (let index = 0; index < content.length; index++) {

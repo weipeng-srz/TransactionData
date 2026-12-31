@@ -97,3 +97,9 @@ test("supports keyboard and touch operation for portfolio overlays", () => {
   assert.match(portfolioStyles, /max-height: min\(720px, calc\(100dvh - 48px\)\);/);
   assert.match(portfolioStyles, /overscroll-behavior: contain;/);
 });
+
+test("opening the position editor never redirects input away from a field already chosen by the user", () => {
+  const onOpen = portfolioSource.slice(portfolioSource.indexOf("editorRestoreFocusRef.current = document.activeElement"));
+  const beforePaint = onOpen.slice(onOpen.indexOf("window.requestAnimationFrame"), onOpen.indexOf("return () =>"));
+  assert.match(beforePaint, /if \(positionModalRef\.current\?\.contains\(document\.activeElement\)\) return;\s*positionEditorInitialFocusRef\.current\?\.focus/);
+});

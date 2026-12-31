@@ -30,11 +30,14 @@ export type EarningsDay = {
   positions: number;
   priced: number;
   provisional?: number;
+  attribution?: "balance" | { fills: number; bought: number; sold: number; tradeProfit: number };
   closeVerified?: true;
   closeVersion?: number;
   closeTimes?: number[];
   // Quote and raw daily responses arrive independently, in holding signature order.
   dailyTimes?: number[];
+  // Later equivalent evidence must not re-date the amount or its original receipts.
+  recheck?: { observedAt: string; closeTimes?: number[]; dailyTimes?: number[] };
   reviewIssues?: number[];
   // Exchange clocks of unresolved multi-source disputes, in signature order.
   disputedClocks?: string[];
@@ -88,6 +91,10 @@ export function parseEarningsHistory(value: unknown): EarningsHistory {
       || typeof row.observedAt !== "string" || Number.isNaN(Date.parse(row.observedAt))
       || typeof row.quoteTime !== "string" || !/^$|^\d{2}:\d{2}(?::\d{2})?$/.test(row.quoteTime)) continue;
     const complete = row.status === "estimated";
+    const a = row.attribution;
+    if (a !== undefined && (!complete || (a !== "balance" && (!a || !Number.isSafeInteger(a.fills) || a.fills <= 0
+      || !Number.isSafeInteger(a.bought) || a.bought < 0 || !Number.isSafeInteger(a.sold) || a.sold < 0
+      || a.bought + a.sold < a.fills || !isFiniteNumber(a.tradeProfit))))) continue;
     const sources = row.quoteSources;
     const validSources = Array.isArray(sources) && sources.length > 0 && sources.length <= row.priced
       && sources.every(item => item && typeof item.name === "string" && item.name.trim() && item.name.length <= 120
@@ -100,6 +107,17 @@ export function parseEarningsHistory(value: unknown): EarningsHistory {
       && row.closeTimes.every(n => Number.isSafeInteger(n) && n >= 0 && n <= Date.parse(row.observedAt)) ? row.closeTimes : undefined;
     if (row.dailyTimes !== undefined && (!times || !Array.isArray(row.dailyTimes) || row.dailyTimes.length !== row.positions
       || !row.dailyTimes.every(n => Number.isSafeInteger(n) && n >= 0 && n <= Date.parse(row.observedAt)))) continue;
+    const recheck = row.recheck;
+    if (recheck !== undefined) {
+      if (!recheck || !complete || row.closeVerified !== true || !version || !times
+        || typeof recheck.observedAt !== "string" || !(Date.parse(recheck.observedAt) >= Date.parse(row.observedAt))
+        || (!recheck.closeTimes && !recheck.dailyTimes)) continue;
+      const valid = (values: number[] | undefined, original?: number[]) => values === undefined ||
+        (Array.isArray(values) && values.length === row.positions
+          && values.every((n, i) => Number.isSafeInteger(n) && n >= (original?.[i] ?? 0) && n <= Date.parse(recheck.observedAt))
+          && values.some((n, i) => n > (original?.[i] ?? 0)));
+      if (!valid(recheck.closeTimes, times) || !valid(recheck.dailyTimes, row.dailyTimes)) continue;
+    }
     if (row.reviewIssues !== undefined && (!times || !row.priceIssue || !Array.isArray(row.reviewIssues)
       || !row.reviewIssues.length || row.reviewIssues.length > row.positions
       || !row.reviewIssues.every((n, i, list) => Number.isInteger(n) && n >= 0 && n < row.positions && (!i || n > list[i - 1])))) continue;
@@ -116,12 +134,15 @@ export function parseEarningsHistory(value: unknown): EarningsHistory {
       ...(version ? { closeVersion: version, ...(corrections.length ? { corrections } : {}) } : {}),
       ...(times && (version || disputes || row.reviewIssues) ? { closeTimes: times } : {}),
       ...(row.dailyTimes ? { dailyTimes: row.dailyTimes } : {}),
+      ...(recheck ? { recheck: { observedAt: recheck.observedAt, ...(recheck.closeTimes && { closeTimes: recheck.closeTimes }),
+        ...(recheck.dailyTimes && { dailyTimes: recheck.dailyTimes }) } } : {}),
       ...(row.reviewIssues ? { reviewIssues: row.reviewIssues } : {}),
       ...(disputes ? { disputedClocks: disputes } : {}),
       date: row.date, currency: row.currency, status: row.status,
       profit: complete ? row.profit : null,
       openingValue: complete ? row.openingValue : null,
       positions: row.positions, priced: row.priced, signature: row.signature,
+      ...(a ? { attribution: a === "balance" ? a : { fills: a.fills, bought: a.bought, sold: a.sold, tradeProfit: a.tradeProfit } } : {}),
       ...(complete && row.closeVerified === true ? { closeVerified: true } : {}),
       ...(row.provisional ? { provisional: row.provisional } : {}),
       ...(row.unrecordedExit ? { unrecordedExit: true } : {}),
@@ -179,6 +200,8 @@ export function observePortfolioEarnings(
   for (const { currency, date, positions, signature, currentQuotes, repair } of observationGroups(holdings, quotes, now)) {
     const existing = days.find((row) => row.currency === currency && row.date === date);
     const prior = existing?.signature === signature ? existing : undefined;
+    const priorQuotes = prior?.recheck?.closeTimes ?? prior?.closeTimes;
+    const priorDaily = prior?.recheck?.dailyTimes ?? prior?.dailyTimes;
     if (repair && !prior) continue;
     // Yesterday's close shown on a holiday/weekend must not become a new day's return.
     if (!existing && !currentQuotes.some((quote) => isQuoteForDay(quote, currency, date))) continue;
@@ -186,8 +209,16 @@ export function observePortfolioEarnings(
     const liveRows = signature.split("|");
     const documented = positions.filter(h => {
       const last = h.trades?.at(-1);
-      return last && !unverifiedOpening(h, date) && (last.date === date
-        || (h.trades?.[0].before === 0 && last.date < date));
+      if (unverifiedOpening(h, date)) return false;
+      if (last && (last.date === date || (last.date < date && (h.trades?.[0].before === 0 || last.executionId)))) return true;
+      // A prior manual add also establishes the balance before today's cost
+      // correction. It cannot explain a different share count in today's book.
+      const adjustment = h.balanceChanges?.at(-1);
+      return adjustment?.date === date && adjustment.afterTrades === (h.trades?.length ?? 0)
+        && adjustment.before === adjustment.shares
+        && (last ? last.date < date : !!h.balanceChanges?.[0]?.priorBalanceDate
+          && h.balanceChanges.every(change => change.before === change.shares))
+        && (!existing || priorRows.some(row => row.startsWith(`${stockStorageKey(h)}:${h.shares}:`)));
     });
     const explained = documented.length > 0 && priorRows.every(row =>
       liveRows.includes(row) || documented.some(h => row.startsWith(stockStorageKey(h) + ":")))
@@ -204,6 +235,7 @@ export function observePortfolioEarnings(
       || positions.some(h => !documented.includes(h) && earningsMarketDate(currency, new Date(h.updatedAt)) >= date);
     let profit = 0;
     let openingValue = 0;
+    const activity = { fills: 0, bought: 0, sold: 0, tradeProfit: 0 };
     let priced = 0;
     let provisional = 0;
     let retainedCloses = 0;
@@ -218,8 +250,8 @@ export function observePortfolioEarnings(
     positions.forEach((holding, index) => {
       const quote = currentQuotes[index];
       if (!quote || !isQuoteForDay(quote, currency, date)) return;
-      const last = prior?.closeTimes?.[index] ?? 0;
-      const lastDaily = prior?.dailyTimes?.[index] ?? 0;
+      const last = priorQuotes?.[index] ?? 0;
+      const lastDaily = priorDaily?.[index] ?? 0;
       if (quote.crossCheck?.status === "conflict") {
         if (times[index] < last) return;
         issues[index] = true;
@@ -245,7 +277,7 @@ export function observePortfolioEarnings(
           crossCheck: { status: "conflict" } };
         // Reopening another tab must not let an earlier print, a retained
         // proof or a new single-source observation attest to the same close.
-        if (!times[index] || times[index] < (prior?.closeTimes?.[index] ?? 0) || quote.retainedClose || quote.quoteRefreshFailed
+        if (!times[index] || times[index] < last || quote.retainedClose || quote.quoteRefreshFailed
           || unresolvedQuoteConflict(previous, quote)
           || (quote.time.padEnd(8, ":00") < disputed.padEnd(8, ":00") && !rechecksCnClose(disputed, quote))) return;
       }
@@ -271,6 +303,10 @@ export function observePortfolioEarnings(
       const source = quote.source?.trim().slice(0, 120) || "来源未知";
       sources.set(source, (sources.get(source) ?? 0) + 1);
       if (quote.verifiedCloseDate === date && quote.retainedClose) retainedCloses++;
+      activity.fills += holding.trades?.filter(fill => fill.date === date).length ?? 0;
+      activity.bought += attribution.bought;
+      activity.sold += attribution.sold;
+      activity.tradeProfit += (attribution.bought - attribution.sold) * quote.price - attribution.purchases + attribution.proceeds;
       profit += attribution.profit;
       openingValue += attribution.basis;
       quoteTimes.push(quote.time);
@@ -295,6 +331,7 @@ export function observePortfolioEarnings(
       ...(!changed && complete && currentQuotes.every(quote => quote?.verifiedCloseDate === date)
         ? { closeVerified: true as const } : {}),
       status: changed ? "holdings_changed" : complete ? "estimated" : "incomplete_quotes",
+      ...(!changed && complete ? { attribution: activity.fills ? activity : "balance" as const } : {}),
       profit: !changed && complete ? cleanProfit(profit, openingValue) : null,
       openingValue: !changed && complete ? openingValue : null,
       observedAt: now.toISOString(),
@@ -308,18 +345,18 @@ export function observePortfolioEarnings(
       if (times.some((t, i) => t > now.getTime() || t < 0 || dailyTimes[i] > now.getTime() || dailyTimes[i] < 0)) continue;
       // The same exchange close clock can arrive in multiple vendor corrections.
       // Compare each constituent using the stable, sorted holding signature.
-      if (next.closeVerified && times.some((t, i) => t < (prior?.closeTimes?.[i] ?? 0)
-        || dailyTimes[i] < (prior?.dailyTimes?.[i] ?? 0))) continue;
+      if (next.closeVerified && times.some((t, i) => t < (priorQuotes?.[i] ?? 0)
+        || dailyTimes[i] < (priorDaily?.[i] ?? 0))) continue;
       const before = prior?.closeVersion ?? (prior?.closeVerified ? 1 : 0);
       const corrected = prior?.closeVerified && prior.profit != null
         && (prior.profit !== next.profit || prior.openingValue !== next.openingValue);
-      if (corrected && next.closeVerified && !times.some((t, i) => t > (prior?.closeTimes?.[i] ?? 0)
-        || dailyTimes[i] > (prior?.dailyTimes?.[i] ?? 0))) continue;
+      if (corrected && next.closeVerified && !times.some((t, i) => t > (priorQuotes?.[i] ?? 0)
+        || dailyTimes[i] > (priorDaily?.[i] ?? 0))) continue;
       if (before || next.closeVerified) next.closeVersion = before + Number(!!next.closeVerified && (!prior?.closeVerified || corrected));
       next.closeTimes = next.closeVerified ? times : times.map((t, i) =>
-        Math.max(prior?.closeTimes?.[i] ?? 0, issues[i] || prior?.disputedClocks?.[i] && !disputedClocks[i] ? t : 0));
+        Math.max(priorQuotes?.[i] ?? 0, issues[i] || prior?.disputedClocks?.[i] && !disputedClocks[i] ? t : 0));
       const receipts = next.closeVerified ? dailyTimes : dailyTimes.map((t, i) =>
-        Math.max(prior?.dailyTimes?.[i] ?? 0, issues[i] && !disputedClocks[i] ? t : 0));
+        Math.max(priorDaily?.[i] ?? 0, issues[i] && !disputedClocks[i] ? t : 0));
       if (receipts.some(Boolean)) next.dailyTimes = receipts;
       const changes = [...(prior?.corrections ?? [])];
       if (corrected) changes.push({ version: before, profit: prior!.profit!, observedAt: prior!.observedAt });
@@ -331,8 +368,20 @@ export function observePortfolioEarnings(
     if (existing && !newDispute && existing.signature === signature && existing.status === next.status && existing.priceIssue === next.priceIssue
       && (next.priced < existing.priced || (next.priced === existing.priced && next.quoteTime < existing.quoteTime))) continue;
     if ((prior?.closeVerified || prior?.closeVersion) && next.status === "estimated" && !next.closeVerified) continue;
-    if (existing && !newDispute && sameObservation(existing, next)) continue;
-    days = [...days.filter((row) => row.currency !== currency || row.date !== date), next];
+    let saved = next;
+    if (prior && !newDispute && sameObservation(prior, next)) {
+      if (!next.closeVerified || !prior.closeVersion || !prior.closeTimes || next.retainedCloses
+        || next.holdingsRevision !== prior.holdingsRevision
+        || now.getTime() < Date.parse(prior.recheck?.observedAt ?? prior.observedAt)) continue;
+      const quoteAdvanced = times.some((t, i) => t > (priorQuotes?.[i] ?? 0));
+      const dailyAdvanced = dailyTimes.some((t, i) => t > (priorDaily?.[i] ?? 0));
+      if (!quoteAdvanced && !dailyAdvanced) continue;
+      // Keep only the latest receipts per feed. The signed amount, book
+      // version and correction history still refer to the first observation.
+      saved = { ...prior, recheck: { ...prior.recheck, observedAt: next.observedAt,
+        ...(quoteAdvanced && { closeTimes: times }), ...(dailyAdvanced && { dailyTimes }) } };
+    }
+    days = [...days.filter((row) => row.currency !== currency || row.date !== date), saved];
   }
   const observed: EarningsHistory = days === history.days ? history : { version: 1, days: days.sort(compareDays).slice(-maxRecords) };
   return { history: observed, current };
@@ -343,14 +392,23 @@ export function isRetainedEarningsDay(snapshot: EarningsDay, current?: EarningsD
     || current.date !== snapshot.date || !sameObservation(snapshot, current));
 }
 
+export function isFinalEarningsDay(row: EarningsDay) {
+  return row.status === "estimated" && !!row.closeVerified && !!row.holdingsRevision && !!row.attribution;
+}
+
 export function summarizeEarnings(days: EarningsDay[], currency: StockCurrency, month?: string) {
   const rows = days.filter((row) => row.currency === currency && (!month || row.date.startsWith(`${month}-`))).sort(compareDays);
   const available = rows.filter((row) => row.status === "estimated" && row.profit !== null);
+  const closes = available.filter(isFinalEarningsDay);
+  const estimates = available.filter(row => !isFinalEarningsDay(row));
+  const sum = (group: EarningsDay[]) => group.length ? group.reduce((total, day) => total + day.profit!, 0) : null;
   const best = [...available].sort((a, b) => b.profit! - a.profit!)[0] ?? null;
   const worst = [...available].sort((a, b) => a.profit! - b.profit!)[0] ?? null;
   return {
     rows,
-    profit: available.length ? available.reduce((sum, row) => sum + row.profit!, 0) : null,
+    profit: sum(available),
+    closeDays: closes.length, closeProfit: sum(closes),
+    estimateDays: estimates.length, estimateProfit: sum(estimates),
     recordedDays: available.length,
     unavailableDays: rows.length - available.length,
     winningDays: available.filter((row) => row.profit! > 0).length,
@@ -402,6 +460,7 @@ function sameObservation(a: EarningsDay, b: EarningsDay): boolean {
   }
   // A revision change alone (e.g. an edit in the other currency) must not
   // re-date an existing snapshot or assign a version to a legacy record.
+  if (a.attribution && b.attribution && JSON.stringify(a.attribution) !== JSON.stringify(b.attribution)) return false;
   return a.signature === b.signature && a.unrecordedExit === b.unrecordedExit && a.profit === b.profit && a.openingValue === b.openingValue
     && a.status === b.status && a.positions === b.positions && a.priced === b.priced && a.priceIssue === b.priceIssue
     && a.closeVerified === b.closeVerified && a.provisional === b.provisional && a.quoteTime === b.quoteTime;

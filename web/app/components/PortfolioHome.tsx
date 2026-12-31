@@ -6,7 +6,7 @@ import { accountStorage, getAccountStorageStatus, getConfirmedAccountEntry, refr
 import { benchmarkSignalBars } from "../lib/dailyFinality";
 import { dailyRefreshDue, reviewDailyClose, reviewedDailyBars } from "../lib/dailyCloseReview";
 import { writeCachedText } from "../lib/browserCache";
-import { reviewPortfolioPrices } from "../features/portfolio/reviewPrices";
+import { portfolioReturnViews, reviewPortfolioPrices } from "../features/portfolio/reviewPrices";
 import { updatePortfolioFeeds } from "../features/portfolio/portfolioClose";
 import { rawDailyQuote } from "../lib/corporateActions";
 
@@ -55,10 +55,13 @@ import {
 import { buildPortfolioWorkbenchDigest } from "../lib/portfolioWorkbench";
 import PortfolioStockList from "../features/portfolio/PortfolioStockList";
 import HoldingSignals from "../features/portfolio/HoldingSignals";
+import RiskCoverage from "../features/portfolio/RiskCoverage";
+import ExecutionPreview from "../features/portfolio/ExecutionPreview";
 import HoldingImportPreview from "../features/portfolio/HoldingImportPreview";
 import { confirmCsvCoverage, submitHoldingChanges, type HoldingChanges } from "../lib/holdingReconciliation";
 import HoldingSyncReceipt from "../features/portfolio/HoldingSyncReceipt";
 import { useHoldingsSync } from "../hooks/useHoldingsSync";
+import { useUsdCny } from "../hooks/useUsdCny";
 import { buildQuoteCoverage, buildSessionProfits, exchangeClock, preferIncomingQuote } from "../lib/quoteEvidence";
 import { confirmedSignals, inspectDailySignals } from "../lib/signalEvidence";
 import { applyPortfolioSnapshot, currentMinuteSignals } from "../features/portfolio/quoteSnapshot";
@@ -120,6 +123,12 @@ type FxPreference = {
   usdCny: string;
   updatedAt: string;
 };
+
+function validUsdCny(value: unknown): number | undefined {
+  if (typeof value !== "number" && (typeof value !== "string" || !/^\d+(?:\.\d+)?$/.test(value))) return;
+  const rate = Number(value);
+  return Number.isFinite(rate) && rate > 0 && rate < 20 ? rate : undefined;
+}
 
 type CoverageFilter = "unpriced" | "provisional";
 type ListFilter = HoldingQuickFilter | CoverageFilter;
@@ -263,6 +272,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
     {},
   );
   const quotes = useMemo(() => reviewPortfolioPrices(feedQuotes, holdings), [feedQuotes, holdings]);
+  const { earnings: earningsQuotes, datedFeeds } = useMemo(() => portfolioReturnViews(quotes, feedQuotes), [quotes, feedQuotes]);
   const latestQuotes = useRef(quotes);
   const [hydrated, setHydrated] = useState(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
@@ -279,7 +289,10 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
   const [listQueries, setListQueries] = useState({ watchlist: "", holdings: "" });
   const [expandedHoldings, setExpandedHoldings] = useState<Record<string, boolean>>({});
   const [globalFeed, setGlobalFeed] = useState<GlobalFeedState>({ status: "loading", data: null, error: "" });
-  const [fxPreference, setFxPreference] = useState<FxPreference>({ enabled: true, usdCny: "7.20", updatedAt: "" });
+  const [automaticFx, setAutomaticFx] = useState(true);
+  const fx = useUsdCny(active && hydrated && automaticFx);
+  const [fxPreference, setFxPreference] = useState<FxPreference>({ enabled: true, usdCny: "", updatedAt: "" });
+  const savedManualRate = useRef("");
   const [routeView, setWorkspaceView] = useWorkspaceView(portfolioViews, "watchlist", "view", portfolioAnchors);
   // The stock URL has no portfolio tab. Keep the original rows and disclosures mounted underneath it.
   const workspaceView = !active && backgroundHref
@@ -287,7 +300,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
   const reviewActive = hydrated && active && workspaceView === "review";
   const selectPortfolioTab = usePortfolioTabHistory(active, workspaceView, setWorkspaceView);
   // A partial parse is useful for inspection, but cannot stand in for the complete account.
-  const earningsRecorder = usePortfolioEarningsRecorder(holdings, quotes, hydrated && !holdingsSync.invalidBook, holdingsSync.closed);
+  const earningsRecorder = usePortfolioEarningsRecorder(holdings, earningsQuotes, hydrated && !holdingsSync.invalidBook, holdingsSync.closed);
   const [realtimePoller] = useState(() => createPortfolioRealtimePoller());
   const loadSession = useRef<AbortController | null>(null);
   const globalRequestRef = useRef<AbortController | null>(null);
@@ -319,7 +332,7 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
   }, [feedQuotes]);
 
   useEffect(() => {
-    let storedFxPreference: FxPreference = { enabled: true, usdCny: "7.20", updatedAt: "" };
+    let storedFxPreference: FxPreference = { enabled: true, usdCny: "", updatedAt: "" };
     const readWatchlist = (key: string) => {
       if (key !== watchlistStorageKey) return;
       try { setWatchlist(parseWatchlist(JSON.parse(accountStorage.getItem(key) ?? "[]"))); }
@@ -328,17 +341,17 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
     const unsubscribe = subscribeAccountStorageChanges(readWatchlist);
     try {
       const parsed = JSON.parse(accountStorage.getItem(fxPreferenceStorageKey) ?? "null") as Partial<FxPreference> | null;
-      const rate = Number(parsed?.usdCny);
-      if (parsed && Number.isFinite(rate) && rate > 0 && rate < 20) {
+      if (parsed && validUsdCny(parsed.usdCny) != null) {
         storedFxPreference = {
           enabled: true,
           usdCny: String(parsed.usdCny),
           updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
         };
       }
-    } catch { /* Use the default rate for display only. */ }
+    } catch { /* A damaged manual preference must not affect the live quote. */ }
     const frame = window.requestAnimationFrame(() => {
       readWatchlist(watchlistStorageKey);
+      savedManualRate.current = storedFxPreference.usdCny;
       setFxPreference(storedFxPreference);
       setHydrated(true);
     });
@@ -372,9 +385,13 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
     }
   }
 
-  function changeFxPreference(next: FxPreference) {
-    setFxPreference(next);
-    try { accountStorage.setItem(fxPreferenceStorageKey, JSON.stringify(next)); }
+  function changeFxPreference() {
+    // Only commit a completed manual edit. Switching modes must never persist a public quote.
+    if (automaticFx || savedManualRate.current === fxPreference.usdCny || validUsdCny(fxPreference.usdCny) == null) return;
+    try {
+      accountStorage.setItem(fxPreferenceStorageKey, JSON.stringify(fxPreference));
+      savedManualRate.current = fxPreference.usdCny;
+    }
     catch { setNotice("汇率暂时仅在本页生效，请稍后重试。"); }
   }
 
@@ -444,7 +461,9 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
         dailyError: "",
         dailyRequestedAt: requestedAt,
         ...(!dailyOnly ? {
-          status: "loading",
+          // Keep the last accepted quote eligible for the normal price review.
+          // A shared response may have the same timestamp and leave it untouched.
+          status: current[key]?.status === "ready" ? "ready" : "loading",
           realtimeFetch: current[key]?.fetchedAt ? current[key].realtimeFetch : "loading",
           error: "",
           score: null,
@@ -850,6 +869,8 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
     if (!editorOpen) return;
     editorRestoreFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const frame = window.requestAnimationFrame(() => {
+      // A fast click or keyboard action can already have selected another field.
+      if (positionModalRef.current?.contains(document.activeElement)) return;
       positionEditorInitialFocusRef.current?.focus({ preventScroll: true });
     });
     return () => {
@@ -1082,7 +1103,9 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
     [holdings, quotes, portfolioStocks, feedQuotes],
   );
 
-  const usdCny = fxPreference.enabled ? Number(fxPreference.usdCny) : undefined;
+  const usdCny = automaticFx
+    ? fx.stale || fx.quote?.freshness === "stale" || fx.quote?.pair !== "USD/CNY" ? undefined : validUsdCny(fx.quote.rate)
+    : validUsdCny(fxPreference.usdCny);
   const digest = useMemo(
     () => buildPortfolioWorkbenchDigest(portfolioStocks, holdings, quotes, usdCny, feedQuotes),
     [portfolioStocks, holdings, quotes, usdCny, feedQuotes],
@@ -1114,8 +1137,8 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
   const levelFilter = workspaceView === "holdings" && holdingLevelOptions.find(({ key }) => key === holdingFilter);
   const levelResults = levelFilter ? filterHoldingLevels(sortedWatchlist, evidenceByKey, levelFilter.key) : null;
   const quoteCoverage = useMemo(() => buildQuoteCoverage(portfolioStocks, feedQuotes), [portfolioStocks, feedQuotes]);
-  const holdingCoverage = useMemo(() => buildQuoteCoverage(holdingStocks, feedQuotes), [holdingStocks, feedQuotes]);
-  const sessionProfits = useMemo(() => buildSessionProfits(holdings, quotes, holdingCoverage.dates), [holdings, quotes, holdingCoverage.dates]);
+  const holdingCoverage = useMemo(() => buildQuoteCoverage(holdingStocks, datedFeeds), [holdingStocks, datedFeeds]);
+  const sessionProfits = useMemo(() => buildSessionProfits(holdings, earningsQuotes, holdingCoverage.dates), [holdings, earningsQuotes, holdingCoverage.dates]);
   const listView = workspaceView === "holdings" ? "holdings" : "watchlist";
   const listQuery = listQueries[listView];
   const setListQuery = (value: string) => setListQueries((current) => ({ ...current, [listView]: value }));
@@ -1166,6 +1189,12 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
               }}>持仓信号与时间线 ↓</a>
             </nav>}
         </header>
+        {active && hydrated && user && !holdingsSync.invalidBook && holdingStocks.length > 0 &&
+          <RiskCoverage holdings={holdings} quotes={quotes} feeds={feedQuotes} paused={holdingsSync.pending || holdingsSync.undoPending}
+            retry={(key, target) => {
+              const stock = holdingStocks.find(stock => stockStorageKey(stock) === key);
+              if (stock) retryFeed(stock, target);
+            }} />}
         <WorkspaceTabs id="portfolio" label="工作台视图" value={workspaceView} onChange={selectPortfolioTab} tabs={[
           { id: "watchlist", label: "自选", panel: "positions", count: watchlist.length },
           { id: "holdings", label: "持仓", panel: "positions", count: Object.keys(holdings).length },
@@ -1194,13 +1223,16 @@ export default function PortfolioHome({ onOpenStock, active = true, backgroundHr
         </WorkspacePanel>
         <WorkspacePanel id="portfolio" panel="positions" view={workspaceView === "holdings" ? "holdings" : "watchlist"} active={workspaceView}>
           <div id="portfolio-overview" className={styles.holdingsOverview} data-empty={!holdingStocks.length} hidden={workspaceView !== "holdings"} tabIndex={-1}>
-            {!holdingsSync.invalidBook && <FxConversionPanel totals={digest.totals} preference={fxPreference} sessionProfits={sessionProfits} onChange={changeFxPreference}
+            {!holdingsSync.invalidBook && <FxConversionPanel totals={digest.totals} preference={fxPreference} sessionProfits={sessionProfits}
+              fx={fx} rate={usdCny} automatic={automaticFx} onModeChange={setAutomaticFx} onChange={setFxPreference} onCommit={changeFxPreference}
               onInspect={(filter) => {
                 setHoldingFilter(filter);
                 setListQuery("");
                 showStockList();
               }} />}
           </div>
+          {hydrated && active && user && workspaceView === "holdings" && !holdingsSync.invalidBook &&
+            <ExecutionPreview key={user.id} userId={user.id} sync={holdingsSync} busy={reconciling || !!csv} />}
           <div className={styles.monitorBar}>
           {hydrated && user && workspaceView === "holdings" && holdingStocks.length > 0 && !holdingsSync.invalidBook &&
             <PortfolioRiskPanel key={`risk:${user.id}`} holdings={holdings} quotes={quotes} feedQuotes={feedQuotes}
@@ -1471,23 +1503,43 @@ function QuoteCoverageSummary({ stocks, quotes, onRetry }: {
   </details>;
 }
 
+const fxClock = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  hourCycle: "h23", timeZone: "Asia/Shanghai",
+});
+
+function fxTime(value: string) {
+  const instant = Date.parse(value);
+  return Number.isFinite(instant) ? fxClock.format(instant) : "时间未知";
+}
+
 function FxConversionPanel({
   totals,
   preference,
   sessionProfits,
+  fx,
+  rate,
+  automatic,
+  onModeChange,
   onChange,
+  onCommit,
   onInspect,
 }: {
   totals: PortfolioTotals;
   preference: FxPreference;
   sessionProfits: ReturnType<typeof buildSessionProfits>;
+  fx: ReturnType<typeof useUsdCny>;
+  rate: number | undefined;
+  automatic: boolean;
+  onModeChange: (automatic: boolean) => void;
   onChange: (value: FxPreference) => void;
+  onCommit: () => void;
   onInspect: (filter: CoverageFilter) => void;
 }) {
   const [returnMarket, setReturnMarket] = useState("MARKETS");
-  const rate = Number(preference.usdCny);
-  const validRate = Number.isFinite(rate) && rate > 0 && rate < 20;
-  const converted = convertPortfolioTotalsToCny(totals.byCurrency, rate);
+  const validRate = rate != null;
+  const selectedMarket = validRate ? returnMarket : "MARKETS";
+  const converted = validRate ? convertPortfolioTotalsToCny(totals.byCurrency, rate) : null;
   const cny = totals.byCurrency.CNY;
   const usd = totals.byCurrency.USD;
   const cnyReady = cny.costValue > 0 || cny.marketValue > 0;
@@ -1495,10 +1547,8 @@ function FxConversionPanel({
   const missing = [...cny.missing, ...usd.missing];
   const priced = cny.priced + usd.priced;
   const aggregateReady = converted != null && priced > 0;
-  const updateTime = preference.updatedAt && !Number.isNaN(Date.parse(preference.updatedAt))
-    ? `录入于 ${new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Shanghai" }).format(new Date(preference.updatedAt))} 北京时间`
-    : "汇率时点未知";
-  const rateSource = preference.updatedAt ? "手动参考汇率" : "默认参考汇率";
+  const quote = fx.quote?.pair === "USD/CNY" ? fx.quote : null;
+  const delayed = quote?.freshness === "delayed";
   const activeSessions = [sessionProfits.CN, sessionProfits.US].filter((market) => market.positioned);
   const counted = sessionProfits.CN.priced + sessionProfits.US.priced;
   const provisionalCount = activeSessions.reduce((sum, session) => sum + (session.provisional?.length ?? 0), 0);
@@ -1538,20 +1588,48 @@ function FxConversionPanel({
               <p key={key}>{title} · {totals.missing.join("、")}</p>)}
           </details>}
         </div>
-        <label className={`${styles.fxRateField} ${validRate ? "" : styles.fxRateInvalid}`}>
-          <span>美元兑人民币</span>
-          <div><b>USD/CNY</b><input inputMode="decimal" aria-label="美元兑人民币汇率" aria-describedby="portfolio-rate-source" aria-invalid={!validRate} value={preference.usdCny} onChange={(event) => onChange({ ...preference, enabled: true, usdCny: event.target.value, updatedAt: new Date().toISOString() })} /></div>
-          <small id="portfolio-rate-source">{validRate ? <>{rateSource} · {updateTime} · 折算展示用</> : "汇率须大于 0 且小于 20"}</small>
-        </label>
+        <div className={styles.fxRateField} role="group" aria-label="美元兑人民币汇率" aria-describedby="portfolio-rate-source">
+          <div className={styles.fxValue}>
+            <b>USD/CNY</b>
+            {automatic
+              ? <strong>{validRate ? rate : "—"}</strong>
+              : <input inputMode="decimal" aria-label="手动美元兑人民币汇率" aria-describedby="portfolio-rate-source" aria-invalid={!validRate}
+                  placeholder="输入汇率" value={preference.usdCny}
+                  onChange={(event) => onChange({ enabled: true, usdCny: event.target.value.trim(), updatedAt: new Date().toISOString() })}
+                  onBlur={onCommit} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} />}
+          </div>
+          <div className={styles.fxActions}>
+            <button type="button" aria-pressed={automatic} onClick={() => onModeChange(true)}>自动</button>
+            <button type="button" aria-pressed={!automatic} onClick={() => onModeChange(false)}>手动</button>
+            {automatic && <button type="button" aria-label="刷新汇率" disabled={fx.loading} onClick={fx.refresh}>
+              {fx.loading ? "更新中" : "刷新"}
+            </button>}
+          </div>
+          <div className={styles.fxStatus} id="portfolio-rate-source" data-warning={automatic ? !validRate || delayed || !!fx.error : !validRate}>
+            {automatic ? <>
+              {quote ? <details>
+                <summary>
+                  <span>{!validRate ? `旧报价 ${quote.rate} 仅供参考，未折算` : delayed ? "延迟报价 · 参考折算" : "实时报价"} {fxTime(quote.quotedAt)} 北京时间</span>
+                  <span>来源</span>
+                </summary>
+                <span>{quote.source} · 采集 {fxTime(quote.fetchedAt)} 北京时间</span>
+              </details> : !fx.error && <span>正在获取汇率，暂按原币展示</span>}
+              {fx.error && <span role="status">{fx.error}{!validRate && " · 仅显示原币"}</span>}
+            </> : validRate
+              ? <span>手动参考汇率 · 录入于 {fxTime(preference.updatedAt)} 北京时间</span>
+              : <span>请输入大于 0 且小于 20 的汇率，暂按原币展示</span>}
+          </div>
+        </div>
       </header>
 
       <nav className={styles.returnMarketSwitch} aria-label="收益汇总币种">
         {[["MARKETS", "分市场"], ["TOTAL", "人民币折算"]].map(([key, label]) => (
-          <button key={key} type="button" aria-pressed={returnMarket === key} onClick={() => setReturnMarket(key)}>{label}</button>
+          <button key={key} type="button" aria-pressed={selectedMarket === key} disabled={key === "TOTAL" && !validRate}
+            aria-describedby={key === "TOTAL" ? "portfolio-rate-source" : undefined} onClick={() => setReturnMarket(key)}>{label}</button>
         ))}
       </nav>
-      <div className={styles.returnsMarkets} data-converted={returnMarket === "TOTAL"} data-single={activeSessions.length === 1}>
-        {returnMarket === "MARKETS" && marketCards.filter((market) => market.session.positioned).map((market) => (
+      <div className={styles.returnsMarkets} data-converted={selectedMarket === "TOTAL"} data-single={activeSessions.length === 1}>
+        {selectedMarket === "MARKETS" && marketCards.filter((market) => market.session.positioned).map((market) => (
           <article className={styles.marketReturnCard} key={market.key} data-active="true">
             <header>
               <span className={`${styles.marketBadge} ${market.currency === "USD" ? styles.marketBadgeUsd : styles.marketBadgeCny}`}>{market.badge}</span>
@@ -1581,7 +1659,7 @@ function FxConversionPanel({
           </article>
         ))}
 
-        {returnMarket === "TOTAL" && <article className={`${styles.marketReturnCard} ${styles.totalReturnCard}`} data-active="true">
+        {selectedMarket === "TOTAL" && validRate && <article className={`${styles.marketReturnCard} ${styles.totalReturnCard}`} data-active="true">
           <header>
             <span className={`${styles.marketBadge} ${styles.totalBadge}`}>¥</span>
             <div><h3>{missing.length ? "人民币估值小计" : "人民币总计"}</h3><small>{marketCards.filter(({ session }) => session.positioned).map(({ title }) => title).join(" + ")}折算</small></div>
@@ -1608,7 +1686,7 @@ function FxConversionPanel({
 
       <details className={styles.returnsFormula}>
         <summary>折算与盈亏口径</summary>
-        <p>A 股人民币金额 + 美股美元金额 × {validRate ? preference.usdCny : "有效汇率"}。原币成本保持不变。</p>
+        <p>A 股人民币金额 + 美股美元金额 × {rate ?? "有效汇率"}。汇率仅用于展示，原币成本保持不变。</p>
         <p>各市场同日、全部持仓均计入且汇率有效时，才合计交易日盈亏。</p>
       </details>
     </section>

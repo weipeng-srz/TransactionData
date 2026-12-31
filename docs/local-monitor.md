@@ -21,7 +21,7 @@ launchctl print "gui/$(id -u)/local.trendsight.monitor"
 
 - 首次请求看最新 100 条变更。增量消费者保存 `signals.next`，以后传 `--after=<上次游标>`。按 `cursor` 去重，处理成功后推进游标。带版本变更从 0 开始，有 `hasMore` 就继续。先查 `signals.history.complete`，缺版本的历史只能从原始快照取得。回执可能晚于游标，另核对 `notices`。
 - 先查 `monitor.heartbeat`，90 秒内有调度心跳才显示 `running`。然后逐只看 `stale`、`capturedAt`、`snapshot.date` 和实际行情时间。心跳只能说明调度在工作。美股 `marketSession` 表示时钟所处时段，`session` 标明常规价格口径。核对盘前、夜盘和盘后报价要看 `sessionQuote.tradedAt`、`ageSeconds` 和 `stale`。只有采集时间、没有可核实的末笔成交时间时，不能算作 `counts.extendedFresh`。
-- 分开核对可估值 `counts.valuations` 与可计入日盈亏 `dayProfits`。对照 `counts.holdings`、已解释时点 `accountedMinutes`、`continuousMinutes`、`minutes` 和 `signalEligible`。连续的前一交易日分钟可以用于检查完整性。未开盘时当前分钟判断可为零。缺少 `coverage` 表示对应交易日没有保存的分钟评估证据。以上指标按 `regularStale` 排除常规行情过期项。60/120 日风险另查 `scope`、未报价数及排除原因。`partial` 的覆盖比例以有报价的市值为分母，样本波动和贡献不能代表全仓。
+- 分开核对可估值 `counts.valuations` 与可计入日盈亏 `dayProfits`。对照 `counts.holdings`、已解释时点 `accountedMinutes`、`continuousMinutes`、`minutes` 和 `signalEligible`。连续的前一交易日分钟可以用于检查完整性。未开盘时当前分钟判断可为零。缺少 `coverage` 表示对应交易日没有保存的分钟评估证据。以上指标按 `regularStale` 排除常规行情过期项。20、60、120 日风险另查 `scope`、未报价数及排除原因。`partial` 的覆盖比例以有报价的市值为分母，样本波动和贡献不能代表全仓。
 - 看 `counts.pending` 检查 Worker 已落库但尚未确认的采集批次。该数字不包含浏览器尚未上传的批次。到时间线对照首次确认、入队、账户接收和 macOS 通知送达。未确认通知送达时保持未知。分钟变更按 `timing.status` 区分及时、迟到、初始化、补缺和未知。`lateStage` 可定位首次超出 120 秒的环节，`retried` 和 `noticeLate` 分别检查重传和系统通知迟到。
 - 新仓核对 `holdingsRevision`、`positionUpdatedAt`、交易日和币种。检查当日成交录入后 `snapshot.profit` 是否按买入成交价归因。缺日 K 或前收证据时看 `estimatedProfit` 和 `profitIssue`。跨日历史账本、税费与券商对账不在本服务内。导入余额后看 `snapshot.attribution`，未解释的数量变化会同时阻止正式盈亏和估算。美股除息核对 `snapshot.evidence.distribution` 的原始前收、除息参考价和理论税前现金。计划发放日不代表券商已入账。
 
@@ -38,7 +38,7 @@ launchctl print "gui/$(id -u)/local.trendsight.monitor"
 ## 更新已有实例
 
 1. 核对当前服务使用的端口、工作目录、持久化路径、账户和独立密钥目录。停调度与 Worker，备份原始 D1、环境配置和旧构建。构建会清空 dist，切勿覆盖唯一一份配置。
-2. 复用原有持久化目录，按下方构建和迁移命令确认已应用至 [0009](../web/drizzle/0009_monitor_earnings.sql)。简报要读取新增的 `monitor_earnings` 表。无需为本次升级创建新账户、重跑 `--init` 或重复安装 LaunchAgent。只在能访问日志源的 Worker 上启用可选[日志绑定](trade-intel.md)。该绑定独立于盯盘账户设置。
+2. 复用原有持久化目录，按下方构建和迁移命令确认已应用至 [0010](../web/drizzle/0010_signal_confirmation_window.sql)。[0009](../web/drizzle/0009_monitor_earnings.sql) 提供收盘观察表，0010 按账户、周期和首次确认时刻为两分钟提醒查询建立索引。无需为本次升级创建新账户、重跑 `--init` 或重复安装 LaunchAgent。只在能访问日志源的 Worker 上启用可选[日志绑定](trade-intel.md)。该绑定独立于盯盘账户设置。
 3. 重连原环境，先启动 Worker，再重启指向新版脚本的原调度程序。检查 `--brief` 的心跳与账户版本、`--research` 各段时点及 `unavailable`。历史风险快照可能要等首次成功采集。观察 `replay.forward.current`，不要补写缺失的旧证据。
 4. 检查榜单版本、切换板块请求数、预热截点和日志预览。用已登录网页会话请求 `HEAD /api/trade-intel`，204 仅表明绑定有效。另用 GET 预览验证日志来源，无需确认导入。已有持仓若不符合严格读写契约，应先[导出并预览修复](position-recovery.md)。
 
@@ -71,7 +71,36 @@ node scripts/monitor.mjs --install --notify
 
 ## 采集与恢复
 
+### 监听和调度诊断
+
+`--health` 的 `captures` 是本轮发布统计窗口内的次数。分别查看已存快照 `stored`、被版本或并发保护挡下的 `superseded`、缺日线 `dailyMissing`、缺报价 `quoteMissing` 和估值未核验 `valuationBlocked`。缺失项可以重叠。重启补采期间被拒写的项会在下一轮重读计划后再查，已移出持仓的证券仅处理待投递项。调度运行正常也要结合 `--brief` 及风险窗口查看数据覆盖。
+
+沪深交易与午休时，`regularStale` 同时核对报价日期、时刻与实际延迟。午休以 11:30 为参照。采集时间晚于快照落库时间的异常数据不计为新鲜。
+
+本机 Wrangler 的 Node 父进程存活不保证 workerd 仍在监听。先在仓库根运行 `node web/scripts/monitor.mjs --health`，无需 Worker 在线。检查 `MONITOR_HOME`（默认 `~/.config/trendsight`）下的 `scheduler.json` 和 `requests.jsonl`。时间均为 UTC。前者原子更新，后者记录各窗口请求次数、总耗时、最大耗时、失败数和调度 RSS。失败或 ≥5 秒的请求另记类别、HTTP 状态或异常类型。不记录查询值、账户、证券、凭据或响应正文。JSONL 超过 4 MiB 后轮转保留一份。
+
+| 状态 | 含义 |
+| --- | --- |
+| `unknown` / `stale` | 尚无可读状态或采样超过 90 秒、时钟异常 |
+| `degraded` | 计划失败或持仓请求拒连，约 2 秒后重试 |
+| `recovering` | 常驻进程启动或断线后，writer 用 `?recover=1` 重新取得当前持仓及待投递项。按原六槽队列补采，失败项留待后续轮次 |
+| `running` | 调度恢复，`lastRecovery` 记录起止时刻。接口成功不保证上游完整，另查 `--brief` 和 `--research --section=risk` |
+
+### 常驻启动与掉线排查
+
+macOS 常驻实例使用 [workbench.mjs](../web/scripts/workbench.mjs) 启动构建产物。工作目录为已构建的 `web` 发布目录。通过 LaunchAgent 配置绝对路径 `TRENDSIGHT_WORKBENCH_METRICS` 指向私有 JSONL 文件，`MONITOR_PORT` 默认 3000。Node 的参数为 `scripts/workbench.mjs` 及绝对的持久化根目录，沿用原 `--persist-to`，不要指向新空库。构建、状态、日志分开存放，持久化及日志须在 `dist/server` 外。启动器自动安装探针，保留旧 CLI 的可选预加载兼容。运行中避免重复启动同端口或同时使用同一 D1 目录。
+
+锁定的 Wrangler 4.92.0 使用 `--inspector-port 0` 仍会启用网络调试。未连接开发者工具时，InspectorProxyWorker 持续积累网络事件。[上游修复](https://github.com/cloudflare/workers-sdk/pull/14243)说明了触发条件。常驻入口通过 `unstable_startWorker` 显式设置 `dev.inspector=false`、`remote=false`，只监听 127.0.0.1。升级 Wrangler 时须复测程序接口与 D1 配置。核对 `local-worker` 的 inspector 字段，以及 `workerd-start.role`，不要按启动顺序猜测监听进程。
+
+[探针](../web/scripts/workbench-health.mjs)每 3 秒访问回环会话接口，子进程退出时立即复查。约每分钟及异常时记录父子 PID、CPU、RSS、存活时间、堆、空闲内存和耗时。首次就绪前留 30 秒启动时间。连续三次明确拒连记为 `listener-lost`。已就绪后若进程数低于就绪时并连续三次超时或连接中断，记为 `worker-lost`。两种情形均退出交给 launchd 的 KeepAlive 恢复。普通 HTTP 错误和没有子进程丢失的慢请求不触发快速恢复。原外部健康检查继续兜底。查看 `workerd-exit` 的角色、信号及 stopping 字段，计划关闭和故障分开判断。历史日志只记父进程退出时无法确定单次子进程退出原因。
+
+切换前保存旧构建链接和 plist，停看门狗、调度及 Worker 后备份原 D1。切换后核对监听、会话、原持仓版本、恢复窗口及逐只证据。撤回时切回旧构建和 plist 并重新加载三个启动项，保留当前持久化目录。
+
+### 行情与收盘
+
 [美股候选](../web/app/lib/screenerSession.ts)在最近已结束交易日变化时优先换轮，不继续用旧断点补评。收盘秒之后才切换，节假日和提前收盘由交易所日历决定。基准仍落后时保留原评分日，标为 `partial`，收盘核对期每 2 分钟、其他时段每 15 分钟重试，避免反复补评同一个旧样本。核对简报与候选页的 `expectedTradeDate`、`scoreDateStatus` 和实际 `tradeDate`，同时查看报价采集时长与缺口。只读请求不触发重扫。
+
+单只请求成功也可能缺日 K 或报价。每种来源在同一修订下首次进入拉取失败状态时标记 `retryFeed`，下一次检查在原周期与 30 秒两者中取早。同一次持续失败不反复加速，恢复后再次失败可重新标记。沪深当日盘后报价晚于 15:00 且常规收盘分钟证据未通过时，同日同持仓修订首次进入该状态也获得一次提前重试。持续缺证恢复原间隔。收盘整点有效报价、不同日期、冲突和其他分钟缺口不触发这项额外补采。
 
 调度每 5 秒查询到期工作，[证券队列](../web/scripts/monitor-stock-queue.mjs)同一证券不并发，最多 6 只在途，有空位就继续取待处理项。盘中目标间隔 15 秒，美股扩展时段和两市收盘后前 20 分钟约 60 秒，其他时段约 15 分钟。沪深午休、美国提前收盘和夏令时沿用交易所日历。间隔从上次完成计，受限于上游、并发和机器状态。日 K 同证券、同交易阶段最多复用 2 分钟，收盘核对期缩至 15 秒。候选未触发上述换轮或重试时，盘中按 15 分钟、其他时段按 6 小时启动新轮次，持有有效断点的市场每次调度继续一个批次。开盘后重开盘前轮次。每市场仅一个在途任务。过期、未覆盖和部分结果按接口字段解释。
 
@@ -84,3 +113,17 @@ node scripts/monitor.mjs --install --notify
 [投递](../web/app/lib/monitorStore.ts)先把观察和证券快照一起写入 D1，再把唯一回执与时间线变更一起提交。每只证券最多保留一个未确认批次，恢复后优先处理，即使已经清仓也先核对旧批次。失败只阻塞对应证券。浏览器在取得同账户密钥后，使用 [IndexedDB 加密暂存](../web/app/lib/signalOutbox.ts)未确认的传输批次，重开同源组合页再投递。清除网站数据、密钥或存储不可用、事务完成前强制关页都可能使浏览器待投递数据丢失。账户数据库是已确认记录的唯一来源。
 
 升级前停服并备份完整 D1 存储，保留 WAL 和迁移记录。升级后检查账户、持仓版本、信号变更链、已读、覆盖和盘口。迁移 0008 和 0009 均新增表，不回填缺失的历史时钟、未知覆盖或旧交易日收益。账户 UI 的个人数据备份不包含整个信号库。详见[接口契约](data-formats.md#本机盯盘接口)和[检查步骤](ai/verification.md#本地盯盘回归)。
+
+## 限时独立观测
+
+从仓库根目录另起一个进程执行 `node web/scripts/observe-workbench.mjs outputs/availability-新窗口`。默认连接本机 3000，连续 24 小时每 3 秒发起一次新连接。也可依次指定端口、总毫秒数和间隔毫秒数。应在独立于被测服务的进程中运行，每个目录只保留一个写入者。固定窗口存于 `window.json`，意外中断后以同一目录重启会读取已有样本，截止时间不顺延。若需跨会话观察，可使用用户 LaunchAgent，在意外退出时重启，正常到期后结束。
+
+- [探针](../web/scripts/observe-workbench.mjs)携带固定无效会话查 `/api/auth/me`，只验 200 和空用户。每次请求新建连接，默认总超时 2.5 秒。只保留时间、耗时、连接结果、响应状态、错误分类及抽样 PID，不保存正文、凭据和持仓。不会触发重启或写入个人数据。
+- `samples.jsonl` 为逐次记录，`status.json` 约每 30 秒及故障、恢复时刷新。检查 `ECONNREFUSED`、`connect-timeout`、`http-timeout`、非 200、空会话异常。连续失败归为同一事件，记录首次失败、末次失败和首次成功，不把两次采样之间的时间推断为准确中断时长。P95 和最大耗时只统计成功请求。
+- `complete` 只代表窗口结束。间距大于 1.5 个采样周期记入 `gaps`，休眠和观察器停止期间不能推断端口正常。短于采样间隔的故障可能漏检。结合启动器事件、监听与业务 PID、看门狗日志和计划发布起止时间，区分拒连、业务响应卡顿、计划切换以及外部行情降级。不要仅凭 200 推断所有行情源可用。
+
+## 收盘后的补证
+
+[后台持仓采集](../web/app/lib/monitorStore.ts)在独立美股证据实质变化后触发[同签名复核](earnings-recovery.md#同额复核与跨午夜更新)。日历只修复或撤销已有的前一交易日记录，不允许调用者指定历史持仓或价格。报价原样保留，日收益读取专门的核验结果。
+
+排查 3000 时对照探针、监听进程、应用进程与采集记录。TCP 已连接后 HTTP 超时应单列，不能记成拒绝连接。发布起止另记在观测目录的 `maintenance.log`，保留完整采样，区分计划切换和意外掉线。

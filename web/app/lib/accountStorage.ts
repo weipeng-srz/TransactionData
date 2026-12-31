@@ -214,6 +214,22 @@ export function createAccountStorageClient(fetcher: Fetcher = (input, init) => f
           }
           const conflict = response.status === 409 && (result.body?.code === "ACCOUNT_DATA_CONFLICT" ||
             (result.body?.code == null && typeof result.body?.error === "string" && !!result.body.error.trim()));
+          // Two tabs may have chosen the same view. Only an authoritative
+          // reread of this exact scalar can satisfy that intent without a PUT.
+          if (conflict && result.body?.code === "ACCOUNT_DATA_CONFLICT" && key === "ticklens.view-mode.v1"
+            && (change.value === "basic" || change.value === "pro") && pending.get(key) === change) {
+            const server = await readKey(key, userId, epoch);
+            if (epoch !== generation) return;
+            if (pending.get(key) === change && server && server.revision > input.revision && server.value === change.value) {
+              entries.set(key, server);
+              unresolved.delete(key);
+              keyErrors.delete(key);
+              pending.delete(key);
+              publish(pending.size ? "saving" : "ready");
+              for (const listener of changeListeners) listener(key);
+              continue;
+            }
+          }
           // Only automatic observations opt in. A definitive 409 allows a fresh CAS
           // after reading the winning revision. Transport failures retain the old mutation.
           if (conflict && change.recompute) {

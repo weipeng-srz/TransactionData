@@ -15,6 +15,8 @@ export type PortfolioQuote = Pick<QuoteEvidence, "code" | "crossCheck" | "minute
   verifiedCloseDate?: string;
   closeProof?: import("./portfolioClose").PortfolioCloseProof;
   retainedClose?: { at: string; reason: string };
+  valuationProof?: import("./verifiedRiskCloses").RiskProof;
+  returnQuote?: QuoteEvidence & { verifiedCloseDate: string; proof: import("./verifiedRiskCloses").RiskProof };
   priceReview?: import("../../lib/corporateActions").PriceReview;
   status: QuoteStatus;
   partial: boolean;

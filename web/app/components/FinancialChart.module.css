@@ -7,7 +7,7 @@
 
 .chart canvas {
   cursor: crosshair;
-  touch-action: pan-y;
+  touch-action: pan-y pinch-zoom;
 }
 
 .chart canvas:focus-visible {

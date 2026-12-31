@@ -2918,7 +2918,6 @@ input:disabled,
   .app-sidebar .workspace-nav {
     gap: 8px;
     pointer-events: auto;
-    touch-action: pan-x;
   }
 
   .app-sidebar .workspace-nav a {
@@ -2950,10 +2949,15 @@ input:disabled,
     gap: 8px;
   }
 
+  /* A vertical swipe starting inside a horizontal rail must still scroll
+     the page. Keep horizontal overscroll containment on the rail itself. */
+  .app-sidebar .workspace-nav,
   .segmented,
   .indicator-toggles,
-  .range-control {
-    touch-action: pan-x;
+  .range-control,
+  .table-wrap,
+  .finance-table-wrap {
+    touch-action: manipulation;
   }
 
   .segmented button,
@@ -2985,11 +2989,6 @@ input:disabled,
 
   .dual-range input {
     height: 44px;
-  }
-
-  .table-wrap,
-  .finance-table-wrap {
-    touch-action: pan-x;
   }
 
   .table-wrap > table {

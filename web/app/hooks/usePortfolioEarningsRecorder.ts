@@ -5,7 +5,7 @@ import {
   isAccountStorageKeyPending, refreshAccountStorageKey,
 } from "../lib/accountStorage";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { earningsCapacityWarning, earningsStorageWarning, readEarningsHistory, serializeEarningsHistory } from "../lib/earningsStorage";
 import { holdingsStorageKey, type ClosedPosition, type StockHoldings } from "../lib/holdings";
 import {
@@ -32,8 +32,10 @@ export function usePortfolioEarningsRecorder(
   closed?: readonly ClosedPosition[],
 ): EarningsRecorderState {
   const [history, setHistory] = useState<EarningsHistory>({ version: 1, days: [] });
+  const loadedRaw = useRef<string | null>(null);
   const [ready, setReady] = useState(false);
   const [storageWarning, setStorageWarning] = useState<string>();
+  const [refreshWarning, setRefreshWarning] = useState<string>();
   const [capacityWarning, setCapacityWarning] = useState<string>();
   const [now, setNow] = useState<Date | null>(null);
 
@@ -47,12 +49,51 @@ export function usePortfolioEarningsRecorder(
     }
     catch (error) { warning = earningsStorageWarning(error); }
     const frame = requestAnimationFrame(() => {
+      if (!warning) loadedRaw.current = raw;
       setCapacityWarning(earningsCapacityWarning(raw));
-      setHistory(stored); setNow(new Date()); setStorageWarning(warning); setReady(true);
+      setHistory(stored); setNow(new Date()); setRefreshWarning(warning); setReady(true);
     });
-    const timer = window.setInterval(() => setNow(new Date()), 60_000);
-    return () => { cancelAnimationFrame(frame); window.clearInterval(timer); };
+    return () => cancelAnimationFrame(frame);
   }, []);
+
+  // A monitor or another tab can finalize or revoke a close while our quotes
+  // are unchanged. These reads never flush edits or bypass the save checks.
+  useEffect(() => {
+    if (!ready) return;
+    let cancelled = false;
+    let reading = false;
+    const refresh = async () => {
+      const { userId } = getAccountStorageStatus();
+      const pending = () => isAccountStorageKeyPending(holdingsStorageKey) || isAccountStorageKeyPending(earningsStorageKey);
+      if (!hydrated || !userId || reading || pending() || (typeof document !== "undefined" && document.hidden)) return;
+      const obsolete = () => cancelled || getAccountStorageStatus().userId !== userId || pending();
+      reading = true;
+      let received = false;
+      try {
+        if (!await refreshAccountStorageKey(earningsStorageKey) || obsolete()) return;
+        const raw = accountStorage.getItem(earningsStorageKey);
+        received = true;
+        if (raw !== loadedRaw.current) {
+          const latest = readEarningsHistory(raw);
+          loadedRaw.current = raw;
+          setHistory(latest);
+          setCapacityWarning(earningsCapacityWarning(raw));
+        }
+        setRefreshWarning(undefined);
+      } catch (error) {
+        if (!obsolete()) setRefreshWarning(received ? earningsStorageWarning(error) : "暂时无法核对账户收益，继续显示上次读取的记录。");
+      } finally { reading = false; }
+    };
+    const timer = window.setInterval(() => { setNow(new Date()); void refresh(); }, 60_000);
+    window.addEventListener?.("focus", refresh);
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", refresh);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener?.("focus", refresh);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [ready, hydrated]);
 
   // Never label an optimistic local edit with the previous server revision.
   const holdingsRevision = ready && hydrated && !isAccountStorageKeyPending(holdingsStorageKey)
@@ -106,10 +147,12 @@ export function usePortfolioEarningsRecorder(
           if (obsolete()) return;
           if (accountStorage.getItem(earningsStorageKey) !== value) continue;
         }
+        loadedRaw.current = value;
         setHistory(updated);
         setNow(observedAt);
         setCapacityWarning(earningsCapacityWarning(value));
         setStorageWarning(undefined);
+        setRefreshWarning(undefined);
         return;
       }
       if (!obsolete()) setStorageWarning("其他窗口持续更新收益，已保留服务器记录，本轮暂未保存。稍后自动重试。");
@@ -121,5 +164,6 @@ export function usePortfolioEarningsRecorder(
     return () => { cancelled = true; };
   }, [closed, history, holdings, hydrated, now, observed, quotes, ready]);
 
-  return { history: observed, current, holdingsRevision, now: asOf, storageError: !!storageWarning, storageWarning, capacityWarning };
+  const warning = storageWarning ?? refreshWarning;
+  return { history: observed, current, holdingsRevision, now: asOf, storageError: !!warning, storageWarning: warning, capacityWarning };
 }

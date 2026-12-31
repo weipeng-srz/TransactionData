@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { parseReplayQuotes, replayDefaults, replayQueueHeader } from "../../lib/minuteReplay";
+import { parseReplayQuotes, replayDefaults, replayQueueHeader, summarizeReplayOrders } from "../../lib/minuteReplay";
 import { runVerifiedReplay } from "../../lib/minuteConsistency";
 import { minuteReplayExample } from "../../lib/minuteReplayExample";
 import { exchangeClock } from "../../lib/quoteEvidence";
@@ -59,6 +59,42 @@ function ForwardEvidence({ forward }: { forward: Result["forward"] }) {
   </details>;
 }
 
+function OrderEvidence({ result }: { result: Result }) {
+  const { total, CN, US } = summarizeReplayOrders(result.rows);
+  const { current, legacy, latency } = result.forward;
+  const source = result.sample ? "合成样例" : result.quoteSource === "file" ? "导入 CSV"
+    : result.quoteSource === "account" ? "账户核验盘口" : "无可执行盘口";
+  const ratio = (count: number, base: number) => base ? `${count}/${base}` : "—";
+  return <details className={styles.audit}>
+    <summary>送达与模拟委托 · {source} · 确认 {total.confirmed} · 委托 {total.submitted} · 成交 {ratio(total.filled, total.submitted)}</summary>
+    <p>按分钟 K 线核对首次确认，曾确认 {current.confirmed + legacy.confirmed} 根，独立首确 {current.recorded + legacy.recorded} 根，
+      其中 {latency.current.counts["on-time"] + latency.legacy.counts["on-time"]} 根在触发后 120 秒内送达账户。系统通知是否送达未知。</p>
+    <p>下表按可还原的确认事件逐步核对，每行与上一步比较。撤回后重新确认另计，改分和重传不重复计算。分母为零显示 —。</p>
+    <div className={styles.scroll} tabIndex={0} role="region" aria-label="分市场送达与模拟委托">
+      <table>
+        <thead><tr><th>核对步骤</th><th>合计</th><th>A 股</th><th>美股</th></tr></thead>
+        <tbody>
+          {([
+            ["本机可用", "available", "confirmed"],
+            ["账户接收时序完整", "delivered", "available"],
+            ["通过模拟资格检查", "eligible", "delivered"],
+            ["生成模拟委托", "submitted", "eligible"],
+            ["有可检查的盘口", "quoted", "submitted"],
+            ["模拟成交", "filled", "quoted"],
+          ] as const).map(([label, count, base]) => <tr key={count}>
+            <td>{label}</td><td>{ratio(total[count], total[base])}</td>
+            <td>{ratio(CN[count], CN[base])}</td><td>{ratio(US[count], US[base])}</td>
+          </tr>)}
+        </tbody>
+      </table>
+    </div>
+    <p>仅供审计 {total.confirmed - total.eligible} 次。通过资格检查后，因同批反向、持仓或已有委托拒绝 {total.rejected} 次。</p>
+    <p>模拟委托共 {total.submitted} 笔，成交 {total.filled}，成交前撤回 {total.withdrawn}，断链取消 {total.interrupted}，
+      反向取消 {total.reversed}，超时 {total.expired}，截至回放结束仍未决 {total.open}。撤回事件共 {total.withdrawals} 次，证据中断 {total.gaps} 次，已成交记录保留。</p>
+    <p>委托期间只计进入深度检查的双边盘口或可见的锁板队列。深度不足也计入覆盖，A 股 T+1 顺延时继续等候。模拟成交不证明真实成交。</p>
+  </details>;
+}
+
 export default function MinuteReplay({ userId, sampleOnly }: { userId: string; sampleOnly?: false } | { sampleOnly: true; userId?: never }) {
   const [state, setState] = useState<ReplayState>(sampleOnly ? () => ({ phase: "ready", result: minuteReplayExample() }) : { phase: "idle" });
   const result = state.phase === "ready" ? state.result : undefined;
@@ -69,6 +105,10 @@ export default function MinuteReplay({ userId, sampleOnly }: { userId: string; s
   const [canResume, setCanResume] = useState(false);
   const submit = useRef<HTMLButtonElement>(null);
   const feedback = useRef<HTMLDivElement>(null);
+  const detailTable = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (detailTable.current) detailTable.current.scrollTop = 0;
+  }, [page]);
   useEffect(() => () => request.current?.abort(), []);
   useEffect(() => {
     // Reveal results below the fold only while the user is still at the controls.
@@ -131,7 +171,7 @@ export default function MinuteReplay({ userId, sampleOnly }: { userId: string; s
   return <details className={styles.replay} data-sample={sampleOnly || undefined}>
     <summary>{sampleOnly ? "分钟信号回放示例" : "分钟 B/S 回放与样本验证"}</summary>
     {sampleOnly ? <p>使用独立合成样例和模拟盘口，不读取账户或上方成交数据。可修改股数、费用或滑点重跑，检查延迟、改分、同批反向和撤回。</p>
-      : <p>读取本账户全部分钟信号和撤回，独立于上方筛选。模拟成交从空仓开始。账户仅采集沪深一档盘口，限新增且核对相符的记录使用核验盘口模拟。选择 CSV 会改用文件盘口，文件仅在本页处理。</p>}
+      : <p>读取本账户全部分钟信号和撤回，不受时间线筛选影响。模拟成交从空仓开始。账户仅采集沪深一档盘口，限新增且核对相符的记录使用核验盘口模拟。选择 CSV 会改用文件盘口，文件仅在本页处理。</p>}
     <form onSubmit={run} onChange={() => setState({ phase: "idle" })}>
       <fieldset disabled={loading}>
         {!sampleOnly && <><label>历史盘口 CSV（可选）<input type="file" name="book" accept=".csv,text/csv" /></label>
@@ -179,36 +219,39 @@ export default function MinuteReplay({ userId, sampleOnly }: { userId: string; s
             : result.books.length > 0 && <p>账户双边盘口 {result.books.length} 条，其中 {result.quotes.length} 条可用于模拟成交。缺涨跌停价或权益证据的盘口仅用于后续价格路径。</p>}
           <ForwardEvidence forward={result.forward} />
         </>}
+        <OrderEvidence result={result} />
         <MinuteReplayCheck result={result} sample={result.sample} stamp={stamp} />
         <MinuteReplayStats events={result.events} quotes={result.quoteSource === "account" || !result.quotes.length ? result.books : result.quotes} />
       </>}
     </div>}
     {result ? <>
-      <p>{result.sample ? "样例版本" : "账户快照"} {result.version} · {result.quotes.length ? `${result.file || "账户核验盘口"} · ${result.quotes.length} 条盘口` : result.books.length ? `账户双边盘口 ${result.books.length} 条` : "未载入盘口"} · 排除补录 {result.backfilled} 条 · 证据不全 {result.unknown} 条 · 投递证据不足 {result.estimated} 次 · 仅供审计 {result.events.filter(event => event.kind === "confirm" && event.exclusion).length} 次确认</p>
+      <p>{result.sample ? "样例版本" : "账户快照"} {result.version} · {result.quotes.length ? `${result.file || "账户核验盘口"} · ${result.quotes.length} 条盘口` : result.books.length ? `账户双边盘口 ${result.books.length} 条` : "未载入盘口"} · 排除补录 {result.backfilled} 条 · 证据不全 {result.unknown} 条 · 投递证据不足 {result.estimated} 次 · 仅供审计 {result.rows.filter(row => row.event.kind === "confirm" && !row.orderState).length} 次确认</p>
       {result.rows.length ? <>
         <p>未平仓 {result.positions.size} 只 · 撤回 {result.rows.filter(({ event }) => event.kind === "withdraw").length} 条。时间为当地时刻，净额为单次平仓扣费及派现后盈亏，A 股用人民币，美股用美元。</p>
         {Array.from(result.positions, ([key, position]) => <p key={key}>{key} · {position.incomplete ? "交易日或换股证据不完整，无法结算" : `未平 ${position.shares} 股 · 累计派现 ${position.cash.toFixed(2)}`}</p>)}
-        <div className={styles.scroll}>
+        <div ref={detailTable} className={styles.scroll} tabIndex={0} role="region" aria-label="分钟回放事件与模拟成交">
           <table>
-            <thead><tr><th>证券 · 原信号</th><th>策略版本与投递</th><th>确认计算 / 本机可用 / 账户接收 / 最早可用（回放）</th><th>触发价</th><th>接收盘口 · 模拟成交</th><th>费用 / 滑点 / 派现</th><th>平仓净额</th><th>处理记录</th></tr></thead>
-            <tbody>{result.rows.slice(page * 50, page * 50 + 50).map(({ event, fill, notes }) => <tr key={event.transitionId}>
+            <thead><tr><th>证券 · 原信号</th><th>策略版本与投递</th><th>确认快照 / 确认计算 / 本机可用 / 账户接收 / 最早可用（回放）</th><th>触发价</th><th>首次检查盘口 / 模拟成交时刻与价量</th><th>费用 / 滑点 / 派现</th><th>平仓净额</th><th>处理记录</th></tr></thead>
+            <tbody>{result.rows.slice(page * 50, page * 50 + 50).map(({ event, fill, notes, firstBookAt }) => <tr key={event.transitionId}>
               <td>{event.stockKey} · {event.side}{event.score}{event.kind === "withdraw" ? " 撤回" : event.kind === "gap" ? " 证据中断" : ""}<br />{event.date} {event.time}</td>
-              <td>{event.ruleVersion || "未知"}<br />{event.receivedAt ? "账户已接收" : "投递未知"} · 通知未知</td>
-              <td>{event.kind !== "confirm" ? "—" : event.evaluatedAt ? stamp(event.stockKey, Date.parse(event.evaluatedAt)) : "未知"}<br />
+              <td>{event.ruleVersion || "未知"}<br />{event.estimated ? "投递时序待核" : "账户已接收"} · 通知未知</td>
+              <td>{event.kind !== "confirm" ? "—" : event.confirmedAt ? stamp(event.stockKey, Date.parse(event.confirmedAt)) : "未知"}<br />
+                {event.kind !== "confirm" ? "—" : event.evaluatedAt ? stamp(event.stockKey, Date.parse(event.evaluatedAt)) : "未知"}<br />
                 {event.availableAt ? stamp(event.stockKey, Date.parse(event.availableAt)) : "未知"}<br />
                 {event.receivedAt ? stamp(event.stockKey, Date.parse(event.receivedAt)) : "未知"}<br />
                 {event.estimated ? "未知" : stamp(event.stockKey, event.at)}</td>
               <td>{event.trigger ?? "—"}</td>
-              <td>{fill ? <>{stamp(event.stockKey, fill.quote.receivedAt)}<br />{fill.price} × {fill.shares} 股</> : "—"}</td>
+              <td>{firstBookAt == null ? "—" : stamp(event.stockKey, firstBookAt)}<br />
+                {fill ? <>{stamp(event.stockKey, fill.quote.receivedAt)}<br />{fill.price} × {fill.shares} 股</> : "—"}</td>
               <td>{fill ? [fill.fee, fill.slippage, fill.cash].map((n) => n.toFixed(2)).join(" / ") : "—"}</td>
               <td>{fill?.profit?.toFixed(2) ?? "—"}</td>
               <td>{notes.join(" · ") || "直接成交"}</td>
             </tr>)}</tbody>
           </table>
         </div>
-        {result.rows.length > 50 ? <div>
+        {result.rows.length > 50 ? <div className={styles.filters}>
           <button type="button" disabled={!page} onClick={() => setPage(page - 1)}>上一页</button>
-          {page + 1} / {Math.ceil(result.rows.length / 50)}
+          <span role="status">第 {page + 1} / {Math.ceil(result.rows.length / 50)} 页</span>
           <button type="button" disabled={(page + 1) * 50 >= result.rows.length} onClick={() => setPage(page + 1)}>下一页</button>
         </div> : null}
       </> : null}

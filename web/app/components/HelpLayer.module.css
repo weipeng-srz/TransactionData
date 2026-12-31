@@ -1,0 +1,57 @@
+:global(body button[data-help]) {
+  display: inline-grid;
+  place-items: center;
+  vertical-align: middle;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  margin: -2px 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--apple-secondary);
+  cursor: help;
+  touch-action: manipulation;
+}
+:global(body button[data-help])::before {
+  content: "i";
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border: 1.4px solid currentColor;
+  border-radius: 50%;
+  font: 700 12px/1 system-ui, sans-serif;
+}
+:global(body button[data-help]:is(:hover, :focus-visible, [aria-expanded="true"])) {
+  color: var(--apple-accent);
+  background: var(--accent-soft);
+}
+:global(body button[data-help]:focus-visible) { outline: 2px solid var(--apple-accent); }
+.tip {
+  position: fixed;
+  z-index: 12000;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(310px, 100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--apple-border-strong);
+  border-radius: 12px;
+  padding: 12px 14px;
+  color: var(--apple-text);
+  background: var(--apple-surface);
+  box-shadow: 0 5px 24px #0002;
+  font: 450 14px/1.65 var(--apple-font);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.tip[hidden] { display: none; }
+@media (pointer: coarse) {
+  :global(body button[data-help]) { width: 40px; min-width: 40px; height: 40px; margin-block: -6px; }
+}
+@media print { .tip, :global(body button[data-help]) { display: none; } }

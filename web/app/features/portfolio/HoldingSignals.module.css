@@ -19,7 +19,8 @@
   color: var(--portfolio-blue);
   background: color-mix(in srgb, var(--portfolio-blue) 8%, transparent);
 }
-.timeline :is(button, summary):focus-visible { outline: 2px solid var(--portfolio-blue); outline-offset: 2px; }
+.timeline :is(button, summary, .latencyTable):focus-visible { outline: 2px solid var(--portfolio-blue); outline-offset: 2px; }
+.timeline .controls > a { display: inline-flex; align-items: center; color: var(--portfolio-blue); font-size: .875rem; }
 .overview {
   display: flex;
   align-items: baseline;
@@ -36,6 +37,7 @@
 .overview details[open] { flex-basis: 100%; }
 .overview summary { cursor: pointer; }
 .resultCount { padding-top: .75rem; border-top: 1px solid var(--portfolio-border); }
+.timeline .empty { background: var(--portfolio-muted-surface); color: var(--portfolio-text); border-radius: 8px; padding: .65rem .8rem; line-height: 1.6; }
 .controls button, .more {
   min-height: 2.25rem; padding: .3rem .65rem; border-radius: .5rem; border: 1px solid var(--portfolio-border);
   background: var(--portfolio-surface-solid); color: var(--portfolio-text, var(--apple-text)); font: inherit;
@@ -88,10 +90,19 @@
 .latency summary { cursor: pointer; font-weight: 600; }
 .latency p { margin-top: .5rem; }
 .latency ol { max-height: 12rem; overflow: auto; padding-inline-start: 1.5rem; line-height: 1.7; }
-.latencyTable { overflow-x: auto; }
-.latencyTable table { width: 100%; border-collapse: collapse; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.latencyTable { overflow-x: auto; overscroll-behavior-inline: contain; }
+.latencyTable table { width: 100%; border-collapse: separate; border-spacing: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .latencyTable :is(th, td) { padding: .4rem .7rem; border-bottom: 1px solid var(--portfolio-border); text-align: right; }
-.latencyTable th:first-child { text-align: left; }
+.latencyTable th:first-child {
+  position: sticky;
+  inset-inline-start: 0;
+  min-width: min(30vw, 10rem);
+  max-width: min(36vw, 13rem);
+  white-space: normal;
+  text-align: left;
+  background: var(--portfolio-surface-solid);
+  border-inline-end: 1px solid var(--portfolio-border);
+}
 .coverage > ul { list-style: none; padding: 0; display: grid; gap: .65rem; }
 .coverage small { display: block; color: var(--portfolio-secondary); }
 .coverageSpans { list-style: none; padding: .25rem 0 0; display: flex; flex-wrap: wrap; gap: .25rem .75rem; }
@@ -100,7 +111,7 @@
   .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .filters label:last-child { grid-column: 1 / -1; }
   .panel, .timeline { scroll-margin-top: calc(44px + env(safe-area-inset-top)); }
-  .timeline .controls button, .timeline summary, .more, .ticker { min-height: 44px; }
+  .timeline .controls :is(button, a), .timeline summary, .more, .ticker { min-height: 44px; }
   .timeline summary { align-content: center; }
   .timeline .controls [data-select] { font-size: 16px; }
   .timeline .controls button { flex: 1 1 auto; }

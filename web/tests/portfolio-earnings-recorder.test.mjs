@@ -43,6 +43,10 @@ function recorder({ initialHistory = null, hydrated = true, blockedStorage = fal
       if (!slots[index]) slots[index] = { value: initial };
       return [slots[index].value, (value) => { slots[index].value = typeof value === "function" ? value(slots[index].value) : value; }];
     },
+    useRef(current) {
+      const index = cursor++;
+      return slots[index] ??= { current };
+    },
     useMemo(calculate, dependencies) {
       const index = cursor++;
       const previous = slots[index];
@@ -142,6 +146,101 @@ test("loads prior history before recording and waits for workspace holdings hydr
   await client.update({}, {});
   assert.equal(client.state.history.days[0].profit, 200, "clearing positions preserves previous days");
   assert.equal(client.state.history.days[1].status, "holdings_changed");
+  client.unmount();
+});
+
+test("visible minute ticks and page activation read remote finalization and withdrawal without a local quote or a write", async () => {
+  const now = new Date("2026-10-09T07:00:00Z");
+  const initialHistory = recordPortfolioEarnings({ version: 1, days: [] }, holdings, quotes, now, 1);
+  const final = { ...quotes["000001"], verifiedCloseDate: "2026-10-09", fetchedAt: now.toISOString() };
+  const close = recordPortfolioEarnings(initialHistory, holdings, { "000001": final }, now, 1);
+  const revoked = recordPortfolioEarnings(close, holdings, { "000001": { ...final, crossCheck: { status: "conflict" } } }, now, 1);
+  const doc = new EventTarget();
+  let remote = close;
+  let reads = 0;
+  let blocked = false;
+  const client = recorder({ initialHistory, environment: { document: doc }, storage: {
+    isAccountStorageKeyPending: key => blocked && key === "holdings",
+    async refreshAccountStorageKey(key) {
+      reads++;
+      assert.equal(key, earningsStorageKey);
+      client.stored.set(key, serializeEarningsHistory(remote));
+      return true;
+    },
+  } });
+  await client.flush();
+  await client.update(holdings, {});
+  doc.hidden = true;
+  await client.tick();
+  doc.hidden = false;
+  blocked = true;
+  await client.tick();
+  assert.equal(reads, 0);
+  blocked = false;
+  doc.dispatchEvent(new Event("visibilitychange"));
+  doc.dispatchEvent(new Event("visibilitychange"));
+  await client.flush();
+  assert.equal(reads, 1);
+  assert.deepEqual(client.state.history, close);
+  remote = revoked;
+  await client.tick();
+  assert.deepEqual(client.state.history, revoked);
+  assert.equal(reads, 2);
+  assert.equal(client.writes.length, 0);
+  client.unmount();
+  doc.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(reads, 2);
+});
+
+test("a focus read cannot overwrite a pending edit or publish another account's history", async () => {
+  const events = new EventTarget();
+  const initialHistory = recordPortfolioEarnings({ version: 1, days: [] }, holdings, quotes, new Date("2026-10-09T07:00:00Z"));
+  let release;
+  let userId = "first";
+  let pending = false;
+  const client = recorder({ initialHistory, storage: {
+    isAccountStorageKeyPending: key => pending && key === "holdings",
+    getAccountStorageStatus: () => ({ userId }),
+    refreshAccountStorageKey: () => new Promise(resolve => { release = resolve; }),
+  }, environment: { window: Object.assign(events, { setInterval: () => 1, clearInterval() {} }) } });
+  await client.flush();
+  await client.update(holdings, {});
+  client.stored.set(earningsStorageKey, JSON.stringify({ version: 1, days: [] }));
+  events.dispatchEvent(new Event("focus"));
+  pending = true;
+  release(true);
+  await client.flush();
+  assert.deepEqual(client.state.history, initialHistory);
+  pending = false;
+  events.dispatchEvent(new Event("focus"));
+  userId = "second";
+  release(true);
+  await client.flush();
+  assert.deepEqual(client.state.history, initialHistory);
+  assert.deepEqual(client.writes, []);
+  client.unmount();
+});
+
+test("a failed or malformed refresh keeps the last readable calendar until recovery", async () => {
+  const initialHistory = recordPortfolioEarnings({ version: 1, days: [] }, holdings, quotes, new Date("2026-10-09T07:00:00Z"));
+  let response;
+  const client = recorder({ initialHistory, storage: { async refreshAccountStorageKey(key) {
+    if (!response) throw new Error("offline");
+    client.stored.set(key, response);
+    return true;
+  } } });
+  await client.flush();
+  await client.update(holdings, {});
+  await client.tick();
+  assert.match(client.state.storageWarning, /暂时无法核对账户收益/);
+  response = "{";
+  await client.tick();
+  assert.match(client.state.storageWarning, /格式异常/);
+  assert.deepEqual(client.state.history, initialHistory);
+  response = serializeEarningsHistory(initialHistory);
+  await client.tick();
+  assert.equal(client.state.storageError, false);
+  assert.deepEqual(client.writes, []);
   client.unmount();
 });
 

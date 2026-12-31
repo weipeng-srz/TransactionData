@@ -69,6 +69,7 @@ export async function monitorService(request: Request, env: MonitorEnv) {
     }
     if (!params.size) return reply(await planMonitor(db, user, now));
     if (params.size !== 1) return bad();
+    if (params.get("recover") === "1") return reply(await planMonitor(db, user, now, true));
     const key = params.get("stock");
     const scan = params.get("scan");
     const notice = params.get("notified");
@@ -76,7 +77,8 @@ export async function monitorService(request: Request, env: MonitorEnv) {
     const close = params.get("close");
     const stock = parseStockRoute(key);
     if (close === "CN" || close === "US") return reply(await finalizeMonitorEarnings(db, user, close, now));
-    if (key && stock && stockStorageKey(stock) === key) await capturePosition(db, user, key, request.signal);
+    if (key && stock && stockStorageKey(stock) === key)
+      return reply({ ok: true, capture: await capturePosition(db, user, key, request.signal) });
     else if (validTurnoverCode(turnover)) await captureTurnover(db, user, turnover, request.signal);
     else if (scan === "CN" || scan === "US") await captureCandidates(db, user, scan, request.signal);
     else if (notice && notice.length < 100) {

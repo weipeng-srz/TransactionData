@@ -4,6 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import KlineViewportControls from "./KlineViewportControls";
 import {
   bindKlineWheelGuard,
+  cancelKlineDrag,
   getKlineWheelIntent,
   klineRangeLength,
   normalizeKlineRange,
@@ -188,6 +189,7 @@ function MarketChart({
     y: number;
     from: number;
     to: number;
+    lastRange: Props["range"];
     pointerId: number;
     pointerType: string;
     intent: KlineDragIntent;
@@ -852,6 +854,7 @@ function MarketChart({
         tabIndex={0}
         style={{ touchAction: "pan-y pinch-zoom" }}
         onPointerDown={(event) => {
+          if (event.isPrimary === false || dragRef.current) return;
           if (event.pointerType === "mouse" && event.button !== 0) return;
           const intent = event.pointerType === "touch" ? "pending" : "horizontal";
           dragRef.current = {
@@ -859,6 +862,7 @@ function MarketChart({
             y: event.clientY,
             from: range.from,
             to: range.to,
+            lastRange: range,
             pointerId: event.pointerId,
             pointerType: event.pointerType,
             intent,
@@ -871,8 +875,8 @@ function MarketChart({
           }
         }}
         onPointerMove={(event) => {
+          if (dragRef.current ? dragRef.current.pointerId !== event.pointerId : event.pointerType === "touch") return;
           if (dragRef.current && layoutRef.current) {
-            if (dragRef.current.pointerId !== event.pointerId) return;
             if (dragRef.current.intent === "pending") {
               dragRef.current.intent = resolveKlineDragIntent(
                 event.clientX - dragRef.current.x,
@@ -887,12 +891,18 @@ function MarketChart({
             }
             if (dragRef.current.intent !== "horizontal") return;
             const candleDelta = Math.round((dragRef.current.x - event.clientX) / layoutRef.current.candleWidth);
-            onRangeChange(panKlineRange({ from: dragRef.current.from, to: dragRef.current.to }, candles.length, candleDelta));
+            const next = panKlineRange(dragRef.current, candles.length, candleDelta);
+            // Several pixels can map to one candle, especially at either boundary.
+            const last = dragRef.current.lastRange;
+            if (next.from === last.from && next.to === last.to) return;
+            dragRef.current.lastRange = next;
+            onRangeChange(next);
           } else {
             updateHover(event.clientX, event.clientY);
           }
         }}
         onPointerUp={(event) => {
+          if (dragRef.current?.pointerId !== event.pointerId) return;
           const gesture = dragRef.current;
           const pointerType = gesture?.pointerType;
           dragRef.current = null;
@@ -900,8 +910,8 @@ function MarketChart({
           if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
           if (pointerType !== "touch" || gesture?.intent === "pending") updateHover(event.clientX, event.clientY);
         }}
-        onPointerCancel={() => { dragRef.current = null; setIsDragging(false); }}
-        onLostPointerCapture={() => { dragRef.current = null; setIsDragging(false); }}
+        onPointerCancel={(event) => cancelKlineDrag(event.pointerId, dragRef, setIsDragging)}
+        onLostPointerCapture={(event) => cancelKlineDrag(event.pointerId, dragRef, setIsDragging)}
         onPointerLeave={(event) => {
           if (event.pointerType !== "touch" && !dragRef.current) {
             setHover(null);
@@ -937,6 +947,7 @@ function MarketChart({
         }}
         onDoubleClick={() => onRangeChange(rangeForLatest(candles.length, resetVisible))}
         onKeyDown={(event) => {
+          if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
           const inspect = (index: number) => {
             const layout = layoutRef.current;
             const x = layout ? layout.left + (index - range.from + 0.5) * layout.candleWidth : 0;

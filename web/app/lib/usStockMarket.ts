@@ -1,8 +1,10 @@
 import { providerOk, readProviderText } from "./boundedText.ts";
+import { dailyResponse } from "./dailyTransport.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { isUSStockSymbol, normalizeUSSymbol } from "./security.ts";
 import { resolveUSName } from "./usStockLookup.ts";
-import { adjustUSDailyRows, fetchUSActions } from "./usCorporateActions.ts";
+import { adjustUSDailyRows, fetchUSActionFile } from "./usCorporateActions.ts";
+import { usAmountOutOfRange } from "./usDailyAmount.ts";
 import { exchangeCorrections } from "./corporateActions.ts";
 import { dailyReviewSession } from "./holdingDailyLevels.ts";
 import { officialUSCloses, publicUSClose } from "./usCloseEvidence.ts";
@@ -103,7 +105,7 @@ export async function fetchUSHistory(code: string, days: number, signal?: AbortS
       const url = new URL(dailyEndpoint);
       url.searchParams.set("symbol", request.code);
       url.searchParams.set("___qn", "3");
-      const response = await fetch(url, {
+      const response = await dailyResponse(url, {
         headers: {
           Accept: "*/*",
           Referer: "https://finance.sina.com.cn/stock/usstock/",
@@ -208,37 +210,59 @@ async function fetchPublicClose(code: string, signal?: AbortSignal) {
 
 export async function fetchUSMarketCsv(input: unknown, signal?: AbortSignal): Promise<string> {
   const { code, days } = normalizeUSMarketRequest(input);
-  const [{ rows: original, captured, damage }, name, actions, closingFile, publicClose] = await Promise.all([
+  const [{ rows: original, captured, damage }, name, actionFile, closingFile, publicClose] = await Promise.all([
     fetchUSHistory(code, days, signal), resolveUSName(code, signal),
-    fetchUSActions(code, signal), fetchClosingFile(code, signal), fetchPublicClose(code, signal),
+    fetchUSActionFile(code, signal), fetchClosingFile(code, signal), fetchPublicClose(code, signal),
   ]);
   signal?.throwIfAborted();
+  const { actions } = actionFile;
   const actionDates = actions && new Set([...actions, ...exchangeCorrections(code)].map(action => action.date));
   const local = typeof process === "undefined" ? undefined : process.env?.US_OFFICIAL_CLOSES;
   const fileClock = exchangeClock("US");
   const notices = officialUSCloses(combineClosingFiles(local, closingFile), code, fileClock.date + " " + fileClock.time);
+  const session = dailyReviewSession("US", captured);
+  const delayed = exchangeClock("US", new Date(+captured - 20 * 60_000));
+  const needClose = !!session && session.date === original.at(-1)?.date && delayed.date + delayed.time >= session.date + session.closeTime
+    && publicClose?.date !== session.date && !notices.some(record => record.date === session.date);
   const { rows, supplements, provider, evidence, corrections, closing } =
-    await supplementUSHistory(code, days, original, damage, actionDates, signal, notices, captured);
+    await supplementUSHistory(code, days, original, damage, actionDates, signal, notices, captured, needClose);
   signal?.throwIfAborted();
   const adjustments = adjustUSDailyRows(rows, code, actions, evidence);
   const verifiedGaps = [...adjustments.values()].filter(item => item.gapVerified).length;
-  const pending = [...adjustments.values()].some(item => item.uncertain);
+  const gapSource = evidence?.provider ?? "东方财富";
+  const gapDetail = gapSource === "Robinhood + Stock Analysis"
+    ? "常规盘与拆股调整日K、复权收盘均核对且无权益变动" : "原始与前复权日K符合已知因子";
+  const unresolved = rows.filter(row => adjustments.get(row.date)?.uncertain);
+  // A missing file blocks adjusted research, even on a small move. It does
+  // not, by itself, identify a change to the owner's recorded share count.
+  const pending = !actions || unresolved.length > 0;
   const adjusted = [...adjustments.values()].some(item => item.factor !== 1);
   const basis = pending ? "新浪美股日K · 权益待核验" : adjusted ? "新浪美股日K · 前复权" : "新浪美股日K";
+  const inWindow = (item: { date: string }) => item.date >= rows[0].date && item.date <= rows.at(-1)!.date;
+  const noticesInWindow = exchangeCorrections(code).filter(inWindow);
+  const actionEvidence = [
+    "新浪美股复权", actionFile.status, `日线 ${rows[0].date} 至 ${rows.at(-1)!.date}`,
+    ...(actions?.length ? [`区间内源文件事件 ${actions.filter(inWindow).length} 项`] : []),
+    ...noticesInWindow.map(item => `${item.source} 更正 ${item.date}`),
+    ...(verifiedGaps ? [`${gapSource} 跳空复核 ${verifiedGaps} 日`] : []),
+    ...(unresolved.length ? [`待核 ${unresolved.length} 日，首日 ${unresolved[0].date} ${adjustments.get(unresolved[0].date)?.reason}`] : []),
+  ].join(" · ");
+  const amountFlags = new Set(rows.filter(usAmountOutOfRange).map(row => row.date));
   const contexts = rows.map(({ date, rawPriceDigits, amountEstimated }) => {
-    const { factor, action, uncertain, gapVerified } = adjustments.get(date)!;
+    const { factor, action, reason, gapVerified } = adjustments.get(date)!;
     const correction = corrections?.get(date);
     return ["#DAY", `交易日期=${date}`, `前复权因子=${factor}`,
       ...(supplements.has(date) ? [`日线来源=${provider}`] : []),
       ...(correction ? [`历史收盘补证=${JSON.stringify(correction)}`] : []),
-      ...(gapVerified ? ["跳空复核=东方财富原始与前复权日K符合已知因子"] : []),
+      ...(gapVerified ? [`跳空复核=${gapSource}${gapDetail}`] : []),
       ...(gapVerified && evidence?.archivedAt ? [`跳空存档时间=${evidence.archivedAt}`] : []),
+      ...(gapVerified && evidence?.basisThrough ? [`跳空复核基准日=${evidence.basisThrough}`] : []),
       ...(rawPriceDigits ? [`原始OHLC小数位=${rawPriceDigits}`] : []),
       ...(amountEstimated ? ["成交金额估算=1"] : []),
+      ...(amountFlags.has(date) ? ["成交金额越界=1"] : []),
       ...(action ? [`旧股派现=${action.cash}`, `新旧股比=${action.ratio}`, `权益来源=${action.source}`] : []),
-      ...(uncertain ? ["权益待核验=1"] : [])];
+      ...(reason ? ["权益待核验=1", `权益待核原因=${reason}`] : [])];
   });
-  const session = dailyReviewSession("US", captured);
   // A holding can predate this chart window. Keep earlier share-count changes
   // and ex-dates ahead of the latest bar without synthesizing a price or factor.
   const extra = new Map([...(actions ?? []), ...exchangeCorrections(code)].map(action => [action.date, action]));
@@ -262,10 +286,12 @@ export async function fetchUSMarketCsv(input: unknown, signal?: AbortSignal): Pr
     "时区=America/New_York",
     ...(supplements.size ? [`数据来源=新浪美股日K · ${provider}补充${supplements.size}日`] : []),
     `价格口径=${basis}`,
-    `复权源=${actions ? "新浪美股复权" : "未取得"}` + (verifiedGaps ? ` · 东方财富跳空复核${verifiedGaps}日` : ""),
+    `复权源=${actions ? "新浪美股复权" : "未取得"}` + (verifiedGaps ? ` · ${gapSource}跳空复核${verifiedGaps}日` : ""),
+    `权益核对=${actionEvidence}`,
     "成交数据级别=日K聚合",
     "成交时间精度=日线拆分展示",
-    "成交金额口径=上游日成交额按合成量拆分" + (rows.some(row => row.amountEstimated) ? "，缺失按原始收盘价×成交量估算" : ""),
+    "成交金额口径=上游日成交额按合成量拆分" + (rows.some(row => row.amountEstimated) ? "，缺失按原始收盘价×成交量估算" : "")
+      + (amountFlags.size ? `，${amountFlags.size} 日均价越界超过 0.1%，仅回测流动性按原始收盘价×成交量估算` : ""),
     `数据截止=${rows.at(-1)?.date ?? ""}`,
     `采集时间=${dailyClock.date} ${dailyClock.time}`,
     ...(official.length || secondary || closing || corrections?.size ? [`收盘证据采集时间=${evidenceAt}`] : []),

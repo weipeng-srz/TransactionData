@@ -544,3 +544,50 @@ test("lookup refuses compound identity fields and prefers the primary official n
     : new Response('var trendsight="Bank,11,000001,sz000001,Old Name;";'));
   assert.deepEqual(await lookupStockCandidates("Bank"), [{ code, name: "Bank" }]);
 });
+
+test("CN daily data retains prior history but excludes a pre-auction bar until 09:25 Shanghai time", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(date + "T01:24:59Z") });
+  const prior = { ...validDay, day: "2026-08-14" };
+  mockHistory(t, [validDay, prior]);
+  const prices = async () => parseCsvRecords(await fetchRemoteMarketCsv(historyRequest))
+    .filter(row => /^\d{4}-/.test(row[0])).map(row => row[0]);
+  assert.deepEqual(await prices(), Array(4).fill(prior.day));
+  t.mock.timers.tick(1000);
+  assert.deepEqual(await prices(), [...Array(4).fill(prior.day), ...Array(4).fill(date)]);
+});
+
+test("CN factor evidence rejects foreign symbols, other adjustments, coerced dates and factors that serialize as zero", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: fixed });
+  let source;
+  t.mock.method(globalThis, "fetch", async input => {
+    if (String(input).includes("qfq.js")) return new Response(source);
+    if (String(input).includes("getKLineData")) return Response.json([validDay]);
+    return new Response("", { status: 503 });
+  });
+  const factors = (id, d = "1900-01-01", f = 1) => "var " + id + " = " + JSON.stringify({ data: [{ d, f }] }) + ";";
+  for (source of [factors("SH600000qfq"), factors("sz000001hfq"), factors("SOXL_qfq"),
+    factors("sz000001qfq", ["1900-01-01"]), factors("sz000001qfq", undefined, "1e-13")]) {
+    await assert.rejects(fetchRemoteMarketCsv(historyRequest), /前复权因子/);
+  }
+  source = factors("SZ000001qfq", "1900-01-01", "1.25") + " /* signature */";
+  assert.match(await fetchRemoteMarketCsv(historyRequest), /前复权因子=1\.2500000000/);
+});
+
+test("explicit factor identities must match at file and event level even without a symbol wrapper", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: fixed });
+  let payload;
+  t.mock.method(globalThis, "fetch", async input => {
+    if (String(input).includes("qfq.js")) return Response.json(payload);
+    if (String(input).includes("getKLineData")) return Response.json([validDay]);
+    return new Response("", { status: 503 });
+  });
+  const row = { d: "1900-01-01", f: "9" };
+  for (payload of [{ symbol: "sh600000", data: [row] }, { code: "000001.SH", data: [row] },
+    { symbol: "sz000001", data: [{ ...row, symbol: "sh600000" }] },
+    { data: [{ ...row, code: "600000" }] }]) {
+    await assert.rejects(fetchRemoteMarketCsv(historyRequest), /前复权因子证券代码/);
+  }
+  for (payload of [{ data: [row] }, { code, data: [{ ...row, symbol: "000001.SZ" }] }]) {
+    assert.match(await fetchRemoteMarketCsv(historyRequest), /前复权因子=9\.0000000000/);
+  }
+});

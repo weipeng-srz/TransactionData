@@ -24,6 +24,9 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
   const [error, setError] = useState<{ field?: string; message: string } | null>(null);
 
   useEffect(() => { if (user) router.replace(next); }, [user, next, router]);
+  useEffect(() => {
+    if (error && !error.field && !busy) document.querySelector<HTMLElement>("#auth-error")?.focus();
+  }, [error, busy]);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -101,6 +104,7 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
           const name = event.target.name;
           if (error && (!error.field || name === error.field || (name === "password" && error.field === "passwordConfirmation"))) setError(null);
         }}>
+          {error && !error.field && <p id="auth-error" className={styles.error} role="alert" tabIndex={-1}>{error.message}</p>}
           {isRegister && <div className={styles.field}>
             <label htmlFor="auth-name">昵称</label>
             <input id="auth-name" name="displayName" autoComplete="nickname" placeholder="如何称呼你" required maxLength={40}
@@ -108,7 +112,8 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
               aria-invalid={error?.field === "displayName"} aria-describedby={error?.field === "displayName" ? "auth-error" : undefined} />
             {feedback("displayName")}
           </div>}
-          <label className={styles.field}>登录邮箱<input type="email" name="email" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="name@example.com" required maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} disabled={busy} /></label>
+          <label className={styles.field}>登录邮箱<input type="email" name="email" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="name@example.com"
+            required maxLength={254} pattern=".+@.+[.].+" title="请输入完整邮箱，如 name@example.com" value={email} onChange={(event) => setEmail(event.target.value)} disabled={busy} /></label>
           <div className={styles.field}>
             <label htmlFor="auth-password">密码</label>
             <div className={styles.passwordInput}>
@@ -131,7 +136,6 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
               aria-invalid={error?.field === "passwordConfirmation"} aria-describedby={error?.field === "passwordConfirmation" ? "auth-error" : error?.field === "password" ? undefined : "password-help"} />
             {feedback("passwordConfirmation")}
           </div>}
-          {error && !error.field && <p className={styles.error} role="alert">{error.message}</p>}
           <button className={styles.primaryButton} type="submit" disabled={busy}>{busy ? (isRegister ? "正在创建账号…" : "正在登录…") : (isRegister ? "创建账号并登录" : "登录")}</button>
         </form>
         <p className={styles.switchMode}>{isRegister ? "已经有账号？" : "还没有账号？"}<Link href={`/${isRegister ? "login" : "register"}${next !== "/" ? `?next=${encodeURIComponent(next)}` : ""}`}>{isRegister ? "去登录" : "创建账号"} <span aria-hidden="true">→</span></Link></p>

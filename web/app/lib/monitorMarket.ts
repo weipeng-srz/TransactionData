@@ -7,7 +7,7 @@ import { captureMinuteBook, fetchDistributionDay, type DistributionDay } from ".
 import { POST as cnRealtime } from "../api/realtime-market/route.ts";
 import { POST as usRealtime } from "../api/us-stock-realtime/route.ts";
 import { applyPortfolioSnapshot, currentMinuteSignals } from "../features/portfolio/quoteSnapshot.ts";
-import { reviewPortfolioPrices } from "../features/portfolio/reviewPrices.ts";
+import { earningsView, reviewPortfolioPrices } from "../features/portfolio/reviewPrices.ts";
 import { describePortfolioFeeds } from "../features/portfolio/portfolioFeedStatus.ts";
 import { annotateMinuteObservation } from "../features/portfolio/holdingRowEvidence.ts";
 import type { PortfolioQuote } from "../features/portfolio/types.ts";
@@ -22,7 +22,7 @@ import { sharedDaily } from "./marketSnapshotCache.ts";
 import { marketCadence } from "./marketCadence.ts";
 import { isUSExtendedSession } from "./usMinuteSession.ts";
 import { fetchUSSessionTrade } from "./usSessionTrade.ts";
-import { equitySessionClose, previousEquitySessions } from "./equitySessions.ts";
+import { equitySessionClose, needsCnCloseMinute, previousEquitySessions } from "./equitySessions.ts";
 import { exchangeClock, hasQuotePrice, provisionalProfitReason, sessionHoldingProfit, staleTradingQuote, unresolvedQuoteConflict,
   type QuoteEvidence } from "./quoteEvidence.ts";
 import { buildSignalObservation, type SignalObservation } from "./holdingSignalTimeline.ts";
@@ -156,27 +156,32 @@ export function evaluateHolding(stock: StockHolding, snapshot: SharedRealtimeSna
     if (observation) observations.push(observation);
   }
   const attribution = positionDayEvidence(stock, view.date);
-  const profit = attribution.issue ? null : sessionHoldingProfit(stock, view);
-  const profitIssue = view.priceReview?.issue || attribution.issue || provisionalProfitReason(view)
+  const earnings = earningsView(view);
+  const profit = attribution.issue ? null : sessionHoldingProfit(stock, earnings);
+  const profitIssue = earnings.priceReview?.issue || attribution.issue || provisionalProfitReason(earnings)
     || (profit == null ? "缺少已核验的交易日盈亏依据" : undefined);
   const last = quote.minuteCandles?.at(-1);
   return {
     observations,
     snapshot: {
       risk: monitorRiskEvidence(view),
-      earnings: closeEvidence(view, market, now),
+      earnings: closeEvidence(earnings, market, now),
+      closeMinutePending: market === "CN" && quote.realtimeFetch === "ready" && !close.conflict
+        && needsCnCloseMinute(quote, now) || undefined,
       date: quote.date, time: quote.time, fetchedAt: quote.fetchedAt, price: view.price, rawPrice: quote.price, quoteKind: quote.quoteKind,
       usExtended: quote.usExtended,
       previousClose: view.previousClose, changePct: view.changePct, volume: quote.volume, source: quote.source,
       profit: profitIssue ? null : profit, estimatedProfit: profitIssue ? profit : null, profitIssue, attribution,
       quality: {
         valuation: hasQuotePrice(view) ? "verified" : "unavailable",
-        dayProfit: !hasQuotePrice(view) || attribution.issue ? "unavailable" : profitIssue ? "provisional" : "verified",
+        dayProfit: profit == null ? "unavailable" : profitIssue ? "provisional" : "verified",
         minute: feeds.minute.state, continuous, book: book ? "observed" : "unavailable",
         minuteSignal: observations.some(row => row.period === "1m"), dailySignal: observations.some(row => row.period === "1d"),
         issues,
       },
       evidence: {
+        valuation: view.valuationProof,
+        dayProfit: view.returnQuote?.proof,
         distribution: market === "US" ? distributionEvidence(stock, view, now, close.verified ? close.date : "", !profitIssue) : undefined,
         feeds, book, crossCheck: quote.crossCheck, close: { verified: close.verified, conflict: close.conflict, reason: close.reason,
           dailyPrice: daily?.history.bars.get(quote.date)?.close, minutePrice: last?.close },

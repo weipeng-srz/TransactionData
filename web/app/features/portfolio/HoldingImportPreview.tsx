@@ -37,6 +37,10 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
   const unexplained = Object.keys(changes.updates).filter(key => holdings[key]?.shares !== changes.updates[key].shares);
   const overwrites = plan.rows.filter(row => row.action === "更新").map(row => row.key);
   const unchanged = !plan.changeCount && !changes.watch.length;
+  const changeSummary = [
+    plan.changeCount && `持仓变更 ${plan.changeCount} 只`,
+    changes.watch.length && `自选新增 ${changes.watch.length} 只`,
+  ].filter(Boolean).join(" · ");
   const needsReview = !unchanged && (plan.closed.length > 0 || overwrites.length > 0 || !coverage.complete);
   const locked = !active || pending || busy || stale;
   const title = useRef<HTMLHeadingElement>(null);
@@ -94,7 +98,7 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
         {selection.alsoWatch ? " · 同时加入自选时展示全部记录" : " · 不改变勾选结果"}</span>
     </div>}
     <div className={styles.importRows} role="region" aria-label="逐项核对持仓差异" tabIndex={0}>
-      {plan.rejected.map((message, index) => <p key={index}>{message}</p>)}
+      {plan.rejected.map((message, index) => <p key={index} className={preview.rejected}>{message}</p>)}
       {visibleRows.map(({ key, stock, previous, holding, action, difference }) => <div key={key} className={preview.row} data-action={difference}>
         <label>
           <input type="checkbox" checked={action !== "跳过"} disabled={locked} onChange={() => toggle("skipped", key)} />
@@ -125,7 +129,7 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
         </div>)}
       </> : null}
     </div>
-    <label className={styles.alsoWatch}>
+    <label className={`${styles.alsoWatch} ${preview.watch}`}>
       <input type="checkbox" disabled={locked} checked={selection.alsoWatch} onChange={(event) => {
         if (event.target.checked) setDifferencesOnly(false);
         setSelection({ ...selection, alsoWatch: event.target.checked });
@@ -160,7 +164,7 @@ export default function HoldingImportPreview({ csv, filename, holdings, watchlis
         <button type="button" disabled={unchanged || locked || plan.overCapacity || (needsReview && !acknowledged)}
           onClick={() => { setError(""); void onCommit(changes).catch((reason) => setError(reason instanceof Error ? reason.message : "无法提交，请重新核对。")); }}>
           {busy ? "正在核对服务器…" : pending ? "等待持仓同步" : unchanged ? "无待提交变更" :
-            `确认导入 · 持仓变更 ${plan.changeCount} 只 · 自选新增 ${changes.watch.length} 只`}
+            `确认导入 · ${changeSummary}`}
         </button>}
       <button type="button" disabled={busy} onClick={onCancel}>取消导入</button>
     </div>

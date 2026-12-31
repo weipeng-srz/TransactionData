@@ -291,6 +291,38 @@ test("price evidence opens in its own row and spans the visible columns in both 
   assert.equal(detail(page.render(), id), null);
 });
 
+test("candidate lookup keeps the original ranks and full tracking list across markets", async context => {
+  const page = pageHarness();
+  const feed = await pagePayload(context, "US");
+  const first = { ...feed.opportunities[0], name: "Alpha", score: 85, strategies: ["今日精选"] };
+  const second = { ...first, symbol: "BETA", name: "模拟设备", score: 80 };
+  page.set("feeds", { US: { ...feed, opportunities: [first, second] }, CN: { ...feed, market: "CN", opportunities: [{ ...first, market: "CN", currency: "CNY", symbol: "600000" }] } });
+  page.set("market", "US");
+  page.set("loadingMarket", null);
+  const search = () => findElement(page.render(), item => item.props?.type === "search");
+  const button = text => findElement(page.render(), item => item.type === "button" && elementText(item) === text);
+  const row = key => findElement(page.render(), item => item.props?.["data-candidate-key"] === key);
+  search().props.onChange({ target: { value: "  ｂEtＡ " } });
+  assert.equal(row("US:AAPL"), null);
+  assert.match(elementText(row("US:BETA")), /^#2/);
+  const mobile = findElement(page.render(), item => item.type?.name === "MobileOpportunityCard");
+  assert.equal(mobile.props.rank, 2);
+  const validation = findElement(page.render(), item => item.type === "CandidateValidation" && item.props.feed);
+  assert.deepEqual(Array.from(validation.props.stocks, item => item.symbol), ["AAPL", "BETA"]);
+  search().props.onChange({ target: { value: "设备" } });
+  assert.ok(row("US:BETA"));
+  button("A股").props.onClick();
+  assert.equal(search().props.value, "");
+  button("美股").props.onClick();
+  assert.equal(search().props.value, "设备");
+  search().props.onChange({ target: { value: "无匹配" } });
+  assert.equal(row("US:BETA"), null);
+  assert.match(elementText(page.render()), /没有匹配的候选/);
+  button("恢复默认").props.onClick();
+  assert.equal(search().props.value, "");
+  assert.ok(row("US:AAPL"));
+});
+
 test("expanding focuses the first new candidate and collapsing restores the original pager position", async context => {
   const feed = await pagePayload(context, "US");
   const opportunities = Array.from({ length: 64 }, (_, index) => ({

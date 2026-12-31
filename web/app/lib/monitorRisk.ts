@@ -4,7 +4,7 @@ import { marketCadence } from "./marketCadence.ts";
 import type { MonitorRow, PositionRow } from "./monitorStore.ts";
 import { marketOf, stockStorageKey } from "./security.ts";
 
-// Persist just enough of this reviewed view for both windows. The current
+// Persist just enough of this reviewed view for all windows. The current
 // incomplete session may occupy the 122nd slot. Keep O/H/L and raw precision
 // because independent US close checks use them even for historical returns.
 export function monitorRiskEvidence(view: RiskQuote) {
@@ -14,6 +14,7 @@ export function monitorRiskEvidence(view: RiskQuote) {
     .map(b => [b.date, b.open, b.high, b.low, b.close, b.volume, b.factor, b.rawPriceDigits] as const);
   return {
     version: 1, code, dailyFetch, dailyHistoryRetained, verifiedCloseDate, retainedClose,
+    open: view.open, high: view.high, low: view.low, volume: view.volume,
     priceReview, profitPending, realtimeFetch, quoteRefreshFailed,
     history: dailyHistory && bars ? { ...dailyHistory, bars } : undefined,
   };
@@ -22,7 +23,7 @@ export function monitorRiskEvidence(view: RiskQuote) {
 type Snapshot = Pick<RiskQuote, "date" | "time" | "price" | "previousClose" | "source" | "quoteKind" | "fetchedAt"> & {
   risk?: ReturnType<typeof monitorRiskEvidence>;
   evidence: Pick<RiskQuote, "crossCheck">;
-  quality: { valuation: string };
+  quality: { valuation: string; issues?: string[] };
 };
 
 function readQuote(row: MonitorRow, stock: StockHolding, now: Date): RiskQuote | string {
@@ -33,8 +34,10 @@ function readQuote(row: MonitorRow, stock: StockHolding, now: Date): RiskQuote |
   if (snapshot.risk?.version !== 1) return "等待后台采集风险样本";
   const { risk, evidence, quality, date, time, price, previousClose, source, quoteKind, fetchedAt } = snapshot;
   const { history, ...checks } = risk;
-  if (quality.valuation !== "verified") {
-    if (evidence.crossCheck?.status === "conflict") return "多源行情冲突";
+  if (quality.issues?.includes("报价时点倒退")) return "报价时点倒退";
+  // Keep the conflict attached. markIssue rejects it unless a separate
+  // regular close passes every risk-only check on the same series.
+  if (quality.valuation !== "verified" && evidence.crossCheck?.status !== "conflict") {
     return risk.priceReview?.issue || "盯盘估值待核验";
   }
   if (risk.code !== stock.code || !fetchedAt || !(Date.parse(fetchedAt) <= Date.parse(row.captured_at))) {
@@ -93,14 +96,17 @@ export async function readMonitorRisk(db: D1Database, user: string, now: Date, s
       historyObservedAt: quote?.dailyHistory?.observedAt || null,
     };
   }
-  const windows = ([60, 120] as const).map(days => ({
+  const windowFor = (days: 20 | 60 | 120) => ({
     days,
     groups: buildPortfolioRisk(holdings, quotes, quotes, days, now).map(({ rows, excluded, ...group }) => ({
       ...group, included: rows.length,
-      rows: rows.map(({ key, code, name, weight, varianceShare, retained }) =>
-        ({ key, code, name, weight, varianceShare, retained, ...evidence(key) })),
+      rows: rows.map(({ key, code, name, weight, varianceShare, retained, proof }) =>
+        ({ key, code, name, weight, varianceShare, retained, ...(proof ? { proof } : {}), ...evidence(key) })),
       excluded: excluded.map(item => ({ ...item, reason: issues.get(item.key) ?? item.reason, ...evidence(item.key) })),
     })),
-  }));
-  return { asOf: now.toISOString(), holdingsRevision: book?.revision ?? 0, holdings: active.length, windows };
+  });
+  // Preserve the order and membership of the existing research series.
+  const windows = [windowFor(60), windowFor(120)];
+  return { asOf: now.toISOString(), holdingsRevision: book?.revision ?? 0, holdings: active.length,
+    windows, shortWindow: windowFor(20) };
 }

@@ -1,4 +1,5 @@
 import { providerOk, readProviderText } from "./boundedText.ts";
+import { dailyResponse } from "./dailyTransport.ts";
 import { lookupStock } from "./stockLookup.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { cnStockVenue, marketNumber as finiteNumber, matchesCnSeries, parseCnStockCode, validCnPrices, validMarketDay } from "./cnMarketValidation.ts";
@@ -159,7 +160,7 @@ async function fetchKlines(symbol: string, days: number, signal?: AbortSignal) {
   // Attribute the observation to the K-line body, before parsing or waiting
   // for name, capital and adjustment lookups that might straddle the close.
   const fetchedAt = new Date().toISOString();
-  const today = exchangeClock("CN", new Date(fetchedAt)).date;
+  const { date: today, time } = exchangeClock("CN", new Date(fetchedAt));
   const start = body.indexOf("[");
   const end = body.lastIndexOf("]");
   if (start < 0 || end <= start) throw new Error("行情服务返回了异常内容");
@@ -171,11 +172,14 @@ async function fetchKlines(symbol: string, days: number, signal?: AbortSignal) {
   }
   if (!Array.isArray(value)) throw new Error("行情服务返回了异常内容");
   const seen = new Set<string>();
-  const rows = value.map((item) => {
+  const rows = value.flatMap((item) => {
     if (!item || typeof item !== "object") throw new Error("日 K 记录不完整");
     const row = item as KlineRow;
     if (!matchesCnSeries(row, symbol)) throw new Error("日 K 证券代码不匹配");
     const date = typeof row.day === "string" ? row.day : "";
+    // A provider can publish today's placeholder before the opening auction
+    // matches. It is not a trade and must not displace the previous close.
+    if (date === today && time < "09:25:00") return [];
     const open = finiteNumber(row.open);
     const high = finiteNumber(row.high);
     const low = finiteNumber(row.low);
@@ -187,7 +191,7 @@ async function fetchKlines(symbol: string, days: number, signal?: AbortSignal) {
     if (open == null || high == null || low == null || close == null || !validCnPrices(open, high, low, close)
       || volume == null || !Number.isSafeInteger(volume) || volume < 0) throw new Error(`${date} 日 K 价格或成交量异常`);
     seen.add(date);
-    return { date, open, high, low, close, volume };
+    return [{ date, open, high, low, close, volume }];
   }).sort((left, right) => left.date.localeCompare(right.date));
   return { rows, fetchedAt };
 }
@@ -199,16 +203,24 @@ async function fetchFactors(symbol: string, signal?: AbortSignal): Promise<Facto
   const start = body.indexOf("{");
   const end = body.lastIndexOf("}");
   if (start < 0 || end <= start) throw new Error("前复权因子服务返回了异常内容，无法确认价格口径");
-  const declared = body.slice(0, start).match(/\b((?:sh|sz)\d{6})qfq\s*=\s*$/)?.[1];
-  if (declared && declared !== symbol) throw new Error("前复权因子证券代码不匹配");
-  const payload = JSON.parse(body.slice(start, end + 1)) as { total?: unknown; data?: Array<{ d?: unknown; f?: unknown }> };
+  // Anonymous wrappers are allowed. Validate any identity within the JSON
+  // independently, even when the wrapper itself names the correct security.
+  const prefix = body.slice(0, start).trim();
+  const declared = prefix.match(/^(?:(?:var|let|const)\s+)?(\w+)\s*=$/)?.[1].toLowerCase();
+  if (prefix && declared !== "factor" && declared !== symbol + "qfq") throw new Error("前复权因子证券代码或口径不匹配");
+  type Identity = { code?: unknown; symbol?: unknown };
+  const payload = JSON.parse(body.slice(start, end + 1)) as Identity & {
+    total?: unknown; data?: Array<Identity & { d?: unknown; f?: unknown }>;
+  };
+  if (!matchesCnSeries(payload, symbol)) throw new Error("前复权因子证券代码不匹配");
   if (!Array.isArray(payload.data)) throw new Error("前复权因子服务缺少数据，无法确认价格口径");
   if (payload.total !== undefined && finiteNumber(payload.total) !== payload.data.length) throw new Error("前复权因子数量不完整");
   const seen = new Set<string>();
   return payload.data.map((item) => {
-    const date = String(item?.d ?? "");
+    if (item && !matchesCnSeries(item, symbol)) throw new Error("前复权因子证券代码不匹配");
+    const date = item?.d;
     const factor = finiteNumber(item?.f);
-    if (!validMarketDay(date) || seen.has(date) || factor == null || factor <= 0) {
+    if (typeof date !== "string" || !validMarketDay(date) || seen.has(date) || factor == null || Number(factor.toFixed(10)) <= 0) {
       throw new Error("前复权因子数据不完整，无法确认价格口径");
     }
     seen.add(date);
@@ -264,7 +276,7 @@ async function safeFetchText(endpoint: string | URL, referer: string, signal?: A
   const deadline = createRequestDeadline(signal, 14_000);
   try {
     return await deadline.run(async () => {
-      const response = await fetch(endpoint, {
+      const response = await dailyResponse(endpoint, {
         cache: "no-store",
         headers: { Accept: "application/json,text/javascript,*/*;q=0.8", Referer: referer, "User-Agent": "Mozilla/5.0 (compatible; TickLens/2.0)" },
         signal: deadline.signal,

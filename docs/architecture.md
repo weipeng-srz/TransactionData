@@ -45,13 +45,15 @@ flowchart LR
 
 ### 个股研究
 
+[交易所时钟](../web/app/lib/quoteEvidence.ts)每市场最多保留 64 个 UTC 秒的格式化结果，新鲜度仍按原始时刻判断。[日历](../web/app/lib/equitySessions.ts)复用范围内的有效日期结果，每市场保留最近使用的 16 个参考日窗口并返回数组副本。时钟和日历缓存不含账户、持仓或行情。网络层的首次连接、正文与总时限见[日线连接](data-sources.md#日线连接与响应体)。
+
 1. [app/page.tsx](../web/app/page.tsx) 的 `resolveStockQuery` 识别名称或代码，根据请求端点核对返回的市场、币种和指定证券。[security.ts](../web/app/lib/security.ts) 规范化市场身份。[cnMarketValidation.ts](../web/app/lib/cnMarketValidation.ts) 供沪深行情、新闻、成交明细等适配器核对交易所标记、代码、日期和价量。指数基准使用单独的 `kind: "index"` 分支。
 2. `fetchStockData` 并行加载历史行情 CSV、新闻 CSV 和基本面 JSON，各区域独立核对证券并报告结果。证券识别、三路请求、重试、响应体和缓存读取共用 15 秒。[requestDeadline.ts](../web/app/lib/requestDeadline.ts) 在上游忽略取消时也能结束等待。超时保留已成功区域，切股或卸载时通过 `AbortController` 和请求版本隔离迟到结果。
 3. `parseMarketCsv` → `aggregateCandles` → 指标/研究模型 → 图表与研究组件。美股 CSV 由 [usStockMarket.ts](../web/app/lib/usStockMarket.ts) 合并日线和权益信息。保留原始价格序列供 [收盘复核](../web/app/lib/dailyCloseReview.ts) 使用，复权序列供图表使用。[新闻解析](../web/app/lib/news.ts)在汇总情绪前归并事件，[事件卡](../web/app/lib/newsEvents.ts)展示各来源和披露阶段。[预测](../web/app/lib/predictionNews.ts)按截点从原报道重做归并。
 4. 个股与组合共用 [realtimeFeed.ts](../web/app/lib/realtimeFeed.ts) 的报价和分钟快照。[realtimeDailyCandle.ts](../web/app/lib/realtimeDailyCandle.ts)、[closedMarketDay.ts](../web/app/lib/closedMarketDay.ts) 合并沪深日 K。组合的 [reviewPrices.ts](../web/app/features/portfolio/reviewPrices.ts) 从原始报价和持仓派生权益复核结果，不改写行情缓存。
 5. `requestBenchmark` 为基准及独立叠图分别设置 15 秒上限，含正文读取，且只接受请求代码对应的单证券 CSV。叠图与基准相同时复用数据。独立叠图也过滤待核验价格口径，并以请求时点判断日 K 是否已定稿。
 6. `signalEvidence.ts` 从分钟与日 K 生成信号明细。持仓与个股共用 `SignalInspection`，[minuteSignalContext.ts](../web/app/lib/minuteSignalContext.ts) 叠加多周期复核，不改原信号与时间线。个股 A 股分时面板另从 [levelOneFlow.ts](../web/app/lib/levelOneFlow.ts) 解析 L1 CSV，登录后可展开 [StockFlowEvidence.tsx](../web/app/components/StockFlowEvidence.tsx) 查询同刻量能与披露。
-7. [dailyFinality.ts](../web/app/lib/dailyFinality.ts) 保留基准和选股研究评分的日 K 定稿规则。个股和组合取得原始日 K 后还需核验独立收盘报价。个股收到常规收盘报价后刷新基准。V3 仅在个股日线手动启用，使用所选指数或 ETF 作为同步基准。持仓时间线、实时分钟图及选股继续使用默认规则。
+7. [dailyFinality.ts](../web/app/lib/dailyFinality.ts) 保留基准和选股研究评分的日 K 定稿规则。个股和组合取得原始日 K 后还需核验独立收盘报价。[基准与独立叠图](../web/app/lib/benchmarkRecovery.ts)按收盘时刻自主补取及有限退避。切换证券、市场或选择时终止旧请求。V3 仅在个股日线手动启用，使用所选指数或 ETF 作为同步基准。持仓时间线、实时分钟图及选股继续使用默认规则。
 8. 从组合进入个股时，`Home` 保留当前账户工作台及视图参数。[workspaceNavigation.ts](../web/app/lib/workspaceNavigation.ts) 记录持仓行或时间线条目的视口位置，返回时优先还原锚点，缺失时退回原滚动位置。切号、整页重载或外部链接不保证恢复。
 
 **手动恢复**　[个股工作区](../web/app/page.tsx)按以下范围发起请求，见[页面生命周期回归](../web/tests/stock-page-lifecycle.test.mjs)。
@@ -61,6 +63,8 @@ flowchart LR
 | 首次进入、切换证券或首载失败后重试 | 识别证券，加载该证券的日 K、新闻及适用的公司财务 |
 | 已加载同一证券，点「重试失败项」 | 复用已识别的市场和代码，仅重发状态为 `error` 的分支。成功结果和只读缓存保留原时间，新闻未失败时保留筛选 |
 | 点页头刷新 | 重新识别并加载各适用分支，同时触发实时报价。已有同证券报价请求时沿用，报价与三路查询独立计时 |
+
+[日线信号研究](bs-strategy-research.md)在解析源 CSV 时核对权益、股数和金额，聚合后只对历史窗口折算可核验的股数。主图与日线回测共用指标引擎。回测卡另取成交证据与全部预警路径。展开趋势面板才计算三组候选。冻结样本、资金组合和季度检验在 Node 离线执行，不进入客户端。
 
 ### 成交透视和研究复算
 
@@ -93,6 +97,8 @@ flowchart LR
 
 ### 行情缓存与重试
 
+[收盘分钟检查](../web/app/lib/equitySessions.ts)供公共缓存与[盯盘采集](../web/app/lib/monitorMarket.ts)共用。沪深当日盘后报价缺少有效收盘分钟时，缓存上限缩至 15 秒。首次缺证可在 30 秒后提前复采，详见[调度](local-monitor.md#监听和调度诊断)。
+
 - [组合轮询](../web/app/lib/portfolioRealtimePoller.ts)的沪深、美股和恢复可见刷新共用一个先进先出队列。单个轮询器同时最多查 8 只，在途和排队中的同一证券只占一位，取消时清空队列。慢源会延长大组合整轮耗时，各证券按完成顺序更新。个股查询和日 K 队列独立。
 - [页面共享报价](../web/app/lib/realtimeFeed.ts)对网络错误和临时 HTTP 错误最多补试两次，分别等待 250、500 毫秒。429 或带 `Retry-After` 的 408、500、502、503、504 按证券暂停，接受秒数或 GMT 日期，缺失或无效时默认 15 秒。最多保存 256 条暂停记录，切走页面不会提前解除同一实例内的暂停。
 - [Worker 公共报价](../web/app/lib/marketSnapshotCache.ts)写入时同时比较采集时刻与[报价证据](../web/app/lib/quoteEvidence.ts)。后采集的旧成交不能覆盖或续期已有记录。沪深收盘重新核验保留原有例外。该检查只控制缓存写入，各调用方仍需核对本次直接响应。
@@ -100,6 +106,7 @@ flowchart LR
 - [页面时段调度](../web/app/lib/marketCadence.ts)按市场分开计算，组合盘中 15 秒，个股交易中 10 秒，交易时段报价失败或分钟异常约 3 秒重试，恢复前台时复查。收盘核对期 15 秒，盘前盘后和夜盘等 60 秒，其余休市与午休 5 分钟，临近开盘或午间复市缩短等待。美股常规盘外单独的分钟异常不加快报价刷新。
 - 两市报价接口各自按 HTTP 请求隔离取消信号。服务端只有未传入信号的库内调用按证券合并在途报价。[沪深报价](../web/app/lib/realtimeMarket.ts)并行取新浪报价和分钟，每次上游请求含正文限 5 秒。报价失败或本轮有量分钟领先报价超过两分钟时尝试腾讯，仍可采用本轮取得的合格新浪分钟。仅分钟异常时可保留有效报价，另取东方财富分钟。报价主备均失败时，设置 `includeMinuteFallback` 的请求可单独返回当日分钟，标记 `quoteUnavailable`。
 - [报价交叉核验](quote-trade-verification.md)在沪深路由复用本轮新浪与腾讯或补查腾讯，在美股常规报价入口核对腾讯同分钟报价或同日原始日 K。额外预算分别为 1.5 和 1.9 秒。[服务端缓存](../web/app/lib/marketSnapshotCache.ts)不复用争议报价，未解除的冲突保留时点。前端共享快照、持仓计价、日 K 定稿、信号、候选和复盘报价同步检查。盯盘另保留核验记录，收益历史按证券保存争议时刻和采集时间，较旧证据不能覆盖。
+- [分时段图](us-session-charts.md)在美股行情页按需加载，展开时通过访客可读的 [GET](../web/app/api/us-sessions/route.ts) 获取当前证券的公开 K 线。与常规分钟及账户快照分离。切股、切页、收起或隐藏标签时取消在途请求。
 - [美股路由](../web/app/api/us-stock-realtime/route.ts)并行请求[延时报价](../web/app/lib/usStockRealtime.ts)和[常规盘分钟](../web/app/lib/usMinuteMarket.ts)。主报价限 6 秒，失败时在报价总计 10 秒内尝试日 K 备用价。备用价须有相邻前一交易日的原始收盘，前一交易日起至本次可观测时点的日线不得有已识别的价量异常。备用价不生成盘中报价时刻，也不能充当独立收盘旁证。
 - 美股分钟在同一服务实例按证券缓存，通常复用 10 秒。常规盘或提前收盘结束至少一分钟后采集的历史缺口、零成交或[双源补缺](data-sources.md#美股价格权益与时段)序列，最多复用 5 分钟。下一交易日开盘后跳过前一交易日的缓存。并发写入比较交易日和主源采集时刻，迟到的补缺结果不能覆盖较新的分钟数据。
 - [美股分钟归档](../web/app/lib/usMinuteArchive.ts)在报价和分钟返回后单独等待 D1，打开、读取与写入合计最多 1.2 秒。归档失败或超时沿用本轮上游结果，调用方取消则中止。逾时返回的打开或读取操作不能再启动写入，已发起的写入不保证回滚。
@@ -147,8 +154,13 @@ flowchart LR
 
 ### 组合与复盘
 
+首页调用 `buildRiskCoverage`，和 `buildPortfolioRisk` 共用样本校验，仅完整报告计算组合贡献。持仓时间线通过 [TimelineReplay](../web/app/features/portfolio/TimelineReplay.tsx) 按需加载，面板卸载后忽略迟到模块。行情简报与工作台共用沪深旧价判定。
+
+- [成交预览](../web/app/features/portfolio/ExecutionPreview.tsx)在浏览器内解析增量文件，复用持仓流水和余额调整。确认后先重读持仓，交给 `useHoldingsSync.commit` 写入，逐项核对服务端回执。个人中心读取同一确认版本。日历存市场日归因摘要，不复制整份成交流水。
+- [常驻入口](../web/scripts/workbench.mjs)通过 Wrangler 程序接口禁用调试器，显式启动[本机探针](../web/scripts/workbench-health.mjs)，观察监听和业务 workerd 子进程及本机 HTTP。常驻[调度状态](../web/scripts/monitor-health.mjs)写到用户私有配置目录，Worker 离线时仍可查。恢复通过原 writer 鉴权，接口契约见[本机盯盘接口](data-formats.md#本机盯盘接口)。
+
 - [研究数字](research-evidence.md)从个股原始报价、日 K、财务证据复算。卡片与 Markdown 共用计算，版本由带导出时间的文件留存。
-- [风险贡献](portfolio-risk-contribution.md)在持仓页展开时，按币种从已复核报价和连续复权历史计算，同时读取最新日 K 的异议。无额外上游查询或持久化。
+- [风险贡献](portfolio-risk-contribution.md)在工作台顶部自动核对 60 日覆盖，持仓面板展开时可选 20、60、120 日。[历史收盘](us-history-coverage.md#axtc-独立风险历史)只供风险计算。另有凭据的本期常规收盘可在[账户估值](us-price-verification.md#风险窗口的独立收盘)中单独使用，保留原始行情与收益待核记录。两处均按币种从已复核报价和连续复权历史计算，同时读取最新日 K 的异议。无额外上游查询或持久化。
 - [事件复核](research-event-review.md)在打开时按代码查询现有报道和公告接口，本地按标题筛选。保存判定时将假设和选中引用写入原有账户复盘记录，兼容旧备份。
 
 - [PortfolioHome.tsx](../web/app/components/PortfolioHome.tsx) 的 `loadQuote` 并行加载日 K、共享行情、新闻和市场基准。新闻和基准各限 15 秒，基准按市场复用 5 分钟。仅页面接受的日 K 可更新公共缓存。日期倒退或沿用历史记录时，拒绝以本次响应发布评分或预测。
@@ -159,10 +171,11 @@ flowchart LR
 
 - [网页榜单](monitor-rankings.md)和[同刻预热](monitor-turnover.md)走现有登录会话，独立于本机 reader。[复盘联查](trade-intel.md)只读取部署方预先绑定的私网日志页，不转发用户 Cookie，确认前仅在浏览器内存预览。无参数 `HEAD /api/trade-intel` 仅核对登录账户与配置，GET 才读取来源。
 - [迁移 0008](../web/drizzle/0008_monitor.sql)新增 `monitor_snapshots`（心跳、行情、候选及待投递批次）、`signal_receipts`（账户和批次唯一）、`signal_transport_keys`（每账户浏览器传输密钥）和 `signal_notices`（每事件首次系统回执）。批次回执和信号入库同事务。通知只改变分页版本，回放仍按原始修订读取。浏览器 IndexedDB 仅存临时密文，个人状态仍由账户库提供。
+- [迁移 0010](../web/drizzle/0010_signal_confirmation_window.sql)为盯盘提醒按账户、周期、首次确认时刻建立复合索引。每轮只查询两分钟时间窗，按市场复用当轮交易时钟。
 - [迁移 0009](../web/drizzle/0009_monitor_earnings.sql)新增 `monitor_earnings`，按账户、市场、交易日和持仓修订保存收益观察。同一持仓版本可随核验结果修正。[后台收盘任务](../web/app/lib/monitorEarnings.ts)独立于浏览器，由 writer 按市场触发，按交易所当地时间限定当日收盘后。D1 批次复核持仓修订、日历修订和快照采集时刻，原子更新 `ticklens.portfolio-earnings.v1` 与归档。网页先写入的已核验或已撤销记录也按原版本保留。reader 通过 `closeObservations` 读取最近 20 条，历史缺口不从当前余额倒推。
 - 持仓工作区提交实际评估过的分钟 K 和日 K 至[持仓信号接口](../web/app/api/holding-signals/route.ts)，由 D1 保存采集覆盖、时间线和已读进度。[时间线钩子](../web/app/features/portfolio/useHoldingSignalTimeline.ts)的单次请求含正文限 15 秒。页面用账户密钥加密暂存待投递批次，联网、重新挂载、聚焦或定时重试。有匹配回执后删除。没有采集过的过程不能恢复。见[同步回归](../web/tests/holding-signal-reliability.test.mjs)。
 - [同刻量能](../web/app/lib/holdingTurnoverSource.ts)按需取数，单个上游限 6 秒。行业目录和量价数据分别复用 6 小时、1 分钟。行业指数镜像优先采用能计算同刻涨跌的响应，缺流通股本或量能延迟时不缓存本次报告。
-- [分钟回放](../web/app/features/portfolio/MinuteReplay.tsx)在 45 秒内按同一版本读取所有分钟页。分页冲突从头重读，最多重启两次。无盘口时只核查时序，有本地盘口文件时才模拟执行。日线回测、分钟模拟成交与价格路径分组验证各自独立。
+- [分钟回放](../web/app/features/portfolio/MinuteReplay.tsx)在 45 秒内按同一版本读取所有分钟页。分页冲突从头重读，最多重启两次。无盘口时只核查时序。核验合格的账户盘口或用户选用的独立 CSV 可模拟执行，分市场汇总送达、资格、委托与成交。日线回测、分钟模拟成交与价格路径分组验证各自独立。
 - [复盘行情](../web/app/features/review/useReviewQuotes.ts)直接请求两市报价接口，按市场和代码去重，最多四路并发，单只含正文 25 秒。前台每分钟及恢复可见时复查，失败或时点倒退时保留上次报价并标记过期。快速观察只自动填入交易所当地当日、有有效报价时刻且本次成功取得的非日 K 报价。
 - 组合、自选、持仓、复盘和偏好 → `accountStorage` 内存门面 → `/api/account-data` → D1。复盘领域模型和导入校验在 [tradingJournal.ts](../web/app/lib/tradingJournal.ts)，具体流转见[交易复盘](trading-review.md)。
 
@@ -219,7 +232,7 @@ flowchart LR
 | 保存 | 每次 `PUT` 含回执限 20 秒。服务端按会话、数据键和 `revision` 条件写入。客户端仅在账户、键、值和 `mutationId` 匹配且版本恰好加一时确认。一次写入失败后其余键可继续处理 |
 | 结果未知 | 超时、丢失回执或未明确拒绝写入的异常，按原值、原版本与原 `mutationId` 重试。同键后续编辑须等待原写入确认 |
 | 写前拒绝 | 仅当接口明确返回 400 的 `INVALID_ACCOUNT_DATA` 或 `INVALID_JOURNAL_DATA`，或 413 的 `PAYLOAD_TOO_LARGE` 时，修正后的内容可沿用原版本直接提交 |
-| 版本冲突 | 409 冲突保留本机编辑，手动核对差异。只有最近浏览和收益观察允许[重读并重算](#跨页面核对与状态隔离)，每轮每键最多两次 |
+| 版本冲突 | 409 冲突保留本机编辑，手动核对差异。工作台视图可在严格[同值复核](ai/domain-invariants.md#账户隔离并发和失败恢复f09--f12--f13)后采纳服务器更高修订。只有最近浏览和收益观察允许[重读并重算](#跨页面核对与状态隔离)，每轮每键最多两次 |
 
 服务端流式读取请求体，将解码后的值与外层 JSON 开销分别限额，见[个人数据同步契约](data-formats.md#个人数据同步契约)。切号、退出或同账户重新载入后，旧请求不能确认当前编辑。新增个人数据键需加入白名单，核对[账户同步回归](../web/tests/account-sync-reliability.test.mjs)和[跨窗口冲突](../web/tests/account-data.test.mjs)。
 
@@ -264,3 +277,7 @@ flowchart LR
 - [研究参数](../web/app/lib/studyView.ts)以同一份参数生成命名视图和公开链接。叠图源与计算基准相同时复用数据。账户中的自定义名称、持仓和复盘不进入链接。公开链接打开后按接收侧行情重新计算。
 - [收益录制器](../web/app/hooks/usePortfolioEarningsRecorder.ts)以同源浏览器锁串行处理自动写入。跨设备仍以 D1 的版本校验为准。复盘重新激活时只读核对。远端版本前进时，本地无编辑可刷新，有未提交变化则保留待对照项。见[复盘和账户](investor-journal-implementation.md)。
 - 恢复视图、自选、汇率和选股预设只读。实际查询成功后才记录最近浏览。自动记录遇到 409 时，须先确认同一账户代次及更高版本。[最近浏览](../web/app/lib/recentStocks.ts)按证券键保留最新时间的 20 只，收益先采纳可解析的远端记录再按最新持仓重算。
+
+## 页面说明、折算和日历更新
+
+全站布局挂载单一 [HelpLayer](../web/app/components/HelpLayer.tsx)。短说明使用有可访问名称的 `button[data-help]`，长说明和次要表格按需展开。关键风险、缺数和冲突留在可见层。组合页的[汇率轮询](../web/app/hooks/useUsdCny.ts)通过登录态只读接口获取公开报价，无需向行情源发送账户或持仓。市值折算与全仓权重使用同一报价。原币账本与[日历复核](earnings-recovery.md)独立运行。

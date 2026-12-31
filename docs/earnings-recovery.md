@@ -4,8 +4,15 @@
 
 ## 看懂日历里的状态
 
+旧仓手工加仓后次日仅更正成本，若最近成交早于当日、调整顺序可核对且与已有快照的股数一致，保留原隔夜贡献。数量差异未解释仍暂停。
+
+日历中的「✓」表示正式收盘，要求同币种完整收盘证据、已确认持仓版本及当日归因。「估」包含盘中估算、收盘待核和缺少归因或版本的旧记录。「留」沿用已观察的快照。收盘合计与估算金额分列，标有「含估算」的月度图和分布仍包含所有有效记录日。两类金额均为税费前账本收益，不证明券商已结算。
+
+当日有成交时，明细列出买卖股数、笔数，以及按现价标记的买入股数市值减买入额、加卖出额减卖出股数市值。总额扣除这部分即隔夜贡献，包含符合条件的理论派现。无当日成交时明确显示沿用隔夜余额。已核对的前日成交即使今天录入，也只改变今日隔夜股数，不凭当前余额补算旧日。
+
 | 观察情形 | 记录如何变化 |
 | --- | --- |
+| 隔夜余额只改成本 | 新的[余额记录](data-formats.md#持仓导入和选股跟踪)保留修改前股数的市场日期。股数始终一致时沿用原始昨收计算，成本调整不增加买卖现金流。原余额当天才录入、缺日期依据或存在未解释的股数变化时，仍暂停当日归因 |
 | 报价暂缺或刷新失败，未发现冲突 | 保留原完整快照与观察时间，本轮覆盖单列 |
 | 收盘当天或以后首次发现明确冲突 | 原日标记待核验，收益和基数置空，撤销收盘通过标记 |
 | 一只证券补到上周五的纠错证据，另一只已有周一报价 | 分别处理周五和周一，周一的报价不计入周五 |
@@ -23,5 +30,13 @@
 - 在 `web/` 运行以下离线回归。用例包括周末首次冲突、不同交易日混合、旧窗口重试和美股提前收盘。
 
 ```sh
-node --experimental-strip-types --test tests/portfolio-earnings-conflict.test.mjs tests/portfolio-earnings.test.mjs tests/portfolio-earnings-recorder.test.mjs tests/close-continuity.test.mjs
+node --experimental-strip-types --test tests/portfolio-earnings-conflict.test.mjs tests/portfolio-earnings.test.mjs tests/portfolio-earnings-recorder.test.mjs tests/close-continuity.test.mjs tests/holding-reconciliation.test.mjs
 ```
+
+## 同额复核与跨午夜更新
+
+工作台在前台定期、窗口重新获得焦点或页面恢复可见时只读获取已保存日历。跳过隐藏、请求中或本地待保存的情况。后台已经定稿而浏览器缺行情时也能看到更新。选「查看冲突日快照」会切换市场和月份并聚焦对应快照，普通切日只滚至可见，行情刷新不主动跳页。
+
+[相同金额的较新回执](data-formats.md#折算与收益复核字段)推进独立的复核时间，避免较旧冲突迟到时撤销新核验。仍须按持仓签名核对各证券，较新的真实争议可撤销收益。美股在纽约次日零点至下一次开盘前仅允许修复或撤销相同持仓签名的已有交易日记录，不根据现有余额新建过去的收益。
+
+回归入口包括[日历刷新](../web/tests/portfolio-earnings-recorder.test.mjs)、[迟到冲突](../web/tests/portfolio-earnings-conflict.test.mjs)、[压缩与兼容](../web/tests/earnings-storage.test.mjs)和[独立收盘](../web/tests/independent-valuation.test.mjs)。

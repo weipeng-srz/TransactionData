@@ -1,18 +1,21 @@
-import { equitySessionClose, previousEquitySessions } from "../../lib/equitySessions.ts";
+import { equitySessionClose, equitySessionLabel, previousEquitySessions } from "../../lib/equitySessions.ts";
 import { dailyReviewSession } from "../../lib/holdingDailyLevels.ts";
 import { portfolioIdentity, type StockHoldings } from "../../lib/holdings.ts";
 import { hasQuotePrice, provisionalProfitReason, staleTradingQuote, wasQuoteObserved } from "../../lib/quoteEvidence.ts";
 import { marketOf, stockStorageKey, type StockMarket } from "../../lib/security.ts";
 import { disputedUSClose } from "../../lib/usCloseEvidence.ts";
 import type { PortfolioQuote } from "./types.ts";
+import { independentRiskHistory } from "./independentRiskHistory.ts";
+import { verifiedRiskCloses, type RiskProof } from "./verifiedRiskCloses.ts";
 
-type RiskWindow = 60 | 120;
+export type RiskWindow = 20 | 60 | 120;
 export type RiskQuote = Pick<PortfolioQuote, "code" | "date" | "time" | "previousClose" | "source" | "price" |
+  "open" | "high" | "low" | "volume" |
   "fetchedAt" | "crossCheck" | "quoteKind" | "priceReview" | "profitPending" | "realtimeFetch" |
   "quoteRefreshFailed" | "verifiedCloseDate" | "retainedClose" | "dailyFetch" | "dailyHistory" | "dailyHistoryRetained">;
 type Session = ReturnType<typeof dailyReviewSession>;
 type Position = { code: string; name: string; key: string };
-type RiskInput = Position & { value: number; deviations: number[]; retained: boolean };
+type RiskInput = Position & { value: number; deviations: number[]; retained: boolean; proof?: RiskProof };
 
 function sampleDates(session: Session, market: StockMarket, days: RiskWindow) {
   if (!session) return [];
@@ -34,10 +37,19 @@ function markIssue(quote: RiskQuote | undefined, code: string, market: StockMark
   if (quote.quoteKind === "daily-bar" || quote.quoteKind === "daily-close") return "日 K 回退价，缺少独立报价";
   if (quote.code !== code || quote.date !== session.date) return "报价证券或交易日不符";
   if (!wasQuoteObserved(quote, market) || staleTradingQuote(quote, market, now)) return "报价时点待核验";
+  // A time can be recent and still be outside the session used for weights.
+  // CN fixed-price quotes may carry a later time after the regular close.
+  const phase = equitySessionLabel(market, quote.date, quote.time);
+  if (market === "US" && phase !== "常规盘") return "报价时点不在美股常规时段";
+  if (market === "CN" && phase !== "连续竞价" && phase !== "收盘集合竞价"
+    && !/^09:25(?::00)?$/.test(quote.time) && !(phase === "盘后" && quote.verifiedCloseDate === quote.date)) {
+    return "报价时点不在沪深成交时段";
+  }
 }
 
 function riskSeries(
   quote: RiskQuote, market: StockMarket, session: NonNullable<Session>, dates: string[], latest: RiskQuote["dailyHistory"],
+  independent?: ReadonlyMap<string, number>,
 ) {
   if (!dates.length) return "交易日历覆盖不足";
   const issue = quote.priceReview?.issue || provisionalProfitReason(quote);
@@ -48,7 +60,9 @@ function riskSeries(
   if (history.adjustmentGap || history.adjustmentUnavailable) return "复权数据不完整";
   const end = dates[dates.length - 1];
   if (end === session.date && quote.verifiedCloseDate !== end) return end + " 收盘待核验";
-  if (history.dataAt < end || history.dataAt > session.date || !history.observedAt
+  const observed = new Date(history.observedAt?.replace(" ", "T") + "Z");
+  if (history.dataAt < end || history.dataAt > session.date || !Number.isFinite(observed.getTime())
+    || observed.toISOString().slice(0, 19).replace("T", " ") !== history.observedAt
     || history.observedAt < end + " " + equitySessionClose(market, end)
     || history.observedAt > session.localDate + " " + session.localTime) return "日 K 日期或采集时点待核验";
   // Count observed bars only. A short source history cannot prove a listing date.
@@ -74,15 +88,16 @@ function riskSeries(
     if (refresh?.unverifiedDates?.includes(date) || (revised?.factor && revised.factor !== bar.factor)) {
       return date + " 权益或复权因子变更待核验";
     }
-    if (history.unverifiedDates?.includes(date) || !bar.factor || !Number.isFinite(bar.factor) || bar.factor < 0) {
+    if ((history.unverifiedDates?.includes(date) && !independent?.has(date)) || !bar.factor || !Number.isFinite(bar.factor) || bar.factor < 0) {
       return date + " 权益或复权因子待核验";
     }
-    prices.push(bar.close / bar.factor);
+    prices.push((independent?.get(date) ?? bar.close) / bar.factor);
   }
   const returns = prices.slice(1).map((price, index) => price / prices[index] - 1);
   if (returns.some(r => !Number.isFinite(r) || r <= -1)) return "复权收益异常";
   const mean = returns.reduce((sum, r) => sum + r, 0) / returns.length;
-  return returns.map(r => r - mean);
+  const deviations = returns.map(r => r - mean);
+  return Number.isFinite(dot(deviations, deviations)) ? deviations : "复权收益异常";
 }
 
 function dot(a: number[], b: number[]) {
@@ -122,6 +137,27 @@ export function buildPortfolioRisk(
   holdings: StockHoldings, quotes: Record<string, RiskQuote>, feedQuotes: Record<string, RiskQuote>,
   days: RiskWindow, now = new Date(),
 ) {
+  return reviewedGroups(holdings, quotes, feedQuotes, days, now).map(({ inputs, included, ...group }) => {
+    const { rows, dailyVolatility } = decompose(inputs, included, days);
+    return { ...group, rows, sampleDailyVolatility: dailyVolatility,
+      dailyVolatility: group.scope === "full" ? dailyVolatility : null };
+  });
+}
+
+// The always-visible warning needs identical eligibility checks, but no
+// basket, contribution ranking or per-position return vectors in React state.
+export function buildRiskCoverage(
+  holdings: StockHoldings, quotes: Record<string, RiskQuote>, feedQuotes: Record<string, RiskQuote>, now = new Date(),
+) {
+  return reviewedGroups(holdings, quotes, feedQuotes, 60, now).map(
+    ({ market, total, priced, unpriced, excluded, coverage, inputs }) =>
+      ({ market, total, priced, unpriced, excluded, coverage, count: inputs.length,
+        independent: inputs.filter(input => input.proof?.kind === "regular-close").map(input => input.code) }),
+  );
+}
+
+function reviewedGroups(holdings: StockHoldings, quotes: Record<string, RiskQuote>,
+  feedQuotes: Record<string, RiskQuote>, days: RiskWindow, now: Date) {
   return (["CN", "US"] as const).flatMap(market => {
     const group = Object.entries(holdings).filter(([, holding]) => marketOf(holding) === market);
     if (!group.length) return [];
@@ -133,7 +169,9 @@ export function buildPortfolioRisk(
     for (const [key, holding] of group) {
       const { code, shares } = holding;
       const position = { key, code, name: holding.name || code };
-      const quote = quotes[key];
+      const view = quotes[key];
+      const checked = market === "US" && view ? verifiedRiskCloses(holding, view, now) : undefined;
+      const quote = checked?.quote ?? view;
       const issue = !portfolioIdentity(holding) || stockStorageKey(holding) !== key || !Number.isSafeInteger(shares) || shares <= 0
         ? "持仓身份或股数待核验" : markIssue(quote, code, market, session, now);
       const value = shares * (quote?.price ?? 0);
@@ -143,13 +181,19 @@ export function buildPortfolioRisk(
       }
       known += value;
       priced++;
-      const deviations = riskSeries(quote, market, session, dates, feedQuotes[key]?.dailyHistory);
+      const history = market === "US" ? independentRiskHistory(view, dates, now) : undefined;
+      if (typeof history === "string") {
+        excluded.push({ ...position, reason: history, value });
+        continue;
+      }
+      const deviations = riskSeries(quote, market, session, dates, feedQuotes[key]?.dailyHistory, history?.closes);
       if (typeof deviations === "string") {
         excluded.push({ ...position, reason: deviations, value });
         continue;
       }
       included += value;
-      inputs.push({ ...position, value, deviations, retained: Boolean(quote.retainedClose) });
+      inputs.push({ ...position, value, deviations, retained: Boolean(quote.retainedClose),
+        ...(history ? { proof: history.proof } : checked && checked.proof.date >= dates[0] ? { proof: checked.proof } : {}) });
     }
     // Rank known gaps by exposure, never count an unpriced holding as zero.
     // The shares and monetary values stay local to this calculation.
@@ -163,13 +207,12 @@ export function buildPortfolioRisk(
       largest?.pricedWeight != null && `有报价但未纳入的持仓中，${largest.code} 市值最大，占有效报价市值 ${(100 * largest.pricedWeight).toFixed(2)}%`,
       unpriced > 0 && `${unpriced} 只市值未知，未计入覆盖率分母`,
     ].filter(Boolean).join(" · ");
-    const { rows, dailyVolatility } = decompose(inputs, included, days);
     return [{
       market, currency: market === "US" ? "USD" as const : "CNY" as const,
       scope, warning, total: group.length, priced, unpriced, excluded: gaps,
       coverage: known > 0 ? included / known : null,
       quoteDate: session?.date, first: dates[0], last: dates.at(-1), days: inputs.length ? days : 0,
-      rows, sampleDailyVolatility: dailyVolatility, dailyVolatility: scope === "full" ? dailyVolatility : null,
+      inputs, included,
     }];
   });
 }

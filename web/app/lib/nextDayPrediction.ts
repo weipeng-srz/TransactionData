@@ -1174,17 +1174,19 @@ function trainLogistic(vectors: number[][], labels: number[], iterations: number
   const { means, scales } = fitStandardizer(vectors);
   const inputs = vectors.map((vector) => standardize(vector, means, scales));
   const weights = Array((vectors[0]?.length ?? 0) + 1).fill(0);
+  const gradients = new Float64Array(weights.length);
+  const divisor = Math.max(1, inputs.length);
   const learningRate = 0.12;
   const lambda = 0.025;
   for (let iteration = 0; iteration < iterations; iteration += 1) {
-    const gradients = Array(weights.length).fill(0);
+    gradients.fill(0);
     for (let row = 0; row < inputs.length; row += 1) {
-      const probability = sigmoid(weights[0] + dot(inputs[row], weights.slice(1)));
+      const input = inputs[row];
+      const probability = sigmoid(weights[0] + dot(input, weights, 1));
       const error = probability - labels[row];
       gradients[0] += error;
-      for (let column = 0; column < inputs[row].length; column += 1) gradients[column + 1] += error * inputs[row][column];
+      for (let column = 0; column < input.length; column += 1) gradients[column + 1] += error * input[column];
     }
-    const divisor = Math.max(1, inputs.length);
     weights[0] -= learningRate * gradients[0] / divisor;
     for (let column = 1; column < weights.length; column += 1) {
       weights[column] -= learningRate * (gradients[column] / divisor + lambda * weights[column]);
@@ -1195,7 +1197,7 @@ function trainLogistic(vectors: number[][], labels: number[], iterations: number
 
 function predictLogistic(model: LogisticModel, vector: number[]): number {
   const input = standardize(vector, model.means, model.scales);
-  return sigmoid(model.weights[0] + dot(input, model.weights.slice(1)));
+  return sigmoid(model.weights[0] + dot(input, model.weights, 1));
 }
 
 function boundedRidgePrediction(vectors: number[][], targets: number[], current: number[]): number {
@@ -1339,11 +1341,17 @@ function buildDistribution(values: number[]): NextDayPredictionReport["distribut
 
 function fitStandardizer(vectors: number[][]) {
   const width = vectors[0]?.length ?? 0;
-  const means = Array.from({ length: width }, (_, index) => mean(vectors.map((vector) => vector[index])));
-  const scales = Array.from({ length: width }, (_, index) => {
-    const variance = mean(vectors.map((vector) => (vector[index] - means[index]) ** 2));
-    return Math.sqrt(variance) || 1;
-  });
+  // Refit each validation prefix independently. Traverse rows in the original
+  // order for each column without materializing two arrays per feature.
+  const means: number[] = [], scales: number[] = [];
+  for (let index = 0; index < width; index++) {
+    let sum = 0, squares = 0;
+    for (const vector of vectors) sum += vector[index];
+    const center = sum / vectors.length;
+    for (const vector of vectors) squares += (vector[index] - center) ** 2;
+    means.push(center);
+    scales.push(Math.sqrt(squares / vectors.length) || 1);
+  }
   return { means, scales };
 }
 
@@ -1451,8 +1459,12 @@ function mean(values: number[]): number {
   return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
 }
 
-function dot(left: number[], right: number[]): number {
-  return left.reduce((sum, value, index) => sum + value * (right[index] ?? 0), 0);
+function dot(left: number[], right: number[], offset = 0): number {
+  // Logistic fits keep the intercept in slot zero. Add it after the dot
+  // product to preserve the original floating-point accumulation order.
+  let sum = 0;
+  for (let i = 0; i < left.length; i++) sum += left[i] * (right[i + offset] ?? 0);
+  return sum;
 }
 
 function shiftProbabilityByLogit(probability: number, adjustment: number): number {

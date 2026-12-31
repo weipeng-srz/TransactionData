@@ -113,12 +113,18 @@ test("separates A-share and US returns before presenting one CNY total", () => {
   assert.match(portfolioHomeSource, /暂估 \{provisionalCount\} 只 · 未计入/);
   assert.match(portfolioHomeSource, /title: "A 股"[\s\S]*?title: "美股"/);
   assert.match(portfolioHomeSource, /人民币总计/);
-  assert.match(portfolioHomeSource, /const rateSource = preference\.updatedAt \? "手动参考汇率" : "默认参考汇率"/);
+  assert.match(portfolioHomeSource, /const \[automaticFx, setAutomaticFx\] = useState\(true\)/);
+  assert.match(portfolioHomeSource, /useUsdCny\(active && hydrated && automaticFx\)/);
+  assert.doesNotMatch(portfolioHomeSource, /usdCny:\s*"7\.20"|默认参考汇率/);
+  assert.match(portfolioHomeSource, /buildPortfolioWorkbenchDigest\(portfolioStocks, holdings, quotes, usdCny, feedQuotes\)/);
+  assert.match(portfolioHomeSource, /fx=\{fx\} rate=\{usdCny\}/);
   assert.match(portfolioHomeSource, /const \[returnMarket, setReturnMarket\] = useState\("MARKETS"\)/);
   assert.match(portfolioHomeSource, /combinedDayProfit = !crossDate && activeSessions\.length && activeSessions\.every\(\(market\) => market\.date && market\.priced === market\.positioned\) && validRate/);
   assert.match(portfolioHomeSource, /crossDate \? "日期不同，分别列示"/);
   assert.match(portfolioHomeSource, /\{title\} \{session\.date \|\| "日期待核验"\} · .*signedCurrency\(session\.profit, currency\)/);
-  assert.match(portfolioHomeSource, /\{rateSource\} · \{updateTime\} · 折算展示用/);
+  assert.match(portfolioHomeSource, /fxTime\(quote\.quotedAt\)[\s\S]*来源[\s\S]*\{quote\.source\}[\s\S]*fxTime\(quote\.fetchedAt\)/);
+  assert.match(portfolioHomeSource, /手动参考汇率 · 录入于 \{fxTime\(preference\.updatedAt\)\} 北京时间/);
+  assert.match(portfolioHomeSource, /汇率仅用于展示，原币成本保持不变/);
   assert.match(portfolioHomeSource, /missing\.length \? "人民币估值小计" : "人民币总计"/);
 });
 

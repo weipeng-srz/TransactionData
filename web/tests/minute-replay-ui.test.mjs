@@ -80,6 +80,24 @@ const entry = {
 };
 const page = (records, next = null, total = records.length) => Response.json({ records, total, next, version: "snapshot" });
 
+test("the shared performance table separates daily B6+ coverage from minute B3–B5", () => {
+  const days = Array.from({ length: 12 }, (_, i) => ({
+    date: new Date(Date.UTC(2026, 11, i + 1)).toISOString().slice(0, 10), close: 100, volume: 1,
+  }));
+  const guides = days.map((_, i) => i === 0 || i === 3 ? { type: "buy", score: 7 } : null);
+  const daily = renderToStaticMarkup(react.createElement(table.default, {
+    title: "日 K", buySignals: 3, samples: performance.dailySignalSamples(days, guides, "CN"),
+  }));
+  assert.match(daily, /B3 \/ B4 \/ B5 \/ B6\+/);
+  assert.match(daily, /正式 B 共 3 个，按分数分组 2 个，完成收盘观察 1 个/);
+  assert.match(daily, /1 个分数不足 3 或无效/);
+  assert.match(daily, /A 股 B6\+.*1 \/ 2.*未满 10 根 1/);
+  assert.match(daily, /同日并列.*均分剩余权重/);
+  const minute = renderToStaticMarkup(react.createElement(stats.default, { events: [], quotes: [] }));
+  assert.match(minute, /分钟信号表现 · B3 \/ B4 \/ B5/);
+  assert.doesNotMatch(minute, /B6\+|完成收盘观察|未满 10 根/);
+});
+
 test("repeated 409 during minute replay ends with a non-empty error, no partial results and a working retry", async t => {
   let count = 0;
   const fetch = t.mock.method(globalThis, "fetch", async url => {
@@ -237,4 +255,22 @@ test("account replay reports verified books independently of price-only books an
   const html = ui.html();
   assert.match(html, /模拟成交 1 笔.*账户双边盘口 2 条，其中 1 条可用于模拟成交/);
   assert.match(html, /后续盘口证据齐全 1\/1（100.0%）.*账户核验盘口 · 1 条盘口/);
+});
+
+test("order evidence identifies the demo, unavailable books and CSV without pooling first confirmations", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => page([entry]));
+  const demo = panel(undefined, true).html();
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.match(demo, /送达与模拟委托 · 合成样例 · 确认 7 · 委托 2 · 成交 1\/2/);
+  assert.match(demo, /独立首确 7 根.*5 根在触发后 120 秒内送达账户/);
+  assert.match(demo, /本机可用<\/td><td>6\/7<\/td><td>6\/7<\/td><td>—/);
+  assert.match(demo, /拒绝 2 次.*成交前撤回 1.*撤回事件共 1 次/);
+  const ui = panel();
+  await ui.submit();
+  assert.match(ui.html(), /送达与模拟委托 · 无可执行盘口 · 确认 1 · 委托 1 · 成交 0\/1/);
+  await ui.submit([replay.replayHeader, "600410,2026-12-21,14:51:01,14:51:01,10,500,10.01,500,交易,11,9,1,0,软件,高"].join("\n"));
+  const html = ui.html();
+  assert.match(html, /送达与模拟委托 · 导入 CSV · 确认 1 · 委托 1 · 成交 1\/1/);
+  assert.match(html, /独立首确 0 根.*确认快照.*首次检查盘口/);
+  assert.doesNotMatch(html, /合成样例|委托 2 · 成交 1\/2/);
 });

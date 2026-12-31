@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  isReplaySession, parseReplayQuotes, replayDefaults, replayEvents, replayHeader, replayMinutes,
+  isReplaySession, parseReplayQuotes, replayDefaults, replayEvents, replayHeader, replayMinutes, summarizeReplayOrders,
 } from "../app/lib/minuteReplay.ts";
 
 const ticker = "600410";
@@ -223,4 +223,53 @@ test("replay transition IDs remain unique across reversal and stable across late
   const events = replayEvents([record("14:50", [first, reverse])]).events;
   assert.equal(events[0].transitionId, replayEvents([record("14:50", [first])]).events[0].transitionId);
   assert.equal(new Set(events.map(event => event.transitionId)).size, 3);
+});
+
+test("execution audit separates local availability, receipt, eligibility and books for each market", () => {
+  const missingReceipt = record("14:50", [{ ...buy.record.changes[0], receivedAt: null }], "600001");
+  const inverted = record("14:50", [{ ...buy.record.changes[0], availableAt: cn("14:50:59") }], "600002");
+  const late = record("14:50", [{ ...buy.record.changes[0], receivedAt: cn("14:52:00.001") }], "600003");
+  const us = record("09:31", [change("2026-12-21T14:32:00Z", "", "B3 已确认")], "US:ABC");
+  const { rows } = play([buy, missingReceipt, inverted, late, us], [
+    row("14:51:01", { askSize: 50 }), row("14:51:03"),
+    row("09:32:01", { stockKey: "US:ABC", upper: "", lower: "", askSize: 50 }),
+  ]);
+  const { total, CN, US } = summarizeReplayOrders(rows);
+  assert.deepEqual([CN.confirmed, CN.available, CN.delivered, CN.eligible, CN.submitted, CN.quoted, CN.filled],
+    [4, 3, 2, 1, 1, 1, 1]);
+  assert.deepEqual([US.confirmed, US.quoted, US.filled, US.open], [1, 1, 0, 1]);
+  for (const key of Object.keys(total)) assert.equal(total[key], CN[key] + US[key]);
+  const filled = rows.find(r => r.fill);
+  assert.equal(filled.event.confirmedAt, cn("14:51:00"));
+  assert.equal(filled.firstBookAt, Date.parse(cn("14:51:01")));
+  assert.equal(filled.fill.quote.receivedAt, Date.parse(cn("14:51:03")));
+});
+
+test("withdrawal events count separately from cancellations, including a reconfirmation after withdrawal", () => {
+  const pulled = change(cn("14:51:10"), "B4 已确认", "B4 已撤销");
+  const reissued = change(cn("14:51:15"), pulled.to, "B5 已确认");
+  const entry = record("14:50", [...buy.record.changes, pulled, reissued, change(cn("14:51:20"), reissued.to, "B5 已撤销")]);
+  const { rows } = play([entry], [
+    row("14:51:00"), row("14:51:09", { received: "14:51:10" }), row("14:51:11"), row("14:51:16"),
+  ]);
+  const { total } = summarizeReplayOrders(rows);
+  assert.deepEqual([total.confirmed, total.submitted, total.withdrawals, total.withdrawn, total.quoted, total.filled],
+    [2, 2, 2, 1, 1, 1]);
+  assert.equal(rows[0].firstBookAt, undefined);
+  assert.equal(rows[2].event.confirmedAt, reissued.at);
+});
+
+test("order outcomes separate rejected, interrupted, reversed, expired and unresolved simulations", () => {
+  const audit = (records, lines) => summarizeReplayOrders(play(records, lines).rows).total;
+  const broken = record("14:50", [...buy.record.changes, change(cn("14:51:02"), "B3 已确认", "B3 已撤销")]);
+  const gap = audit([broken], [row("14:51:02")]);
+  assert.deepEqual([gap.gaps, gap.interrupted, gap.withdrawals, gap.quoted], [1, 1, 0, 0]);
+  const reversed = audit([buy, sell], [row("14:53:01")]);
+  assert.deepEqual([reversed.eligible, reversed.submitted, reversed.rejected, reversed.reversed], [2, 1, 1, 1]);
+  const expired = audit([buy], [row("14:51:01", { received: "14:51:12" }), row("14:53:01")]);
+  assert.deepEqual([expired.quoted, expired.expired, expired.open], [0, 1, 0]);
+  const locked = audit([buy], [row("14:51:01", { bid: 11, ask: "", askSize: 0 })]);
+  assert.deepEqual([locked.submitted, locked.quoted, locked.filled, locked.open], [1, 1, 0, 1]);
+  const deferred = audit([buy, sell], [row("14:51:01"), row("14:53:01")]);
+  assert.deepEqual([deferred.submitted, deferred.quoted, deferred.filled, deferred.open], [2, 1, 1, 1]);
 });

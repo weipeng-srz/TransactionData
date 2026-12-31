@@ -1,6 +1,6 @@
 "use client";
 
-import { Children, Fragment, isValidElement, useId, useLayoutEffect, useRef, useState,
+import { Children, Fragment, isValidElement, useId, useLayoutEffect, useMemo, useRef, useState,
   type AriaAttributes, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import styles from "./AppSelect.module.css";
@@ -42,12 +42,14 @@ export function AppSelect({ children, value, onChange, disabled, name, className
   const list = useRef<HTMLDivElement>(null);
   const typeahead = useRef({ text: "", at: 0 });
   const [menu, setMenu] = useState<{ host: Element; target: string } | null>(null);
-  const items = choices(children);
+  const items = useMemo(() => choices(children), [children]);
   const selected = items.find(item => item.value === String(value));
   const enabled = items.filter(item => !item.disabled);
   const focused = enabled.find(item => item.value === menu?.target) ?? enabled[0];
   const open = !!menu && !disabled && !!focused;
   const active = items.indexOf(focused);
+  // A temporarily disabled or empty field must not restore a stale popup.
+  if (menu && !open) setMenu(null);
 
   function show(target = selected && !selected.disabled ? selected : enabled[0]) {
     const button = trigger.current;
@@ -71,7 +73,13 @@ export function AppSelect({ children, value, onChange, disabled, name, className
     else if (key === "Enter" || key === " ") {
       if (open) choose(focused); else show();
     } else if (key === "Home" || key === "End") show(key === "Home" ? enabled[0] : enabled.at(-1));
-    else if (key === "ArrowDown" || key === "ArrowUp") {
+    else if (open && (key === "PageDown" || key === "PageUp")) {
+      const panel = list.current;
+      const rowHeight = panel?.children[active]?.clientHeight;
+      const rows = panel && rowHeight ? Math.max(1, Math.floor(panel.clientHeight / rowHeight)) : 1;
+      const next = enabled.indexOf(focused) + (key === "PageDown" ? rows : -rows);
+      show(enabled[Math.max(0, Math.min(enabled.length - 1, next))]);
+    } else if (key === "ArrowDown" || key === "ArrowUp") {
       const step = key === "ArrowDown" ? 1 : -1;
       if (!open) show();
       else show(enabled[(enabled.indexOf(focused) + step + enabled.length) % enabled.length]);
@@ -112,15 +120,18 @@ export function AppSelect({ children, value, onChange, disabled, name, className
     const observer = new ResizeObserver(place);
     observer.observe(button);
     observer.observe(panel);
+    const onScroll = (event: Event) => {
+      if (event.target !== panel) place();
+    };
     window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
+    window.addEventListener("scroll", onScroll, true);
     window.addEventListener("blur", dismiss);
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("focusin", outside, true);
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("blur", dismiss);
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("focusin", outside, true);
@@ -136,7 +147,7 @@ export function AppSelect({ children, value, onChange, disabled, name, className
       className={[styles.trigger, className].filter(Boolean).join(" ")}
       aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? listId : undefined}
       aria-activedescendant={open ? uid + "-" + active : undefined}
-      disabled={disabled || !enabled.length} onKeyDown={navigate}
+      disabled={disabled || !enabled.length} onKeyDown={navigate} onBlur={() => setMenu(null)}
       onClick={() => open ? setMenu(null) : show()}>
       <span className={styles.value}>{triggerText ?? selected?.label ?? items[0]?.label ?? "暂无选项"}</span>
     </button>

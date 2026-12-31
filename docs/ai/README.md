@@ -20,6 +20,7 @@
 | 启动、构建、D1 迁移、部署产物 | [Web README](../../web/README.md)、[验证指南](verification.md) | `web/package.json`、`web/vite.config.ts`、`web/scripts/migrate-local-d1.mjs` |
 | 手机交互、滚动 banner、触控验收 | [手机产品说明](../mobile-ux-product-spec.md)、[测试方案](../mobile-ux-test-plan.md)、[验收记录](../mobile-ux-acceptance.md) | `components/SiteBanner.tsx`、`lib/mobileNavigation.ts`、`app/mobile.css` |
 | 页面、导航、基础/专业视图、样式 | [代码地图](../code-map.md)、[架构](../architecture.md)、[前端改版](../frontend-redesign-2026-12-29.md)、[30 项复验](../frontend-followup-2026-12-29.md) | `web/app/page.tsx`、`web/app/hooks/useWorkspaceView.ts`、`web/app/layout.tsx` |
+| 美股盘前盘后、跨午夜与时段筛选 | [美股分时段 K 线](../us-session-charts.md) | `USSessionPanel.tsx`、`usSessionClock.ts`、`usSessionService.ts` |
 | 核对估值、历史覆盖与权益缺口 | [精度](../us-price-verification.md)、[历史](../us-history-coverage.md)、[更正](../earnings-recovery.md) | `usQuoteCrossCheck.ts`、`usDailySupplement.ts`、`portfolioEarnings.ts` |
 | 后台榜单、同刻预热、回放采集 | [榜单](../monitor-rankings.md)、[量能](../monitor-turnover.md)、[盘口](../minute-forward-evidence.md) | `monitorScan.ts`、`monitorTurnover.ts`、`minuteBookEvidence.ts` |
 | 只读研究与日志联查 | [AI 摘要](../monitor-research.md)、[版本](../monitor-versions.md)、[观察日志](../trade-intel.md) | `monitorResearch.ts`、`api/trade-intel/route.ts` |
@@ -32,6 +33,7 @@
 | 研究报告中的收盘依据与 PB 复算 | [数字核验](../research-evidence.md)、[F09 研究导出](../feature-research-map.md#f09-研究记录历史标注与导出) | `researchEvidence.ts`、`components/ResearchEvidenceCard.tsx`、`research.ts` |
 | 持仓、收益、风控、自选 | [代码地图](../code-map.md)、[研究地图](../feature-research-map.md)、[约束](domain-invariants.md) | `holdings.ts`、`portfolioEarnings.ts`、`holdingRisk.ts`、`watchlist.ts` |
 | 分币种风险贡献、相关性与样本缺口 | [组合风险贡献](../portfolio-risk-contribution.md)、[F07 持仓风控](../feature-research-map.md#f07-持仓收益与风控) | `features/portfolio/PortfolioRiskPanel.tsx`、`features/portfolio/portfolioRisk.ts` |
+| B/S 输入、成交、趋势和组合实验 | [规则与复算](../bs-strategy-research.md)、[约束](domain-invariants.md)、[单股存档](../research-versions.md) | `dailySignalInputs.ts`、`guideExecution.ts`、`signalAudit.ts`、`trendStudy.ts`、`bs-cohort.mjs` |
 | 隔日统计、评分、B/S、回测 | [研究地图](../feature-research-map.md)、[约束](domain-invariants.md)、[验证指南](verification.md) | `nextDayPrediction.ts`、`stockScore.ts`、`market.ts`；历史报告仅按需读 |
 | L1 成交透视与实时信号核对 | [成交透视](../trade-pivot.md)、[回放核对](../replay-consistency.md) | `trade-pivot/page.tsx`、`tradePivot.ts`、`minuteConsistency.ts` |
 | 归档、复算和比较 B/S 输入 | [单股版本](../research-versions.md)、[批量组合](../portfolio-backtest-versions.md) | `researchVersions.ts`、`scripts/portfolio-backtest-version.mjs` |

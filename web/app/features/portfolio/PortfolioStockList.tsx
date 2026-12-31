@@ -83,7 +83,8 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
   const currency = currencyOf(stock);
   const metrics = holding && quote.price != null && quote.price > 0 ? calculateHoldingMetrics(holding.shares, holding.cost, quote.price) : null;
   const unexplained = holding && quote.date && positionDayEvidence(holding, quote.date).issue;
-  const dayProfit = holding && !unexplained ? sessionHoldingProfit(holding, quote) : null;
+  const dayQuote = quote.returnQuote ?? quote;
+  const dayProfit = holding && !unexplained ? sessionHoldingProfit(holding, dayQuote) : null;
   const trades = holding?.trades && dayProfit != null && quote.price != null && quote.previousClose != null
     ? attributeDay(holding, quote.date, quote.price, quote.previousClose, quote.priceReview?.result?.change ?? quote.price - quote.previousClose) : null;
   const changed = holding?.updatedAt && quote.date && exchangeClock(marketOf(stock), new Date(holding.updatedAt)).date >= quote.date;
@@ -143,7 +144,8 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
         {quote.status === "loading" && !quote.candles.length ? <div className={styles.chartSkeleton} /> : <MiniKline candles={quote.candles.slice(-60)} />}
       </div>
   );
-  return <article className={styles.stockRow} data-view={view} data-portfolio-key={stockStorageKey(stock)}>
+  return <article className={styles.stockRow} data-view={view} data-portfolio-key={stockStorageKey(stock)}
+    aria-label={`${stock.name} ${stock.code}`}>
     <div className={styles.primaryRow}>
       <button className={styles.stockIdentity} type="button" aria-label={`打开 ${stock.name} ${stock.code} 的股票分析`} onClick={onOpen}>
         <span className={styles.stockAvatar}>{stock.name.slice(0, 1)}</span>
@@ -151,7 +153,7 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
       </button>
       <div className={styles.priceCell}>
         <strong>{formatUnitPrice(feedQuote.price, currency)}</strong>
-        <span className={tone}>{blocked ? "原始价，仅供核对" : quote.priceReview?.result ? `理论总回报 ${signedPercent(quote.priceReview.result.totalPct)}`
+        <span className={tone}>{quote.valuationProof ? "独立收盘估值" : blocked ? "原始价，仅供核对" : quote.priceReview?.result ? `理论总回报 ${signedPercent(quote.priceReview.result.totalPct)}`
           : quote.change == null || quote.changePct == null ? "—" : `${quote.change >= 0 ? "+" : ""}${formatNumber(quote.change, currency === "USD" ? 4 : 3)}  ${signedPercent(quote.changePct)}`}</span>
         {feeds.quote.dataTime ? <small className={styles.quoteEvidence} title={priceStamp} aria-label={priceStamp}>
           {extended && (feedQuote.quoteKind === "daily-close" || feedQuote.quoteKind === "daily-bar" ? "日 K " : "常规盘 ")}{feeds.quote.dataTime}
@@ -173,10 +175,12 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
       {view === "watchlist" ? <>{predictionCell}{chartCell}{capitalCell}</> : <>{holdingCell}{profitCell}
         <div className={styles.dayProfitCell}>
           <span className={styles.cellLabel}>交易日浮动盈亏</span>
-          <strong className={toneClass(dayProfit)}>{dayProfit == null ? "—" : `${quote.profitPending ? "暂估 " : ""}${signedCurrency(dayProfit, currency)}`}</strong>
-          <small>{quote.date || "交易日待核验"}{quote.verifiedCloseDate && dayProfit != null ? " · 收盘已核验" : ""}</small>
+          <strong className={toneClass(dayProfit)}>{dayProfit == null ? "—" : `${dayQuote.profitPending ? "暂估 " : ""}${signedCurrency(dayProfit, currency)}`}</strong>
+          <small>{quote.date || "交易日待核验"}{dayProfit != null && (quote.returnQuote
+            ? quote.returnQuote.proof.kind === "regular-close" ? " · 独立收盘核验" : " · 独立前收核验"
+            : quote.verifiedCloseDate ? " · 收盘已核验" : "")}</small>
           {dayProfit == null && unexplained && <small className={styles.provisional}>{unexplained}</small>}
-          {dayProfit != null && quote.profitPending && <small className={styles.provisional}>{quote.profitPending}，未计入正式收益覆盖</small>}
+          {dayProfit != null && dayQuote.profitPending && <small className={styles.provisional}>{dayQuote.profitPending}，未计入正式收益覆盖</small>}
           {trades && (trades.bought || trades.sold) ? <details>
             <summary>{trades.overnight ? "隔夜持仓及当日成交" : "当日新建仓"} · 税费前</summary>
             <small>隔夜 {trades.overnight} 股，买入 {trades.bought} 股 / {trades.purchases.toFixed(2)}，卖出 {trades.sold} 股 / {trades.proceeds.toFixed(2)} {currency}。</small>
@@ -190,13 +194,32 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
       </>}
       <div className={styles.rowActions} role="group" aria-label={`${stock.name} ${stock.code} 操作`}>
         <button type="button" onClick={onEdit} aria-label={`编辑 ${stock.name} 的持仓`} title="编辑持仓"><EditIcon /></button>
-        {onRemove ? <button type="button" onClick={onRemove} aria-label={`移除 ${stock.name}`} title="移除自选"><TrashIcon /></button> : null}
+        {onRemove ? <button type="button" aria-label={`移除 ${stock.name}`} title="移除自选" onClick={(event) => {
+          const row = event.currentTarget.closest("article");
+          const list = row?.closest("section");
+          const adjacent = row?.nextElementSibling ?? row?.previousElementSibling;
+          onRemove();
+          // Only restore focus after the row was removed. Repeated Enter must not delete another stock.
+          window.requestAnimationFrame(() => {
+            if (row?.isConnected || !list?.isConnected || document.activeElement !== document.body) return;
+            const next = adjacent?.isConnected ? adjacent.querySelector<HTMLButtonElement>(`.${styles.stockIdentity}`) : null;
+            (next ?? list.querySelector<HTMLInputElement>('input[type="search"]') ?? list).focus();
+          });
+        }}><TrashIcon /></button> : null}
         <button type="button" className={styles.openStock} onClick={onOpen} aria-label={`查看 ${stock.name} 的个股详情`} title="查看个股详情">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
         </button>
       </div>
     </div>
-    {quote.priceReview && <PriceReviewNote review={quote.priceReview} />}
+    {quote.valuationProof ? <div className="study-note" role="note">
+      市值和成本浮盈采用 {quote.valuationProof.date} 美东 {quote.valuationProof.marketTime} 的独立收盘价
+      {" "}${quote.valuationProof.price.toFixed(4)} · {quote.valuationProof.source}。
+      {quote.crossCheck?.status === "conflict" && "原盘中报价仍有分歧。"}
+      {quote.returnQuote ? "交易日盈亏按独立收盘核算，信号仍待核验。" : "交易日收益和信号仍待核验。"}
+    </div> : quote.returnQuote ? <div className="study-note" role="note">
+      原始日 K 前收与报价基准不一致。交易日盈亏采用 {quote.returnQuote.proof.date} 独立前收
+      {" "}${quote.returnQuote.proof.price.toFixed(4)} · {quote.returnQuote.proof.source}。信号仍按原始行情核验。
+    </div> : quote.priceReview && <PriceReviewNote review={quote.priceReview} />}
     {view === "holdings" ? <>
       {holdingEvidence ? <div className={styles.holdingEvidence}>
         <section className={styles.signalEvidence} aria-label="分钟 B/S">
@@ -262,8 +285,8 @@ function PortfolioRow({ stock, quote, feedQuote, holding, review, newestDate, vi
         <div><span>量 / 报价换手</span><strong>{quote.volume == null ? "—" : `${compactNumber(quote.volume)} / ${quoteTurnover == null ? "待核验" : `${formatNumber(quoteTurnover, 2)}%`}`}</strong>
           {marketOf(stock) === "CN" && <small>{!sameDayFloat ? "日 K 缺同日流通股本" : "报价累计股数 ÷ 同日流通 A 股本"}</small>}
         </div>
-        {dayProfit != null ? <small className={toneClass(dayProfit)}>{quote.date} 浮动盈亏 {quote.profitPending && "暂估 "}{signedCurrency(dayProfit, currency)}
-          {quote.profitPending && `（${quote.profitPending}，未计入正式收益覆盖）`}</small> : null}
+        {dayProfit != null ? <small className={toneClass(dayProfit)}>{quote.date} 浮动盈亏 {dayQuote.profitPending && "暂估 "}{signedCurrency(dayProfit, currency)}
+          {dayQuote.profitPending && `（${dayQuote.profitPending}，未计入正式收益覆盖）`}</small> : null}
       </div>
         </section>
       </div>

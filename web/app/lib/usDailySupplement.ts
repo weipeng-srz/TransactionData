@@ -1,4 +1,5 @@
 import { providerOk, readProviderText } from "./boundedText.ts";
+import { dailyResponse } from "./dailyTransport.ts";
 import { equitySessionClose, previousEquitySessions } from "./equitySessions.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
@@ -9,7 +10,8 @@ import type { USDailyRow } from "./usStockMarket.ts";
 
 type Series = Map<string, USDailyRow>;
 export type DamagedUSBar = { date: string; close?: number; digits?: number };
-export type USAdjustmentEvidence = { raw: Series; adjusted: Series; archivedAt?: string };
+export type USAdjustmentEvidence = { raw: Series; adjusted: Series; archivedAt?: string; basisThrough?: string;
+  provider?: "腾讯" | "东方财富" | "Robinhood + Stock Analysis" };
 
 async function dailyListing(code: string, signal: AbortSignal) {
   const response = await fetch("https://qt.gtimg.cn/q=us" + encodeURIComponent(code), {
@@ -117,12 +119,15 @@ async function fetchSeries(id: string, days: number, adjusted: boolean, signal: 
   const url = new URL("https://push2his.eastmoney.com/api/qt/stock/kline/get");
   url.search = new URLSearchParams({ secid: id, klt: "101", fqt: adjusted ? "1" : "0", lmt: String(days),
     end: "20500101", fields1: "f1,f2,f3,f4,f5,f6", fields2: "f51,f52,f53,f54,f55,f56,f57" }).toString();
-  const response = await fetch(url, { cache: "no-store", redirect: "manual", signal,
-    headers: { Referer: "https://quote.eastmoney.com/", "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)" } })
+  const response = await dailyResponse(url, { cache: "no-store", redirect: "manual", signal,
+    headers: { Referer: "https://quote.eastmoney.com/", "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)" } }, "supplement")
     .catch(() => undefined);
   signal.throwIfAborted();
-  if (!response || response.status >= 500) return;
-  if (!providerOk(response)) throw new Error("美股补充日线服务不可用");
+  if (!response) return;
+  if (!providerOk(response)) {
+    if (response.status >= 500) return;
+    throw new Error("美股补充日线服务不可用");
+  }
   return parseSeries(await readProviderText(response, 512 * 1024, signal), id, days);
 }
 
@@ -140,6 +145,9 @@ export function confirmsUSGap(evidence: USAdjustmentEvidence, prior: USDailyRow,
   return [prior, row].every(bar => {
     const raw = evidence.raw.get(bar.date), adjusted = evidence.adjusted.get(bar.date);
     if (!raw || !adjusted || !bar.volume || !raw.volume || raw.volume !== adjusted.volume) return false;
+    if (evidence.provider === "Robinhood + Stock Analysis" && (factor !== 1 || raw.volume !== bar.volume
+      || raw.close !== adjusted.close || raw.open !== adjusted.open || raw.high !== adjusted.high
+      || raw.low !== adjusted.low || raw.close !== bar.close)) return false;
     const digits = bar.rawPriceDigits?.split("/");
     const scale = Number(adjusted.rawPriceDigits?.split("/")[0]);
     return (["open", "high", "low", "close"] as const).every((key, index) =>
@@ -163,7 +171,7 @@ type CloseCorrection = {
 // latest bar, its capture time, or the screener and fallback quote paths.
 export async function supplementUSHistory(
   code: string, days: number, original: USDailyRow[], damaged: DamagedUSBar[], actionDates: Set<string> | null, signal?: AbortSignal,
-  official: ReturnType<typeof officialUSCloses> = [], captured = new Date(),
+  official: ReturnType<typeof officialUSCloses> = [], captured = new Date(), needClose = false,
 ): Promise<{ rows: USDailyRow[]; supplements: Set<string>; provider?: string; evidence?: USAdjustmentEvidence;
   corrections?: Map<string, CloseCorrection>; closing?: ReturnType<typeof supplementaryUSClose> }> {
   const latest = original.at(-1)!;
@@ -180,6 +188,13 @@ export async function supplementUSHistory(
     return { rows: original, supplements: new Set<string>(), evidence: undefined };
   };
   const needsBars = damage.length > 0 || dates.some(day => !merged.has(day));
+  const archive = (id: string, current?: Series) => {
+    const proof = archivedUSGapEvidence(id, captured, current);
+    if (proof?.provider === "Robinhood + Stock Analysis" && (!actionDates || !proof.basisThrough
+      || [...actionDates].some(day => day >= "2026-11-20" && day <= proof.basisThrough!)
+      || official.some(row => proof.raw.has(row.date) && proof.raw.get(row.date)?.close !== row.price))) return;
+    return proof;
+  };
   const needsBasis = (rows: USDailyRow[]) => actionDates && rows.some((row, i) =>
     i > 0 && !actionDates.has(row.date) && largeUSGap(rows[i - 1], row));
   const clock = exchangeClock("US", captured);
@@ -189,17 +204,27 @@ export async function supplementUSHistory(
       || official.some(row => row.date === bar.date && row.price !== issuer.price)) return [];
     return [{ bar, issuer }];
   });
-  if (!needsBars && !needsBasis(original) && !candidates.length) return unresolved();
+  const closeOnly = !needsBars && !needsBasis(original) && !candidates.length;
+  if (closeOnly && !needClose) return unresolved();
   if (damage.some(item => item.date >= latest.date || merged.has(item.date))) return unresolved();
 
   const deadline = createRequestDeadline(signal, 3500);
   try {
     const listing = await deadline.run(() => dailyListing(code, deadline.signal));
     const { id } = listing;
-    const primary = await deadline.run(() => fetchSeries(id, days, false, deadline.signal));
+    const primary = closeOnly ? undefined : await deadline.run(() => fetchSeries(id, days, false, deadline.signal));
     // A contradictory answer must not invite a second provider to outvote it.
     if (!primary && !candidates.length && !needsBars) {
-      return { ...unresolved(), evidence: archivedUSGapEvidence(id, captured) };
+      // A historical gap and the regular last print have separate witnesses.
+      // Keep the original OHLC and the same deadline for both checks.
+      const evidence = closeOnly ? undefined : archive(id);
+      if (!needClose) return { ...unresolved(), evidence };
+      const series = await deadline.run(() => historicalTencentBars(listing, 2, deadline.signal)).catch(() => undefined);
+      signal?.throwIfAborted();
+      if (series && evidence) vetoConflictingGapBars(evidence, series, merged);
+      const last = series && [...series.values()].at(-1);
+      const closing = last?.date === latest.date && last.close === latest.close ? closingProof(code, listing, last, true) : undefined;
+      return { ...unresolved(), evidence, closing };
     }
     const raw = primary ?? await deadline.run(() => historicalTencentBars(listing, days, deadline.signal));
     const provider = primary ? "东方财富不复权日K" : "腾讯不复权日K";
@@ -230,25 +255,32 @@ export async function supplementUSHistory(
       ? await deadline.run(() => fetchSeries(id, days, true, deadline.signal)).catch(() => null) : undefined;
     signal?.throwIfAborted();
     const evidence: USAdjustmentEvidence | undefined = adjusted ? { raw, adjusted }
-      : checkGaps && adjusted === undefined && !deadline.signal.aborted ? archivedUSGapEvidence(id, captured, primary) : undefined;
-    // A newly observed contradiction overrides a previously complete pair.
-    if (evidence?.archivedAt && !primary) {
-      for (const date of evidence.raw.keys()) {
-        const live = raw.get(date), observed = merged.get(date);
-        if (!live || !observed) continue;
-        const digits = observed.rawPriceDigits?.split("/");
-        if (!live.volume || !(["open", "high", "low", "close"] as const).every((field, i) =>
-          aligns(live[field], observed[field], Number(digits?.[i] ?? 4)))) {
-          evidence.raw.delete(date);
-          evidence.adjusted.delete(date);
-        }
-      }
-    }
+      : checkGaps && adjusted === undefined && !deadline.signal.aborted ? archive(id, primary) : undefined;
+    if (evidence?.archivedAt && !primary) vetoConflictingGapBars(evidence, raw, merged);
     return { rows, supplements, provider, corrections, closing, evidence };
   } catch {
     signal?.throwIfAborted();
     return unresolved();
   } finally {
     deadline.dispose();
+  }
+}
+
+// A newly observed contradiction overrides a previously complete pair.
+function vetoConflictingGapBars(evidence: USAdjustmentEvidence, raw: Series, merged: Series) {
+  for (const date of evidence.raw.keys()) {
+    const live = raw.get(date), observed = merged.get(date);
+    if (!live || !observed) continue;
+    if (evidence.provider === "Robinhood + Stock Analysis" && live.volume !== observed.volume) {
+      evidence.raw.delete(date);
+      evidence.adjusted.delete(date);
+      continue;
+    }
+    const digits = observed.rawPriceDigits?.split("/");
+    if (!live.volume || !(["open", "high", "low", "close"] as const).every((field, i) =>
+      aligns(live[field], observed[field], Number(digits?.[i] ?? 4)))) {
+      evidence.raw.delete(date);
+      evidence.adjusted.delete(date);
+    }
   }
 }

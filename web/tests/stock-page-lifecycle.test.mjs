@@ -611,7 +611,8 @@ test("首开日 K 失败时保留同一证券的财报与新闻，重试日 K �
     const first = initialScreen(page);
     assert.match(first.text, /日 K 加载失败.*上游行情中断/);
     assert.match(first.text, /基本面.*已就绪.*舆情资讯.*已就绪/);
-    assert.match(first.text, /暂停行情图表、估值、B\/S 信号和模型/);
+    assert.equal(first.sessionCode, us ? "AAPL" : undefined);
+    assert.match(first.text, us ? /暂停日线分析、估值、B\/S 信号和模型。分时段 K 线可单独查看/ : /暂停行情图表、估值、B\/S 信号和模型/);
     assert.match(first.text, us ? /单季度 · USD/ : /报告期累计 · CNY/);
     assert.match(first.text, /7,654,321\.00.*1,234\.00.*产品公告/);
     assert.doesNotMatch(first.text, /958\.96|演示|上一份|未完成/);
@@ -834,4 +835,80 @@ test("the chart defaults to MACD and retains an explicitly shared lower indicato
       && ["MACD", "VOL", "KDJ", "RSI"].includes(node.props.children));
     assert.deepEqual(active.map(node => node.props.children), [expected]);
   }
+});
+
+test("基准切换隔离迟到响应、错股和跨市场数据，手动补取只刷新本次计算基准", async context => {
+  context.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-24T18:05:00Z") });
+  const indexCsv = (code, market = "US") => [
+    `#META,股票代码=${code},市场=${market},价格口径=不复权,成交数据级别=日K聚合,采集时间=2026-12-24 13:02:00`,
+    "交易日期,成交时间,股票代码,成交价格(元),成交量(股),成交金额(元),数据级别",
+    ...["09:30:00", "11:00:00", "14:00:00", "16:00:00"].map(time =>
+      ["2026-12-24", time, code, code === "SPY" ? 200 : 300, 1000, 200000, "日K聚合"].join(",")),
+  ].join("\n");
+  let late, lateSignal, diaTries = 0;
+  const page = harness({ query: "?stock=US:AAPL&tab=models&mode=pro&rule=v3", fetchImpl(endpoint, options) {
+    if (endpoint.includes("lookup")) return jsonResponse({ code: "AAPL", name: "Apple", market: "US" });
+    if (endpoint.includes("news")) return textResponse(articlesFor("AAPL"));
+    if (endpoint.includes("financials")) return textResponse("{}");
+    const { code } = JSON.parse(options.body);
+    if (code === "AAPL") return textResponse(csv);
+    if (code === "QQQ") {
+      lateSignal = options.signal;
+      return new Promise(resolve => { late = resolve; });
+    }
+    if (code === "DIA") {
+      diaTries++;
+      if (diaTries === 1) return textResponse(indexCsv("SPY"));
+      if (diaTries === 2) return textResponse(indexCsv("DIA", "CN"));
+    }
+    return textResponse(indexCsv(code));
+  } });
+  context.after(page.unmount);
+  const card = () => page.find("./components/SignalBacktestCard").props;
+  const study = () => card().children.props.study;
+  const choose = async code => {
+    const selector = page.nodes(await page.settle()).find(node => node.props?.["aria-label"] === "相对表现比较基准");
+    selector.props.onChange({ target: { value: code } });
+    await page.settle();
+  };
+  await page.settle();
+  assert.equal(study().benchmark[0].close, 200);
+  assert.match(card().benchmarkDetail, /定稿至 2026-12-24/);
+  await choose("QQQ");
+  assert.equal(study().benchmark.length, 0);
+  assert.equal(study().benchmarkDataset, null);
+  assert.match(card().benchmarkStatus, /QQQ.*加载中/);
+  await choose("DIA");
+  assert.equal(lateSignal.aborted, true);
+  late(textResponse(indexCsv("QQQ")));
+  await page.settle();
+  const before = page.requests.length;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.equal(study().benchmark.length, 0);
+    assert.match(card().benchmarkStatus, /DIA.*加载失败/);
+    const retry = page.nodes(await page.settle()).find(node => node.props?.children === "重新加载计算基准");
+    retry.props.onClick();
+    await page.settle();
+  }
+  assert.deepEqual(page.requests.slice(before).map(row => JSON.parse(row.options.body).code), ["DIA", "DIA"]);
+  assert.equal(study().benchmarkDataset.codes[0], "DIA");
+  assert.equal(study().benchmark[0].close, 300);
+  assert.equal(card().trendStudy.props.benchmark, study().benchmark);
+  assert.equal(card().trendStudy.props.code, "AAPL");
+});
+
+test("panning without a pointer keeps the OHLC ribbon on the last visible candle", async t => {
+  const page = harness({ query: "?stock=US:AAPL&tab=market" });
+  t.after(page.unmount);
+  const screen = async () => page.nodes(await page.settle());
+  const chart = (await screen()).find(node => node.props?.onRangeChange && node.props.onHover);
+  const date = async () => (await screen()).find(node => node.props?.className === "ohlc-ribbon").props.children[0].props.children;
+  assert.equal(await date(), "2026-10-20");
+  chart.props.onRangeChange({ from: 0, to: 0 });
+  assert.equal(await date(), "2026-10-19");
+  chart.props.onRangeChange({ from: 0, to: 1 });
+  chart.props.onHover(0);
+  assert.equal(await date(), "2026-10-19");
+  chart.props.onHover(null);
+  assert.equal(await date(), "2026-10-20");
 });

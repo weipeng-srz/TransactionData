@@ -1,11 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { EarningsRecorderState } from "../hooks/usePortfolioEarningsRecorder";
 import type { StockHoldings } from "../lib/holdings";
 import { currencyOf, type StockCurrency } from "../lib/security";
 import {
-  earningsCalendar, earningsDayReturn, earningsMarketDate, isRetainedEarningsDay, summarizeEarnings,
+  earningsCalendar, earningsDayReturn, earningsMarketDate, isFinalEarningsDay, isRetainedEarningsDay, summarizeEarnings,
   type EarningsDay,
 } from "../lib/portfolioEarnings";
 import styles from "./PortfolioEarnings.module.css";
@@ -17,8 +17,16 @@ export default function PortfolioEarnings({ holdings, recorder }: {
   const { history: observed, now, storageError } = recorder;
   const [selectedCurrency, setSelectedCurrency] = useState<StockCurrency | null>(null);
   const [selectedMonth, setSelectedMonth] = useState("");
-  const [selectedDate, setSelectedDate] = useState("");
+  const [selection, setSelection] = useState<{ date: string; focusSnapshot: boolean } | null>(null);
+  const snapshot = useRef<HTMLDivElement>(null);
   const [downloadFailed, setDownloadFailed] = useState(false);
+
+  // Only an explicit selection should move the page. Quote refreshes can update the same snapshot.
+  useEffect(() => {
+    if (!selection || !snapshot.current) return;
+    if (selection.focusSnapshot) snapshot.current.focus({ preventScroll: true });
+    snapshot.current.scrollIntoView({ block: selection.focusSnapshot ? "center" : "nearest" });
+  }, [selection]);
 
   const availableCurrencies = (["CNY", "USD"] as StockCurrency[]).filter((currency) =>
     Object.values(holdings).some((holding) => currencyOf(holding) === currency)
@@ -38,7 +46,7 @@ export default function PortfolioEarnings({ holdings, recorder }: {
     .map(item => ({ item, ...summarizeEarnings(lifetime.rows, currency, item) }));
   const magnitude = Math.max(0, ...months.map(item => Math.abs(item.profit ?? 0)));
   const rows = new Map(summary.rows.map((row) => [row.date, row]));
-  const selected = rows.get(selectedDate) ?? rows.get(today) ?? summary.rows.at(-1);
+  const selected = rows.get(selection?.date ?? "") ?? rows.get(today) ?? summary.rows.at(-1);
   const latestIssue = observed.days.reduce<EarningsDay | undefined>((latest, row) =>
     row.priceIssue && (!latest || Date.parse(row.observedAt) >= Date.parse(latest.observedAt)) ? row : latest, undefined);
 
@@ -59,7 +67,7 @@ export default function PortfolioEarnings({ holdings, recorder }: {
   function chooseMonth(next: string) {
     if (next && (!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(next) || next < "0001-01" || next > currentMonth)) return;
     setSelectedMonth(next === currentMonth ? "" : next);
-    setSelectedDate("");
+    setSelection(null);
   }
 
   return (
@@ -67,23 +75,25 @@ export default function PortfolioEarnings({ holdings, recorder }: {
       <header className={styles.header}>
         <div>
           <h2 id="portfolio-earnings-title">持仓收益日历</h2>
-          <p>{currency === "CNY" ? "北京时间 · 人民币" : "美东时间 · 美元"}　按交易日估算税费前收益，月度合计只包含完整记录日。</p>
+          <p>{currency === "CNY" ? "北京时间 · 人民币" : "美东时间 · 美元"} · 税费前<button type="button" aria-label="每日收益口径" data-help="按交易日统计，正式收盘与盘中估算分列。收益以当前账本为准，缺少记录的日期不补零。" /></p>
         </div>
-        <div className={styles.currencyTabs} aria-label="收益统计币种">
+        <div className={styles.currencyTabs} role="group" aria-label="收益统计币种">
           {(["CNY", "USD"] as StockCurrency[]).map((item) => <button type="button" key={item} aria-pressed={currency === item} onClick={() => {
             if (currency === item) return;
             const localMonth = now ? earningsMarketDate(item, now).slice(0, 7) : "";
             setSelectedCurrency(item);
             setSelectedMonth(month < localMonth ? month : "");
-            setSelectedDate("");
+            setSelection(null);
           }}>{item === "CNY" ? "A 股 · CNY" : "美股 · USD"}</button>)}
         </div>
       </header>
       <div className={styles.metrics}>
-        <Metric label={retained ? "沿用今日完整快照" : todayRow?.closeVerified ? "收盘已核验 · 税费前" : "今日持仓估算"} value={money(todayRow?.profit ?? null, currency)} tone={tone(todayRow?.profit)} detail={todayRow && dailyPct !== null ? `${dailyPct >= 0 ? "+" : ""}${dailyPct.toFixed(2)}% · ${snapshotTime(todayRow)} 快照` : dayStatus(todayRow)} />
-        <Metric label={`${month || "本月"} 已记录合计`} value={money(summary.profit, currency)} tone={tone(summary.profit)} detail={`${summary.recordedDays} 个有效记录日${summary.unavailableDays ? ` · ${summary.unavailableDays} 日不完整` : ""}`} />
-        <Metric label="全部记录合计" value={money(lifetime.profit, currency)} tone={tone(lifetime.profit)} detail={lifetime.rows[0] ? `自 ${lifetime.rows[0].date} 开始 · ${lifetime.recordedDays} 日` : "从首次有效行情开始记录"} />
-        <Metric label="所选月盈利 / 亏损日" value={summary.recordedDays ? `${summary.winningDays} / ${summary.losingDays}` : "—"} detail={summary.recordedDays ? `盈利日占比 ${(summary.winningDays / summary.recordedDays * 100).toFixed(0)}% · 持平 ${summary.flatDays} 日` : "等待有效日收益"} />
+        <Metric label={retained ? "沿用今日完整快照" : todayRow ? earningsStage(todayRow) : "今日持仓估算"} value={money(todayRow?.profit ?? null, currency)} tone={tone(todayRow?.profit)} detail={todayRow && dailyPct !== null ? `${dailyPct >= 0 ? "+" : ""}${dailyPct.toFixed(2)}% · ${snapshotTime(todayRow)} 快照` : dayStatus(todayRow)} />
+        <Metric label={`${month || "本月"} 正式收盘`} value={money(summary.closeProfit, currency)} tone={tone(summary.closeProfit)}
+          detail={`${summary.closeDays} 日 · 累计收盘 ${money(lifetime.closeProfit, currency)}`} />
+        <Metric label={`${month || "本月"} 估算及待核`} value={money(summary.estimateProfit, currency)} tone={tone(summary.estimateProfit)}
+          detail={`${summary.estimateDays} 日估算 · ${summary.unavailableDays} 日不完整，未计入`} />
+        <Metric label="所选月盈利 / 亏损日（含估算）" value={summary.recordedDays ? `${summary.winningDays} / ${summary.losingDays}` : "—"} detail={summary.recordedDays ? `盈利日占比 ${(summary.winningDays / summary.recordedDays * 100).toFixed(0)}% · 持平 ${summary.flatDays} 日` : "等待有效日收益"} />
       </div>
       {today && (positions > 0 || todayRow) && <div className={styles.coverage} role="status">
         <strong>{today} 本轮{current ? `${current.status === "holdings_changed" ? "行情覆盖" : "计入"} ${current.priced}/${current.positions}` : "暂无同日记录"}</strong>
@@ -95,11 +105,11 @@ export default function PortfolioEarnings({ holdings, recorder }: {
         {current && current.status !== "estimated" && !retained && <span className={styles.caution}>{dayStatus(current)}，当日不计入合计</span>}
       </div>}
       {latestIssue && <div className={styles.warning} role="status">
-        <strong>最近待核验的记录 · {latestIssue.date} {latestIssue.currency} 收益已失效</strong>
+        <strong>最近待核验的记录 · <span>{latestIssue.date} {latestIssue.currency} 收益已失效</span></strong>
         <button type="button" onClick={() => {
           setSelectedCurrency(latestIssue.currency);
           setSelectedMonth(latestIssue.date.slice(0, 7));
-          setSelectedDate(latestIssue.date);
+          setSelection({ date: latestIssue.date, focusSnapshot: true });
         }}>查看冲突日快照</button>
         <p>{latestIssue.priceIssueReason ?? "价格或权益口径未通过核验，该日暂不计入合计。"}</p>
       </div>}
@@ -138,39 +148,44 @@ export default function PortfolioEarnings({ holdings, recorder }: {
               const label = `${cell.date}，${row ? `${money(row.profit, currency)}，${kept ? "沿用快照，" : ""}${snapshotDetails(row)}` : future ? "尚未到来" : "未记录"}`;
               return <div key={cell.date} role="listitem">
                 <button type="button" className={`${styles.day} ${styles[tone(row?.profit)]}`} disabled={!row}
+                  data-stage={kept ? "kept" : row?.profit != null ? (isFinalEarningsDay(row) ? "final" : "estimate") : undefined}
                   data-pending={!!row && row.profit == null} aria-current={cell.date === today ? "date" : undefined}
                   data-today={cell.date === today} data-future={future} title={label} aria-label={label}
-                  aria-pressed={selected?.date === cell.date} onClick={() => setSelectedDate(cell.date)}>
-                  <span>{cell.day}{kept ? " 留" : row?.closeVerified && " ✓"}</span>
+                  aria-pressed={selected?.date === cell.date} onClick={() => setSelection({ date: cell.date, focusSnapshot: false })}>
+                  <span>{cell.day}{kept ? " 留" : row?.profit != null ? (isFinalEarningsDay(row) ? " ✓" : " 估") : ""}</span>
                   {row && <strong>{row.profit != null ? calendarMoney(row.profit) : "待核验"}</strong>}
                 </button>
               </div>;
             })}
           </div>
-          {selected && <div className={styles.snapshot} aria-live="polite">
+          {selected && <div className={styles.snapshot} ref={snapshot} tabIndex={-1} aria-live="polite">
             <strong>{selected.date} · {money(selected.profit, currency)}{selected.date === today && retained && " · 沿用快照"}</strong>
             <span>{snapshotDetails(selected)}</span>
+            {selected.attribution && selected.attribution !== "balance" && selected.profit !== null &&
+              <span>隔夜仓（含理论派现）{money(selected.profit - selected.attribution.tradeProfit, currency)} · 当日成交贡献 {money(selected.attribution.tradeProfit, currency)}
+                （{selected.attribution.fills} 笔，买 {selected.attribution.bought} 股，卖 {selected.attribution.sold} 股）</span>}
             {selected.priceIssueReason && <span className={styles.caution}>核验原因 · {selected.priceIssueReason}</span>}
           </div>}
-          <p className={styles.caption}>选择有记录的日期查看快照。空白表示未记录，✓ 表示当时全部持仓收盘核验通过，留表示本轮未复核、沿用上次完整金额。</p>
+          <p className={styles.caption}>选择有记录的日期查看快照。空白表示未记录，✓ 表示已记录持仓版本、收益归因和全部收盘核验，估表示盘中或待核，留表示沿用完整快照。正式收盘仍为税费前账本收益，未核对券商结算。</p>
         </div>
         <div className={styles.monthPanel}>
-          <h3>月度收益</h3>
+          <h3>月度收益 · 含估算</h3>
+          {lifetime.recordedDays > 0 && <p className={styles.scale}>全部记录合计 {money(lifetime.profit, currency)} · 收盘 {money(lifetime.closeProfit, currency)} · 估算 {money(lifetime.estimateProfit, currency)}</p>}
           {months.length ? <>
             <p className={styles.scale}>最近 {months.length} 个有记录月份 · 同一金额刻度，左亏右盈</p>
-            <div className={styles.monthList}>{months.map(({ item, profit, recordedDays, unavailableDays }) =>
+            <div className={styles.monthList}>{months.map(({ item, profit, recordedDays, unavailableDays, closeProfit, estimateProfit }) =>
               <button type="button" key={item} aria-pressed={month === item} onClick={() => chooseMonth(item)}>
                 <strong>{item}</strong><b className={styles[tone(profit)]}>{money(profit, currency)}</b>
                 {profit != null && <span className={styles.axis} aria-hidden="true">
                   <i className={styles[tone(profit)]} style={{ width: `${magnitude ? Math.abs(profit) / magnitude * 50 : 0}%` }} />
                 </span>}
-                <small>{recordedDays} 个有效日{unavailableDays ? ` / ${unavailableDays} 日待核验` : ""}</small>
+                <small>收盘 {money(closeProfit, currency)} · 估算 {money(estimateProfit, currency)} · {recordedDays} 个有效日{unavailableDays ? ` / ${unavailableDays} 日待核验` : ""}</small>
               </button>
             )}</div>
           </> : <p className={styles.empty}>{positions ? "等待本市场当日有效行情。未观察的历史交易日不会回填。" : "添加本市场持仓后，将在有效行情到达时开始记录。"}</p>}
           {summary.recordedDays > 0 ? (
             <section className={styles.distribution} aria-label="所选月盈亏分布">
-              <h3>{month} · {summary.recordedDays} 个有效日</h3>
+              <h3>{month} · {summary.recordedDays} 个有效日（含估算）</h3>
               <div className={styles.segments} aria-hidden="true">
                 <span className={styles.positive} style={{ flex: summary.winningDays }} />
                 <span className={styles.flat} style={{ flex: summary.flatDays }} />
@@ -248,9 +263,16 @@ function snapshotTime(row: EarningsDay) {
     + (row.currency === "USD" ? " 美东" : " 北京");
 }
 
+function earningsStage(row: EarningsDay) {
+  if (row.status !== "estimated") return dayStatus(row);
+  if (isFinalEarningsDay(row)) return "正式收盘 · 税费前";
+  return row.closeVerified ? "收盘已核验 · 账本依据待核" : "盘中估算 · 收盘待核";
+}
+
 function snapshotDetails(row: EarningsDay) {
   const evidence = row.status !== "estimated" ? `${dayStatus(row)}，不计入合计`
-    : row.closeVerified ? "收盘报价与日 K 核验通过" : "完整估算，未确认收盘";
+    : earningsStage(row) + (row.attribution === "balance" ? " · 沿用隔夜余额，当日无已录成交"
+      : row.attribution ? " · 按成交归因" : " · 旧快照未记录归因");
   return [
     `${snapshotTime(row)} 快照`, `持仓版本 ${row.holdingsRevision ?? "未记录"}`,
     `快照覆盖 ${row.priced}/${row.positions}`, row.retainedCloses && `含 ${row.retainedCloses} 只沿用同日核验收盘`,

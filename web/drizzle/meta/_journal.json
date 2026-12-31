@@ -71,6 +71,13 @@
       "when": 1798537655270,
       "tag": "0009_monitor_earnings",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1798704029192,
+      "tag": "0010_signal_confirmation_window",
+      "breakpoints": true
     }
   ]
 }

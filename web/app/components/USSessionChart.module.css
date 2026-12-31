@@ -1,0 +1,118 @@
+.chart {
+  min-width: 0;
+  color: var(--apple-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.frame {
+  min-width: 0;
+  border-radius: 6px;
+  background: var(--apple-surface);
+  cursor: crosshair;
+  touch-action: pan-y pinch-zoom;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.chart :is(.frame, button, input):focus-visible {
+  outline: 2px solid var(--apple-accent);
+  outline-offset: 2px;
+}
+
+.frame svg {
+  display: block;
+  width: 100%;
+  pointer-events: none;
+}
+
+.frame text {
+  fill: var(--apple-secondary);
+  font: 500 11px var(--apple-mono);
+}
+
+.band[data-session="overnight"] { color: var(--purple); }
+.band[data-session="pre"] { color: var(--orange); }
+.band[data-session="regular"] { color: var(--apple-accent); }
+.band[data-session="post"] { color: var(--indigo); }
+
+.band text {
+  fill: var(--apple-text);
+  font: 600 11px var(--apple-font);
+}
+
+.cursor { color: var(--apple-text); }
+
+.cursor text {
+  fill: var(--apple-surface);
+  font-weight: 650;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  color: var(--apple-secondary);
+  font: 500 12px/1.5 var(--apple-font);
+}
+
+.gap {
+  display: inline-block;
+  margin-inline-start: 8px;
+}
+
+.gap::before {
+  content: "";
+  display: inline-block;
+  width: 3px;
+  height: 9px;
+  border-radius: 2px;
+  margin-inline-end: 4px;
+  background: var(--apple-warning);
+}
+
+.controls > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+}
+
+.controls button {
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--apple-border);
+  color: var(--apple-accent);
+  font: 600 16px/1 var(--apple-font);
+  cursor: pointer;
+  background: var(--apple-surface);
+}
+
+.controls button:last-child, .controls .latest {
+  padding-inline: 10px;
+  font-size: 12px;
+}
+
+.controls button:disabled { color: var(--apple-secondary); opacity: .55; cursor: default; }
+.controls .latest { color: var(--apple-accent); background: var(--accent-soft); }
+.controls .latest:disabled { opacity: 1; background: var(--apple-surface-soft); border-color: transparent; }
+.controls button:hover:enabled { background: var(--apple-fill-strong); }
+
+.scrubber {
+  display: block;
+  width: 100%;
+  height: 36px;
+  margin: 0;
+  accent-color: var(--apple-accent);
+  cursor: ew-resize;
+  touch-action: pan-y pinch-zoom;
+}
+
+@media (pointer: coarse) {
+  .controls button { min-width: 44px; min-height: 44px; }
+  .scrubber { height: 44px; }
+}

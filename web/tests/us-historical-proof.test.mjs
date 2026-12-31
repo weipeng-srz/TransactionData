@@ -149,3 +149,57 @@ test("AXTC early print, SKHU split-cent close and MSOX rounded secondary evidenc
     assert.equal(reviewDailyClose(history, quote, "US", new Date(at)).verified, false);
   }
 });
+
+test("a complete history without gaps can corroborate the final regular minute, never an earlier print", async t => {
+  const code = "THIN";
+  const feed = upstream(t, code, [{ d: prior, o: "5.19", c: "5.29", h: "5.33", l: "5.19", v: 21035 },
+    { d: date, o: "5.12", c: "5.25", h: "5.25", l: "5.12", v: 12470 }], []);
+  Object.assign(feed.fields, { 3: "5.25", 5: "5.121", 6: "12532", 33: "5.25", 34: "5.12", 36: "12532", 37: "64543" });
+  feed.days = [[date, "5.121", "5.250", "5.250", "5.120", "12532.000"]];
+  const quote = snapshot(code, "15:59:00", 5.25, 5.29, 5.1211, 5.25, 5.12, 12470);
+  const read = async () => parseMonitorDaily(await fetchUSMarketCsv({ code }), stock(code), new Date());
+  const daily = await read();
+  assert.equal(daily.history.supplementaryClose?.price, 5.25);
+  assert.equal(reviewDailyClose(daily.history, quote, "US").verified, true);
+  assert.equal(reviewDailyClose(daily.history, { ...quote, time: "15:58:00" }, "US").verified, false);
+  feed.days[0][2] = "5.249";
+  assert.equal((await read()).history.supplementaryClose, undefined);
+});
+
+test("a historical gap does not suppress last-print evidence on Eastmoney transport failure or get cleared by it", async t => {
+  const code = "THIN";
+  const feed = upstream(t, code, [{ d: prior, o: "3.19", c: "3.29", h: "3.33", l: "3.19", v: 21035 },
+    { d: date, o: "5.12", c: "5.25", h: "5.25", l: "5.12", v: 12470 }], []);
+  Object.assign(feed.fields, { 3: "5.25", 5: "5.121", 6: "12532", 33: "5.25", 34: "5.12", 36: "12532", 37: "64543" });
+  feed.days = [[date, "5.121", "5.250", "5.250", "5.120", "12532.000"]];
+  const read = async () => parseMonitorDaily(await fetchUSMarketCsv({ code }), stock(code), new Date()).history;
+  feed.unavailable = true;
+  const history = await read();
+  assert.equal(history.supplementaryClose?.price, 5.25);
+  assert.ok(history.unverifiedDates.includes(date), "a regular close is no evidence of a split or its absence");
+  assert.equal(history.bars.get(date).open, 5.12);
+  feed.days[0][2] = "5.249";
+  assert.equal((await read()).supplementaryClose, undefined);
+  feed.days[0][2] = "5.250";
+  feed.unavailable = false;
+  feed.raw = [date + ",5.121,5.240,5.250,5.120,12532,64543.000"];
+  assert.equal((await read()).supplementaryClose, undefined, "a contradictory raw bar must not trigger Tencent fallback");
+});
+
+test("an unavailable closing feed preserves independent archival evidence and still forwards cancellation", async t => {
+  const { archivedUSGapEvidence } = await import("../app/lib/usGapArchive.ts");
+  const { supplementUSHistory, confirmsUSGap } = await import("../app/lib/usDailySupplement.ts");
+  const captured = new Date(at);
+  const bars = [...archivedUSGapEvidence("107.SOXL", captured).raw.values()];
+  const feed = upstream(t, "SOXL", [], []);
+  feed.unavailable = true;
+  const request = signal => supplementUSHistory("SOXL", 20, bars, [], new Set(), signal, [], captured, true);
+  const result = await request();
+  assert.equal(result.closing, undefined);
+  assert.equal(confirmsUSGap(result.evidence, bars[0], bars[1], 1), true);
+  feed.days = [[bars[1].date, "44.820", "43.220", "44.850", "40.680", "400320880.000"]];
+  const conflict = await request();
+  assert.equal(conflict.closing, undefined);
+  assert.equal(confirmsUSGap(conflict.evidence, bars[0], bars[1], 1), false);
+  await assert.rejects(request(AbortSignal.abort()), { name: "AbortError" });
+});

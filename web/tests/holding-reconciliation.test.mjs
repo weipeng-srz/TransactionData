@@ -534,3 +534,136 @@ test("undo cannot overwrite a later archive for the same security even after rep
   }
   assert.deepEqual(service.writes, [holdKey]);
 });
+
+import { previewExecutions, executionHeader } from "../app/lib/executionReconciliation.ts";
+import { submitExecutions } from "../app/lib/holdingReconciliation.ts";
+import { readEarningsHistory, serializeEarningsHistory } from "../app/lib/earningsStorage.ts";
+import { summarizeEarnings } from "../app/lib/portfolioEarnings.ts";
+
+const statement = (...lines) => [executionHeader, ...lines].join("\n");
+const statementDay = "2026-12-30";
+const brokerNow = new Date("2026-12-31T03:00:00Z");
+const fill = statementDay + ",CN,000001,ID-1,买入,200,12,300,11.25";
+
+test("execution preview preserves the original book and requires a matching account, version and server receipt", async t => {
+  const service = await demoAccount(t);
+  const [item] = previewExecutions(statement(fill), before, [], brokerNow);
+  assert.equal(item.caution, true);
+  assert.equal(item.next.shares, 300);
+  assert.equal(item.next.cost, 11.25);
+  assert.equal(item.next.trades[0].executionId, "ID-1");
+  assert.equal(item.next.balanceChanges[0].before, 300);
+  assert.equal(item.next.balanceChanges[0].shares, 300);
+  const base = JSON.stringify([before, []]);
+  const put = (user, rev, book = base) => submitExecutions({ [item.key]: item.next }, user, rev, book, getCommit());
+  await assert.rejects(put("other", 4), /账户/);
+  await assert.rejects(put("demo", 3), /版本/);
+  await assert.rejects(put("demo", 4, "[]"), /不一致/);
+  assert.equal(before[item.key].shares, 100);
+  assert.deepEqual(service.writes, []);
+  assert.equal(await put("demo", 4), 5);
+  assert.deepEqual(service.writes, [holdKey]);
+  const saved = positions.parseHoldings(positions.readPositionBook(service.records.get(holdKey).value).active);
+  assert.equal(saved[item.key].cost, 11.25);
+  assert.equal(saved["US:ABC"].cost, before["US:ABC"].cost);
+  assert.throws(() => previewExecutions(statement(fill), saved, [], brokerNow), /重复/);
+  await assert.rejects(put("demo", 4), /版本/);
+});
+
+test("reconciliation refuses stale preflight, over-sale, order errors, duplicates, mismatched shares and ambiguous input", async t => {
+  const service = await demoAccount(t);
+  const preview = (...rows) => previewExecutions(statement(...rows), before, [], brokerNow);
+  for (const rows of [[fill, fill], [fill.replace("300,", "500,")], [fill.replace("买入", "卖出")],
+    [fill.replace(statementDay, "2027-01-02")], [fill.replace("CN", "US")], [fill.replace("12,", "-5,")],
+    [fill.replace("ID-1", '"bad')], [fill, "2026-12-29,CN,000001,B,买入,100,11,400,11"]]) {
+    assert.throws(() => preview(...rows));
+  }
+  const [item] = preview(fill);
+  service.records.get(holdKey).revision++;
+  await assert.rejects(submitExecutions({ [item.key]: item.next }, "demo", 4, JSON.stringify([before, []]), getCommit()), /版本/);
+  assert.equal(service.writes.length, 0);
+});
+
+test("a broker fill from yesterday changes overnight inventory, today's fills contribute only from execution price", () => {
+  const today = "2026-12-31", key = "000001";
+  const [yesterday] = previewExecutions(statement(fill), before, [], brokerNow);
+  const [todayItem] = previewExecutions(statement(today + ",CN,000001,2,买入,100,11,400,11.1875",
+    today + ",CN,000001,3,卖出,50,12,350,11.1875"), { [key]: yesterday.next }, [], brokerNow);
+  const quote = { code: key, date: today, time: "11:00:00", price: 13, previousClose: 10, status: "ready" };
+  const record = (h, q, dt = brokerNow) => recordPortfolioEarnings({ version: 1, days: [] }, { [key]: h }, { [key]: q }, dt, 5);
+  assert.equal(record(yesterday.next, quote).days[0].profit, 900);
+  const intraday = record(todayItem.next, quote);
+  const row = intraday.days[0];
+  assert.equal(row.profit, 1050);
+  assert.deepEqual(row.attribution, { bought: 100, sold: 50, fills: 2, tradeProfit: 150 });
+  assert.deepEqual(readEarningsHistory(serializeEarningsHistory(intraday)), intraday);
+  assert.equal(summarizeEarnings(intraday.days, "CNY").closeProfit, null);
+  const confirmed = record(todayItem.next, { ...quote, time: "15:00:00", verifiedCloseDate: today }, new Date(today + "T07:12:00Z"));
+  assert.equal(summarizeEarnings(confirmed.days, "CNY").closeProfit, 1050);
+  assert.equal(summarizeEarnings(confirmed.days, "CNY").estimateProfit, null);
+  for (const missing of ["holdingsRevision", "attribution"]) {
+    const old = { ...confirmed.days[0], [missing]: undefined };
+    assert.equal(summarizeEarnings([old], "CNY").closeProfit, null);
+  }
+  assert.throws(() => readEarningsHistory(JSON.stringify({ version: 1, days: [{ ...row, attribution: { ...row.attribution, bought: -1 } }] })));
+});
+
+test("a documented cost-only correction preserves overnight shares and does not invent cash flows", () => {
+  const prior = opening(600);
+  const first = importBalance(600, 43, prior).updates[cmb];
+  const corrected = positions.normalizeHolding(importBalance(600, 42.7, first).updates[cmb]);
+  const original = recordPortfolioEarnings({ version: 1, days: [] }, { [cmb]: prior }, { [cmb]: price }, at, 1);
+  checkProfit(corrected, 318);
+  const revised = recordPortfolioEarnings(original, { [cmb]: corrected }, { [cmb]: price }, at, 2).days[0];
+  assert.equal(revised.attribution, "balance");
+  assert.equal(revised.profit, original.days[0].profit);
+  assert.equal(revised.openingValue, original.days[0].openingValue);
+  assert.equal(revised.holdingsRevision, 2);
+  const added = positions.normalizeHolding({ ...corrected,
+    ...recordTrade(corrected, { mode: "buy", date: day }, 200, 44.77, "CN", at) });
+  assert.equal(added.trades[0].priorBalanceDate, "2026-12-28");
+  checkProfit(added, 314);
+  const changed = importBalance(700, 42.7, corrected).updates[cmb];
+  checkProfit(importBalance(700, 41, changed).updates[cmb], null);
+  const legacy = JSON.parse(JSON.stringify(corrected));
+  delete legacy.balanceChanges[0].priorBalanceDate;
+  checkProfit(legacy, null);
+  const fresh = importBalance(600, 43).updates[cmb];
+  checkProfit(importBalance(600, 42.7, fresh).updates[cmb], null);
+  for (const date of ["2026-12-30", "2026-11-31", "invalid", null]) {
+    const copy = structuredClone(corrected);
+    copy.balanceChanges[0].priorBalanceDate = date;
+    assert.equal(positions.normalizeHolding(copy), null);
+  }
+});
+
+test("US overnight inventory follows its New York balance date across a Shanghai midnight", () => {
+  const old = { code: "AA", market: "US", shares: 100, cost: 9, updatedAt: "2026-12-29T01:12:00Z" };
+  const now = new Date("2026-12-29T19:00:00Z");
+  const corrected = positions.normalizeHolding({ ...old, ...recordTrade(old, { mode: "balance", date: day }, 100, 10, "US", now),
+    updatedAt: now.toISOString() });
+  assert.equal(corrected.balanceChanges[0].priorBalanceDate, "2026-12-28");
+  const quotes = { "US:AA": { ...price, code: "AA", time: "14:00:00", quoteKind: "delayed", price: 10, previousClose: 9 } };
+  const result = recordPortfolioEarnings({ version: 1, days: [] }, { "US:AA": corrected }, quotes, now, 5);
+  assert.equal(result.days[0].profit, 100);
+});
+
+test("cost-only reconciliation after an earlier manual add preserves documented shares across calendar revisions", () => {
+  const old = { ...opening(400), updatedAt: "2026-12-25T04:00:00Z" };
+  const prior = { ...opening(400), ...recordTrade(old, { mode: "buy", date: "2026-12-28" }, 200, 45, "CN", at) };
+  const corrected = positions.normalizeHolding(importBalance(600, 42.7, prior).updates[cmb]);
+  const record = (before, after) => {
+    const original = recordPortfolioEarnings({ version: 1, days: [] }, { [cmb]: before }, { [cmb]: price }, at, 1);
+    return recordPortfolioEarnings(original, { [cmb]: after }, { [cmb]: price }, at, 2).days[0];
+  };
+  checkProfit(corrected, 318);
+  const row = record(prior, corrected);
+  assert.equal(row.holdingsRevision, 2);
+  assert.equal(row.attribution, "balance");
+  assert.equal(Math.round(row.profit), 318);
+  assert.equal(record(opening(400), corrected).status, "holdings_changed");
+  const changed = importBalance(700, 42.7, prior).updates[cmb];
+  const recosted = importBalance(700, 41, changed).updates[cmb];
+  checkProfit(recosted, null);
+  assert.equal(record(prior, recosted).status, "holdings_changed");
+});

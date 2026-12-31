@@ -270,3 +270,29 @@ test("missing or suspended samples and ex-rights cannot be mistaken for an eligi
   assert.equal(rebased.highConclusion, "收盘站上，量能未核实");
   assert.equal(buildHoldingDailyLevels(history, { ...huashengQuote, previousClose: 25 }, "CN", huashengClose).high20.crossing, null);
 });
+
+test("shared calendar windows isolate callers, date keys and markets, including unknown years and early closes", () => {
+  const day = "2026-11-27";
+  assert.equal(equitySessionClose("US", day), "13:00:00");
+  assert.equal(equitySessionClose("CN", day), "15:00:00");
+  for (const invalid of ["2026-02-30", "2026-11-27T00:00:00Z", "9999-01-01", "__proto__", "constructor"]) {
+    assert.equal(equitySessionClose("CN", invalid), undefined);
+    assert.deepEqual(previousEquitySessions("US", invalid, 20), []);
+  }
+  const expected = ["2026-11-25", "2026-11-24", "2026-11-23"];
+  const window = previousEquitySessions("US", day, 3);
+  assert.deepEqual(window, expected);
+  window.reverse().pop();
+  assert.deepEqual(previousEquitySessions("CN", day, 1), ["2026-11-26"]);
+  assert.deepEqual(previousEquitySessions("US", day, 1), expected.slice(0, 1));
+  const larger = previousEquitySessions("US", day, 120);
+  assert.deepEqual(larger.slice(0, 3), expected);
+  larger.reverse().shift();
+  previousEquitySessions("US", day, 20).fill("mutated");
+  assert.deepEqual(previousEquitySessions("US", day, 3), expected);
+  assert.deepEqual(previousEquitySessions("US", day, 0), []);
+  assert.deepEqual(previousEquitySessions("US", day, -1), []);
+  assert.deepEqual(previousEquitySessions("US", "2025-01-03", 99999), ["2025-01-02"]);
+  for (const date of larger) previousEquitySessions("US", date, 20);
+  assert.deepEqual(previousEquitySessions("US", day, 3), expected);
+});

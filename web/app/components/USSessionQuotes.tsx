@@ -19,7 +19,7 @@ export default function USSessionQuotes({ quote, stale }: { quote: RealtimeSnaps
       const item = regular ? dailyFallback ? undefined : quote : ext?.session === session ? ext : undefined;
       return <div className="orderbook-heading" key={session}><div className="us-session-row">
         <strong>{session === "夜盘时段" ? "夜盘（暗盘）" : session}</strong>
-        {item ? <strong>${item.price.toFixed(item.price < 1 || !regular ? 4 : 3)}</strong> : <span>未覆盖</span>}
+        {item ? <strong>${item.price.toFixed(4)}</strong> : <span>未覆盖</span>}
         {item && <>
           <span>{!regular && (ext?.tradedAt ? "成交 " : "报价 ")}{item.date} {item.time || "无时间"} · {regular ? quote.source : active?.note}</span>
           <span>{usDataAge(item.date, item.time, item.fetchedAt ?? quote.fetchedAt)}</span>
@@ -27,12 +27,12 @@ export default function USSessionQuotes({ quote, stale }: { quote: RealtimeSnaps
       </div></div>;
     })}
     {dailyFallback && <div className="orderbook-heading"><div>
-      <strong>日 K 备用价 · ${quote.price.toFixed(quote.price < 1 ? 4 : 3)}</strong>
+      <strong>日 K 备用价 · ${quote.price.toFixed(4)}</strong>
       <span>{quote.date} · {quote.source} · 缺少独立常规盘报价</span>
     </div></div>}
     <div className="orderbook-heading"><div>
       <strong>{quote.date} {close ? "常规盘 09:30–" + close.slice(0, 5) : "交易日待核验"}</strong>
-      <span>扩展时段只列当前时段的独立记录。B/S 和持仓估算需核验常规盘数据。</span>
+      <span>此处仅列当前扩展时段报价。其他时段可展开上方分时段 K 线。B/S 和持仓估算需核验常规盘数据。</span>
     </div></div>
     {fund && <div className="orderbook-heading"><div>
       <a target="_blank" rel="noreferrer" href={fund.url}>{quote.code} 发行人资料 ↗</a>

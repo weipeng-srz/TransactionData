@@ -78,3 +78,47 @@ test("keeps K-line stages draggable without stealing vertical touch scrolling", 
   assert.match(globalStyles, /touch-action:\s*pan-y/);
   assert.match(`${appleStyles}\n${refinementStyles}\n${globalStyles}`, /cursor:\s*grabbing/);
 });
+
+test("only the original chart pointer can move, cancel or finish a gesture", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const viewport = await import("../app/lib/klineViewport.ts");
+  for (const [name, source, fixedCnSession] of [
+    ["daily", marketChart], ["US minute", realtimeChart], ["CN minute", realtimeChart, true],
+    ["Shanghai", globalCharts.split("function ShanghaiIndexPanel(")[1]],
+    ["VIX", globalCharts.split("function FearKlineChart(")[1]],
+  ]) {
+    const dragRef = { current: null };
+    let moves = 0, hover = 0;
+    const state = { ...viewport, dragRef, fixedCnSession, range: { from: 5, to: 14 },
+      visible: Array(10), visibleCandles: Array(10), candles: Array(30), width: 300, plotWidth: 300,
+      layoutRef: { current: { candleWidth: 30 } }, plot: { plotWidth: 300 }, size: { width: 300 },
+      setRange: () => moves++, onRangeChange: () => moves++, setHover() {}, onHover() {}, setIsDragging() {},
+      setHoverIndex: value => { if (value != null) hover++; },
+      handlePointerMove: () => hover++, updateHover: () => hover++ };
+    const handlers = Object.fromEntries(["PointerDown", "PointerMove", "PointerUp", "PointerCancel", "LostPointerCapture"].map(key => {
+      const handler = source.split("on" + key + "={")[1].split(/}\s+on\w+=/)[0];
+      return [key, runInNewContext("(" + handler + ")", state)];
+    }));
+    const first = { pointerId: 1, pointerType: "touch", clientX: 150, clientY: 20, isPrimary: true,
+      currentTarget: { setPointerCapture() {}, hasPointerCapture: () => false, getBoundingClientRect: () => ({ width: 300 }) } };
+    const other = { ...first, pointerId: 2, isPrimary: false };
+    handlers.PointerDown(first);
+    handlers.PointerDown(other);
+    assert.equal(dragRef.current.pointerId, 1, name);
+    handlers.PointerUp(other);
+    handlers.PointerCancel(other);
+    handlers.LostPointerCapture(other);
+    assert.equal(dragRef.current?.pointerId, 1, name);
+    handlers.PointerMove({ ...first, clientX: 90 });
+    assert.equal(moves, fixedCnSession ? 0 : 1, name);
+    handlers.PointerCancel(first);
+    handlers.PointerUp(first);
+    handlers.PointerMove(other);
+    handlers.PointerDown(other);
+    assert.equal(dragRef.current, null, name);
+    assert.equal(hover, 0, name);
+    handlers.PointerDown(first);
+    handlers.LostPointerCapture(first);
+    assert.equal(dragRef.current, null, name);
+  }
+});

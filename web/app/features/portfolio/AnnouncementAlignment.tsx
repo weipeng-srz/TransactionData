@@ -8,6 +8,7 @@ import {
   type HoldingAnnouncementFeed,
 } from "../../lib/holdingAnnouncements";
 import { exchangeClock } from "../../lib/quoteEvidence";
+import { createRequestDeadline } from "../../lib/requestDeadline";
 import styles from "./AnnouncementAlignment.module.css";
 
 function DisclosureTime({ document, date, time }: {
@@ -17,9 +18,11 @@ function DisclosureTime({ document, date, time }: {
 }) {
   const published = document.publishedAt ? exchangeClock("CN", new Date(document.publishedAt)) : null;
   return <small>
-    {disclosureStageText(document.title) || "阶段待核验"} · <time dateTime={document.publishedAt || document.disclosureDate}>
-      {published ? `${published.date} ${published.time} 北京时间` : document.disclosureDate}
-    </time>{time === undefined ? null : ` · ${compareAnnouncementToSignal(document, date, time)}`}
+    <span>{disclosureStageText(document.title) || "阶段待核验"}</span>
+    <span><time dateTime={document.publishedAt || document.disclosureDate}>
+      {published ? `${published.date} ${published.time}` : document.disclosureDate}
+    </time>{published && " 北京时间"}</span>
+    {time === undefined ? null : <span>{compareAnnouncementToSignal(document, date, time)}</span>}
   </small>;
 }
 
@@ -33,27 +36,33 @@ export default function AnnouncementAlignment({ stockKey, date, time }: { stockK
   useEffect(() => {
     if (!open || !covered) return;
     const request = new AbortController();
+    const deadline = createRequestDeadline(request.signal, 20_000);
     const params = new URLSearchParams({ stock: stockKey, date });
-    fetch(`/api/holding-announcements?${params}`, { signal: request.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error("公告源暂不可用");
-        const feed = await response.json() as HoldingAnnouncementFeed;
-        if (!request.signal.aborted) setResult({ key, feed });
-      })
-      .catch(() => { if (!request.signal.aborted) setResult({ key, feed: null }); });
+    deadline.run(async () => {
+      const response = await fetch(`/api/holding-announcements?${params}`, { signal: deadline.signal });
+      if (!response.ok) throw new Error("公告源暂不可用");
+      const feed = await response.json() as HoldingAnnouncementFeed;
+      if (!Array.isArray(feed?.items) || (feed.state !== "ready" && feed.state !== "not-covered")) throw new Error("公告响应无效");
+      return feed;
+    }).then(feed => { if (!request.signal.aborted) setResult({ key, feed }); })
+      .catch(() => { if (!request.signal.aborted) setResult({ key, feed: null }); })
+      .finally(deadline.dispose);
     return () => request.abort();
   }, [open, covered, stockKey, date, key, retry]);
 
   const current = result?.key === key ? result : null;
   const feed = current?.feed;
-  return <details className={styles.disclosure} onToggle={(event) => setOpen(event.currentTarget.open)}>
-    <summary>{time === undefined ? `核验 ${date} 前后公告原文与进展` : "公告与信号时间对照"}</summary>
+  return <details className={styles.disclosure} onToggle={(event) => {
+    setOpen(event.currentTarget.open);
+    if (!event.currentTarget.open) setResult(null);
+  }}>
+    <summary>{time === undefined ? <>核验 <time>{date}</time> <span>前后公告原文与进展</span></> : "公告与信号时间对照"}</summary>
     {!covered || feed?.state === "not-covered" ? <p>该市场或证券暂无可核验的公告源。</p>
       : !current ? <p role="status">正在查询巨潮资讯网公告。</p>
       : !feed ? <p role="status">公告源暂不可用。<button type="button" onClick={() => { setResult(null); setRetry((attempt) => attempt + 1); }}>重试</button></p>
       : <>
-        <p>巨潮资讯网披露原文 · {feed.from} 至 {feed.to}。阶段和最早时间以本查询窗口为准。</p>
-        {feed.truncated && <p>部分公告未返回或未通过核验，当前列表可能不完整。</p>}
+        <p>巨潮资讯网披露原文 · <time>{feed.from}</time> 至 <time>{feed.to}</time>。阶段和最早时间以本查询窗口为准。</p>
+        {feed.truncated && <p className={styles.warning}>部分公告未返回或未通过核验，当前列表可能不完整。</p>}
         {feed.items.length ? <ul>
           {feed.items.map((item) => {
             // A grouped item's top-level clock is the earliest in the window, not the clock of its headline.
@@ -68,7 +77,7 @@ export default function AnnouncementAlignment({ stockKey, date, time }: { stockK
               <DisclosureTime document={headline} date={date} time={time} />
               {item.eventType === "prior-repurchase-cancellation" ? <small>既有回购股份注销</small> : null}
               {documents.length > 1 ? <details>
-                <summary>{documents.length} 份原始披露 · 窗口内最早日期 {first.disclosureDate}{ambiguousOrder ? " · 同日先后待核验" : ""}</summary>
+                <summary>{documents.length} 份原始披露 · 窗口内最早日期 <time>{first.disclosureDate}</time>{ambiguousOrder ? " · 同日先后待核验" : ""}</summary>
                 <ul>{documents.map((document) => <li key={document.id}>
                   <a href={document.url} target="_blank" rel="noreferrer">{document.title}</a>
                   <DisclosureTime document={document} date={date} time={time} />

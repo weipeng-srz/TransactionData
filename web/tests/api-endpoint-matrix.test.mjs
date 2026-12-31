@@ -16,12 +16,12 @@ const auth = { me: "GET", profile: "PATCH", login: "POST", logout: "POST", regis
 const personal = {
   "account-data": "GET PUT", "research-state": "GET PUT", "holding-signals": "GET POST",
   "holding-announcements": "GET", "holding-turnover": "GET", "stock-disclosures": "GET",
-  "global-indexes": "GET", screener: "GET", "trade-intel": "GET HEAD",
+  "global-indexes": "GET", screener: "GET", "trade-intel": "GET HEAD", "usd-cny": "GET",
 };
 const handlers = {
   ...Object.fromEntries(stocks.map(route => [route, "GET POST"])),
   ...Object.fromEntries(Object.entries(auth).map(([route, verb]) => ["auth/" + route, verb])),
-  ...personal, telemetry: "POST",
+  ...personal, "us-sessions": "GET", telemetry: "POST",
 };
 const service = { "ai/brief": "GET", "ai/history": "GET", "ai/candidates": "GET", "ai/research": "GET", "monitor/tick": "POST" };
 

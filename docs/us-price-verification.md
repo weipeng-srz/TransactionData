@@ -43,6 +43,10 @@ node --experimental-strip-types --test tests/us-settlement-precision.test.mjs te
 
 ## 历史前收与常规末笔的补证
 
+即使原始日 K 无缺损和跳空，当前交易日已收盘满 20 分钟且缺交易所记录与有效 Yahoo 证据时，也可在同一 3.5 秒预算内请求腾讯报价及最近两根不复权日 K。末根日期和收盘价须与主源精确一致，再核对腾讯内外报价、价量、金额与采集时钟。只提供收盘交叉证据，不改主源日 K，不把提前末笔改写为收盘时刻。见[独立末笔测试](../web/tests/us-historical-proof.test.mjs)。
+
+日线完整但有历史大跳空时，东方财富原始日线请求发生网络错误或返回 5xx，仍可在剩余预算内独立核对腾讯末笔。东方财富返回冲突或格式错误时不得切换来源消解矛盾。腾讯末笔只用于收盘交叉核验，不能解除历史权益疑点。腾讯请求失败时仍可逐项核验[跳空存档](us-history-coverage.md)，新取得的同日冲突数据则阻断对应存档。高于一美元的常规前收与原始日线收盘价不一致时，不能用美分舍入来恢复收益或风险样本。
+
 历史前收更正需同时满足下列条件。
 
 1. [证券和日期对应的发行人记录](../web/app/lib/usCloseEvidence.ts)采用市场收盘价，保留公开链接和本次核对时间。该时间之前不得引用。以 [Direxion](https://www.direxion.com/product/daily-semiconductor-bull-bear-3x-etfs) 为例，SOXL 美东 2026-12-24 市场收盘 38.77 美元，净值 38.80 美元，披露成交量 114,507 千股。页面会滚动更新。发行人记录不充当交易所公告。
@@ -64,3 +68,29 @@ node --experimental-strip-types --test tests/us-settlement-precision.test.mjs te
 | MSOX | 15:59，0.4575 | 新浪日 K 0.46，另查腾讯日 K 0.458，[发行人](https://advisorshares.com/etfs/msox/)当日仅列 0.45，待核验 |
 
 本次 Yahoo 请求超时，东方财富连接提前关闭。已采用腾讯原始日线和有采集时间限制的跳空证据。后续数据或因子变化须重新核验。离线[补证回归](../web/tests/us-historical-proof.test.mjs)覆盖异价、缺失、错误证券、发布时间、成交量、交易所冲突和提前末笔。
+
+## 风险窗口的独立收盘
+
+[风险补证](../web/app/features/portfolio/verifiedRiskCloses.ts)为组合风险建立独立价格序列。符合下列附加条件的本期常规收盘还可用于持仓市值和成本浮盈。保留原始行情 CSV、原报价、交易记录、收盘定稿与信号状态。以下为 2026-12-31 采得的固定观测，首次使用时间向上取整至 05:48 UTC。历史查询以采集时刻为边界。上游网址的最新一行会随时间变化。
+
+| 美东日期 | 证券 | 原始日 K 收盘 | 风险参考收盘（美元） | 独立依据 |
+| --- | --- | ---: | ---: | --- |
+| 12-29 | SKHU | 6.75 | 6.7450 | [Robinhood 常规盘](https://api.robinhood.com/marketdata/historicals/SKHU/?interval=day&span=year&bounds=regular)与 [Stock Analysis](https://api.stockanalysis.com/api/symbol/e/SKHU/history?range=1Y) 的开、高、低和成交量为 7.18、7.28、6.64 和 1,317,479 股，新浪量为 1,317,459 股 |
+| 12-29 | AXTC | 2.10 | 2.0970 | [Robinhood 常规盘](https://api.robinhood.com/marketdata/historicals/AXTC/?interval=day&span=year&bounds=regular)与 [Stock Analysis](https://api.stockanalysis.com/api/symbol/e/AXTC/history?range=1Y) 的开、高、低和成交量为 2.08、2.28、2.08 和 3,957 股（后者股数有浮点尾差）。发行人中点价不作为收盘证明 |
+| 12-30 | LNOK | 5.25 | 5.2513 | [Robinhood 综合成交](https://api.robinhood.com/quotes/LNOK/) 时间为 21:00 UTC，[Stock Analysis 闭市报价](https://stockanalysis.com/etf/lnok/history/__data.json) 同为美东 16:00，开高低 5.28、5.31、5.18，成交 13,720 股，与腾讯收盘记录对应 |
+
+前两条须核对[独立报价](https://api.robinhood.com/marketdata/quotes/?symbols=AXTC,SKHU,LNOK)的前收日期、原始和调整前收。仅用常规盘、有成交、非插值的同日历史。作为上一日证据时还要求当期报价前收精确相等、前后因子一致并重新通过当期收盘核验。后续窗口只在原始日线的证券、日期、精度、OHLC 和量等字段仍符合存档且无新冲突时使用。进入新交易日时不会把旧收盘当作新报价。
+
+LNOK 的新浪报价时间停留在 14:55，保留了当时的报价冲突。盘后观察到的常规价和独立综合成交一致。独立收盘计权还须逐项核对本轮 OHLC、原始股数 13,687、腾讯收盘更新字段及其股数、前日收盘 5.20、日线采集时点和持仓拆合股基准。Robinhood 的历史股数有差异，仅用其综合成交核对时间和价格。排除盘后交易价。任何新的收盘异议、股数基准不清、采集失败、证据缺失或重放到证据尚不可用的时点均不得采用。原始报价与独立收盘的来源和时间分别展示。见[回归](../web/tests/verified-risk-closes.test.mjs)。
+
+### 当期独立估值
+
+[组合复核](../web/app/features/portfolio/reviewPrices.ts)仅在美股持仓键、美元、正整数股数、收盘所属交易日、股数基准与本轮采集均有效时接受独立估值。LNOK 2026-12-30 原新浪 14:55:00 与腾讯 14:55:58 的冲突价格分别为 5.1813 和 5.18，双方都在自己的报价时刻之后、收盘之前取得。只允许已记录的这一对旧分歧或新会话尚待核实的同日收盘。后续新浪原时标价格必须为 5.2513，腾讯补证须通过来源、完整时钟、开高低收、股数及收盘后满 20 分钟的采集检查。
+
+通过后按美东 16:00 独立价 5.2513 美元估值。盘后价、净值和无量插值不能替代。此结果保留在 `valuationProof` 和监控的 `evidence.valuation`，不能将风险内部构造的 `verifiedCloseDate` 写回。估值通过后仍要按下节重新核对独立日收益。原始冲突继续保留，不能让估值直接批准信号。采集倒退、变更后的收盘证据或拆合股未对账时不放行。见[估值与回退用例](../web/tests/independent-valuation.test.mjs)。
+
+### 当日收益与独立收盘
+
+当常规报价存在时刻问题或前收精度冲突，只有[独立收益复核](../web/app/features/portfolio/verifiedRiskCloses.ts)通过才可使用收盘证据。LNOK 采用另行核实的同日常规收盘并检查相邻原始前收。AXTC 与 SKHU 的当日收盘须先通过核验，再用已存档的上一交易日独立收盘精确核对本轮原始前收。上述证据均有适用证券、日期、原始价量和首次可用时间，不能推广到未核验的标的与日期。
+
+两日成交量均须为正，复权因子一致。权益、拆合、股数基准、成交归因、真实收盘异议、采集顺序或历史可用时间有疑点时暂停。盘中估算与定稿分列，夜盘、盘前和盘后不能替代收盘。持仓行、汇总、收益日历和后台读取同一收益证据。原报价、交叉核验、信号资格和风险序列各自保留。见[独立估值回归](../web/tests/independent-valuation.test.mjs)。

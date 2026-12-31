@@ -36,8 +36,22 @@ const clocks = {
   US: new Intl.DateTimeFormat("sv-SE", { timeZone: "America/New_York", dateStyle: "short", timeStyle: "medium", hourCycle: "h23" }),
 };
 
+// Reuse only the formatted wall clock. Actual freshness comparisons still
+// use the original millisecond timestamps. A UTC key also distinguishes the
+// two occurrences of a local time when New York leaves daylight saving.
+const clockParts = { CN: new Map<number, string[]>(), US: new Map<number, string[]>() };
+
 export function exchangeClock(market: StockMarket, now = new Date()) {
-  const [date, time] = clocks[market].format(now).split(" ");
+  const cache = clockParts[market];
+  const stamp = now.valueOf();
+  const second = Math.floor(stamp / 1000);
+  let parts = cache.get(second);
+  if (!parts) {
+    parts = clocks[market].format(stamp).split(" ");
+    if (cache.size >= 64) cache.delete(cache.keys().next().value!);
+    cache.set(second, parts);
+  }
+  const [date, time] = parts;
   return { date, time };
 }
 

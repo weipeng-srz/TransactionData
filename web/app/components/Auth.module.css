@@ -5,7 +5,9 @@
   display: grid;
   grid-template-rows: auto 1fr;
   min-height: 100svh;
-  background: linear-gradient(to right, #102953 var(--cover), var(--apple-surface) var(--cover));
+  background:
+    radial-gradient(ellipse at 12% 22%, #2454a2 0%, transparent 76%) left / var(--cover) 100% no-repeat,
+    linear-gradient(to right, #102953 var(--cover), var(--apple-surface) var(--cover));
 }
 .authHeader { display: flex; align-items: center; gap: 12px; padding: 24px var(--edge); }
 .brand {
@@ -43,8 +45,14 @@
 .formCard { place-self: center; width: min(400px, 100% - 72px); padding: 20px 0 clamp(32px, 9vh, 96px); }
 .formCard h1 { margin: 0 0 8px; font-size: 28px; line-height: 1.32; letter-spacing: -.03em; font-weight: 680; }
 .formIntro { margin: 0 0 26px; color: var(--apple-secondary); font-size: 14px; line-height: 1.6; }
-.formIntro strong { margin-inline-start: .3em; font-weight: 600; color: var(--apple-accent); }
-.form { display: grid; gap: 16px; }
+.formIntro strong { margin-inline-start: .4em; font-weight: 600; color: var(--apple-accent); white-space: nowrap; }
+.form {
+  --input-stroke: color-mix(in srgb, var(--apple-text) 49%, var(--apple-surface));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+:global(html[data-appearance="dark"]) .form { --input-stroke: color-mix(in srgb, var(--apple-text) 38%, var(--apple-surface)); }
 .field { display: flex; flex-direction: column; gap: 7px; min-width: 0; font-size: 14px; font-weight: 600; line-height: 1.5; }
 .field input, .field textarea {
   width: 100%;
@@ -52,7 +60,7 @@
   min-height: 44px;
   margin: 0;
   padding: 10px 12px;
-  border: 1px solid var(--apple-border-strong);
+  border: 1px solid var(--input-stroke, var(--apple-border-strong));
   border-radius: 8px;
   color: var(--apple-text);
   background: var(--apple-surface);
@@ -60,25 +68,34 @@
   transition: border-color 160ms, box-shadow 160ms;
 }
 .field textarea { resize: vertical; min-height: 80px; }
+.form textarea {
+  field-sizing: content;
+  min-height: calc(3lh + 22px);
+  max-height: calc(7lh + 22px);
+}
+.form input:is([type="email"], [autocomplete="nickname"]):not(:focus) { text-overflow: ellipsis; }
+.form :is(input, textarea) { scroll-margin-block: 44px 64px; }
 .field input::placeholder, .field textarea::placeholder { color: var(--apple-tertiary); font-size: 14px; }
-.field input:focus, .field textarea:focus { outline: 0; border-color: var(--apple-accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.field input:focus, .field textarea:focus { outline: 2px solid transparent; border-color: var(--apple-accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .field input[aria-invalid="true"] { border-color: var(--apple-rise); box-shadow: 0 0 0 3px color-mix(in srgb, var(--apple-rise) 12%, transparent); }
 .field input:disabled, .field textarea:disabled { opacity: .65; }
 .field small, .helper { color: var(--apple-secondary); font-size: 13px; line-height: 1.6; font-weight: 400; }
 .helper { margin: -9px 0 0; }
 .field small[data-confirmed="true"], .helper[data-confirmed="true"] { color: var(--apple-fall); }
 .passwordInput { position: relative; min-width: 0; }
-.passwordInput input { padding-right: 68px; min-height: 48px; }
+/* Leave room for the 44px toggle and its insets even with the mobile input minimum. */
+.passwordInput input { padding: 14px 68px 14px 12px; }
 .passwordInput button {
   position: absolute;
   right: 4px;
   top: 4px;
   bottom: 4px;
   min-width: 52px;
+  min-height: 44px;
   padding: 0 8px;
   border: 0;
   border-radius: 6px;
-  background: transparent;
+  background: var(--apple-surface-soft);
   color: var(--apple-accent);
   font-size: 13px;
   cursor: pointer;
@@ -136,12 +153,12 @@
   padding: 22px;
   border: 1px solid var(--apple-border);
   border-radius: 14px;
-  background: var(--apple-surface);
+  background: linear-gradient(var(--accent-soft), transparent 148px), var(--apple-surface);
 }
 .profileIdentity { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 12px; align-items: center; }
 .avatar { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: var(--accent-soft); color: var(--apple-accent); font-size: 19px; font-weight: 650; }
 .profileSummary h2 { margin: 0; font-size: 19px; font-weight: 650; line-height: 1.4; overflow-wrap: anywhere; }
-.summaryEmail { margin: 12px 0 0; color: var(--apple-secondary); font-size: 14px; line-height: 1.6; }
+.summaryEmail { margin: 12px 0 0; color: var(--apple-secondary); font-size: 14px; line-height: 1.6; user-select: all; }
 .emailHint, .summaryEmail { overflow-wrap: anywhere; }
 .accountDetails { display: grid; gap: 12px; margin: 16px 0 12px; padding-block: 16px; border-block: 1px solid var(--apple-border); font-size: 13px; font-variant-numeric: tabular-nums; }
 .accountDetails > div { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
@@ -166,6 +183,8 @@
 .cardHeading p, .signOutCard p { margin: 6px 0 0; color: var(--apple-secondary); font-size: 14px; line-height: 1.65; }
 .fieldTitle { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .fieldTitle > span { color: var(--apple-secondary); font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.field:focus-within .fieldTitle > span { color: var(--apple-accent); font-weight: 600; }
+.emailHint bdi { display: block; font-size: 14px; color: var(--apple-text); user-select: all; }
 .fieldRow { display: grid; gap: 16px; }
 .profileFields { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
 .passwordFields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -175,6 +194,7 @@
 .profileConflict strong { color: var(--apple-warning); }
 .profileConflict p { margin: 6px 0 0; }
 .profileConflict bdi { white-space: pre-wrap; }
+.profileConflict > button { margin-top: 12px; }
 .emptyHistory { margin: 0; padding: 14px 16px; font-size: 14px; color: var(--apple-secondary); background: var(--apple-surface-soft); border-radius: 8px; line-height: 1.6; }
 .signOutCard { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
 .signOutCard > button { flex-shrink: 0; color: var(--apple-rise); border-color: color-mix(in srgb, var(--apple-rise) 50%, transparent); }
@@ -230,8 +250,8 @@
   .field { gap: 6px; }
   .field input, .field textarea { font-size: 16px; }
   .profileFields input[type="email"] { padding-inline: 9px; }
-  .passwordInput input { min-height: 52px; padding-right: 68px; }
-  .passwordInput button { min-width: 48px; min-height: 44px; }
+  .passwordInput button { min-width: 48px; }
+  .profileConflict > button { width: 100%; }
   .formActions > :is(.primaryButton, .secondaryButton) { width: 100%; }
   .syncNotice { bottom: calc(12px + env(safe-area-inset-bottom)); justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 12px; max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain; }
   .syncNotice > span { flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; }

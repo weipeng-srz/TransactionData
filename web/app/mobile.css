@@ -24,7 +24,7 @@
   .research-page .realtime-header-meta > button { flex: 1 1 calc(50% - 4px); width: auto; min-height: 44px; }
 
   /* M31: wide financial matrices scroll within their panel. */
-  .research-page .finance-table-wrap { min-width: 0; max-width: 100%; overflow-x: auto; touch-action: pan-x pan-y; overscroll-behavior-x: contain; scroll-padding-inline: 12px; }
+  .research-page .finance-table-wrap { min-width: 0; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; scroll-padding-inline: 12px; }
   .research-page #finance-detail-content { min-width: 0; max-width: 100%; }
   .research-page .finance-table { width: max-content; min-width: 100%; table-layout: auto; }
 

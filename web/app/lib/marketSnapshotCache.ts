@@ -1,4 +1,6 @@
 import { marketCadence } from "./marketCadence.ts";
+import { needsCnCloseMinute } from "./equitySessions.ts";
+import { dailyReviewSession } from "./holdingDailyLevels.ts";
 import { preferIncomingQuote, rechecksCnClose, unresolvedQuoteConflict, type QuoteCheckStamp } from "./quoteEvidence.ts";
 import type { StockMarket } from "./security.ts";
 import type { RealtimeSnapshot } from "./realtimeMarket.ts";
@@ -31,7 +33,11 @@ async function shared<T extends string | RealtimeSnapshot>(market: StockMarket, 
   const phase = date + session + settling;
   const cached = snapshots.get(key);
   const ttl = daily ? (settling ? 15_000 : 120_000) : active ? 10_000 : settling ? 15_000 : session === "休市" ? 300_000 : 60_000;
-  if (cached?.value !== undefined && cached.phase === phase && cached.at <= now && now - cached.at < ttl) return cached.value as T;
+  if (cached?.value !== undefined && cached.phase === phase && cached.at <= now && now - cached.at < ttl) {
+    // Coalesce nearby readers, but let a scheduled 30s retry reach the source.
+    if (now - cached.at < 15_000 || market !== "CN" || typeof cached.value === "string"
+      || !needsCnCloseMinute(cached.value, new Date(now))) return cached.value as T;
+  }
   const value = await load();
   signal.throwIfAborted();
   const current = snapshots.get(key);
@@ -45,7 +51,10 @@ async function shared<T extends string | RealtimeSnapshot>(market: StockMarket, 
       // watermark without extending its TTL so the next poll can recover.
       && (!current?.value || typeof current.value === "string" || preferIncomingQuote(current.value, value))
       && reachesDisputedPrint(current?.disputed, value) && !unresolvedQuoteConflict(current?.disputed, value)
-      && (!value.quoteKind || (value.quoteKind === "delayed" && value.date && value.time));
+      // US premarket and holidays still review the last open session. A wrong-day
+      // response must not hide a recovered quote for the entire closed-market TTL.
+      && (!value.quoteKind || (value.quoteKind === "delayed" && value.date && value.time
+        && (market !== "US" || value.date === dailyReviewSession("US")?.date)));
   if (cacheable && at >= now - ttl && at <= Date.now() && (!current || at > current.at)) {
     remember(key, { at, phase, value });
   }

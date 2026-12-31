@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { promisify } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
+import { monitorHealth, readMonitorHealth } from "./monitor-health.mjs";
 import { createStockQueue } from "./monitor-stock-queue.mjs";
 
 const directory = process.env.MONITOR_HOME || join(homedir(), ".config", "trendsight");
@@ -13,6 +14,10 @@ const port = Number(process.env.MONITOR_PORT ?? 3000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("MONITOR_PORT 无效");
 const origin = "http://127.0.0.1:" + port;
 const flags = process.argv.slice(2);
+if (flags.length === 1 && flags[0] === "--health") {
+  console.log(JSON.stringify(readMonitorHealth(directory)));
+  process.exit(0);
+}
 const archive = flags.includes("--archive");
 const history = flags.includes("--history") || archive;
 const research = flags.includes("--research");
@@ -54,17 +59,31 @@ function install() {
   execFileSync("/bin/launchctl", ["bootstrap", "gui/" + process.getuid(), file]);
 }
 
+const health = !reader && flags.every(flag => flag === "--notify") ? monitorHealth(directory, true) : null;
 async function call(params, delivered) {
-  const token = readFileSync(join(directory, reader ? "reader" : "writer"), "utf8").trim();
-  const url = new URL(research ? "/api/ai/research" : history ? "/api/ai/history" : reader ? "/api/ai/brief" : "/api/monitor/tick", origin);
-  url.search = new URLSearchParams(params).toString();
-  const response = await fetch(url, {
-    method: reader ? "GET" : "POST", redirect: "error", signal: AbortSignal.timeout(35_000),
-    headers: { Authorization: "Bearer " + token, ...(delivered ? { "X-Notice-Time": delivered } : {}) },
-  });
-  if (!response.ok) throw new Error("HTTP " + response.status);
-  if (archive) return pipeline(response.body, process.stdout);
-  return response.json();
+  const start = Date.now();
+  let status, failure;
+  try {
+    const token = readFileSync(join(directory, reader ? "reader" : "writer"), "utf8").trim();
+    const url = new URL(research ? "/api/ai/research" : history ? "/api/ai/history" : reader ? "/api/ai/brief" : "/api/monitor/tick", origin);
+    url.search = new URLSearchParams(params).toString();
+    const response = await fetch(url, {
+      method: reader ? "GET" : "POST", redirect: "error", signal: AbortSignal.timeout(35_000),
+      headers: { Authorization: "Bearer " + token, ...(delivered ? { "X-Notice-Time": delivered } : {}) },
+    });
+    status = response.status;
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      throw new Error("HTTP " + response.status);
+    }
+    if (archive) return pipeline(response.body, process.stdout);
+    return await response.json();
+  } catch (error) {
+    failure = error;
+    throw error;
+  } finally {
+    health?.request(Object.keys(params)[0] || "plan", start, status, failure);
+  }
 }
 
 // Fixed program with argv data. A successful process exit alone is not proof
@@ -111,7 +130,21 @@ async function notify(item) {
 }
 
 const running = new Map();
-const stocks = createStockQueue(stock => start("stock/" + stock, () => call({ stock })));
+const backfill = new Set();
+let recoveryGeneration = 0;
+const stocks = createStockQueue(stock => start("stock/" + stock, async () => {
+  const generation = recoveryGeneration;
+  try {
+    const { capture } = await call({ stock });
+    health?.capture(capture);
+    // A concurrency guard can reject the snapshot even on a successful HTTP
+    // request. Keep that entry pending in this recovery until the next plan.
+    if (capture?.stored !== false && generation === recoveryGeneration) backfill.delete(stock);
+  } catch (error) {
+    if (health && error.cause?.code === "ECONNREFUSED" && !health.retry) health.degraded(error);
+    throw error;
+  }
+}));
 function start(key, work) {
   if (running.has(key)) return running.get(key);
   const task = work().catch(() => {
@@ -138,7 +171,17 @@ async function warmTurnovers(turnovers) {
 }
 
 async function cycle() {
-  const { scans, notices, turnovers = [], closes = [] } = await stocks.plan(() => call({}));
+  const recover = health?.retry;
+  const { scans, notices, turnovers = [], closes = [] } = await stocks.plan(async () => {
+    const plan = await call(recover ? { recover: 1 } : {});
+    if (recover) {
+      recoveryGeneration++;
+      backfill.clear();
+      for (const key of plan.due) backfill.add(key);
+      health.recovering(backfill.size);
+    }
+    return { ...plan, due: [...backfill, ...plan.due] };
+  });
   if (flags.includes("--notify") && process.platform === "darwin") {
     for (const notice of notices) start("notice/" + notice.id, () => notify(notice));
   }
@@ -266,8 +309,13 @@ else if (history) {
   await Promise.all(running.values());
 } else {
   for (;;) {
-    try { await cycle(); }
-    catch { console.error(new Date().toISOString(), "本地盯盘调度失败，等待服务恢复"); }
-    await sleep(5_000);
+    try {
+      await cycle();
+      health.ready(backfill.size);
+    } catch (error) {
+      health.degraded(error);
+      console.error(new Date().toISOString(), "本地盯盘调度失败，等待服务恢复");
+    }
+    await sleep(health.retry ? 2_000 : 5_000);
   }
 }

@@ -99,7 +99,7 @@ export default function StockReviewEntry({ code, name, market, active, researchT
         </article>;
       })}</div>
       <p className={styles.scope}>涨跌按原币种、未复权价格比较，不含分红和费用，不代表账户盈亏；拆股或除权可能影响可比性。</p>
-      {entries.length > 6 && <a className={styles.more} href={stockReviewUrl}>查看该股票全部 {entries.length} 篇复盘 →</a>}
+      <a className={styles.more} href={stockReviewUrl}>{entries.length > 6 ? `查看该股票全部 ${entries.length} 篇复盘` : "在复盘中心只看该股票"} →</a>
     </> : <div className={styles.empty}><h3>从这只股票的第一篇复盘开始</h3><p>记录买入、卖出或观望的理由与价格，之后对照行情和交易规则回看。</p><a className={styles.primary} href={createUrl}>记录一次交易或观察</a></div>}
     {(researchTools || legacyAnnotations.length > 0 || memo || storedMemo) && <details className={styles.legacy}><summary>研究工具与历史记录{legacyAnnotations.length > 0 ? ` · ${legacyAnnotations.length} 条标注` : ""}</summary>
       {researchTools && <div className={styles.researchTools}>{researchTools}</div>}

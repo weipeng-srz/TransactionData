@@ -40,6 +40,7 @@ export default function FinancialChart({
   ariaLabel: string;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const tap = useRef<{ id: number; x: number; y: number } | null>(null);
   const { appearance } = useAppearance();
   const plottedSeries = useMemo(() => appearance === "dark" ? series : series.map(item => ({
     ...item, color: lightInks[item.color] ?? item.color,
@@ -48,6 +49,14 @@ export default function FinancialChart({
   const hasData = series.some(item => item.values.some(value => value != null && Number.isFinite(value)));
   const period = selected && labels.includes(selected) ? selected : labels.at(-1) ?? "";
   const selectedIndex = labels.indexOf(period);
+  // A scroll or pinch can begin on the plot. Only a completed tap selects a period.
+  const isTap = (event: PointerEvent<HTMLCanvasElement>) => {
+    const start = tap.current;
+    return start && start.id === event.pointerId && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 8;
+  };
+  const cancelTap = (event: PointerEvent<HTMLCanvasElement>) => {
+    if (tap.current?.id === event.pointerId) tap.current = null;
+  };
   const inspectPeriod = (event: PointerEvent<HTMLCanvasElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
     const { left, right } = chartMargins(series);
@@ -95,8 +104,20 @@ export default function FinancialChart({
           event.preventDefault();
           setSelected(labels[Math.max(0, Math.min(labels.length - 1, target[event.key as keyof typeof target]))]);
         }}
-        onPointerMove={event => { if (event.pointerType === "mouse") inspectPeriod(event); }}
-        onPointerDown={inspectPeriod} />
+        onPointerDown={event => {
+          if (event.pointerType !== "touch") return inspectPeriod(event);
+          tap.current = event.isPrimary ? { id: event.pointerId, x: event.clientX, y: event.clientY } : null;
+        }}
+        onPointerMove={event => {
+          if (event.pointerType === "mouse") inspectPeriod(event);
+          else if (!isTap(event)) cancelTap(event);
+        }}
+        onPointerUp={event => {
+          if (isTap(event)) inspectPeriod(event);
+          cancelTap(event);
+        }}
+        onPointerCancel={cancelTap}
+        onLostPointerCapture={cancelTap} />
     </div>
   );
 }

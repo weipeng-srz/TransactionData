@@ -27,6 +27,25 @@
 
 .dashboard .exportBasis { margin: 4px 0 0; }
 .dashboard .exportHint { margin: 0; padding: 10px 14px; }
+
+.basisNotes {
+  border-top: 1px solid var(--apple-border);
+  padding-inline: 14px;
+  color: var(--apple-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.basisNotes summary {
+  min-height: 44px;
+  padding-block: 12px;
+  color: var(--apple-accent);
+  cursor: pointer;
+  scroll-margin-top: 96px;
+}
+.basisNotes summary:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.basisNotes p { margin: 0; padding-bottom: 8px; }
+
 .dashboard .quarterBadge {
   padding: 3px 8px;
   border-radius: 6px;
@@ -49,6 +68,7 @@
   margin: 0;
   padding: 10px 16px;
   border-bottom: 1px solid var(--apple-border);
+  background: var(--apple-surface-soft);
   color: var(--apple-secondary);
   font-size: 12px;
   line-height: 1.6;
@@ -160,6 +180,33 @@
   min-width: 190px;
 }
 
+.dashboard :global(.finance-table) thead th {
+  background: var(--apple-surface-soft);
+  color: var(--apple-text);
+  font-weight: 650;
+}
+
+.dashboard :global(.finance-table) tr:not(:global(.finance-table-group)) th:first-child {
+  box-shadow: inset -1px 0 var(--apple-border);
+}
+
+/* Highlight the entire period series, including its frozen name. */
+.dashboard :global(.finance-table) tbody tr:focus-within > :is(th, td) {
+  background: var(--accent-soft);
+}
+
+@media (hover: hover) {
+  .dashboard :global(.finance-table) tbody tr:not(:global(.finance-table-group)):hover > :is(th, td) {
+    background: color-mix(in srgb, var(--teal) 7%, var(--apple-surface));
+  }
+}
+
+.dashboard :global(.finance-table) tbody th button:focus-visible {
+  outline: 2px solid var(--apple-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
 .dashboard :global(.finance-table-wrap):focus-visible,
 .dashboard :global(.finance-peer-table-wrap):focus-visible {
   outline: 2px solid var(--apple-accent);
@@ -168,8 +215,8 @@
 
 .dashboard :global(.finance-table) :global(.finance-table-group) th {
   overflow: visible;
-  background: var(--apple-surface-soft);
-  color: var(--apple-secondary);
+  background: color-mix(in srgb, var(--teal) 7%, var(--apple-surface));
+  color: var(--teal);
   text-align: left;
 }
 
@@ -184,8 +231,43 @@
   color: var(--apple-accent);
 }
 
+.periodJumps {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 8px;
+  border-block: 1px solid var(--apple-border);
+}
+
+.dashboard .periodJumps button {
+  min-height: 36px;
+  padding-inline: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--apple-accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dashboard .periodJumps button[aria-disabled="true"] {
+  background: transparent;
+  color: var(--apple-secondary);
+  cursor: default;
+}
+
 .dashboard :global(.finance-table-wrap) {
   scroll-padding-block-start: 48px;
+  /* The frozen label is already in view when a detail trend returns focus. */
+  scroll-padding-inline: 0;
+  scroll-margin-block-start: calc(var(--mobile-banner-offset, var(--desktop-banner-offset, 88px)) + 64px);
+  max-height: clamp(240px, calc(100dvh - var(--mobile-banner-offset, var(--desktop-banner-offset, 88px)) - 128px), 620px);
+}
+
+.dashboard .periodJumps + :global(.finance-table-wrap) {
+  scroll-margin-block-start: calc(var(--mobile-banner-offset, var(--desktop-banner-offset, 88px)) + 118px);
 }
 
 .dashboard :global(.finance-table) :global(tr.is-expanded) th {
@@ -278,6 +360,7 @@
   }
   .dashboard :global(.finance-detail-card) > header button[aria-expanded] { grid-column: 1 / -1; }
   .dashboard :global(.finance-filter-group) button,
+  .dashboard .periodJumps button,
   .dashboard :global(.finance-detail-card) > header button,
   .dashboard :global(.expanded-metric-chart) > div:first-child button,
   .dashboard :global(details.finance-table-note) summary,
@@ -288,10 +371,20 @@
   .dashboard :global(.finance-peer-search) input { font-size: 16px; min-width: 0; }
   .dashboard :global(.finance-filing-timeline) { grid-template-columns: minmax(0, 1fr); }
   .dashboard :global(.finance-filing-timeline) > div { border-right: 0; }
-  .dashboard :global(.finance-table) th:first-child { min-width: 128px; }
+  .dashboard :global(.finance-table-wrap) { container: financial-matrix / inline-size; }
+  .dashboard :global(.finance-table) th:first-child { min-width: 136px; padding-inline: 8px; }
   .dashboard :global(.finance-table) th:first-child button {
     min-height: 44px;
     max-width: 120px;
     white-space: normal;
   }
+}
+
+/* Avoid leaving just the trailing digits of an older period beside the frozen column. */
+@container financial-matrix (max-width: 430px) {
+  .dashboard :global(.finance-table) td { min-width: calc((100cqw - 136px) / 2); }
+}
+
+@container financial-matrix (max-width: 325px) {
+  .dashboard :global(.finance-table) td { min-width: calc(100cqw - 136px); }
 }

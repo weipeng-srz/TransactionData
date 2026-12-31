@@ -97,6 +97,64 @@ test("rolling calibration retains at most the last 20 settled outcomes", () => {
   assert.equal(result.brier, 0);
 });
 
+test("boundary ties share the remaining weight and are invariant to input order", () => {
+  const tied = Array.from({ length: 10 }, (_, i) => sample("2026-12-01", "2026-12-03", i < 3 ? 0.1 : -0.2));
+  const recent = Array.from({ length: 17 }, () => sample("2026-12-01", "2026-12-04", 0.3));
+  const rows = [
+    sample("2026-12-01", "2026-12-02", -2), ...tied, ...recent,
+    sample("2026-12-01", "2026-12-07", -3), // settles on the forecast date
+    sample("2026-12-01", "2026-12-08", 2), // still open
+    sample("2026-12-07", "2026-12-09", 1),
+    sample("2026-12-07", "2026-12-10", -1),
+  ];
+  const [result] = summarizeSignalPerformance(rows, "score");
+  const probability = (17 + 3 * 3 / 10) / 20;
+  assert.equal(result.validation.count, 2);
+  assert.ok(Math.abs(result.brier - (probability ** 2 + (1 - probability) ** 2) / 2) < 1e-12);
+  for (const reordered of [rows.toReversed(), rows.slice(5).concat(rows.slice(0, 5))]) {
+    assert.deepEqual(summarizeSignalPerformance(reordered, "score"), [result]);
+  }
+});
+
+test("one settlement day can fill the entire window without favoring a subset", () => {
+  const ties = Array.from({ length: 25 }, (_, i) => sample("2026-12-01", "2026-12-01", i < 10 ? 1 : 0));
+  const target = sample("2026-12-02", "2026-12-02", -1);
+  const [result] = summarizeSignalPerformance([...ties, target], "score");
+  assert.equal(result.validation.count, 1);
+  assert.equal(result.brier, (10 / 25) ** 2);
+  assert.deepEqual(summarizeSignalPerformance([target, ...ties.toReversed()], "score"), [result]);
+});
+
+test("daily B6+ preserves raw scores and reconciles completed and excluded paths", () => {
+  const bars = Array.from({ length: 50 }, (_, i) => ({
+    date: new Date(Date.UTC(2026, 9, i + 1)).toISOString().slice(0, 10),
+    volume: 20, close: 100 + i,
+  }));
+  const guides = bars.map((_, i) => {
+    if (i === 0) return { type: "buy", score: 2 };
+    if (i === 4) return { type: "buy", score: 6, confidence: "watch" };
+    if (i === 5) return { type: "buy", score: 6 };
+    if (i === 6) return { type: "buy", score: 8 }; // same-direction cooldown
+    if (i === 16) return { type: "buy", score: 7 };
+    if (i === 27) return { type: "buy", score: 9 };
+    if (i === 38) return { type: "buy", score: 5 };
+    if (i === 41) return { type: "buy", score: 6 };
+    return null;
+  });
+  bars[17].volume = 0;
+  bars[29].close = NaN;
+  const rows = dailySignalSamples(bars, guides, "CN");
+  assert.deepEqual(rows.map(row => row.score), [6, 7, 9, 5, 6]);
+  const groups = summarizeSignalPerformance(rows, "score");
+  assert.deepEqual(groups.map(row => [row.name, row.total, row.all.count]), [["A 股 B5", 1, 1], ["A 股 B6+", 4, 1]]);
+  assert.deepEqual(groups[1].missing, { unfinished: 1, provisional: 0, volume: 1, close: 1, date: 0 });
+  assert.equal(groups[1].validation.count, 0);
+  assert.equal(groups[1].brier, null);
+  bars[49].provisional = true;
+  assert.equal(dailySignalSamples(bars, guides, "CN").at(-1).dailyIssue, "provisional");
+  assert.deepEqual(minuteSignalSamples([{ ...events[0], score: 6 }], quotes, 5).samples, []);
+});
+
 test("daily windows require ten finalized bars, use trailing volatility, and exclude watch points", () => {
   const rows = Array.from({ length: 31 }, (_, i) => ({
     date: new Date(Date.UTC(2026, 10, i + 1)).toISOString().slice(0, 10),

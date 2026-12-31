@@ -206,3 +206,33 @@ test("daily hover recomputes when the latest price updates without another hover
   });
   assert.deepEqual(chart.hoveredIndexes, [0]);
 });
+
+test("chart keyboard inspection leaves browser shortcuts and already handled events alone", () => {
+  const chart = mountHoverChart(dailyCandlesForHover([100, 101, 102]));
+  const canvas = findChartNode(chart.render(), node => node.type === "canvas");
+  for (const modifier of ["ctrlKey", "metaKey", "altKey", "defaultPrevented"]) {
+    for (const key of ["=", "+", "-", "0", "ArrowLeft", "Home", "End", "Escape"]) {
+      canvas.props.onKeyDown({ key, [modifier]: true, preventDefault: () => assert.fail(`${modifier} + ${key}`) });
+    }
+  }
+  assert.deepEqual(chart.hoveredIndexes, []);
+  chart.press("ArrowLeft");
+  assert.deepEqual(chart.hoveredIndexes, [1]);
+});
+
+test("a drag at the latest candle skips duplicate ranges and keeps quick reversals", async () => {
+  const { panKlineRange } = await import("../app/lib/klineViewport.ts");
+  const range = { from: 10, to: 19 };
+  const moves = [];
+  const dragRef = { current: null };
+  const state = {
+    dragRef, range, panKlineRange, layoutRef: { current: { candleWidth: 10 } }, candles: Array(20),
+    setHover() {}, onHover() {}, setIsDragging() {}, onRangeChange: next => moves.push(next),
+  };
+  const handler = name => vm.runInNewContext("(" + chartSource.split(name + "={")[1].split(/}\s+on\w+=/)[0] + ")", state);
+  const pointer = { pointerType: "mouse", pointerId: 1, button: 0, clientY: 10, currentTarget: { setPointerCapture() {} } };
+  handler("onPointerDown")({ ...pointer, clientX: 100 });
+  const move = handler("onPointerMove");
+  for (const clientX of [90, 80, 100, 110, 111, 120, 100, 99]) move({ ...pointer, clientX });
+  assert.deepEqual(moves, [{ from: 9, to: 18 }, { from: 8, to: 17 }, range]);
+});

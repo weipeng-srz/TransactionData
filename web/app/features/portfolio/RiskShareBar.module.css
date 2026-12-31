@@ -1,0 +1,29 @@
+.share {
+  display: grid;
+  gap: 4px;
+  width: min(100%, 8rem);
+  margin-inline-start: auto;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+  white-space: nowrap;
+  --fill: var(--portfolio-blue);
+}
+.share[data-kind="risk"] { --fill: var(--purple, var(--portfolio-amber)); font-weight: 650; }
+.share[data-negative="true"] { --fill: var(--teal, var(--portfolio-green)); color: var(--fill); }
+.track {
+  display: flex;
+  height: 5px;
+  background: var(--portfolio-border);
+  border-radius: 3px;
+}
+.track > span { border-radius: inherit; background-color: var(--fill); }
+.share[data-negative="true"] .track { justify-content: flex-end; }
+.share[data-overflow="true"] .track > span {
+  background-image: repeating-linear-gradient(-55deg, transparent 0 4px, var(--portfolio-surface-solid) 4px 5px);
+}
+.missing { color: var(--portfolio-secondary); }
+@media (forced-colors: active) {
+  .track { forced-color-adjust: none; background: GrayText; }
+  .track > span { background-color: CanvasText; }
+}

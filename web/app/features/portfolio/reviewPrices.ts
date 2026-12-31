@@ -3,7 +3,8 @@ import { reviewDailyClose } from "../../lib/dailyCloseReview.ts";
 import { equitySessionClose, equitySessionLabel, previousEquitySessions } from "../../lib/equitySessions.ts";
 import type { StockHoldings } from "../../lib/holdings.ts";
 import { exchangeClock, provisionalProfitReason, staleTradingQuote, wasQuoteObserved } from "../../lib/quoteEvidence.ts";
-import { parseStockRoute, type StockMarket } from "../../lib/security.ts";
+import { accountRegularClose, independentReturnQuote } from "./verifiedRiskCloses.ts";
+import { parseStockRoute, stockStorageKey, type StockMarket } from "../../lib/security.ts";
 import type { PortfolioQuote } from "./types.ts";
 import { portfolioCloseView } from "./portfolioClose.ts";
 
@@ -50,16 +51,22 @@ export function reviewPortfolioPrices(raw: Record<string, PortfolioQuote>, holdi
   return Object.fromEntries(Object.entries(raw).map(([key, row]): [string, PortfolioQuote] => {
     const stock = parseStockRoute(key);
     if (!stock) return [key, row];
-    const quote = portfolioCloseView(row, stock.market, now);
+    const quote = portfolioCloseView(row.valuationProof || row.returnQuote
+      ? { ...row, valuationProof: undefined, returnQuote: undefined } : row, stock.market, now);
     if (!quote.price) return [key, quote];
     const close = reviewDailyClose(quote.dailyHistory, quote, stock.market, now);
     const corporate = reviewPrice(stock.code, stock.market, quote, quote.dailyHistory, holdings[key]);
-    const priceReview = close.conflict ? {
+    const outside = stock.market === "US" && quote.quoteKind === "delayed" && !!quote.time
+      && equitySessionLabel("US", quote.date, quote.time) !== "常规盘";
+    const priceReview = outside ? {
+      price: quote.price, splitPending: false, ...corporate, result: undefined, valuationBlocked: true,
+      issue: [corporate?.issue, close.conflict ? close.reason : "", "报价时点不在美股常规时段"].filter(Boolean).join(" · "),
+    } : close.conflict ? {
       price: quote.price, splitPending: false, ...corporate, result: undefined, valuationBlocked: !close.evidence?.valuationOnly || !!corporate?.valuationBlocked,
       issue: [corporate?.issue, close.reason].filter(Boolean).join(" · "),
     } : corporate;
-    const profitPending = !priceReview?.issue && !quote.quoteRefreshFailed ? pendingReturn(quote, stock.market, close, now) : undefined;
-    const paused = close.pendingUSClose || close.conflict;
+    const profitPending = outside ? "报价时点不在美股常规时段" : !priceReview?.issue && !quote.quoteRefreshFailed ? pendingReturn(quote, stock.market, close, now) : undefined;
+    const paused = outside || close.pendingUSClose || close.conflict;
     const blocked = paused || priceReview?.issue || quote.dailyHistory?.adjustmentGap || quote.dailyHistory?.unverifiedDates?.length
       || (priceReview?.action && !quote.dailyHistory?.bars.has(quote.date));
     const context = quote.dailyHistory?.liveContext;
@@ -71,7 +78,7 @@ export function reviewPortfolioPrices(raw: Record<string, PortfolioQuote>, holdi
       && !quote.dailyHistory?.unverifiedDates?.includes(quote.date)
       && quote.dailyFetch === "ready" && quote.realtimeFetch === "ready" && !quote.dailyHistoryRetained ? quote.date : undefined;
     if (!priceReview && !blocked && turnover === null && !profitPending && !verifiedCloseDate && !quote.verifiedCloseDate) return [key, quote];
-    return [key, {
+    const view: PortfolioQuote = {
       ...quote,
       verifiedCloseDate,
       turnoverPct: turnover ?? quote.turnoverPct,
@@ -92,6 +99,58 @@ export function reviewPortfolioPrices(raw: Record<string, PortfolioQuote>, holdi
       ...(blocked ? {
         partial: true, dailySignals: undefined, technicalSignal: null, score: null, prediction: null, predictionStatus: "error",
       } : {}),
-    }];
+    };
+    const holding = holdings[key];
+    if (stock.market === "US" && holding && stockStorageKey(holding) === key && quote.status === "ready"
+      && close.postClose && close.date === quote.date && (priceReview?.issue || profitPending)) {
+      const proof = (priceReview?.valuationBlocked || profitPending) ? accountRegularClose(holding, view, now) : undefined;
+      if (proof) {
+        view.valuationProof = proof;
+        view.price = proof.price;
+        if (priceReview) view.priceReview = { ...priceReview, valuationBlocked: false };
+      }
+      const independent = independentReturnQuote(holding, view, close.verified && !close.conflict, now);
+      if (independent) view.returnQuote = independent;
+    }
+    return [key, view];
   }));
+}
+
+// A separate projection keeps the raw dispute, time, bars and signal gates on
+// the reviewed holding. Never feed this view back into quote acquisition.
+export function earningsView(view: PortfolioQuote): PortfolioQuote {
+  const incoming = view.returnQuote;
+  // The calendar's dispute clock must include a real closing print even
+  // when only the secondary provider advanced to the bell. Otherwise a new
+  // tab could supersede the dispute with the very same disputed close.
+  if (!incoming && view.quoteKind === "delayed" && view.crossCheck?.status === "conflict") {
+    const close = equitySessionClose("US", view.date);
+    const disputed = [view.crossCheck.primary, view.crossCheck.secondary].find(item =>
+      item && item.code === view.code && item.date === view.date && item.time === close
+      && wasQuoteObserved({ ...item, source: item.provider }, "US")
+      && Date.parse(item.fetchedAt) <= Date.parse(view.fetchedAt ?? ""));
+    if (disputed && disputed.time > view.time) return { ...view, time: disputed.time };
+  }
+  if (!incoming) return view;
+  return {
+    ...view, time: incoming.time, source: incoming.source, verifiedCloseDate: incoming.verifiedCloseDate,
+    crossCheck: incoming.crossCheck, priceReview: undefined, profitPending: undefined,
+  };
+}
+
+export function portfolioReturnViews(quotes: Record<string, PortfolioQuote>, feeds: Record<string, PortfolioQuote>) {
+  let earnings = quotes, datedFeeds = feeds;
+  for (const [key, view] of Object.entries(quotes)) {
+    const projected = earningsView(view);
+    if (projected === view) continue;
+    if (earnings === quotes) earnings = { ...quotes };
+    earnings[key] = projected;
+    // A retained intraday conflict cannot date a single-holding portfolio.
+    // The independently verified regular print can date its return.
+    if (view.returnQuote) {
+      if (datedFeeds === feeds) datedFeeds = { ...feeds };
+      datedFeeds[key] = projected;
+    }
+  }
+  return { earnings, datedFeeds };
 }

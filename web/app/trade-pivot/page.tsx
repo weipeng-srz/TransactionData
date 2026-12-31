@@ -162,7 +162,8 @@ export default function TradePivotPage() {
           <p>沪深 L1 明细 · 按证券、时段、方向和金额分析</p>
         </div>
         <form className={styles.actions} onSubmit={e => { e.preventDefault(); online(code); }}>
-          <input value={code} onChange={e => setCode(e.target.value)} placeholder="6 位沪深代码" aria-label="沪深股票代码" maxLength={10} />
+          <input value={code} onChange={e => setCode(e.target.value)} placeholder="6 位沪深代码" aria-label="沪深股票代码"
+            inputMode="numeric" enterKeyHint="search" maxLength={10} />
           <button type="submit" className={styles.primary} disabled={!!loading}>获取最新明细</button>
           <input ref={input} hidden type="file" accept=".csv" multiple aria-label="选择 L1 文件" onChange={e => {
             const list = Array.from(e.target.files ?? []);
@@ -197,12 +198,11 @@ export default function TradePivotPage() {
             {files.map(file => <span key={file.id}>
               <button type="button" title="单独查看或取消选择" aria-pressed={filters.id === file.id} onClick={() =>
                 setFilters({ ...filters, id: filters.id === file.id ? "" : file.id })}>
-                {file.name} {file.code} · {file.date} {file.last}
+                {file.name} {file.code} <time dateTime={file.date + "T" + file.last + "+08:00"}>{file.date} {file.last}</time>
                 <b data-warning={!file.allowNet}>{file.status}</b>
               </button>
               <button type="button" disabled={!!loading} aria-label={"移除 " + file.id} onClick={() => apply(files.filter(f => f !== file))}>×</button>
             </span>)}
-            <button type="button" disabled={!!loading} onClick={() => apply([])}>清空</button>
           </div>
           <details>
             <summary>数据来源与金额核验 · {files.length} 份</summary>
@@ -216,6 +216,7 @@ export default function TradePivotPage() {
             </div>)}
             <p>同股同日重新载入会替换整份明细。文件仅核验内部一致性，不能证明来源真实。模拟样本和实际数据分开查看。</p>
           </details>
+          <button type="button" className={styles.clear} disabled={!!loading} onClick={() => apply([])}>清空</button>
         </section>
 
         <section className={styles.panel} aria-label="成交概览">
@@ -272,11 +273,11 @@ export default function TradePivotPage() {
           <p className={styles.caption}>透视表使用上方筛选后的切片。表内分组、列和筛选只影响此表。</p>
           <PerspectiveGrid rows={rows} groupBy={layout.rows} splitBy={layout.columns}
             columns={layout.columns.length ? ["成交额(元)", "切片数"] : pivotColumns} />
-          <details className={styles.notes}>
+          {!!rows.length && <details className={styles.notes}>
             <summary>核对原始切片 · {count.format(rows.length)} 条</summary>
             <p>仅连续竞价的已知方向参与净差。覆盖按金额计算。切片数不代表成交笔数，分档互斥，金额按单条判断。</p>
             <SliceTable key={JSON.stringify(filters) + rows.length} rows={rows} />
-          </details>
+          </details>}
         </section>
       </>}
       <section className={styles.panel} aria-label="回放演练">
@@ -296,13 +297,16 @@ function SliceTable({ rows }: { rows: PivotRow[] }) {
     setPage(next);
   }
   return <>
-    <div className={styles.scroll} ref={scroll}><table><thead><tr>{columns.map(c => <th key={c}>{c}</th>)}</tr></thead>
-      <tbody>{rows.slice(page * size, (page + 1) * size).map(r =>
-        <tr key={r.证券 + r.交易日 + r.文件序号}>{columns.map(c => <td key={c}>{c === "成交额(元)" ? money.format(r[c]) : r[c]}</td>)}</tr>)}</tbody>
-    </table></div>
+    <div className={styles.scroll} ref={scroll} role="region" tabIndex={0} aria-label="原始成交切片，可横向滚动">
+      <table>
+        <thead><tr>{columns.map(c => <th key={c} scope="col">{c}</th>)}</tr></thead>
+        <tbody>{rows.slice(page * size, (page + 1) * size).map(r =>
+          <tr key={r.证券 + r.交易日 + r.文件序号}>{columns.map(c => <td key={c}>{c === "成交额(元)" ? money.format(r[c]) : r[c]}</td>)}</tr>)}</tbody>
+      </table>
+    </div>
     {rows.length > size && <div className={styles.actions}>
       <button disabled={!page} onClick={() => changePage(page - 1)}>上一页</button>
-      {page + 1} / {Math.ceil(rows.length / size)}
+      <span aria-live="polite" aria-atomic="true">第 {page + 1} / {Math.ceil(rows.length / size)} 页</span>
       <button disabled={(page + 1) * size >= rows.length} onClick={() => changePage(page + 1)}>下一页</button>
     </div>}
   </>;

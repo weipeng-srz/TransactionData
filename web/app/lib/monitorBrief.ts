@@ -113,10 +113,10 @@ export async function monitorBrief(db: D1Database, user: string, now: Date, afte
     const ext = data?.usExtended;
     const sessionQuote = market === "US" ? currentExtendedQuote({ code: stock.code, fetchedAt: data?.fetchedAt,
       usExtended: Date.parse(ext?.fetchedAt ?? data?.fetchedAt) <= capturedMs ? ext : undefined }, captureStale, now) : null;
-    const regularStale = captureStale || !data?.fetchedAt || (market === "US"
-      ? !usRegular || data.date !== usRegular.date || !(Date.parse(data.fetchedAt) <= capturedMs)
+    const regularStale = captureStale || !data?.fetchedAt || !(Date.parse(data.fetchedAt) <= capturedMs) || (market === "US"
+      ? !usRegular || data.date !== usRegular.date
         || (cadence.active && (data.quoteKind !== "delayed" || !data.time || !data.price || staleTradingQuote(data, market, now)))
-      : cadence.active && data.date !== cadence.date);
+      : (cadence.active || cadence.session === "午休") && (data.date !== cadence.date || !data.time || staleTradingQuote(data, market, now)));
     const stale = sessionQuote?.stale ?? regularStale;
     // session describes snapshot.price. marketSession describes the clock.
     const session = market !== "US" ? cadence.session : !data?.date ? null

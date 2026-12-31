@@ -31,7 +31,7 @@ export async function fetchUSSessionTrade(code: string, signal: AbortSignal) {
   try {
     return await deadline.run(async () => {
       const response = await fetch("https://api.robinhood.com/quotes/?symbols=" + encodeURIComponent(code), {
-        cache: "no-store", signal: deadline.signal, redirect: "error", headers: { Accept: "application/json" },
+        cache: "no-store", signal: deadline.signal, redirect: "manual", headers: { Accept: "application/json" },
       });
       if (!providerOk(response)) return;
       const body = await readProviderText(response, 48 * 1024, deadline.signal);

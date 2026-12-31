@@ -184,7 +184,7 @@ test("a premarket timestamp in the US regular quote field never qualifies after 
     const rows = reviewPortfolioPrices({ [key]: { ...snapshot, ...parsed, dailyHistory, candles: [prior] } }, owner, received);
     assert.equal(session(rows).priced, expected, stamp);
     const totals = calculatePortfolioTotals([], owner, rows).byCurrency.USD;
-    assert.equal(totals.marketValue, 233.5);
+    assert.equal(totals.marketValue, stamp.includes("8:58") ? 0 : 233.5);
     assert.equal(totals.dayProfit?.toFixed(2) ?? null, expected ? "-16.50" : null);
     const earnings = recordPortfolioEarnings(empty, owner, rows, received).days;
     if (stamp.includes("8:58")) {

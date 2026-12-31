@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   accountStorage, flushAccountStorageKey, getAccountStorageStatus, getConfirmedAccountEntry,
   isAccountStorageKeyPending, subscribeAccountStorage,
@@ -25,12 +25,13 @@ type Props = {
 
 const signed = (value: number, digits = 1) => (value > 0 ? "+" : "") + value.toFixed(digits);
 const points = (value: number | null) => value == null ? "—" : signed(value) + " 分";
+const emptyStocks: ScreenerOpportunity[] = [];
 
 export default function CandidateValidation(props: Props) {
   const { feed } = props;
   const market = feed ? feed.market : props.market;
   const tradeDate = feed?.tradeDate ?? "";
-  const stocks = feed ? props.stocks : [];
+  const stocks = feed ? props.stocks : emptyStocks;
   const previous = !feed || props.previous || roundStatus(feed.diagnostics.round).stale;
   const key = trackingKey(market);
   const stored = useSyncExternalStore(subscribeAccountStorage, () => accountStorage.getItem(key), () => null);
@@ -44,7 +45,7 @@ export default function CandidateValidation(props: Props) {
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
 
-  const ranked = feed ? rankCandidates(feed, stocks, reports) : [];
+  const ranked = useMemo(() => feed ? rankCandidates(feed, stocks, reports) : [], [feed, stocks, reports]);
   const batch = batches?.find((item) => item.date === selected) ?? batches?.[0];
   const recorded = batches?.some((item) => item.date === tradeDate);
   const overLimit = stocks.length > trackingRowLimit;

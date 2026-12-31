@@ -44,6 +44,8 @@ pnpm test
 | 分时、盘口和图表取价不一致 | `node --experimental-strip-types --test tests/{stock-chart-evidence,realtime-chart-presentation,level-one-flow,kline-interactions}.test.mjs` |
 | 财报错期、缺失补零、同业错配 | `node --experimental-strip-types --test tests/{financial-integrity,financial-dashboard,financial-analysis,us-fund-profiles}.test.mjs` |
 | 新闻误匹配、备用源失败、公告漏行 | `node --experimental-strip-types --test tests/{news-source-integrity,news-events,us-stock-news,holding-announcements,portfolio-workbench}.test.mjs` |
+| 日线输入、权益、基准与成交 | `node --experimental-strip-types --test tests/{us-backtest-inputs,daily-signal-inputs,benchmark-recovery,guide-execution,research-versions,stock-page-lifecycle}.test.mjs` |
+| 分组、警报、趋势、成交与[离线复测](../bs-strategy-research.md) | `node --experimental-strip-types --test tests/{signal-performance,signal-audit,v3-sell-risk,trend-study,backtest-card,minute-replay,minute-replay-ui,bs-allocation,bs-walk-forward,portfolio-backtest-version}.test.mjs` |
 | 隔日预测、回测样本和报告导出 | `node --experimental-strip-types --test tests/{research-data-integrity,research-report-export,backtest-card,next-day-prediction,bs-signal-v3}.test.mjs` |
 | 成交透视、分钟核对与离线归档 | `node --experimental-strip-types --test tests/{trade-pivot,daily-trades,minute-consistency,minute-replay,minute-replay-ui,holding-signal-timeline,research-versions,portfolio-backtest-version}.test.mjs` |
 | 持仓误覆盖、成交归因、暂估误计 | `node --experimental-strip-types --test tests/{holding-data-integrity,holding-reconciliation,portfolio-earnings,portfolio-return-coverage}.test.mjs` |
@@ -109,6 +111,14 @@ node --experimental-strip-types --test tests/rendered-html.test.mjs
 
 浏览器可用模拟账户装载 A 股和美股各 12 只、自选 21 只、清仓 1 条。在 1440 和 390 像素宽度展开批量监控，检查行数、表内横向滚动和覆盖确认。样例与验收边界见[对账与收盘核验](../market-workflows.md#2026-12-25-对账与收盘核验)。
 
+## 计算与查询性能
+
+第二组回归运行 `node --experimental-strip-types --test tests/{account-sync-reliability,portfolio-home-ui,portfolio-workbench,financial-dashboard,stock-page-lifecycle}.test.mjs`。用同一隔离账号的两个窗口验证视图偏好，区分同值和异值。测试慢速日 K 与同刻报价交错，年视图结论与图表同比一致，平移后主图读数随可视区切换。
+
+在 `web/` 运行 `node --experimental-strip-types --test tests/{calculation-performance,next-day-prediction,monitor-service,stock-page-lifecycle,page-performance}.test.mjs`。核对浮点累加顺序、格式化精度、统计上报离线、通知查询计划、收盘补采和首屏备用入口。迁移后检查实际 `EXPLAIN QUERY PLAN` 按确认时间范围检索，避免临时排序。
+
+在 `web/` 执行 `node --experimental-strip-types scripts/benchmark-calculations.mjs` 可测当前版。追加一个可信基线的 `web/` 目录路径可加载该版本并比较。使用固定的合成序列，不请求行情、不写研究产物。性能对比应在同一设备交替运行两版，预热后取中位数。先逐项比对指标、信号、回测及预测报告。用合成样本覆盖短历史、平盘、分市场与不同窗口。浏览器分别记录脚本时间、绘制次数和帧间隔，避免用单函数耗时替代整页体验。
+
 ## 数据库与构建验证
 
 - `pnpm db:generate` 读取 `db/*.ts`，会生成迁移文件与元数据；审查生成 SQL 后再应用，不能只改 schema 而漏掉迁移。
@@ -145,6 +155,10 @@ TRENDSIGHT_D1_PERSIST_PATH="$trendsight_migration_dir" pnpm db:migrate:local
 在 `web/` 运行 `node --experimental-strip-types --test tests/investor-stock.test.mjs tests/investor-markets.test.mjs tests/portfolio-investor.test.mjs tests/review-account-database.test.mjs`。需要交互验收时用全新临时 D1 与测试账户，保留真实路由和版本协议，分别核对断价、双窗口、手机首屏、两主题、导出重算和公开链接。测试结果和样本边界见[产品验收](../investor-acceptance.md)。
 
 ## 桌面布局与交互
+
+从 320、390、820、900、1440 像素分别检查两种主题下的持仓、收益、选股、全球市场、复盘、账户及个股页。检查整页无横向溢出，宽表可横滑且允许竖滑。日 K、分钟、上证和 VIX 图表模拟第二指介入、非持有指针抬起和丢失捕获。财务趋势图起手竖滑不应更换报告期，轻触完成后才选期。物理设备验收与浏览器模拟分别记录。
+
+性能复测固定持仓数量、市场、交易日和历史窗口，预热后取多次中位数，核对样本和完整结果。页面首载另查浏览器资源与回放模块网络请求。以 `web/` 为工作目录运行 `node --experimental-strip-types --test tests/{daily-transport,market-upstream-resilience,page-performance,holding-daily-levels,quote-signal-evidence}.test.mjs`。
 
 在 `web/` 下运行相关回归，涉及共享导航和全局样式时再跑全量测试。
 
@@ -257,6 +271,14 @@ node --experimental-strip-types --test tests/{review-quotes,review-editor,review
 
 ## 本地盯盘回归
 
+在 `web/` 执行 `node --experimental-strip-types --test tests/{workbench-health,monitor-health,monitor-service,holding-reconciliation,portfolio-risk,short-history-risk,verified-risk-closes,skhu-distribution,us-gap-archive,us-historical-proof}.test.mjs`。健康测试在临时回环端口模拟故障，验证降级、六槽补采、失败日志脱敏和过期。监听消失只在独立临时端口、独立 Wrangler 进程和临时持久化目录上模拟，禁止终止在用的监听进程做实验。检查 `workerd-exit`、连续拒连、`listener-lost` 和父进程退出顺序。升级后用 `node scripts/monitor.mjs --health`、`--brief` 与 `--research --section=risk` 比对，调度恢复与上游证据完整性分别记录。
+
+常驻入口测试会在临时目录、随机回环端口启动锁定版 Wrangler，访问临时 D1，检查无调试端点和正常清理。实测时用 `workerd-start.role` 区分监听及业务进程，启动顺序可能变化。相同请求负载下按角色比较常驻内存，收集 `worker-lost` 和 `listener-lost` 两类恢复证据。测试业务进程退出时须确认父进程未误把监听仍在当作服务健康。切勿把短时抓样当作长期可用率。
+
+持仓页等待所有证券本轮报价和日线均完成再比较三个窗口与后台。测试新会话未见盘中冲突、旧会话保留冲突的情形。两端独立收盘须有同等证据，原始报价时间和收益待核状态保持不变。市值和成本浮盈另核对独立估值凭据。
+
+[成交预览](../market-workflows.md#持仓对账与流水)在隔离 D1 账户用不同视口核对，预览、取消和旧版本确认不得写持仓，成功后查服务器新修订及刷新后的股数、成本、流水。用合成交易日期分别验证昨日补录、今日买卖、成本调整与收盘合计。
+
 用[后台收盘样例](../../web/tests/monitor-service.test.mjs)检查分市场收盘、持仓换版、浏览器先行定稿、冲突撤销和补证恢复。同步核对[延迟](../../web/tests/signal-latency.test.mjs)、[回放续读](../../web/tests/monitor-replay.test.mjs)及[榜单刷新](../../web/tests/monitor-rankings.test.mjs)。真实账户只读抽样与隔离库写入分别报告。
 
 在 `web/` 可额外运行以下离线回归。入口矩阵要用本次构建产物。
@@ -270,8 +292,22 @@ node --experimental-strip-types --test tests/{minute-book-evidence,minute-forwar
 
 在 `web/` 执行 `node --experimental-strip-types --test tests/{monitor-service,holding-signal-reliability,holding-signal-timeline,minute-evidence-clock,us-close-evidence}.test.mjs`。检查新库和 0006 老记录升级、回执冲突、写入中断、清仓后恢复、同一修订跨页、通知和已读隔离。模拟不代表本机通知权限或交易时段上游可用。
 
-用[本地测试实例](../local-monitor.md)单独验证。先在独立目录的库副本上应用迁移至 0009，再重复迁移。比较账户、持仓、信号、覆盖、盘口和已读版本。在 Chrome 测试账户取得传输密钥后断网，等 IndexedDB 事务提交，关闭页面并切换账户，检查原批次未被发送。重开原账户，模拟错误回执后再返回正确回执，核对原可用时间和单次修订。关闭页面观察调度心跳，重启 LaunchAgent 后核对队列及 `--brief` 增量。交易日对照[实盘核验](../market-workflows.md#关页盯盘核验)。不得将个人快照、凭据或真实会话写入测试夹具。
+用[本地测试实例](../local-monitor.md)单独验证。先在独立目录的库副本上应用迁移至 0010，再重复迁移。比较账户、持仓、信号、覆盖、盘口和已读版本。在 Chrome 测试账户取得传输密钥后断网，等 IndexedDB 事务提交，关闭页面并切换账户，检查原批次未被发送。重开原账户，模拟错误回执后再返回正确回执，核对原可用时间和单次修订。关闭页面观察调度心跳，重启 LaunchAgent 后核对队列及 `--brief` 增量。交易日对照[实盘核验](../market-workflows.md#关页盯盘核验)。不得将个人快照、凭据或真实会话写入测试夹具。
 
 对照 `--brief --after=0` 和 `--history` 分页，验证旧记录、混合变更、只读鉴权及不同账户隔离。运行 `node scripts/monitor.mjs --archive | node scripts/verify-signal-archive.mjs` 核对全量下载，另测截断、跨版本和修改过的文件被拒绝。在副本按市场重复运行 `--once`，核对每批评级、原采集时刻及正在续评时的旧版排名分页。检查沪深午休、美股半日市、显式零量与收盘冲突。页面生命周期测试见 [个股](../../web/tests/stock-page-lifecycle.test.mjs)和[全球市场](../../web/tests/global-market-view.test.mjs)。
 
 大样本检查要覆盖分页与续评同时进行的情况。用生成的多批报价、固定日期、策略事件和独立临时库，先评分再换新进程重读旧版。对照排名、事件数、图表及阶段明细，关注同时保留两版数据的内存峰值。
+
+### 四时段、独立估值和被动观测
+
+- 在 `web/` 运行 `node --experimental-strip-types --test tests/us-session-*.test.mjs tests/independent-*.test.mjs tests/observe-workbench.test.mjs`。完整测试用 `pnpm test`，默认最多 3 个测试文件并行。与本机常驻实例共用机器时将类型检查和 lint 分开执行，比较前后探针延迟。
+- [四时段图](../us-session-charts.md)须在打包 Worker 复测真实访客请求。常规盘接口不可用时仍能查看。切股、收起、隐藏和返回时检查请求数、同股旧图和更新时间。滑动时分别核对横向选点与页面纵向滚动。
+- AXTC 在 `web/` 执行 `node --experimental-strip-types scripts/verify-axtc-archive.mjs <公开响应目录>`。输入含 `robinhood.json`、`ref.json`、`quote.json`、`splits.json`、`stock.json`、`stock-page.html`、`qqkh.json`、`sina.txt`、`sina-daily.txt`、`sina-action.txt`、`cboe-div.html` 的同一批原件。加 `--print` 可对照静态存档。当前在线返回随日变动，不宜替换历史原件。
+- LNOK 用内存账户核对盘中旧分歧、收盘后异议、证据缺失、采集倒退与下一开盘，价格恢复不得导致收益或信号晋级。仅在临时回环服务模拟拒连、超时和恢复，正式环境使用[只读观测](../local-monitor.md#限时独立观测)。
+
+### 全站交互与收盘补证
+
+- 先运行 `cd web && pnpm test`，包含实际 Worker 构建。需要单独复核时，在 web 目录执行 `node --experimental-strip-types --test tests/usd-cny.test.mjs tests/us-quote-retry.test.mjs tests/us-session-chart.test.mjs tests/independent-valuation.test.mjs tests/portfolio-earnings*.test.mjs tests/earnings-storage.test.mjs`。
+- 在隔离 Worker 使用合成账户。核对未登录汇率请求为 401，登录后同一报价与页面一致。检查报价时间、取数时间、手机展开来源、失效与切回自动。Worker 不接受服务端 fetch 的重定向 error 参数，必须在打包环境用真实提供方响应复测。模拟 302 时不得跟随。
+- [逐页用例](../ux-acceptance-2026-12-31.md)覆盖 8 条路由。用键盘、触摸与鼠标检查短提示及关闭。检查持仓编辑一打开就填写成本，跨过两个动画帧后焦点和值均不能转移，保存后用测试账户回读。
+- 区分模拟行情、合成账户及只读公网报价。并行测试与附加故障验证应隔离常驻实例，保留端口完整采样。

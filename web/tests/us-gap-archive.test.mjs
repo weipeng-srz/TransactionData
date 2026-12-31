@@ -132,3 +132,23 @@ test("dated OHLCV may confirm the existing raw prices on transport failure, neve
   assert.match(live, /跳空复核=/);
   assert.doesNotMatch(live, dateStamp);
 });
+
+test("a subsequent cash distribution rebases chart prices but not archived gap pairs", () => {
+  for (const [ticker, identity, previous, cash] of [["SOXL", id, 39.64, 0.15176], ["MUU", "105.MUU", 12.95, 0.13033]]) {
+    const evidence = archivedUSGapEvidence(identity, at);
+    const prior = evidence.raw.get(before), next = evidence.raw.get(after);
+    const bar = (date, close) => ({ ...next, date, open: close, close });
+    const rows = [prior, next, ...(ticker === "MUU" ? [bar("2026-12-09", 13.64), bar("2026-12-10", 12.07)] : []),
+      bar("2026-12-28", previous), bar("2026-12-29", previous - cash)];
+    const checked = adjustUSDailyRows(rows, ticker, [], evidence);
+    assert.equal(checked.get(after).gapVerified, true);
+    assert.equal(checked.get("2026-12-28").factor, previous / (previous - cash));
+    assert.equal(checked.get("2026-12-29").factor, 1);
+    assert.equal(adjustUSDailyRows(rows, ticker, null, evidence).get(after).uncertain, true);
+    assert.equal(adjustUSDailyRows(rows, ticker, [], { raw: evidence.raw, adjusted: evidence.adjusted }).get(after).uncertain, true);
+    const conflict = [{ ...prior, high: prior.high + 1 }, ...rows.slice(1)];
+    assert.equal(adjustUSDailyRows(conflict, ticker, [], evidence).get(after).uncertain, true);
+    rows.splice(-2, 1);
+    assert.equal(adjustUSDailyRows(rows, ticker, [], evidence).get(after).uncertain, true);
+  }
+});

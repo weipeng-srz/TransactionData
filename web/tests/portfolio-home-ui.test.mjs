@@ -81,9 +81,9 @@ test("holding search narrows the chosen coverage group without changing the full
 });
 
 test("valuation exposes separate unpriced and provisional lists and keeps each denominator visible", () => {
-  const { FxConversionPanel } = homeScope(["FxConversionPanel", "toneClass"], { convertPortfolioTotalsToCny });
+  const { FxConversionPanel } = homeScope(["FxConversionPanel", "toneClass", "fxClock", "fxTime"], { convertPortfolioTotalsToCny });
   const markup = renderToStaticMarkup(React.createElement(FxConversionPanel, {
-    totals: digest.totals, sessionProfits, preference: { usdCny: "7.2" },
+    totals: digest.totals, sessionProfits, automatic: true, fx: { quote: null, loading: true, error: "" },
   }));
   assert.match(markup, /价格估值 1\/2/);
   assert.match(markup, /交易日盈亏已计入 0\/2/);
@@ -93,12 +93,74 @@ test("valuation exposes separate unpriced and provisional lists and keeps each d
   assert.match(markup, /\$1,102\.30/);
 });
 
+test("live conversion and whole-portfolio weights share a rate and never fall back to a manual rate", () => {
+  const quote = { pair: "USD/CNY", rate: 7.05, source: "腾讯财经", freshness: "live",
+    quotedAt: "2026-12-24T15:59:00.000Z", fetchedAt: "2026-12-24T16:00:05.000Z" };
+  const ready = { "000001": { status: "ready", date: asOf, price: 11 }, "US:AAPL": appleQuote };
+  const fxPreference = { usdCny: "6.85", updatedAt: quote.quotedAt };
+  function preview(fx, automaticFx = true) {
+    const { usdCny, FxConversionPanel } = homeScope(["validUsdCny", "usdCny", "FxConversionPanel", "toneClass", "fxClock", "fxTime"], {
+      automaticFx, fx, fxPreference, convertPortfolioTotalsToCny, useState: () => ["TOTAL", () => {}],
+    });
+    const current = workbench.buildPortfolioWorkbenchDigest(stocks, holdings, ready, usdCny);
+    const markup = renderToStaticMarkup(React.createElement(FxConversionPanel, {
+      totals: current.totals, sessionProfits, preference: fxPreference, automatic: automaticFx, fx, rate: usdCny,
+    }));
+    const weight = current.holdings.find(position => position.key === "US:AAPL").portfolioWeightPct;
+    return { markup, usdCny, weight };
+  }
+  const live = preview({ quote });
+  assert.equal(live.usdCny, 7.05);
+  assert.match(live.markup, /<details><summary><span>实时报价 2026\/12\/24 23:59:00 北京时间/);
+  assert.match(live.markup, /来源<\/span><\/summary><span>腾讯财经 · 采集 2026\/12\/25 00:00:05 北京时间/);
+  assert.match(live.markup, /人民币总计[\s\S]*8,871\.22/);
+  assert.ok(Math.abs(live.weight - 1102.3 * 7.05 / (1100 + 1102.3 * 7.05) * 100) < 1e-8);
+  assert.equal(preview({ quote, loading: true }).usdCny, 7.05);
+  const delayed = preview({ quote: { ...quote, freshness: "delayed" }, error: "更新失败" });
+  assert.match(delayed.markup, /延迟报价 · 参考折算/);
+  assert.equal(delayed.usdCny, 7.05);
+  for (const fx of [{ quote: null, error: "汇率暂不可用" }, { quote, stale: true }, { quote: { ...quote, freshness: "stale" } },
+    { quote: { ...quote, pair: "USD/CNH" } }, { quote: { ...quote, rate: 0 } }]) {
+    const result = preview(fx);
+    assert.equal(result.usdCny, undefined);
+    assert.equal(result.weight, null);
+    assert.match(result.markup, /disabled=""[^>]*>人民币折算/);
+    assert.match(result.markup, /人民币资产[\s\S]*美元资产/);
+    assert.doesNotMatch(result.markup, /人民币总计|6\.85/);
+  }
+  assert.match(preview({ quote, stale: true }).markup, /旧报价 7\.05 仅供参考，未折算/);
+  const manual = preview({ quote }, false);
+  assert.equal(manual.usdCny, 6.85);
+  assert.match(manual.markup, /手动参考汇率/);
+  assert.doesNotMatch(manual.markup, /腾讯财经/);
+  assert.equal(holdings["US:AAPL"].cost, 100);
+});
+
+test("only a valid, changed manual rate writes the legacy preference key", () => {
+  const written = [];
+  const savedManualRate = { current: "7.04" };
+  const save = (automaticFx, usdCny) => {
+    const { changeFxPreference } = homeScope(["validUsdCny", "changeFxPreference"], {
+      automaticFx, savedManualRate, fxPreference: { enabled: true, usdCny }, fxPreferenceStorageKey: "ticklens.fx-preference.v1",
+      accountStorage: { setItem: (key, value) => written.push([key, JSON.parse(value).usdCny]) },
+    });
+    changeFxPreference();
+  };
+  save(true, "7.03");
+  for (const value of ["7.04", "", "0", "-1", "20", "0x7", "7.", "7e0", true, ["7"]]) save(false, value);
+  assert.deepEqual(written, []);
+  save(false, "7.08");
+  save(false, "7.08");
+  assert.deepEqual(written, [["ticklens.fx-preference.v1", "7.08"]]);
+});
+
 test("a partially readable position book cannot be submitted to the earnings recorder as complete", () => {
   const closed = [{ code: "000001" }];
   for (const [hydrated, invalidBook] of [[true, true], [false, false], [true, false]]) {
     const result = homeScope(["earningsRecorder"], {
-      holdings, quotes, hydrated, holdingsSync: { invalidBook, closed },
+      holdings, earningsQuotes: quotes, hydrated, holdingsSync: { invalidBook, closed },
       usePortfolioEarningsRecorder: (_positions, _quotes, record, archived) => {
+        assert.equal(_quotes, quotes);
         assert.equal(archived, closed);
         return record;
       },
@@ -283,4 +345,24 @@ test("a slow global response survives the poll tick and an invalid or stalled re
   assert.equal(ref.current, null);
   assert.equal(state.data, snapshot);
   assert.match(state.error, /超时/);
+});
+
+test("refresh preserves a reviewed quote when the same snapshot returns before a slow daily failure", async () => {
+  const { valuationPrice } = await import("../app/lib/portfolioPresentation.ts");
+  let state = { [bank.code]: { ...appleQuote, code: bank.code, realtimeFetch: "ready", fetchedAt: asOf + "T07:01:00Z" } };
+  let rejectDaily;
+  const { loadQuote } = homeScope(["loadQuote", "emptyQuote"], {
+    setQuotes: update => { state = update(state); },
+    requestPortfolioText: () => new Promise((_, reject) => { rejectDaily = reject; }),
+    loadNews: async () => [], loadPortfolioBenchmark: async () => null,
+    realtimeFeed: { request: async () => state[bank.code] }, receiveRealtime: row => row,
+  });
+  const task = loadQuote(bank, new AbortController().signal);
+  assert.equal(state[bank.code].dailyFetch, "loading");
+  assert.equal(valuationPrice(state[bank.code]), appleQuote.price);
+  rejectDaily(new Error("HTTP 503"));
+  await task;
+  assert.equal(state[bank.code].dailyFetch, "error");
+  assert.equal(valuationPrice(state[bank.code]), appleQuote.price);
+  assert.equal(valuationPrice({ ...state[bank.code], priceReview: { valuationBlocked: true } }), null);
 });

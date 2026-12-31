@@ -61,3 +61,25 @@ test("cross-market returns use each market's reported date and exclude missing o
   assert.deepEqual(sessions.US, { date: "2026-12-03", positioned: 2, priced: 1, profit: 10 });
   assert.equal(preferIncomingQuote(quotes["US:SOXL"], { ...quotes["US:SOXL"], date: "", time: "" }), false);
 });
+
+test("exchange clocks keep independent wall times, second boundaries, DST and original millisecond ordering", async () => {
+  const { exchangeClock, describeQuote } = await import("../app/lib/quoteEvidence.ts");
+  const us = stamp => exchangeClock("US", new Date(stamp));
+  const instant = Date.parse("2026-03-08T06:59:59Z");
+  const first = us(instant);
+  assert.deepEqual(first, { date: "2026-03-08", time: "01:59:59" });
+  first.date = "mutated";
+  assert.deepEqual(us(instant + 999), { date: "2026-03-08", time: "01:59:59" });
+  assert.deepEqual(exchangeClock("CN", new Date(instant)), { date: "2026-03-08", time: "14:59:59" });
+  assert.equal(us(instant + 1000).time, "03:00:00");
+  assert.equal(us("2026-11-01T05:59:59Z").time, "01:59:59");
+  assert.equal(us("2026-11-01T06:00:00Z").time, "01:00:00");
+  assert.equal(us("2026-12-31T04:59:59.999Z").date, "2026-12-30");
+  assert.equal(us("2026-12-31T05:00:00.000Z").date, "2026-12-31");
+  assert.throws(() => us(NaN), RangeError);
+  for (let i = 1; i < 100; i++) us(instant + i * 1000);
+  assert.equal(us(instant).time, "01:59:59");
+  const quote = { date, price: 10, time: "10:00:00", source: "fixture", fetchedAt: date + "T02:00:00.501Z" };
+  assert.equal(describeQuote(quote, "CN", date, new Date(date + "T02:00:00.500Z")).kind, "unverified");
+  assert.equal(describeQuote(quote, "CN", date, new Date(quote.fetchedAt)).kind, "available");
+});

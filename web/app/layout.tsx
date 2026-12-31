@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { headers } from "next/headers";
 import AuthProvider from "./components/AuthProvider";
 import AppearanceProvider from "./components/AppearanceProvider";
+import HelpLayer from "./components/HelpLayer";
 import ThemeIconSync from "./components/ThemeIconSync";
 import { appearanceBootstrapScript } from "./lib/appearance";
 import "./globals.css";
@@ -57,6 +58,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         <AuthProvider>
         <AppearanceProvider>
           <ThemeIconSync />
+          <HelpLayer />
           {children}
         </AppearanceProvider>
         </AuthProvider>

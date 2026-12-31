@@ -4,6 +4,7 @@ import { equitySessionClose, previousEquitySessions } from "./equitySessions.ts"
 import type { StockMarket } from "./security.ts";
 
 export type HoldingTrade = {
+  executionId?: string;
   date: string;
   side: "buy" | "sell";
   shares: number;
@@ -16,6 +17,7 @@ export type HoldingTrade = {
 // A broker balance is an observation between fills, never a synthetic fill.
 export type BalanceChange = {
   date: string;
+  priorBalanceDate?: string;
   afterTrades: number;
   before: number;
   priorCost: number;
@@ -41,7 +43,17 @@ export function initialTrade(market: StockMarket, existing: boolean): TradeDraft
 export function holdingBasisDate(holding: StockHolding, market: StockMarket) {
   const first = holding.trades?.[0];
   if (first) return first.priorBalanceDate && first.priorBalanceDate < first.date ? first.priorBalanceDate : first.date;
+  const preserved = costOnlyBasis(holding);
+  if (preserved) return preserved;
   return Number.isFinite(Date.parse(holding.updatedAt)) ? exchangeClock(market, new Date(holding.updatedAt)).date : "";
+}
+
+// A later cost entry changes updatedAt without establishing new inventory.
+// Do not infer the preceding date from the first correction of a legacy book.
+function costOnlyBasis(holding: DayPosition) {
+  const changes = holding.balanceChanges;
+  return changes?.[0]?.priorBalanceDate && changes.every(change => change.before === change.shares)
+    ? changes[0].priorBalanceDate : undefined;
 }
 
 // A backdated increment cannot establish what was held before a later
@@ -51,7 +63,7 @@ export function unverifiedOpening(holding: DayPosition, date: string) {
   const first = holding.trades?.[0];
   // Includes balances saved before explicit reconciliation records existed.
   if (!first && holding.updatedAt && (!Number.isFinite(Date.parse(holding.updatedAt))
-    || exchangeClock(holding.market ?? "CN", new Date(holding.updatedAt)).date >= date)) return true;
+    || (costOnlyBasis(holding) ?? exchangeClock(holding.market ?? "CN", new Date(holding.updatedAt)).date) >= date)) return true;
   return Boolean(first?.openingUnverified && first.date <= date && date <= (first.priorBalanceDate ?? first.date));
 }
 
@@ -96,6 +108,10 @@ export function validBalanceLedger(trades: HoldingTrade[], changes: BalanceChang
   for (let count = 0; count <= trades.length; count++) {
     while (next < updates.length && updates[next]?.afterTrades === count) {
       const row = updates[next++];
+      const priorDate = row.priorBalanceDate;
+      if (priorDate !== undefined && (count !== 0 || next !== 1 || row.before !== row.shares
+        || typeof priorDate !== "string" || !/^\d{4}-\d\d-\d\d$/.test(priorDate) || priorDate > row.date
+        || !Number.isFinite(Date.parse(priorDate)) || new Date(priorDate).toISOString().slice(0, 10) !== priorDate)) return false;
       if (typeof row.date !== "string" || !/^\d{4}-\d\d-\d\d$/.test(row.date)
         || !Number.isFinite(Date.parse(row.date)) || new Date(row.date).toISOString().slice(0, 10) !== row.date
         || row.date > through || row.date < date
@@ -119,6 +135,7 @@ export function validBalanceLedger(trades: HoldingTrade[], changes: BalanceChang
 export function validTrades(value: unknown, shares: number, cost: number, market: StockMarket, through: string,
   changes?: BalanceChange[]): value is HoldingTrade[] {
   if (!Array.isArray(value) || !value.length) return false;
+  const seen = new Set<string>();
   let last: HoldingTrade | undefined;
   for (const row of value) {
     if (!row || typeof row.date !== "string" || !/^\d{4}-\d\d-\d\d$/.test(row.date) || row.date > through
@@ -134,13 +151,21 @@ export function validTrades(value: unknown, shares: number, cost: number, market
       || !Number.isFinite(row.price) || row.price <= 0 || row.price > 1e9
       || !Number.isFinite(row.priorCost) || row.priorCost > 1e9 || (row.before ? row.priorCost <= 0 : row.priorCost !== 0)
       || (row.side === "sell" && row.shares >= row.before)) return false;
+    if (row.executionId !== undefined) {
+      const key = row.date + "/" + row.executionId;
+      if (typeof row.executionId !== "string" || !/^[a-zA-Z0-9._-]{1,80}$/.test(row.executionId) || seen.has(key)) return false;
+      seen.add(key);
+    }
     last = row;
   }
   return validBalanceLedger(value, changes, shares, cost, through);
 }
 
 export function balanceUpdate(prior: StockHolding, shares: number, cost: number, date: string): TradeResult {
-  const change = { date, afterTrades: prior.trades?.length ?? 0, before: prior.shares, priorCost: prior.cost, shares, cost };
+  const priorBalanceDate = !prior.trades?.length && !prior.balanceChanges?.length && prior.shares === shares
+    ? holdingBasisDate(prior, prior.market ?? "CN") : undefined;
+  const change = { date, afterTrades: prior.trades?.length ?? 0, before: prior.shares, priorCost: prior.cost, shares, cost,
+    ...(priorBalanceDate ? { priorBalanceDate } : {}) };
   return { shares, cost, ...(prior.trades ? { trades: prior.trades } : {}),
     balanceChanges: [...(prior.balanceChanges ?? []), change] };
 }

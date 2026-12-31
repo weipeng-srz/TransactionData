@@ -12,6 +12,9 @@ async function engineHashes() {
     "./backtest-bs-portfolio.mjs", "./portfolio-backtest-version.mjs", "../app/lib/market.ts",
     "../app/lib/research.ts", "../app/lib/screenerData.ts", "../app/lib/screenerAssessment.ts",
     "../app/lib/cnMarketValidation.ts", "../app/lib/equitySessions.ts",
+    "../app/lib/signalGuideV3.ts", "../app/lib/dailySignalInputs.ts", "../app/lib/usDailyAmount.ts",
+    "../app/lib/guideExecution.ts", "../app/lib/signalAudit.ts", "../app/lib/v3SellRisk.ts",
+    "../app/lib/usActionReview.ts", "../app/lib/corporateActions.ts",
   ];
   return Object.fromEntries(await Promise.all(files.map(async file =>
     [file, digest(await readFile(new URL(file, import.meta.url)))])));

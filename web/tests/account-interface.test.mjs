@@ -425,3 +425,41 @@ test("the registration toggle announces both password fields without changing ei
   assert.equal(ui.input("passwordConfirmation").value, "sample-passcode2");
   assert.deepEqual(ui.requests, []);
 });
+
+test("email fields require a full domain for account creation, login and profile edits", () => {
+  for (const ui of [screen("AuthForm", { props: { mode: "register" } }), screen("AuthForm", { props: { mode: "login" } }), screen("AccountProfile")]) {
+    const pattern = new RegExp("^(?:" + ui.input("email").pattern + ")$");
+    assert.ok(pattern.test("name+tag@example.org"));
+    assert.equal(pattern.test("name@example"), false);
+  }
+});
+
+test("an unchanged password is rejected locally and focuses the new password field", async () => {
+  const ui = screen("AccountProfile");
+  for (const name of ["currentPassword", "newPassword", "newPasswordConfirmation"]) ui.edit(name, "unchanged1", 1);
+  assert.match(ui.html(), /新密码不能与当前密码相同/);
+  assert.match(await ui.submit(1), /"newPassword"/);
+  assert.equal(ui.input("newPassword")["aria-describedby"], "new-password-error");
+  assert.deepEqual(ui.requests, []);
+  ui.edit("newPassword", "replacement1", 1);
+  assert.doesNotMatch(ui.html(), /新密码不能与当前密码相同/);
+});
+
+test("a rejected request focuses the error and keeps the form editable", async () => {
+  const request = async () => { throw new Error("请核对输入"); };
+  const login = screen("AuthForm", { props: { mode: "login" }, request });
+  login.edit("email", "login@example.org");
+  assert.equal(await login.submit(), "#auth-error");
+  assert.equal(login.input("email").value, "login@example.org");
+  login.edit("password", "retry1");
+  assert.doesNotMatch(login.html(), /请核对输入/);
+  const ui = screen("AccountProfile", { request });
+  ui.edit("bio", "草稿");
+  assert.equal(await ui.submit(), "#profile-error");
+  assert.equal(ui.input("bio").value, "草稿");
+  ui.edit("newPassword", "changed1", 1);
+  ui.edit("newPasswordConfirmation", "changed1", 1);
+  assert.equal(await ui.submit(1), "#new-password-error");
+  assert.equal(ui.input("newPassword").disabled, false);
+  assert.equal(ui.input("newPassword").value, "changed1");
+});

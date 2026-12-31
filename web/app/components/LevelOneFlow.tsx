@@ -11,12 +11,22 @@ function amount(value: number | null, signed = false) {
   return `${signed && value > 0 ? "+" : ""}${formatAmount.format(value / 10_000)}`;
 }
 
+function coverageLabel({ coverage, buy, sell, unknown }: FlowBucket, showUnknown = false) {
+  if (coverage == null) return "—";
+  const percent = ((showUnknown ? 1 - coverage : coverage) * 100).toFixed(1);
+  // Rounding cannot turn a small but non-zero amount into all or nothing.
+  if (percent === "100.0" && (showUnknown ? buy + sell : unknown) > 0) return "大于 99.9%";
+  if (percent === "0.0" && (showUnknown ? unknown : buy + sell) > 0) return "小于 0.1%";
+  return percent + "%";
+}
+
 function netCell(bucket: FlowBucket, previous?: FlowBucket) {
   const { net } = bucket;
   const change = net != null && previous?.net != null ? net - previous.net : null;
+  const missing = !bucket.count ? "无样本" : bucket.coverage == null ? "无金额" : bucket.coverage ? "净差暂停" : "方向未知";
   return <td>
     <strong className={net ? net > 0 ? "is-up" : "is-down" : ""}>{amount(net, true)}</strong>
-    {previous && <small>{change == null ? (net == null ? bucket.count ? bucket.coverage ? "净差暂停" : "方向未知" : "无样本" : "前窗缺证据") : `较前窗 ${amount(change, true)}`}</small>}
+    {net == null ? <small>{missing}</small> : previous && <small>{change == null ? "前窗缺证据" : `较前窗 ${amount(change, true)}`}</small>}
   </td>;
 }
 
@@ -24,7 +34,7 @@ function Trend({ trend, minutes }: { trend: LevelOneFlowSummary["trend"]; minute
   const rows = trend.filter((row) => row.minutes === minutes).reverse();
   if (!rows.length) return null;
   const peak = Math.max(1, ...rows.map((row) => Math.abs(row.buckets[0].net ?? 0)));
-  return <div className={styles.scroll}>
+  return <div className={styles.scroll} tabIndex={0} role="region" aria-label={`${minutes} 分钟趋势明细`}>
     <table aria-label={`${minutes} 分钟分段趋势`}>
       <thead><tr><th>{minutes} 分钟段末</th><th>全量净差</th><th>≥ 300 万</th><th>≥ 500 万</th><th>方向覆盖</th></tr></thead>
       <tbody>{rows.map(({ end, partial, buckets }) => {
@@ -39,7 +49,7 @@ function Trend({ trend, minutes }: { trend: LevelOneFlowSummary["trend"]; minute
             {amount(net, true)}
           </td>
           {netCell(buckets[1])}{netCell(buckets[2])}
-          <td>{coverage == null ? "未覆盖" : `${(coverage * 100).toFixed(1)}%`}</td>
+          <td>{coverage == null ? "未覆盖" : coverageLabel(buckets[0])}</td>
         </tr>;
       })}</tbody>
     </table>
@@ -57,7 +67,7 @@ function LevelOneFlow({ metadata, loading, stale, reload, message, code, csv }: 
 }) {
   const flow = metadata?.flow;
   const audit = metadata?.audit;
-  const paused = audit?.mode === "暂停";
+  const paused = stale || metadata?.stale || audit?.mode === "暂停";
   const observing = audit?.mode === "仅观察";
   const total = flow?.totals[0];
   return <section className={styles.panel} aria-label="L1 资金切片" id="level1-flow" tabIndex={-1}>
@@ -85,7 +95,8 @@ function LevelOneFlow({ metadata, loading, stale, reload, message, code, csv }: 
             {part.tolerance && ` · 容差 ±${part.tolerance} 元`}</p>)}
           <p>按快照口径将截至 15:00:59 的金额和后续金额分开核对。切片的交易时段、方向仍按原始时间判断。金额相符无法排除等额错漏，也不确认收盘价。</p>
         </details>
-      </div> : <p>旧版明细缺少完整性证据，仅展示已收到的切片。</p>}
+      </div> : <p>{paused && "净差暂停 · "}旧版明细缺少完整性证据，仅展示已收到的切片。</p>}
+      <p className={styles.scrollHint}>左右滑动表格查看买卖额与方向覆盖率</p>
       <div className={styles.scroll} tabIndex={0} role="region" aria-label="分档净差、买卖额与覆盖率">
         <table aria-label="分档主动买卖与相邻窗口趋势">
           <thead><tr>
@@ -100,7 +111,7 @@ function LevelOneFlow({ metadata, loading, stale, reload, message, code, csv }: 
             {netCell(flow.windows[1].latest[i], flow.windows[1].previous[i])}
             <td>{bucket.count ? amount(bucket.buy) : "—"}</td><td>{bucket.count ? amount(bucket.sell) : "—"}</td>
             <td>{bucket.count ? amount(bucket.unknown) : "—"}<small>{bucket.unknownCount} 条</small></td>
-            <td>{bucket.coverage == null ? "—" : `${(bucket.coverage * 100).toFixed(1)}%`}<small>{bucket.coverage == null ? "无金额" : `未知 ${((1 - bucket.coverage) * 100).toFixed(1)}%`}</small></td>
+            <td>{coverageLabel(bucket)}<small>{bucket.coverage == null ? "无金额" : `未知 ${coverageLabel(bucket, true)}`}</small></td>
           </tr>)}</tbody>
         </table>
       </div>
@@ -109,7 +120,7 @@ function LevelOneFlow({ metadata, loading, stale, reload, message, code, csv }: 
       <details>
         <summary>查看窗口买卖与方向覆盖</summary>
         <p>按北京时间从最后一条常规记录向前取自然分钟，不含左端点。前窗为紧邻的等长时段。无已知方向金额时不计算净差。金额档位按单条记录划分，包含更高档。</p>
-        <div className={styles.scroll}><table>
+        <div className={styles.scroll} tabIndex={0} role="region" aria-label="相邻窗口买卖与方向覆盖"><table>
           <thead><tr><th>窗口</th><th>切片金额</th><th>记录数</th><th>主动买</th><th>主动卖</th><th>方向未知</th><th>方向覆盖</th><th>净差</th></tr></thead>
           <tbody>{flow.windows.flatMap(({ minutes, latest, previous }) => [latest, previous].flatMap((group, index) => group.map((bucket) =>
             <tr key={`${minutes}-${index}-${bucket.threshold}`}>
@@ -117,7 +128,7 @@ function LevelOneFlow({ metadata, loading, stale, reload, message, code, csv }: 
               <td>{bucket.threshold ? `≥ ${bucket.threshold / 10_000} 万` : "全量"}</td>
               <td>{bucket.count}</td>
               {[bucket.buy, bucket.sell, bucket.unknown].map((value, col) => <td key={col}>{bucket.count ? amount(value) : "—"}</td>)}
-              <td>{bucket.coverage == null ? "—" : `${(bucket.coverage * 100).toFixed(1)}%`}</td>{netCell(bucket)}
+              <td>{coverageLabel(bucket)}</td>{netCell(bucket)}
             </tr>)))}</tbody>
         </table></div>
       </details>
@@ -133,7 +144,7 @@ function LevelOneFlow({ metadata, loading, stale, reload, message, code, csv }: 
     <details id="level1-after-close">
       <summary>收盘竞价与盘后记录{flow ? ` · 盘后 ${flow.afterCount} 条 · 时段待核验 ${flow.uncertainCount} 条` : " · 等待 L1"}</summary>
       <p>按原始北京时间划分，14:57–15:00 收盘集合竞价，15:05–15:30 盘后固定价格交易。两源未提供交易所时段标识，15:00 后至 15:05 前的切片单列待核验。</p>
-      {flow?.closingRows.length ? <div className={styles.scroll}><table>
+      {flow?.closingRows.length ? <div className={styles.scroll} tabIndex={0} role="region" aria-label="收盘竞价与盘后成交记录"><table>
         <thead><tr>{["成交时间", "时段", "价格（元）", "股数", "成交笔数", "金额（万元）", "原始性质"].map((label) => <th key={label}>{label}</th>)}</tr></thead>
         <tbody>{flow.closingRows.map((row) => <tr key={row[2]}>
           <th scope="row">{row[1]}</th><td>{row[14]}</td><td>{row[5]}</td><td>{row[9]}</td><td>{row[10] || "未提供"}</td><td>{amount(Number(row[11]))}</td><td>{row[12]}（{row[13] || "未知"}）</td>

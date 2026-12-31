@@ -11,6 +11,37 @@ import { equitySessionClose } from "../app/lib/equitySessions.ts";
 import { parseHoldingsCsv } from "../app/lib/holdings.ts";
 import { earningsStorageKey, recordPortfolioEarnings } from "../app/lib/portfolioEarnings.ts";
 
+test("equivalent close checks compact by receipt deltas without changing the original v1 or v2 clocks", () => {
+  const signature = Array.from({ length: 200 }, (_, i) => (600000 + i) + ":100:10:2024-12-30T02:00:00Z").join("|");
+  const days = [];
+  for (const date = new Date("2025-01-01T07:05:00Z"); date.getUTCFullYear() <= 2026; date.setUTCDate(date.getUTCDate() + 1)) {
+    const local = date.toISOString().slice(0, 10);
+    if (!equitySessionClose("CN", local)) continue;
+    const closeTimes = Array.from({ length: 200 }, (_, i) => +date - i * 800);
+    const dailyTimes = closeTimes.map((stamp, i) => stamp - i * 49);
+    days.push({ date: local, signature, currency: "CNY", status: "estimated", profit: 10, openingValue: 200000,
+      positions: 200, priced: 200, closeVersion: 1, closeVerified: true, holdingsRevision: 42, attribution: "balance",
+      quoteTime: "15:00:00", observedAt: date.toISOString(), closeTimes, dailyTimes,
+      recheck: { observedAt: new Date(+date + 305000).toISOString(), closeTimes: closeTimes.map(t => t + 300000),
+        dailyTimes: dailyTimes.map((t, i) => i % 2 ? t + 300000 + i : t) } });
+  }
+  assert.ok(days.length > 450);
+  for (const rows of [days.slice(0, 1), days]) {
+    const history = { version: 1, days: rows };
+    const raw = serializeEarningsHistory(history);
+    assert.ok(Buffer.byteLength(raw) < accountDataMaxBytes);
+    assert.deepEqual(readEarningsHistory(raw), history);
+    const encoded = JSON.parse(raw);
+    assert.equal(encoded.version, rows.length === 1 ? 1 : 2);
+    if (encoded.version === 2) assert.equal(encoded.days[0].recheck.closeOffsets, 300000);
+    const original = day => { const copy = { ...day }; delete copy.recheck; return copy; };
+    const legacy = { ...encoded, days: encoded.days.map(original) };
+    assert.deepEqual(readEarningsHistory(JSON.stringify(legacy)).days, rows.map(original));
+    encoded.days[0].recheck.observedAt = rows[0].observedAt;
+    assert.throws(() => readEarningsHistory(JSON.stringify(encoded)), /格式异常/);
+  }
+});
+
 function accountService(t) {
   const sqlite = new DatabaseSync(":memory:");
   t.after(() => sqlite.close());

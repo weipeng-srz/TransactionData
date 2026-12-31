@@ -15,23 +15,30 @@
 }
 .missingQuote { margin-right: 10px; color: var(--apple-warning); font-weight: 600; }
 .identity { min-width: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 10px; }
-.identity h1 { margin: 0; font-size: 25px; line-height: 1.3; letter-spacing: -.4px; }
+.identity h1 { margin: 0; font-size: 25px; font-weight: 680; line-height: 1.3; letter-spacing: -.4px; text-wrap: balance; }
 .identity > span, .identity small { color: var(--apple-secondary); font-size: 12px; }
-.identity > span { font-weight: 600; white-space: nowrap; padding: 3px 7px; border-radius: 5px; background: var(--apple-surface-soft); }
+.identity > span { font-weight: 600; white-space: nowrap; padding: 3px 7px; border-radius: 5px; background: var(--accent-soft); color: var(--apple-accent); font-variant-numeric: tabular-nums; }
 .identity small { flex-basis: 100%; line-height: 1.5; }
 .identity [data-select] { max-width: 100%; }
 .price { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
-.price strong { font-size: 29px; line-height: 1.2; font-weight: 680; letter-spacing: -.025em; }
-.price span { font-size: 14px; font-weight: 560; }
+.price strong { font-size: clamp(28px, 2.4vw, 34px); line-height: 1.15; font-weight: 700; letter-spacing: -.025em; }
+.price span { font-size: 14px; font-weight: 600; }
 .prices { min-width: 0; flex: 1 1 210px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; font-variant-numeric: tabular-nums; }
+.prices:has(.extended) { container: stock-quotes / inline-size; align-items: baseline; }
+.prices:has(.extended) > div { flex: 1 1 220px; }
 .primaryQuote, .extended { display: grid; min-width: 0; gap: 3px; }
-.prices small { color: var(--apple-secondary); font-size: 12px; line-height: 1.5; }
+.prices small { color: var(--apple-secondary); font-size: 12px; line-height: 1.5; text-wrap: balance; }
 .extended { padding-inline-start: 16px; border-inline-start: 1px solid var(--apple-border); }
-.extended > div { display: flex; align-items: baseline; gap: 8px; color: var(--apple-accent); font-size: 13px; }
+.extended > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; color: var(--teal); font-size: 13px; }
 .extended strong { font-size: 21px; font-weight: 650; }
+/* Two 220px quotes and their gap. A long fund name can leave less room even on desktop. */
+@container stock-quotes (width < 458px) {
+  .extended { padding: 8px 0 0; border: 0; border-top: 1px solid var(--apple-border); }
+}
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; }
-.actions > button { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 38px; padding: 0 12px; border: 1px solid var(--apple-border); border-radius: 6px; background: var(--apple-surface); color: var(--apple-text); font: inherit; font-size: 12px; cursor: pointer; }
-.heading .actions > button:first-child { background: var(--action-fill); color: white; border-color: transparent; font-weight: 600; }
+.actions > button { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; padding: 0 12px; border: 1px solid var(--apple-border); border-radius: var(--platform-control-radius); background: var(--apple-surface); color: var(--apple-text); font: inherit; font-size: 12px; cursor: pointer; }
+/* Reserve the third character of 更新中 so refreshing never shifts adjacent actions. */
+.heading .actions > button:first-child { min-width: calc(3em + 48px); background: var(--action-fill); color: white; border-color: transparent; font-weight: 600; }
 .heading .actions > button:first-child:enabled:hover { background: var(--action-hover); }
 .actions > button:disabled { opacity: .55; cursor: wait; }
 .quoteStats {
@@ -46,10 +53,10 @@
   background: var(--apple-surface-soft);
   overflow: hidden;
 }
-.quoteStats > div { flex: 1 1 0; min-width: 0; padding: 10px 18px; }
+.quoteStats > div { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: space-between; padding: 10px clamp(10px, 1.3vw, 20px); }
 .quoteStats > div + div { border-inline-start: 1px solid var(--apple-border); }
 .quoteStats dt { color: var(--apple-secondary); font-size: 12px; }
-.quoteStats dt small { font-size: 12px; }
+.quoteStats dt small { display: inline-block; font-size: 12px; }
 .quoteStats dd { margin: 4px 0 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .quoteStats .missing { color: var(--apple-secondary); font-weight: 400; }
 .dayRange, .printSource { display: none; }
@@ -84,10 +91,10 @@
 .content > :global(.study-note[role="note"]) small { font-size: 12px; color: var(--apple-secondary); }
 .sources > summary, .chartSettings > summary, .technicalDetails > summary { width: fit-content; padding: 10px 0; color: var(--apple-secondary); font-size: 13px; font-weight: 600; cursor: pointer; }
 .sources :global(.query-strip) { margin-top: 4px; }
-.overviewSummary { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; margin: 2px 0 14px; }
+.overviewSummary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 24px; margin: 2px 0 14px; }
 .overviewSummary > div:first-child strong { font-size: 19px; color: var(--apple-accent); }
 .overviewSummary > div:first-child small { font-size: 13px; color: var(--teal); font-weight: 600; }
-.overviewSummary > div:first-child small.scoreNotice { color: var(--apple-warning); }
+.overviewSummary > div:first-child small.scoreNotice { color: var(--apple-warning); background: color-mix(in srgb, currentColor 8%, var(--apple-surface)); border-radius: 5px; padding-inline: 6px; }
 .overviewSummary > div:nth-child(2) { padding-inline: 22px; border-inline: 1px solid var(--apple-border); }
 @media (max-width: 1023px) {
   .overviewSummary > div:nth-child(2) { padding-inline: 0; border-inline: none; }
@@ -101,6 +108,20 @@
 .overviewSummary small { font-size: 12px; }
 .overviewSummary > div { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; font-size: 14px; min-width: 0; }
 .overviewSummary span, .overviewSummary small { color: var(--apple-secondary); }
+/* Give the inspection its own line. Opening evidence should not shift the score. */
+.overviewSummary > div:has(details) { flex-basis: 100%; }
+.overviewSummary details { flex: 1 1 18rem; }
+@media (max-width: 900px) {
+  .overviewSummary { gap: 8px; }
+  .overviewSummary > div { width: 100%; gap: 4px 8px; }
+  .overviewSummary > div > span:first-child { flex-basis: 6em; }
+  .overviewSummary progress { flex: 1; max-width: 180px; }
+  .overviewSummary details > summary { min-height: 44px; }
+}
+@media (max-width: 440px) {
+  .overviewSummary > div:first-child { display: grid; grid-template-columns: 6em auto 1fr; }
+  .overviewSummary .scoreNotice { grid-row: 2; grid-column: 2 / -1; justify-self: start; }
+}
 
 /* Opening a score explanation must not move the other two panels. */
 .workspace :global(.stock-score-layout) { align-items: start; }
@@ -374,7 +395,6 @@
   .breadcrumb button { min-height: 30px; }
   .breadcrumb button:hover { text-decoration: underline; text-underline-offset: 3px; }
   .heading { gap: 10px 24px; }
-  .identity h1 { font-weight: 680; }
   .identity small, .prices small { font-size: 13px; }
   .actions > button, .positionNavigation button { border-radius: 9px; font-size: 13px; }
   .positionNavigation { padding: 0; }
@@ -393,6 +413,17 @@
   .chartSettings:not([open]) { flex-basis: auto; margin-inline-start: auto; }
   .chartSettings:not([open]) > div { display: none; }
   .chartSettings > div > :global(.indicator-toggles) { flex: 0 0 auto; max-width: 100%; flex-wrap: wrap; }
+}
+/* Keep space for the quoted unit and 估算 without breaking the amount across rows. */
+@media (min-width: 621px) and (max-width: 1023px) {
+  .quoteStats > div { padding-inline: 8px; }
+  .quoteStats > div:nth-child(4) { flex-grow: 1.2; }
+  .quoteStats > div:nth-child(5) { flex-grow: 1.7; }
+}
+@media (min-width: 621px) and (max-width: 1259px) {
+  .heading { column-gap: 16px; }
+  .heading .identity { max-width: clamp(244px, 26vw, 300px); }
+  .prices small { font-size: 12px; }
 }
 @media (min-width: 1120px) {
   .quoteStats dd { font-size: 17px; }
@@ -418,6 +449,7 @@
   .contextRow .positionNavigation { padding: 0; font-size: 12px; gap: 6px; }
   .contextRow .positionNavigation button { padding-inline: 9px; min-height: 44px; font-size: 13px; }
   .sources > summary.sourceSummary { gap: 3px 10px; min-height: 44px; }
+  .retry span { flex-basis: 145px; }
   .retry > button:global(.retry-button) { min-height: 44px; }
   .sources > .sourceSummary { padding-block: 6px; font-size: 12px; }
   .market :global(.study-toolbar .study-presets) { width: 100%; margin: 6px 0; }
@@ -425,6 +457,7 @@
   .market :global(.study-toolbar .study-actions) a { padding-block: 8px; }
   .breadcrumb button { min-height: 44px; }
   .actions > button { min-height: 44px; border-radius: 9px; }
+  .actions > [role="group"] button { min-height: 44px; }
   .heading { padding: 12px; }
   .quoteStats > div { padding: 8px 10px; }
   .metadata { font-size: 12px; gap: 4px 12px; line-height: 1.5; overflow-wrap: anywhere; }
@@ -441,14 +474,12 @@
   .heading { gap: 8px; }
   .identity, .prices { width: 100%; }
   .identity h1 { font-size: 22px; }
-  .price strong { font-size: 24px; }
-  .extended { padding-inline-start: 0; border: 0; }
+  .identity small { flex-basis: auto; }
   .actions { width: 100%; margin-left: 0; }
   .actions > button { flex-grow: 1; }
   .quoteStats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .quoteStats > div:nth-child(4) { border-inline-start: 0; }
   .quoteStats > div:nth-child(n + 4) { border-top: 1px solid var(--apple-border); }
-  .quoteStats > div { display: flex; flex-direction: column; justify-content: space-between; }
   .prices { flex-basis: 100%; }
   .technicalGrid { grid-template-columns: minmax(0, 1fr); }
   .technicalGrid > :global(.intent-card) { grid-column: auto; }
@@ -463,8 +494,12 @@
   .market :global(.chart-day-tooltip.is-edge-end) { margin-left: auto; }
   .market :global(.chart-day-tooltip) > header { flex-wrap: wrap; gap: 4px; }
 }
-@media (min-width: 360px) and (max-width: 560px) {
-  .actions > [role="group"] { flex: 1 0 156px; width: auto; }
+@media (min-width: 360px) and (max-width: 620px) {
+  .actions { gap: 6px; }
+  .actions > button { padding-inline: 6px; gap: 4px; }
+  .heading .actions > button:first-child { min-width: calc(3em + 34px); }
+  .actions > [role="group"] { flex: 1 0 142px; width: auto; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .actions > [role="group"] button { padding-inline: 4px; }
 }
 @media (max-width: 359px) {
   .quoteStats > div { padding-inline: 6px; }

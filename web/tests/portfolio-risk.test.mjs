@@ -12,7 +12,7 @@ import { parseMarketCsv } from "../app/lib/market.ts";
 import { officialUSCloses } from "../app/lib/usCloseEvidence.ts";
 import { updatePortfolioFeeds } from "../app/features/portfolio/portfolioClose.ts";
 import { reviewPortfolioPrices } from "../app/features/portfolio/reviewPrices.ts";
-import { buildPortfolioRisk, riskCorrelation } from "../app/features/portfolio/portfolioRisk.ts";
+import { buildPortfolioRisk, buildRiskCoverage, riskCorrelation } from "../app/features/portfolio/portfolioRisk.ts";
 
 const day = "2026-12-28";
 const now = new Date(day + "T22:00:00Z"); // 17:00 ET and before the next CN opening.
@@ -237,6 +237,10 @@ test("risk panel exposes group coverage, signed shares, reference selector, corr
   };
   const sandbox = { exports: {}, require: id => modules[id] ?? require(id) };
   const compilerOptions = { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true, module: ts.ModuleKind.CommonJS };
+  const share = readFileSync(new URL("../app/features/portfolio/RiskShareBar.tsx", import.meta.url), "utf8");
+  const component = { exports: {}, require: id => id === "./RiskShareBar.module.css" ? {} : require(id) };
+  vm.runInNewContext(ts.transpileModule(share, { compilerOptions }).outputText, component);
+  modules["./RiskShareBar"] = component.exports;
   vm.runInNewContext(ts.transpileModule(file, { compilerOptions }).outputText, sandbox);
   const [group] = analyze({ "000001": quote("000001"), "000002": quote("000002", i => -0.5 * alternating(i)) },
     { ...holdings, "000003": holding("000003") });
@@ -260,5 +264,90 @@ test("a short history discloses observed and required closes without assuming th
     assert.equal(group.scope, "partial");
     assert.equal(group.dailyVolatility, null);
     assert.ok(group.excluded[0].reason.includes("24/" + (days + 1) + " 根"));
+  }
+});
+
+test("the workbench exposes excluded capital, unknown values and damaged minutes above the tabs", () => {
+  const source = readFileSync(new URL("../app/features/portfolio/RiskCoverage.tsx", import.meta.url), "utf8");
+  const modules = {
+    "./portfolioRisk": { buildRiskCoverage: (book, quotes, feeds) => buildRiskCoverage(book, quotes, feeds, now) },
+    "../../lib/security": { marketOf: h => h.market },
+    "../../lib/minuteQuality": { minuteIssueText: () => "分钟缺口" },
+    "./PortfolioChecks.module.css": {},
+  };
+  const load = createRequire(import.meta.url);
+  const exports = {};
+  vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText,
+  { exports, require: name => modules[name] ?? load(name) });
+  const book = { "US:A": holding("A", 65, "US"), "US:B": holding("B", 35, "US"), "US:C": holding("C", 20, "US") };
+  const feeds = { "US:A": quote("A", alternating, "US"), "US:B": quote("B", alternating, "US") };
+  feeds["US:B"].dailyHistory.unverifiedDates = ["2026-11-23"]; // Before the position, inside the risk window.
+  feeds["US:B"].minuteFetch = { status: "gap" };
+  const view = paused => renderToStaticMarkup(React.createElement(exports.default, {
+    holdings: book, quotes: reviewPortfolioPrices(feeds, book, now), feeds, paused, retry() {},
+  }));
+  const markup = view(false);
+  assert.match(markup, /全仓波动率不可用/);
+  assert.match(markup, /市值未知/);
+  assert.match(markup, /最大缺口 B 35.00%/);
+  assert.match(markup, /分钟缺口/);
+  assert.match(view(true), /暂停计算/);
+  const page = readFileSync(new URL("../app/components/PortfolioHome.tsx", import.meta.url), "utf8");
+  assert.ok(page.indexOf("<RiskCoverage ") > 0 && page.indexOf("<RiskCoverage ") < page.indexOf("<WorkspaceTabs "));
+});
+
+test("session-ineligible prints cannot skew priced capital, including US half days and CN lunch", () => {
+  const book = { "US:QQQ": holding("QQQ", 10, "US"), "US:SOXL": holding("SOXL", 90, "US") };
+  const feeds = { "US:QQQ": quote("QQQ", alternating, "US"), "US:SOXL": { ...quote("SOXL", alternating, "US"),
+    time: "16:12:00", fetchedAt: day + "T21:12:30Z" } };
+  const [g] = analyze(feeds, book);
+  assert.deepEqual([g.priced, g.unpriced, g.coverage, g.scope, g.dailyVolatility], [1, 1, 1, "partial", null]);
+  assert.equal(g.excluded[0].pricedWeight, null);
+  assert.match(g.excluded[0].reason, /美股常规时段/);
+  for (const [market, date, time, stamp, priced] of [
+    ["US", day, "09:29:59", "14:30:30", 0], ["US", day, "09:30:00", "14:30:30", 1],
+    ["US", "2026-12-24", "13:00", "18:00:30", 1], ["US", "2026-12-24", "13:00:01", "18:00:30", 0],
+    ["CN", day, "09:25:00", "01:30:30", 1], ["CN", day, "09:25:01", "01:30:30", 0],
+    ["CN", day, "11:30", "04:12:30", 1], ["CN", day, "12:12:00", "04:12:30", 0],
+    ["CN", day, "15:01", "07:01:30", 0],
+  ]) {
+    const code = market === "US" ? "SOXL" : "000001";
+    const key = market === "US" ? "US:SOXL" : code;
+    const at = new Date(date + "T" + stamp + "Z");
+    const q = { ...quote(code, alternating, market), time, date, fetchedAt: at.toISOString(), dailyHistory: undefined };
+    const [group] = analyze({ [key]: q }, { [key]: holding(code, 10, market) }, 60, at);
+    assert.equal(group.priced, priced, market + " " + time);
+  }
+  const fixed = { ...quote("000001"), time: "15:01:00", fetchedAt: day + "T07:01:00Z", minuteStatus: "ready",
+    minuteCandles: [{ time: "15:00", close: 100, volume: 1 }], minuteFetchedAt: day + "T07:00:30Z" };
+  assert.equal(analyze({ "000001": fixed })[0].rows.length, 1);
+});
+
+test("a corrupt acquisition stamp or overflow in the variance calculation excludes that history only", () => {
+  for (const bad of [
+    h => { h.observedAt = day + " 15:90:00"; },
+    h => { h.bars.get(previousEquitySessions("CN", day, 20).at(-1)).factor = 1e-200; },
+  ]) {
+    const q = quote("000002");
+    bad(q.dailyHistory);
+    const [g] = analyze({ "000001": quote("000001"), "000002": q });
+    assert.deepEqual([g.priced, g.coverage, g.scope, g.dailyVolatility], [2, 0.5, "partial", null]);
+    assert.ok(g.sampleDailyVolatility > 0);
+  }
+});
+
+test("workbench risk coverage matches the full analysis without returning individual risk vectors", () => {
+  const book = { "US:ABC": holding("ABC", 10, "US"), "US:XYZ": holding("XYZ", 90, "US") };
+  const feeds = { "US:ABC": quote("ABC", alternating, "US"), "US:XYZ": quote("XYZ", alternating, "US") };
+  for (const status of ["ready", "error"]) {
+    feeds["US:XYZ"].dailyFetch = status;
+    const reviewed = reviewPortfolioPrices(feeds, book, now);
+    const [full] = buildPortfolioRisk(book, reviewed, feeds, 60, now);
+    const [short] = buildRiskCoverage(book, reviewed, feeds, now);
+    assert.equal(short.count, full.rows.length);
+    for (const key of ["market", "total", "priced", "unpriced", "excluded", "coverage"])
+      assert.deepEqual(short[key], full[key]);
+    assert.ok(!("inputs" in short) && !("rows" in short));
   }
 });

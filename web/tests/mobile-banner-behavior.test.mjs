@@ -510,12 +510,15 @@ test("guest examples open both markets directly and the search action uses the s
   harness.unmount();
 });
 
-test("the account badge never labels an idle or loading account as already synced", () => {
-  for (const [syncStatus, label] of [["idle", "账户待同步"], ["loading", "正在同步…"], ["ready", "账户数据已同步"], ["saving", "保存中…"], ["error", "保存失败，请重试"]]) {
-    const harness = bannerHarness({ mobile: false, syncStatus });
-    const badge = harness.find((item) => item.props?.["data-sync"] === syncStatus);
-    assert.equal(badge.props.children[1].props.children, label);
-    harness.unmount();
+test("account sync changes leave the banner controls in place without a status badge", () => {
+  for (const mobile of [false, true]) {
+    for (const syncStatus of ["idle", "loading", "ready", "saving", "error"]) {
+      const harness = bannerHarness({ mobile, syncStatus });
+      const actions = harness.find((item) => item.props?.className === "bannerActions");
+      const controls = Array.from(actions.props.children).filter(Boolean);
+      assert.deepEqual(controls, [harness.byLabel("个人中心"), harness.byLabel("切换到深色外观")]);
+      harness.unmount();
+    }
   }
 });
 
@@ -609,4 +612,113 @@ test("guest market shortcuts scope the existing search while the keyboard shortc
   harness.settle();
   assert.equal(filter(), "CN");
   harness.unmount();
+});
+
+test("composition drafts never start ticker searches and final text resumes lookup after the debounce", async () => {
+  const harness = bannerHarness();
+  harness.click("搜索股票");
+  harness.input().props.onCompositionStart();
+  harness.change("maotai");
+  await harness.suggest();
+  assert.equal(harness.requests.length, 0);
+  assert.equal(harness.byLabel("添加自选股").props.disabled, true);
+  harness.byLabel("快速搜索股票").props.onSubmit({ preventDefault() {} });
+  assert.equal(harness.requests.length, 0);
+  harness.change("茅台");
+  harness.input().props.onCompositionEnd();
+  harness.settle();
+  await harness.suggest();
+  assert.deepEqual(harness.requests.map(r => JSON.parse(r.body).query), ["茅台", "茅台"]);
+  assert.deepEqual(harness.opened, []);
+  harness.unmount();
+});
+
+test("IME key 229 preserves search focus and closing mid-composition releases the keyboard guard", async () => {
+  const harness = bannerHarness();
+  harness.key("k", { ctrlKey: true, keyCode: 229 });
+  assert.equal(harness.header()["data-search-open"], false);
+  harness.click("搜索股票");
+  harness.key("Escape", { keyCode: 229 });
+  assert.equal(harness.header()["data-search-open"], true);
+  harness.input().props.onCompositionStart();
+  harness.change("maotai");
+  harness.click("关闭股票搜索");
+  harness.key("k", { ctrlKey: true });
+  assert.equal(harness.header()["data-search-open"], true);
+  harness.change("AAPL");
+  harness.byLabel("快速搜索股票").props.onSubmit({ preventDefault() {} });
+  await harness.complete();
+  assert.deepEqual(harness.opened, ["US:AAPL"]);
+  harness.unmount();
+});
+
+test("starting composition cancels the preceding lookup before any draft change arrives", async () => {
+  let finish;
+  const harness = bannerHarness({ fetchStock: () => new Promise(resolve => { finish = resolve; }) });
+  harness.click("搜索股票");
+  harness.change("AAPL");
+  const pending = harness.suggest();
+  await harness.complete();
+  harness.input().props.onCompositionStart();
+  assert.equal(harness.requests[0].signal.aborted, true);
+  finish({ ok: true, json: async () => ({ code: "AAPL", name: "Apple" }) });
+  await pending;
+  assert.equal(harness.elements().some(element => element.props?.role === "dialog"), false);
+  harness.unmount();
+});
+
+test("Tab wraps only visible controls in the mobile search panel and Escape restores the toggle", () => {
+  const harness = bannerHarness();
+  harness.click("搜索股票");
+  const input = harness.input().props.ref.current;
+  const form = harness.byLabel("快速搜索股票").props.ref.current;
+  const close = new input.constructor();
+  const hidden = new input.constructor();
+  close.getClientRects = input.getClientRects = () => [{}];
+  hidden.getClientRects = () => [];
+  form.children.push(close, hidden);
+  form.querySelectorAll = () => [close, input, hidden];
+  const tab = (shiftKey = false) => {
+    const event = {
+      key: "Tab", shiftKey, currentTarget: form, target: harness.document.activeElement,
+      nativeEvent: {}, preventDefault() { this.defaultPrevented = true; },
+    };
+    harness.byLabel("快速搜索股票").props.onKeyDown(event);
+    return Boolean(event.defaultPrevented);
+  };
+  assert.equal(tab(), true);
+  assert.equal(harness.document.activeElement, close);
+  assert.equal(tab(), false);
+  assert.equal(tab(true), true);
+  assert.equal(harness.document.activeElement, input);
+  harness.key("Escape");
+  assert.equal(harness.document.activeElement, harness.byLabel("搜索股票").props.ref.current);
+  harness.resize(false);
+  input.focus();
+  assert.equal(tab(), false);
+  harness.unmount();
+});
+
+test("results restore focus before replacing an inline action and leave unrelated focus alone", async () => {
+  for (const mobile of [true, false]) {
+    const harness = bannerHarness({ mobile });
+    if (mobile) harness.click("搜索股票");
+    const input = harness.input().props.ref.current;
+    const form = harness.byLabel("快速搜索股票").props.ref.current;
+    const action = new input.constructor();
+    const selector = "[data-inline-search-action]";
+    action.closest = (value) => value === selector ? action : null;
+    assert.equal(harness.elements().filter(item => item.props?.["data-inline-search-action"] != null).length, 2);
+    harness.change("AAPL");
+    form.children.push(action);
+    action.focus();
+    await harness.suggest();
+    assert.equal(harness.document.activeElement, input);
+    assert.equal(harness.input().props["aria-expanded"], true);
+    harness.change("AAPL ");
+    action.focus();
+    await harness.suggest();
+    assert.equal(harness.document.activeElement, action);
+    harness.unmount();
+  }
 });

@@ -226,6 +226,8 @@ export default function ReviewEditor({ entry, tagInputs, onTagInputsChange, quic
         <legend>{linked ? `${entry.name} · ${entry.code}` : "选择本次记录方式"}</legend>
         <div className={`${styles.grid} ${styles.modeChoice}`}>
           <button type="button" aria-describedby={flow === "choose" ? id + "-observe" : undefined} aria-pressed={observation} onClick={() => {
+            if (observation) return;
+            if (flow === "trade") setPreviousTrade(entry);
             const next = { ...entry };
             clearObservationQuote(next);
             onChange({ ...next, kind: "observation", operation: "observe", quantity: null, operationPrice: null });
@@ -239,7 +241,12 @@ export default function ReviewEditor({ entry, tagInputs, onTagInputsChange, quic
             if (flow !== "trade") {
               const next = { ...entry };
               clearObservationQuote(next);
-              onChange({ ...next, kind: "trade", operation: "buy", operationPrice: null });
+              // A temporary detour through observation must not turn a sell into a buy.
+              const prior = previousTrade && previousTrade.id === entry.id && previousTrade.market === entry.market
+                && previousTrade.code === entry.code && previousTrade.date === entry.date ? previousTrade : null;
+              onChange({ ...next, kind: "trade", operation: prior?.operation ?? "buy",
+                quantity: prior?.quantity ?? null, operationPrice: prior?.operationPrice ?? null });
+              setPreviousTrade(null);
             }
             setFlow("trade");
           }}>

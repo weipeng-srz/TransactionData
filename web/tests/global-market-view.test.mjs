@@ -186,6 +186,26 @@ test("global feed times out a stuck body and ignores it after recovery", async (
   assert.doesNotMatch(html, /9,999\.00|暂用上次行情/);
 });
 
+test("trend links carry only a validated stock and full history stays selectable beyond 120 days", async (context) => {
+  const app = mount(context);
+  await setImmediate();
+  const shanghaiHistory = sessions.previousEquitySessions("CN", "2026-12-14", 121).sort()
+    .map(date => ({ date, open: 3199, low: 3195, high: 3210, close: 3200, amountCny: 300e8 }));
+  app.pending[0].resolve(Response.json({ ...feed, shanghaiHistory }));
+  await setImmediate();
+  const regions = app.render("regions");
+  for (const id of ["dow", "sp500", "nasdaq"]) {
+    assert.ok(regions.includes(`href="/global-markets?view=trend&amp;index=${id}&amp;stock=US%3AAAPL"`));
+  }
+  assert.doesNotMatch(regions, /index=(?:nasdaq100|sox)/);
+  assert.match(app.render("trend"), /aria-label="全部 121 个交易日">全部/);
+
+  const invalid = mount(context, undefined, { window: { location: { search: "?stock=invalid&private=note" } } });
+  const filtered = invalid.render("regions");
+  assert.match(filtered, /href="\/global-markets\?view=trend&amp;index=sp500"/);
+  assert.doesNotMatch(filtered, /private=|stock=/);
+});
+
 test("global panels mark suspect proxies, keep cash first and wait for full history windows", async (context) => {
   const app = mount(context);
   await setImmediate();

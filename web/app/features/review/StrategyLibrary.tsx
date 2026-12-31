@@ -20,10 +20,13 @@ export default function StrategyLibrary({ strategies, rules, entries, onSave, di
   const id = useId();
   const nameRef = useRef<HTMLInputElement>(null);
   const errorRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const createRef = useRef<HTMLButtonElement>(null);
+  const noticeRef = useRef<HTMLParagraphElement>(null);
   const [editor, setEditor] = useState<StrategyEditor | null>(null);
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
-  const [notice, setNotice] = useState("");
+  const [saved, setSaved] = useState<Pick<TradingStrategy, "id" | "status"> | null>(null);
   const [status, setStatus] = useState<"all" | "active" | "archived">("all");
   const [search, setSearch] = useState("");
   const dirty = Boolean(editor && JSON.stringify(editor.draft) !== editor.initial);
@@ -35,16 +38,35 @@ export default function StrategyLibrary({ strategies, rules, entries, onSave, di
       || strategy.ruleIds.some((ruleId) => ruleIndex.get(ruleId)?.title.toLowerCase().includes(query))))
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   const activeCount = strategies.filter((strategy) => strategy.status === "active").length;
+  const samplesByStrategy = new Map<string, ReviewEntry[]>();
+  for (const entry of entries) {
+    if (!entry.strategyId) continue;
+    const samples = samplesByStrategy.get(entry.strategyId);
+    if (samples) samples.push(entry);
+    else samplesByStrategy.set(entry.strategyId, [entry]);
+  }
 
   useUnsavedChanges(dirty, "交易策略有未保存的修改。放弃修改并离开复盘？");
-  useEffect(() => { if (draftId) nameRef.current?.focus(); }, [draftId]);
+  useEffect(() => {
+    if (draftId) {
+      nameRef.current?.focus();
+      return;
+    }
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    triggerRef.current = null;
+    // A saved strategy can disappear from the current status or search filter.
+    const target = trigger.isConnected && !trigger.disabled ? trigger : noticeRef.current ?? createRef.current;
+    target?.focus();
+  }, [draftId]);
   useEffect(() => { if (errors.length) errorRef.current?.focus(); }, [errors]);
 
-  function openEditor(strategy?: TradingStrategy) {
+  function openEditor(trigger: HTMLButtonElement, strategy?: TradingStrategy) {
     if (disabled || (dirty && !window.confirm("放弃当前尚未保存的策略编辑？"))) return;
+    triggerRef.current = trigger;
     const draft = strategy ? { ...strategy, ruleIds: [...strategy.ruleIds] } : createTradingStrategy();
     setEditor({ draft, base: strategy ? JSON.stringify(strategy) : "", initial: JSON.stringify(draft) });
-    setErrors([]); setNotice("");
+    setErrors([]); setSaved(null);
   }
   function updateDraft(patch: Partial<TradingStrategy>) {
     if (disabled) return;
@@ -74,7 +96,7 @@ export default function StrategyLibrary({ strategies, rules, entries, onSave, di
         return;
       }
       setEditor(null);
-      setNotice(next.status === "archived" ? "策略已停用，历史复盘与规则关联仍然保留。" : "策略已保存，新复盘可以选择这套策略。");
+      setSaved({ id: next.id, status: next.status });
     } catch (reason) {
       setErrors([`策略保存失败，编辑内容已保留。${reason instanceof Error ? reason.message : "请稍后重试。"}`]);
     } finally { setSaving(false); }
@@ -83,9 +105,12 @@ export default function StrategyLibrary({ strategies, rules, entries, onSave, di
   return <section className={styles.library} aria-labelledby={`${id}-heading`}>
     <header className={styles.heading}>
       <h2 id={`${id}-heading`}>交易策略</h2>
-      <button type="button" className={styles.primary} disabled={disabled || saving} onClick={() => openEditor()}>＋ 新建策略</button>
+      <button type="button" ref={createRef} className={styles.primary} disabled={disabled || saving} onClick={(event) => openEditor(event?.currentTarget)}>＋ 新建策略</button>
     </header>
-    {notice && <p className={styles.notice} role="status">{notice}</p>}
+    {saved && <p className={styles.notice} role="status" ref={noticeRef} tabIndex={-1}>
+      {saved.status === "archived" ? "策略已停用，历史复盘与规则关联仍然保留。" : "策略已保存，新复盘可以选择这套策略。"}
+      {(query || status !== "all") && !filtered.some((strategy) => strategy.id === saved.id) && "当前筛选已隐藏这套策略，清除筛选后可查看。"}
+    </p>}
     {editor && <form className={styles.editor} noValidate onSubmit={(event) => { event.preventDefault(); saveStrategy(); }}>
       <div className={styles.editorHeading}><h3>{editor.base ? "编辑交易策略" : "新建交易策略"}</h3>{dirty && <span role="status">有未保存的修改</span>}</div>
       {errors.length > 0 && <div className={styles.errors} role="alert" ref={errorRef} tabIndex={-1}><ul>{errors.map((error) => <li key={error}>{error}</li>)}</ul></div>}
@@ -105,21 +130,21 @@ export default function StrategyLibrary({ strategies, rules, entries, onSave, di
       </fieldset>
       <footer className={styles.editorFooter}><p>{editor.draft.status === "archived" ? "停用后不再用于新复盘，历史记录与样本仍然保留。" : "调整策略名称和规则组合，只影响之后选择策略的复盘。"}</p><div><button type="button" disabled={saving} onClick={closeEditor}>取消编辑</button><button type="submit" className={styles.primary} disabled={disabled || saving}>{editor.draft.status === "archived" ? "保存为停用策略" : "保存策略"}</button></div></footer>
     </form>}
-    <div className={styles.filters}>
+    {strategies.length > 0 && <div className={styles.filters}>
       <label>搜索策略<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="名称、适用场景或关联规则" /></label>
       <label>策略状态<AppSelect value={status} onChange={(event) => setStatus(event.target.value as typeof status)}><SelectOption value="all">全部策略</SelectOption><SelectOption value="active">使用中</SelectOption><SelectOption value="archived">已停用</SelectOption></AppSelect></label>
       <span role="status">{query || status !== "all" ? `筛选出 ${filtered.length} / ${strategies.length} 个策略` : `${activeCount} 个使用中 · ${strategies.length - activeCount} 个已停用`}</span>
       {filtered.length > 0 && (query || status !== "all") && <button type="button" onClick={() => { setSearch(""); setStatus("all"); }}>清除筛选</button>}
-    </div>
-    {!filtered.length ? <div className={styles.empty}><h3>{strategies.length ? "没有符合筛选的策略" : "还没有交易策略"}</h3><p>{strategies.length ? "调整名称或状态筛选，查看其他策略。" : "建立策略后，可在复盘时一次加入多条规则。"}</p>{strategies.length ? <button type="button" onClick={() => { setSearch(""); setStatus("all"); }}>清除筛选</button> : <button type="button" disabled={disabled || saving} onClick={() => openEditor()}>建立第一套策略</button>}</div> : <div className={styles.cards}>{filtered.map((strategy) => {
-      const samples = entries.filter((entry) => entry.strategyId === strategy.id).sort((left, right) => right.date.localeCompare(left.date));
+    </div>}
+    {!filtered.length ? <div className={styles.empty}><h3>{strategies.length ? "没有符合筛选的策略" : "还没有交易策略"}</h3><p>{strategies.length ? "调整名称或状态筛选，查看其他策略。" : "建立策略后，可在复盘时一次加入多条规则。"}</p>{strategies.length ? <button type="button" onClick={() => { setSearch(""); setStatus("all"); }}>清除筛选</button> : <button type="button" disabled={disabled || saving} onClick={(event) => openEditor(event?.currentTarget)}>建立第一套策略</button>}</div> : <div className={styles.cards}>{filtered.map((strategy) => {
+      const samples = (samplesByStrategy.get(strategy.id) ?? []).sort((left, right) => right.date.localeCompare(left.date));
       const completed = samples.filter((entry) => entry.status === "complete").length;
       const availableRuleCount = strategy.ruleIds.filter((ruleId) => {
         const rule = ruleIndex.get(ruleId);
         return rule && rule.status !== "retired";
       }).length;
       return <article className={styles.card} key={strategy.id}>
-        <header><span className={styles.badge} data-active={strategy.status === "active"}>{strategy.status === "active" ? "使用中" : "已停用"}</span><button type="button" disabled={disabled || saving} onClick={() => openEditor(strategy)} aria-label={`编辑策略 ${strategy.name}`}>编辑策略</button></header>
+        <header><span className={styles.badge} data-active={strategy.status === "active"}>{strategy.status === "active" ? "使用中" : "已停用"}</span><button type="button" disabled={disabled || saving} onClick={(event) => openEditor(event?.currentTarget, strategy)} aria-label={`编辑策略 ${strategy.name}`}>编辑策略</button></header>
         <h3>{strategy.name}</h3>
         {strategy.description && (strategy.description.length > 120 || strategy.description.includes("\n")
           ? <details className={styles.samples}><summary>适用场景与策略说明</summary><p className={styles.description}>{strategy.description}</p></details>

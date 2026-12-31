@@ -180,6 +180,11 @@ export default function PortfolioWorkbenchSummary({
   }, [digest.holdings, holdingFilter, holdingQuery, holdingSort]);
   const visibleHoldings = filteredHoldings.slice(0, visibleHoldingCount);
   const holdingHasControls = digest.holdings.length > 6 || !!holdingQuery || holdingFilter !== "all" || holdingSort !== "priority";
+  const holdingMeta = [
+    !holdingHasControls && digest.holdings.length > 0 && `需复核 ${holdingStats.review} 只`,
+    visibleHoldings.some(position => position.portfolioWeightPct != null) &&
+      (usdCny ? `全仓折算 USD/CNY ${usdCny}` : "折算汇率待核验"),
+  ].filter(Boolean).join(" · ");
   const newsFailedStocks = watchlist.filter((stock) => digest.newsCoverage.failedKeys.includes(stockStorageKey(stock)));
   const discoveryHasError = markets.some((market) => discovery.markets[market] === "error");
   const discoveryLoading = markets.some((market) => discovery.markets[market] === "loading");
@@ -217,10 +222,7 @@ export default function PortfolioWorkbenchSummary({
   return (
     <section className={styles.summary} aria-labelledby="workbench-summary-title">
       <header className={styles.header}>
-        <div>
-          <h2 id="workbench-summary-title">组合研究复核</h2>
-          <span>自选与持仓合计跟踪 {digest.quoteCoverage.tracked} 只证券</span>
-        </div>
+        <h2 id="workbench-summary-title">组合研究复核</h2>
         <div className={styles.asOf}>
           <div className={styles.statusItems}>
             <strong>可估值 {digest.quoteCoverage.priced}/{digest.quoteCoverage.tracked}</strong>
@@ -230,7 +232,11 @@ export default function PortfolioWorkbenchSummary({
             {digest.quoteCoverage.failed > 0 && <span className={styles.issue}>失败 {digest.quoteCoverage.failed} 只</span>}
             {digest.quoteCoverage.lagging > 0 && <span className={styles.issue}>落后同市场 {digest.quoteCoverage.lagging} 只</span>}
           </div>
-          <small>逐只报价时点见自选与持仓列表</small>
+          <details className={styles.guide}>
+            <summary>报价与权重说明</summary>
+            <p>共跟踪自选与持仓 {digest.quoteCoverage.tracked} 只。请求成功后仍需核验价格，报价时点见各证券列表。</p>
+            <p>市值按原币列示。仓内权重按同币种市值计算，全部持仓可估值且汇率有效时才显示全仓权重。</p>
+          </details>
         </div>
       </header>
 
@@ -253,7 +259,7 @@ export default function PortfolioWorkbenchSummary({
 
       <div className={`${styles.primaryGrid} platform-mobile-visibility`} data-active={mobileChapter === "priority"}>
         <article className={`${styles.panel} ${styles.priorityPanel}`} id={`${workbenchId}-panel-priority`} tabIndex={-1} aria-label="持仓操作复核">
-          <PanelHeader title="持仓操作复核" meta={`需复核 ${digest.actionableCount} 只 · 继续观察 ${digest.observeCount} 只`} />
+          <PanelHeader title="持仓操作复核" />
           {digest.conflicts.length ? (
             <div className={styles.conflictBanner} role="status">
               <strong>{digest.signalConflictCount} 项模型分歧</strong>
@@ -272,11 +278,11 @@ export default function PortfolioWorkbenchSummary({
                 </span>
                 <span className={styles.actionMeta}><b>{item.referencePrice == null ? item.source : formatUnitPrice(item.referencePrice, item.currency)}</b><small>{item.referenceLabel}{item.source !== "明日模型" || item.confidence == null ? "" : ` · 模型置信分 ${item.confidence}/100`}{item.quoteDate ? ` · 行情 ${item.quoteDate.slice(5)}` : ""}</small></span>
               </button>
-            )) : <EmptyCopy>{digest.observeCount ? `${digest.observeCount} 只持仓暂归为继续观察；没有需要优先复核的操作候选。` : "尚未形成持仓复核队列；先记录持仓并等待行情完成。"}</EmptyCopy>}
+            )) : <EmptyCopy>{digest.observeCount ? "暂无需优先复核的持仓。" : "记录持仓并取得行情后可复核。"}</EmptyCopy>}
           </div>
           {actionPool.length > actionPageSize || digest.observeCount ? (
             <div className={styles.listPager}>
-              <span role="status">显示 {visibleActions.length}/{actionPool.length} 只{includeObservedActions ? "持仓" : "需复核持仓"}</span>
+              {actionPool.length > 0 && <span role="status">显示 {visibleActions.length}/{actionPool.length} 只{includeObservedActions ? "持仓" : "需复核持仓"}</span>}
               <div>
                 {digest.observeCount ? (
                   <button
@@ -299,11 +305,11 @@ export default function PortfolioWorkbenchSummary({
               </div>
             </div>
           ) : null}
-          <p className={styles.modelNotice}>止损、止盈和加减仓仅为模型候选。请先核对交易计划、持有周期、仓位与风险预算。</p>
+          <p className={styles.modelNotice}>止损、止盈和加减仓仅为模型候选，请核对交易计划、持有周期、仓位和风险预算。</p>
         </article>
 
         <article className={styles.panel} id={`${workbenchId}-panel-positions`} tabIndex={-1} aria-label="持仓分析">
-          <PanelHeader title="持仓分析" meta={`共 ${digest.holdings.length} 只 · 需复核 ${holdingStats.review} 只 · 默认风险优先`} />
+          <PanelHeader title="持仓分析" meta={holdingMeta} />
           {holdingHasControls ? (
             <div className={styles.positionControls}>
               <div className={styles.positionQuickFilters} role="group" aria-label="持仓筛选">
@@ -343,15 +349,15 @@ export default function PortfolioWorkbenchSummary({
               </label>
             </div>
           ) : null}
-          {holdingHasControls ? <div className={styles.positionColumns} aria-hidden="true"><span>股票</span><span>市值 / 权重</span><span>持仓 / 股价</span><span>复核状态</span></div> : null}
+          {holdingHasControls ? <div className={styles.positionColumns} aria-hidden="true"><span>股票</span><span>市值 / 权重</span><span>收益 / 涨跌</span><span>复核状态</span></div> : null}
           <div className={`${styles.positionList} ${holdingHasControls ? styles.positionViewport : ""}`} id={`${workbenchId}-holdings`}>
             {visibleHoldings.length ? visibleHoldings.map((position) => (
               <button key={position.key} className={styles.positionRow} type="button" onClick={() => onOpenStock(stockRouteKey({ code: position.code, market: position.market }))}>
-                <span className={styles.stockIdentity}><b>{position.stockName}</b><small>{position.code} · {position.currency}</small></span>
+                <span className={styles.stockIdentity}><b>{position.stockName}</b><small>{position.stockName !== position.code && `${position.code} · `}{position.currency}</small></span>
                 <span>
                   <small>{position.currency === "USD" ? "美元" : "人民币"}仓内 {percent(position.weightPct)}</small>
                   <b>{money(position.marketValue, position.currency)}</b>
-                  {position.portfolioWeightPct != null ? <small>全仓 {percent(position.portfolioWeightPct)} · USD/CNY {usdCny}</small> : null}
+                  {position.portfolioWeightPct != null ? <small>全仓 {percent(position.portfolioWeightPct)}</small> : null}
                 </span>
                 <span className={styles.positionMoves}>
                   <small>持仓收益 <b className={toneClass(position.profitPct)}>{signedPercent(position.profitPct)}</b></small>
@@ -359,7 +365,7 @@ export default function PortfolioWorkbenchSummary({
                 </span>
                 <ActionBadge action={position.action.action} />
               </button>
-            )) : <EmptyCopy>{digest.holdings.length ? "没有符合当前筛选条件的持仓。" : "在自选股中记录持股数与成本价后，这里会按币种计算市值、收益、集中度与操作复核。"}</EmptyCopy>}
+            )) : <EmptyCopy>{digest.holdings.length ? "没有符合筛选条件的持仓。" : "在自选中记录股数和成本价后查看分析。"}</EmptyCopy>}
           </div>
           {holdingHasControls ? (
             <div className={styles.listPager}>
@@ -379,7 +385,7 @@ export default function PortfolioWorkbenchSummary({
 
       <div className={`${styles.secondaryGrid} platform-mobile-visibility`} data-active={mobileChapter === "evidence"}>
         <article className={styles.panel} id={`${workbenchId}-panel-signals`} tabIndex={-1} aria-label="B/S 触发与证据倾向">
-          <PanelHeader title="B/S 触发与证据倾向" meta="技术触发标注日期和价格，综合倾向单列" />
+          <PanelHeader title="B/S 触发与证据倾向" />
           {signalKpi.state === "error" && digest.bsSignals.length > 0 && (
             <div role="status" className={styles.coverageBanner}>当前行情未取得，下列记录仅供回看，无法判断最新 B/S 触发情况。</div>
           )}
@@ -397,7 +403,7 @@ export default function PortfolioWorkbenchSummary({
         </article>
 
         <article className={`${styles.panel} ${styles.newsPanel}`} id={`${workbenchId}-panel-news`} tabIndex={-1} aria-label="自选与持仓新闻">
-          <PanelHeader title="自选与持仓新闻" meta={`覆盖 ${digest.newsCoverage.ready}/${digest.newsCoverage.tracked || 0} 只 · 仅列近 14 日重点事件`} />
+          <PanelHeader title="自选与持仓新闻" meta={`覆盖 ${digest.newsCoverage.ready}/${digest.newsCoverage.tracked || 0} 只 · 近 14 日重点事件`} />
           {digest.newsCoverage.loading || digest.newsCoverage.failed ? (
             <div className={`${styles.coverageBanner} ${digest.newsCoverage.failed ? styles.coverageError : ""}`} role="status">
               <span>{digest.newsCoverage.loading ? `${digest.newsCoverage.loading} 只新闻仍在加载` : ""}{digest.newsCoverage.loading && digest.newsCoverage.failed ? " · " : ""}{digest.newsCoverage.failed ? `${digest.newsCoverage.failed} 只新闻获取失败，不能视为无风险` : ""}</span>
@@ -470,8 +476,8 @@ export default function PortfolioWorkbenchSummary({
               </div>
             ))}
           </div>
-        ) : discoveryLoading ? <div className={styles.discoveryLoading}>候选按市场渐进返回，已完成的市场会立即展示…</div>
-          : discoveryHasError ? <EmptyCopy>部分榜单未取得，已列出失败市场及原因。</EmptyCopy>
+        ) : discoveryLoading ? <div className={styles.discoveryLoading}>正在读取候选…</div>
+          : discoveryHasError ? <EmptyCopy>部分榜单未取得。</EmptyCopy>
           : cnIssue && usIssue ? <EmptyCopy>当前两市均无可分级的实时快照，可继续查看收盘研究。</EmptyCopy>
           : <EmptyCopy>本批暂无通过报价、交易状态和模型门槛的候选。可在智能选股中查看未核验样本。</EmptyCopy>}
         {US && <div className={styles.discoveryFooter}>
@@ -508,8 +514,8 @@ function SummaryKpi({ label, value, detail, tone = "neutral", controls, onClick 
   </button>;
 }
 
-function PanelHeader({ title, meta }: { title: string; meta: string }) {
-  return <header className={styles.panelHeader}><h3>{title}</h3><span>{meta}</span></header>;
+function PanelHeader({ title, meta }: { title: string; meta?: string }) {
+  return <header className={styles.panelHeader}><h3>{title}</h3>{meta && <span>{meta}</span>}</header>;
 }
 
 function EmptyCopy({ children }: { children: React.ReactNode }) {
@@ -586,7 +592,7 @@ function currencyTotalsText(byCurrency: PortfolioWorkbenchDigest["totals"]["byCu
     if (!priced && !missing.length) return [];
     return [`${currency} ${missing.length ? `已估值 ${priced}/${priced + missing.length} · ` : ""}${priced ? money(marketValue, currency) : "待报价"}`];
   });
-  return values.length ? `${values.join(" · ")} · 不隐式折算` : "记录成本与股数后显示分币种市值";
+  return values.length ? values.join(" · ") : "待记录股数和成本价";
 }
 
 function newsKpiValue(

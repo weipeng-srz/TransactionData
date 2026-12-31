@@ -406,3 +406,104 @@ test("version controls download the current study, compare changed fees, import 
   assert.match(JSON.stringify(root), /证券、市场或币种不匹配/);
   assert.equal(nodes(root).filter(n => n.type === "SelectOption").length, 1);
 });
+
+test("known exchange holidays in a historical benchmark cannot enter a stock replay", async () => {
+  for (const market of ["US", "CN"]) {
+    const study = fixture(market);
+    const version = await saveStudy(study, saved);
+    const holiday = { ...study.benchmark[0], date: "2025-01-01" };
+    study.benchmark.unshift(holiday);
+    await assert.rejects(saveStudy(calculate(study), saved), /基准包含已知休市日/);
+    version.inputs.benchmark.bars.unshift({ ...version.inputs.benchmark.bars[0], date: holiday.date });
+    await assert.rejects(readStudy(JSON.stringify(version), study), /基准包含已知休市日/);
+  }
+});
+
+test("an excluded live candle may postdate the historical receipt but never the exchange day at archive time", async () => {
+  for (const [market, today, tomorrow] of [
+    ["CN", "2025-09-04", "2025-09-05"],
+    ["US", "2025-09-03", "2025-09-04"],
+  ]) {
+    const study = fixture(market);
+    const cutoff = "2025-09-04T01:30:00.000Z";
+    study.daily.push({ ...study.daily.at(-1), date: today, provisional: true });
+    const version = await saveStudy(calculate(study), cutoff);
+    assert.equal((await readStudy(JSON.stringify(version), study)).inputs.excludedDate, today);
+    study.daily.at(-1).date = tomorrow;
+    await assert.rejects(saveStudy(calculate(study), cutoff), /未定稿截断日期/);
+    version.inputs.excludedDate = tomorrow;
+    await assert.rejects(readStudy(JSON.stringify(version), study), /未定稿截断日期/);
+  }
+});
+
+test("an excluded provisional date cannot mark a known market closure as a live session", async () => {
+  for (const [market, closed] of [["CN", "2025-08-31"], ["US", "2025-09-01"]]) {
+    const study = fixture(market);
+    const version = await saveStudy(study, saved);
+    study.daily.push({ ...study.daily.at(-1), date: closed, provisional: true });
+    await assert.rejects(saveStudy(calculate(study), saved), /未定稿截断日期/);
+    version.inputs.excludedDate = closed;
+    await assert.rejects(readStudy(JSON.stringify(version), study), /未定稿截断日期/);
+  }
+});
+
+test("new versions replay ex-date shares, original dollar turnover, price evidence and the participation cap", async () => {
+  const study = fixture("US");
+  const first = prepareStudy(study).result.signals.find(row => row.direction === "buy");
+  const i = study.daily.findIndex(bar => bar.date === first.date);
+  const bar = study.daily[i];
+  study.dataset.adjustmentEvidence = "新浪美股复权 · 有明细";
+  Object.assign(bar, { splitRatio: 4, rawClose: bar.close * 2, amountOutOfRange: true, amount: bar.amount * 0.8 });
+  study.daily[i + 1].amountEstimated = true;
+  study.result = backtestGuideSignals(study.daily, calculateIndicators(study.daily), [5, 10, 20], {
+    ...study, ruleVersion: study.rule, roundTripCostPct: study.fee, positionValue: 80_000, costModel: "liquidity",
+    maxParticipationPct: 2,
+  });
+  const version = await saveStudy(study, saved);
+  assert.equal(version.format, "trendsight-daily-bs-v2");
+  assert.equal(version.inputs.parameters.maxParticipationPct, 2);
+  assert.equal(version.inputs.daily.adjustmentEvidence, study.dataset.adjustmentEvidence);
+  const row = version.inputs.daily.bars[i];
+  assert.equal(row.amount, bar.amount);
+  assert.equal(row.rawClose, bar.rawClose);
+  assert.equal(row.amountOutOfRange, true);
+  assert.equal(row.splitRatio, 4);
+  assert.equal(version.inputs.daily.bars[i + 1].amountEstimated, true);
+  assert.deepEqual(await readStudy(studyMarkdown(version), study), version);
+  for (const invalid of [{ splitRatio: 0 }, { rawClose: -1 }, { rawClose: bar.rawClose + 1 },
+    { amountEstimated: true }, { amountOutOfRange: "yes" }]) {
+    const copy = structuredClone(version);
+    Object.assign(copy.inputs.daily.bars[i], invalid);
+    await assert.rejects(readStudy(JSON.stringify(copy), study), /量价或复权/);
+  }
+  version.inputs.parameters.maxParticipationPct = 101;
+  await assert.rejects(readStudy(JSON.stringify(version), study), /费用参数/);
+});
+
+test("the pre-upgrade V1 archive still verifies against its original digests and replays without inferred share ratios", async () => {
+  // Digests from the US V3 fixture saved before the liquidity and execution
+  // changes. Reconstruct the body to avoid checking in a large market file.
+  const study = fixture("US", "v3");
+  const version = await saveStudy(study, saved);
+  const inputs = structuredClone(version.inputs);
+  delete inputs.daily.adjustmentEvidence;
+  delete inputs.benchmark.adjustmentEvidence;
+  delete inputs.parameters.maxParticipationPct;
+  const indicators = calculateIndicators(study.daily, { version: study.rule, benchmark: study.benchmark });
+  const backtest = backtestGuideSignals(study.daily, indicators, inputs.parameters.periods, {
+    ...inputs.parameters, ...study, legacyV1: true,
+  });
+  const original = {
+    format: "trendsight-daily-bs-v1", inputs, result: { backtest, signals: version.result.signals },
+    id: "b12e38532073e198e0ee15e13cb9b054ec09692406bd6323a8864204c3b3cfc0",
+    savedAt: saved, sha256: "dfae394618a8fd21761a814515549fbaee850f24bfe7d53b8a724401cd31898f",
+  };
+  for (const content of [JSON.stringify(original), studyMarkdown(original)]) {
+    const old = await readStudy(content, study);
+    assert.deepEqual(old, original);
+    assert.ok(compareStudies(old, version).changes.includes("回测引擎版本"));
+  }
+  await assert.rejects(readStudy(studyMarkdown(original) + studyMarkdown(version), study), /多份/);
+  original.inputs.daily.bars[5].splitRatio = 2;
+  await assert.rejects(readStudy(JSON.stringify(original), study), /量价或复权/);
+});

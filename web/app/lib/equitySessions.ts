@@ -37,12 +37,22 @@ const usEarlyCloses = new Set([
   "2028-07-03", "2028-11-24",
 ]);
 
+// Only dates that pass the finite exchange calendar and canonical date checks
+// enter this map. Unknown years and malformed input never occupy a slot.
+const closeTimes = { CN: new Map<string, string | null>(), US: new Map<string, string | null>() };
+
 export function equitySessionClose(market: StockMarket, date: string): string | null | undefined {
+  const times = closeTimes[market];
+  const known = times.get(date);
+  if (known !== undefined) return known;
   const holidays = closedDates[market][date.slice(0, 4)];
+  if (!holidays) return undefined;
   const day = new Date(`${date}T00:00:00Z`);
-  if (!holidays || !Number.isFinite(day.valueOf()) || day.toISOString().slice(0, 10) !== date) return undefined;
-  if (day.getUTCDay() === 0 || day.getUTCDay() === 6 || holidays.includes(date.slice(5))) return null;
-  return market === "CN" ? "15:00:00" : usEarlyCloses.has(date) ? "13:00:00" : "16:00:00";
+  if (!Number.isFinite(day.valueOf()) || day.toISOString().slice(0, 10) !== date) return undefined;
+  const closed = day.getUTCDay() === 0 || day.getUTCDay() === 6 || holidays.includes(date.slice(5));
+  const time = closed ? null : market === "CN" ? "15:00:00" : usEarlyCloses.has(date) ? "13:00:00" : "16:00:00";
+  times.set(date, time);
+  return time;
 }
 
 export function equitySessionLabel(market: StockMarket, date: string, time: string): string {
@@ -93,6 +103,16 @@ export function isObservedRegularClose(quote: QuoteEvidence, market: StockMarket
   return received > `${quote.date} ${close}` && received <= asOf;
 }
 
+// A post-close CN stamp needs the closing minute. This is only a refresh
+// hint, never permission to value a position or finalize a daily return.
+export function needsCnCloseMinute(quote: QuoteEvidence, now: Date) {
+  if (!quote.date || !quote.time || quote.crossCheck?.status === "conflict") return false;
+  const close = equitySessionClose("CN", quote.date);
+  if (!close || quote.time <= close) return false;
+  const clock = exchangeClock("CN", now);
+  return clock.date === quote.date && clock.time >= quote.time && !isObservedRegularClose(quote, "CN", clock);
+}
+
 function previousDate(date: string): string {
   const day = new Date(`${date}T00:00:00Z`);
   day.setUTCDate(day.getUTCDate() - 1);
@@ -108,13 +128,25 @@ export function getHoldingDailySession(market: StockMarket, now = new Date()) {
   }
 }
 
+// Holdings often request the same 1/20/60/120-day windows within one render.
+// Keep only the longest window per recent date, newest first. Callers reverse
+// their own arrays in place, so a shared array must never escape.
+const priorWindows = { CN: new Map<string, string[]>(), US: new Map<string, string[]>() };
+
 export function previousEquitySessions(market: StockMarket, evaluationDate: string, count: number): string[] {
   const dates: string[] = [];
   if (!equitySessionClose(market, evaluationDate)) return dates;
+  const windows = priorWindows[market];
+  const prior = windows.get(evaluationDate);
+  if (prior && count > 0 && Number.isInteger(count) && count <= prior.length) return prior.slice(0, count);
   for (let date = previousDate(evaluationDate); dates.length < count; date = previousDate(date)) {
     const closeTime = equitySessionClose(market, date);
     if (closeTime === undefined) break;
     if (closeTime) dates.push(date);
+  }
+  if (dates.length > (prior?.length ?? 0)) {
+    if (!prior && windows.size >= 16) windows.delete(windows.keys().next().value!);
+    windows.set(evaluationDate, dates.slice());
   }
   return dates;
 }

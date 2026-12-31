@@ -449,7 +449,6 @@
 .stockPool,
 .ladderCard,
 .themeCard,
-.scaleCard,
 .researchPoolCard,
 .evidenceSection,
 .coveragePanel {
@@ -470,13 +469,11 @@
 .sectionHeader span,
 .poolHeader span,
 .ladderCard header span,
-.themeCard header span,
-.scaleCard > span { color: var(--apple-accent); font-size: 12px; font-weight: 720; letter-spacing: .13em; }
+.themeCard header span { color: var(--apple-accent); font-size: 12px; font-weight: 720; letter-spacing: .13em; }
 .sectionHeader h2,
 .poolHeader h2,
 .ladderCard h2,
-.themeCard h2,
-.scaleCard h2 { margin: 4px 0 0; font-size: 18px; font-weight: 670; letter-spacing: -.03em; }
+.themeCard h2 { margin: 4px 0 0; font-size: 18px; font-weight: 670; letter-spacing: -.03em; }
 .sectionHeader p,
 .poolHeader p { margin: 0; color: var(--apple-tertiary); font-size: 12px; line-height: 1.45; }
 .sectionHeader p strong { color: var(--apple-rise); font-size: 15px; }
@@ -585,6 +582,10 @@
   font-size: 13px;
   cursor: pointer;
 }
+.executionFilters .resultDepthControl[aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--apple-accent) 42%, var(--apple-border));
+  background: var(--accent-soft);
+}
 .researchScoreBoard { margin: 0 14px 14px; padding: 14px; border: 1px solid color-mix(in srgb, var(--apple-rise) 18%, var(--apple-border)); border-radius: 15px; background: linear-gradient(145deg, color-mix(in srgb, var(--apple-rise) 4%, var(--apple-surface)), var(--apple-surface)); }
 .researchScoreBoard > header { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
 .researchScoreBoard > header span { color: var(--apple-rise); font-size: 12px; font-weight: 720; letter-spacing: .12em; }
@@ -616,7 +617,7 @@
 .phaseScanner > header span { color: var(--apple-accent); font-size: 12px; font-weight: 720; letter-spacing: .12em; }
 .phaseScanner > header h3 { margin: 3px 0 0; font-size: 15px; letter-spacing: -.025em; }
 .phaseScanner > header p { margin: 0; color: var(--apple-tertiary); font-size: 12px; }
-.phaseScannerGrid { margin-top: 11px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.phaseScannerGrid { margin-top: 11px; display: grid; align-items: start; grid-template-columns: 1fr 1fr; gap: 8px; }
 .phaseScannerGrid > article { min-width: 0; padding: 12px; border: 1px solid var(--apple-border); border-radius: 12px; background: var(--apple-surface); }
 .phaseScannerGrid > article > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .phaseScannerGrid > article > header div { min-width: 0; display: grid; gap: 3px; }
@@ -625,7 +626,9 @@
 .phaseScannerGrid > article > header > b { display: grid; color: var(--apple-accent); font-size: 20px; line-height: 1; text-align: right; }
 .phaseScannerGrid > article > header > b small { margin-top: 3px; color: var(--apple-tertiary); font-size: 12px; font-weight: 560; white-space: nowrap; }
 .accumulationPhaseCard > header > b { color: var(--apple-rise) !important; }
-.phaseScannerGrid ul { margin: 10px 0; padding-left: 16px; color: var(--apple-secondary); font-size: 12px; line-height: 1.6; }
+.phaseScannerGrid summary { padding-block: 10px; min-height: 44px; color: var(--apple-accent); font-size: 13px; line-height: 24px; cursor: pointer; }
+.phaseScannerGrid summary:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: 1px; }
+.phaseScannerGrid ul { margin: 0 0 10px; padding-left: 16px; color: var(--apple-secondary); font-size: 12px; line-height: 1.6; }
 .phaseLeaders { min-height: 52px; display: grid; gap: 4px; }
 .phaseLeaders button { min-height: 38px; padding: 6px 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 0; border-radius: 8px; color: var(--apple-text); background: var(--screener-raised); text-align: left; cursor: pointer; }
 .phaseLeaders button:hover { background: color-mix(in srgb, var(--apple-accent) 8%, var(--screener-raised)); }
@@ -655,7 +658,19 @@
 
 .strategyTabs button:hover { color: var(--apple-text); }
 .strategyTabs .activeTab { color: var(--apple-text); background: var(--apple-surface); box-shadow: 0 1px 4px rgba(0, 0, 0, .075); }
-.strategyTabs small { margin-left: 6px; font-size: 12px; font-weight: 550; font-variant-numeric: tabular-nums; }
+.strategyTabs small {
+  display: inline-block;
+  margin-inline-start: 6px;
+  padding-inline: 5px;
+  border-radius: 5px;
+  color: var(--apple-secondary);
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  line-height: 1.55;
+  font-size: 12px;
+  font-weight: 580;
+  font-variant-numeric: tabular-nums;
+}
+.strategyTabs button[aria-pressed="true"] small { color: var(--apple-accent); }
 
 .advancedFilterBody { padding: 12px 14px 14px; display: grid; gap: 10px; }
 .advancedFilterGrid { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -737,9 +752,9 @@
 .riskLow { color: var(--screener-risk-low) !important; }
 .riskMedium { color: var(--screener-risk-medium) !important; }
 .riskHigh { color: var(--screener-risk-high) !important; }
-.stockSticky { position: sticky; left: 0; z-index: 2; background: color-mix(in srgb, var(--apple-surface) 97%, transparent) !important; box-shadow: 1px 0 var(--apple-border); }
+.stockSticky { position: sticky; left: 0; z-index: 2; box-shadow: 1px 0 var(--apple-border); }
 .tableWrap thead .stockSticky { z-index: 4; }
-.decisionSticky { min-width: 235px; position: sticky; right: 0; z-index: 2; background: color-mix(in srgb, var(--apple-surface) 97%, transparent) !important; box-shadow: -1px 0 var(--apple-border); }
+.decisionSticky { min-width: 235px; position: sticky; right: 0; z-index: 2; box-shadow: -1px 0 var(--apple-border); }
 .tableWrap thead .decisionSticky { z-index: 4; }
 .decisionCell { min-width: 210px; display: grid; grid-template-columns: 1fr 1fr auto; align-items: center; gap: 9px; }
 .decisionCell > div:first-child { display: grid; gap: 4px; }
@@ -753,19 +768,30 @@
 .mobileOpportunityList { display: none; }
 .mobilePoolPager { display: none; }
 .mobileOpportunityCard { padding: 14px; border-bottom: 1px solid var(--apple-border); background: var(--apple-surface); }
-.mobileOpportunityCard > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.mobileOpportunityCard > header { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: start; gap: 12px; }
 .mobileOpportunityCard > header div { min-width: 0; display: grid; gap: 3px; }
 .mobileOpportunityCard > header div:last-child { text-align: right; }
-.mobileOpportunityCard > header strong { overflow: hidden; font-size: 15px; text-overflow: ellipsis; white-space: nowrap; }
-.mobileOpportunityCard > header span { overflow: hidden; color: var(--apple-secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.mobileOpportunityCard > header em { font-size: 12px; font-style: normal; font-weight: 680; }
+.mobileOpportunityCard > header strong { font-size: 16px; font-weight: 680; overflow-wrap: anywhere; }
+.mobileOpportunityCard > header span { color: var(--apple-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.mobileOpportunityCard > header em { font-size: 13px; font-style: normal; font-weight: 680; }
 .mobileBadges { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 5px; }
-.mobileBadges span { padding: 4px 7px; border-radius: 6px; color: var(--apple-secondary); background: var(--screener-raised); font-size: 12px; }
+.mobileBadges span { min-width: 0; padding: 4px 7px; border-radius: 6px; color: var(--apple-secondary); background: var(--screener-raised); font-size: 12px; overflow-wrap: anywhere; }
+.mobileBadges span:first-child { color: var(--apple-accent); background: var(--accent-soft); font-weight: 630; }
 .mobileBadges .expandedBadge { color: var(--screener-risk-high); background: color-mix(in srgb, var(--screener-risk-high) 10%, transparent); }
-.mobileOpportunityCard > dl { margin: 11px 0 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.mobileOpportunityCard > dl { margin: 11px 0 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .mobileOpportunityCard dl div { min-width: 0; padding: 8px; display: grid; gap: 4px; border-radius: 8px; background: var(--screener-raised); }
-.mobileOpportunityCard dt { color: var(--apple-tertiary); font-size: 12px; }
-.mobileOpportunityCard dd { margin: 0; font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
+.mobileOpportunityCard dl div:not(.tradeMetrics) {
+  padding: 8px 4px 2px;
+  grid-template-rows: 1fr auto;
+  align-items: center;
+  gap: 0;
+  text-align: center;
+}
+.mobileOpportunityCard dt { color: var(--apple-secondary); font-size: 12px; line-height: 1.4; text-wrap: balance; }
+.mobileOpportunityCard dd { margin: 0; min-width: 0; font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+.mobileOpportunityCard dl div:not(.tradeMetrics) dd { min-height: 44px; display: grid; align-items: center; }
+.mobileOpportunityCard dl .scoreButton { min-width: 0; padding-inline: 0; border-radius: 6px; }
+.mobileOpportunityCard dl div:has(.scoreButton:focus-visible) { background: var(--accent-soft); }
 .mobileOpportunityCard > p { margin: 10px 0 0; display: grid; gap: 4px; color: var(--apple-secondary); font-size: 12px; line-height: 1.45; }
 .mobileOpportunityCard > p strong { color: var(--apple-text); font-size: 12px; }
 .mobileOpportunityCard > footer { margin-top: 10px; display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 5px; }
@@ -788,7 +814,6 @@
 
 .ladderCard,
 .themeCard,
-.scaleCard,
 .researchPoolCard { padding: 18px; }
 .ladderCard header strong { padding: 6px 9px; border-radius: 999px; color: var(--apple-rise); background: color-mix(in srgb, var(--apple-rise) 9%, transparent); font-size: 12px; white-space: nowrap; }
 .ladder { margin-top: 15px; display: grid; }
@@ -825,6 +850,7 @@
 .themeCard li span small i { color: var(--apple-fill-strong); font-style: normal; }
 .themeCard li em { display: grid; gap: 4px; font-size: 12px; font-style: normal; font-weight: 680; text-align: right; }
 .themeCard li em small { color: var(--apple-tertiary); font-size: 12px; font-weight: 500; }
+.scaleCard { padding: 4px 14px 14px; }
 .scaleCard > div { margin-top: 10px; display: flex; align-items: center; gap: 10px; }
 .scaleCard > div > i { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 10px; font-size: 12px; font-style: normal; font-weight: 720; }
 .scoreStrong { color: var(--apple-rise); background: color-mix(in srgb, var(--apple-rise) 9%, transparent); }
@@ -935,6 +961,57 @@
 .activeFilters button span { font-size: 12px; }
 .filterStateBar .resetFilters { flex: none; border: 0; padding-inline: 6px; min-height: 32px; color: var(--apple-accent); background: none; font-size: 13px; cursor: pointer; }
 .activeFilters button { max-width: 100%; overflow-wrap: anywhere; }
+
+.candidateLookup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--apple-border);
+  color: var(--apple-secondary);
+  font-size: 13px;
+}
+.lookupField { position: relative; flex: 1 1 230px; min-width: 0; max-width: 360px; }
+.lookupField svg { position: absolute; left: 11px; top: calc(50% - 8px); pointer-events: none; }
+.lookupField input {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 5px 42px 5px 35px;
+  border: 1px solid var(--apple-border);
+  border-radius: 10px;
+}
+.lookupField input::-webkit-search-cancel-button { display: none; }
+.lookupField button {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 38px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--apple-accent);
+  font-size: 20px;
+  cursor: pointer;
+}
+.lookupField button:hover { background: var(--accent-soft); }
+.candidateLookup output { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+.candidateLookup b, .mobileOpportunityCard > header .rankTag {
+  display: inline-block;
+  padding: 3px 7px;
+  border-radius: 6px;
+  color: var(--apple-accent);
+  background: var(--accent-soft);
+  font-size: 12px;
+  font-weight: 630;
+}
+@media (max-width: 820px) {
+  .candidateLookup { padding: 8px 10px; }
+  .lookupField { max-width: none; flex-basis: 100%; }
+  .lookupField input { min-height: 44px; font-size: 16px; }
+  .lookupField button { width: 44px; }
+}
 .resetFilters:hover { text-decoration: underline; }
 .presetManager {
   display: flex;
@@ -1307,7 +1384,6 @@
   .professionalMetrics { grid-template-columns: 1fr; }
   .drawerActions { grid-template-columns: 1fr; }
   .disclaimer { flex-direction: column; gap: 5px; }
-  .mobileOpportunityCard > dl { grid-template-columns: 1fr 1fr; }
   .mobileOpportunityCard > footer { grid-template-columns: 1fr 1fr; }
   .comparePanel > header { align-items: flex-start; flex-direction: column; }
   .coverageExplanation { flex-direction: column; gap: 4px; }
@@ -1329,7 +1405,6 @@
 .poolHeader h2,
 .ladderCard h2,
 .themeCard h2,
-.scaleCard h2,
 .comparePanel h3,
 .drawerHeader h2,
 .drawerSection h3,
@@ -1360,7 +1435,6 @@
 .poolHeader span,
 .ladderCard header span,
 .themeCard header span,
-.scaleCard > span,
 .comparePanel header span,
 .drawerHeader > div > span {
   color: var(--apple-tertiary);
@@ -1373,7 +1447,6 @@
 .stockPool,
 .ladderCard,
 .themeCard,
-.scaleCard,
 .researchPoolCard,
 .evidenceSection,
 .coveragePanel,
@@ -1386,7 +1459,6 @@
 
 .featuredCard,
 .compactCandidate,
-.mobileOpportunityCard,
 .compareGrid article,
 .evidenceGrid article,
 .drawerSection,
@@ -1549,7 +1621,6 @@
   .stockPool,
   .ladderCard,
   .themeCard,
-  .scaleCard,
   .researchPoolCard,
   .evidenceSection,
   .coveragePanel,
@@ -1589,7 +1660,6 @@
   .stockPool,
   .ladderCard,
   .themeCard,
-  .scaleCard,
   .researchPoolCard,
   .evidenceSection,
   .coveragePanel,
@@ -1630,7 +1700,6 @@
   .stockPool,
   .ladderCard,
   .themeCard,
-  .scaleCard,
   .researchPoolCard,
   .evidenceSection,
   .coveragePanel,
@@ -1764,7 +1833,14 @@
 .tableWrap td > strong { font-size: 13px; }
 .tableWrap td > small,
 .tableWrap th { color: var(--apple-secondary); }
-.tableWrap tbody tr:focus-within { background: color-mix(in srgb, var(--apple-accent) 7%, var(--apple-surface)); }
+/* Keep horizontal movement behind the pinned columns fully occluded. */
+.tableWrap thead :is(.stockSticky, .decisionSticky) { background: var(--apple-surface-soft); }
+.tableWrap tbody :is(.stockSticky, .decisionSticky) { background: var(--apple-surface); }
+.tableWrap tbody tr:is(:hover, :focus-within),
+.tableWrap tbody tr:is(:hover, :focus-within) :is(.stockSticky, .decisionSticky) {
+  background: color-mix(in srgb, var(--apple-accent) 6%, var(--apple-surface));
+}
+.tableWrap tbody tr:focus-within .stockSticky { box-shadow: inset 3px 0 var(--apple-accent), 1px 0 var(--apple-border); }
 .rowTools button { min-height: 36px; }
 .emptyState { grid-column: 1 / -1; width: 100%; }
 .emptyState strong { font-size: 15px; }
@@ -1866,10 +1942,16 @@
 /* Details span the row but must not participate in sizing its seven or five columns. */
 .tableWrap .evidenceRow > td { background: var(--screener-raised); padding: 14px 18px; }
 .evidenceRow .priceBreakdown { contain: inline-size; grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)); }
-.mobileOpportunityCard dl .tradeMetrics { grid-column: 1 / -1; grid-template-columns: auto 1fr auto 1fr; align-items: baseline; gap: 4px 8px; }
+.mobileOpportunityCard dl .tradeMetrics { grid-column: 1 / -1; grid-template-columns: auto minmax(0, 1fr) auto minmax(0, max-content); align-items: baseline; gap: 4px 8px; }
 .mobileOpportunityCard .tradeMetrics dd { white-space: normal; overflow-wrap: anywhere; }
 .limitEvidence { font-weight: 650; }
-.limitEvidence[data-sealed="true"] { color: #83272d; background: #fae6e7; padding: .125rem .375rem; border-radius: .25rem; justify-self: start; }
+.limitEvidence[data-sealed="true"] {
+  color: color-mix(in srgb, var(--apple-rise) 78%, var(--apple-text));
+  background: color-mix(in srgb, var(--apple-rise) 9%, var(--apple-surface));
+  padding: .125rem .375rem;
+  border-radius: .25rem;
+  justify-self: start;
+}
 
 /* Keep data gaps and candidate actions visible while explanations stay expandable. */
 .page .shell { padding-block: 12px 128px; }
@@ -1955,7 +2037,6 @@
   .page .resultDepthControl { margin-block: 0; padding-block: 4px; }
   .page .mobileOpportunityCard > footer { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
   .page .mobileOpportunityCard footer button { padding-inline: 2px; font-size: 12px; min-height: 44px; }
-  .page .mobileOpportunityCard > dl { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .compareDock { display: grid; grid-template-columns: 1fr; width: min(380px, calc(100vw - 16px)); }
   .compareDock > div button { flex: 1; padding-inline: 2px; }
   .page .toast[data-docked="true"] { bottom: calc(132px + env(safe-area-inset-bottom)); }
@@ -1999,8 +2080,23 @@
 }
 .scanProgress progress { width: min(240px, 35%); accent-color: var(--apple-accent); }
 .executionFilters strong, .batchScan strong, .scanProgress strong { color: var(--apple-text); }
-.executionFilters label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
-.executionFilters input { width: 15px; height: 15px; margin: 0; accent-color: var(--apple-accent); }
+.executionFilters label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.executionFilters label:where(:has(input[type="checkbox"])) {
+  min-height: 34px;
+  max-width: 100%;
+  padding-inline: 8px;
+  border: 1px solid var(--apple-border);
+  border-radius: 8px;
+  font-weight: 560;
+}
+.executionFilters label:has(input:checked) {
+  color: var(--apple-accent);
+  border-color: color-mix(in srgb, var(--apple-accent) 38%, var(--apple-border));
+  background: var(--accent-soft);
+}
+.executionFilters label:has(input:focus-visible) { outline: 2px solid var(--apple-accent); outline-offset: 2px; }
+.executionFilters label:has(input:focus-visible) input { outline: none; box-shadow: none; }
+.executionFilters input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--apple-accent); cursor: pointer; }
 .executionFilters small, .batchScan small { flex-basis: 100%; font-size: 12px; }
 .scanDetails { margin-top: 8px; overflow-wrap: anywhere; }
 .scanDetails output { display: inline-block; font-weight: 600; color: var(--apple-text); }
@@ -2072,13 +2168,13 @@
   .strategyBar { padding: 4px 12px 0; }
   .page .strategyTabs { flex-wrap: wrap; padding: 0; margin: 0; border: 0; border-radius: 0; background: transparent; gap: 2px 6px; }
   .strategyTabs button { min-height: 34px; padding-inline: 10px; border-radius: 8px; }
-  .executionFilters { padding: 8px 14px; gap: 6px 16px; }
+  .executionFilters { padding: 8px 14px; gap: 6px 10px; }
   .coverageSummary > summary { padding: 9px 14px; background: var(--apple-surface); }
   .scanCounts > span { font-size: 13px; }
   .coverageSummary .scanMore { font-weight: 600; }
   .evidenceGrid .methodButton { font-size: 13px; }
   .scaleCard { display: grid; grid-template-columns: repeat(3, 1fr); }
-  .scaleCard > :is(span, h2, p) { grid-column: 1 / -1; }
+  .scaleCard > p { grid-column: 1 / -1; }
 
   /* Let evidence wrap before the pinned actions can cover the scores. */
   .tableWrap table { font-family: inherit; }
@@ -2088,6 +2184,8 @@
   .tableWrap :is(td, th):nth-child(n+3):nth-last-child(n+3) { text-align: right; }
   .tableWrap .stockCell > span { width: auto; min-width: 28px; padding-inline: 4px; height: 28px; border-radius: 8px; }
   .tableWrap td:nth-child(3) > strong { font-size: 15px; }
+  .tableWrap td:nth-child(3) { white-space: nowrap; }
+  .tableWrap .metricPair { text-wrap: balance; }
   .tableWrap .signalCell { white-space: normal; overflow-wrap: anywhere; }
   .tableWrap .limitMeta { max-width: none; }
   .tableWrap .candidateEvidence { margin: 4px 0 0; gap: 2px; }
@@ -2097,7 +2195,9 @@
   .decisionCell .rowTools button { flex: 1; }
   .decisionCell .rowTools button:nth-child(3) { flex: 0; font-size: 17px; }
   .tableWrap .decisionSticky { min-width: 164px; }
-  .tableWrap .scoreStack { min-width: 0; }
+  .tableWrap .scoreStack { min-width: 0; justify-items: stretch; max-width: 9em; }
+  .tableWrap .scoreButton { font-variant-numeric: tabular-nums; border-radius: 6px; }
+  .tableWrap .scoreButton:is(:hover, :focus-visible) { background: var(--accent-soft); }
   .tableWrap .scoreButton:hover { text-decoration: underline; }
 }
 
@@ -2136,8 +2236,9 @@
   .roundCoverage progress { width: 100%; }
   .roundControls { width: 100%; }
   .roundControls button { flex: 1 0 auto; }
-  .executionFilters { gap: 4px 12px; }
-  .executionFilters label:has([data-select]) { display: grid; gap: 4px; min-width: 0; flex: 1 1 110px; }
+  .executionFilters { gap: 8px; }
+  .executionFilters label:has([data-select]) { display: grid; gap: 4px; min-width: 0; flex: 1 1 138px; }
+  .executionFilters .resultDepthControl { min-height: 44px; }
   .executionFilters [data-select], .advancedFilterGrid [data-select], .roundMethod summary, .scanDetails input { min-height: 44px; }
   .executionFilters [data-select] { width: 100%; min-width: 0; }
   .roundMethod { margin-top: 8px; }
@@ -2145,6 +2246,14 @@
   .roundMethod summary span:first-child { display: inline; }
   .poolForm textarea { font-size: 16px; }
   .executionFilters [data-select] { font-size: 16px; }
+}
+
+@media (max-width: 640px) {
+  .executionFilters label:has([data-select]) { flex-basis: calc(50% - 4px); }
+  .executionFilters [data-select] { padding-inline-start: 6px; --select-inset: 22px; }
+  .executionFilters label:has(input) { flex: 1 0 calc(50% - 4px); justify-content: center; }
+  .executionFilters label:has(input):last-of-type { flex-basis: auto; }
+  .executionFilters .resultDepthControl { flex-grow: 1; }
 }
 
 .desktopRankingPager {

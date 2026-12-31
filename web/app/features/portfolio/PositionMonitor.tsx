@@ -16,6 +16,7 @@ type MonitorProps = {
 };
 
 export default function PositionMonitor({ sync, stocks, watchlist, quotes, evidence, monitoring, open }: MonitorProps) {
+  const [monitorRequested, setMonitorRequested] = useState(false);
   const watched = new Set(watchlist.map(stockStorageKey));
   const missing = stocks.filter(stock => !watched.has(stockStorageKey(stock)));
   const watchOnly = watchlist.filter(stock => !sync.holdings[stockStorageKey(stock)]);
@@ -53,7 +54,13 @@ export default function PositionMonitor({ sync, stocks, watchlist, quotes, evide
         </div>)}
       </div>}
     </details>}
-    {monitoring && stocks.length > 0 && <MonitorTable sync={sync} stocks={stocks} quotes={quotes} evidence={evidence} open={open} />}
+    {monitoring && stocks.length > 0 && <details className={styles.monitor} onToggle={event => {
+      // Defer up to 200 rows until first use. Keep filters and scroll position on subsequent toggles.
+      if (event.currentTarget.open) setMonitorRequested(true);
+    }}>
+      <summary>持仓批量监控 · {sync.invalidBook ? "可读取" : "全部"} {stocks.length} 只</summary>
+      {monitorRequested && <MonitorTable sync={sync} stocks={stocks} quotes={quotes} evidence={evidence} open={open} />}
+    </details>}
   </section>;
 }
 
@@ -68,8 +75,7 @@ function MonitorTable({ sync, stocks, quotes, evidence, open }: Omit<MonitorProp
   const active = rows.filter(item => item.row.latest);
   const issues = rows.filter(item => item.issue);
   const visible = filter === "signal" ? active : filter === "data" ? issues : rows;
-  return <details className={styles.monitor}>
-    <summary>持仓批量监控 · {sync.invalidBook ? "可读取" : "全部"} {stocks.length} 只</summary>
+  return <>
     <div className={styles.filters} role="group" aria-label="批量监控筛选">
       <label>市场<AppSelect aria-label="监控市场" value={market} onChange={event => setMarket(event.target.value)}>
         <SelectOption value="">全部市场</SelectOption><SelectOption value="CN">A 股</SelectOption><SelectOption value="US">美股</SelectOption>
@@ -79,7 +85,7 @@ function MonitorTable({ sync, stocks, quotes, evidence, open }: Omit<MonitorProp
         <SelectOption value="signal">有效分钟 B/S · {active.length}</SelectOption>
         <SelectOption value="data">数据异常 · {issues.length}</SelectOption>
       </AppSelect></label>
-      <span role="status">显示 {visible.length} / {stocks.length} 只持仓</span>
+      <span role="status">显示 {visible.length} / {stocks.length} 只持仓{market && ` · ${market === "US" ? "美股" : "A 股"}共 ${rows.length} 只`}</span>
       {(market || filter) && <button type="button" onClick={() => { setFilter(""); setMarket(""); }}>清除监控筛选</button>}
     </div>
     {visible.length ? <div className={styles.scroll} tabIndex={0} role="region" aria-label="批量监控行情">
@@ -104,7 +110,7 @@ function MonitorTable({ sync, stocks, quotes, evidence, open }: Omit<MonitorProp
             <td>{feeds.quote.dataTime || "待报价"}<small>{feeds.quote.label}</small></td>
             <td>{latest ? <><b>{latest.side}{latest.score}{latest.recoveredAt && " · 恢复"}</b><small>{latest.date} {latest.time}</small></>
               : <>{reason}{history && history.date === feeds.minute.tradeDate && <small>历史记录 {history.time}</small>}</>}</td>
-            <td className={styles.numeric}>{formatUnitPrice(levels.low10?.price)} / {formatUnitPrice(levels.high20?.price)}</td>
+            <td className={styles.numeric}>{formatUnitPrice(levels.low10?.price, currency)} / {formatUnitPrice(levels.high20?.price, currency)}</td>
             <td className={styles.numeric}>{intent && Number.isFinite(intent.activeNetAmount)
               ? <>{signedCurrency(intent.activeNetAmount, currency)}<small>{intent.date} · {intent.basis === "level1" ? "L1" : "量价"}</small></> : "未取得"}</td>
             <td>{feeds.minute.label}<small>{feeds.daily.label}</small></td>
@@ -113,5 +119,5 @@ function MonitorTable({ sync, stocks, quotes, evidence, open }: Omit<MonitorProp
         })}</tbody>
       </table>
     </div> : <p>当前条件下没有持仓匹配，可切换市场或清除监控筛选。</p>}
-  </details>;
+  </>;
 }

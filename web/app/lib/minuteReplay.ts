@@ -57,6 +57,7 @@ export type ReplayEvent = {
   stockKey: string; timelineKey: string; date: string; time: string;
   side: "B" | "S"; score: number; at: number; trigger: number | null;
   ruleVersion?: string;
+  confirmedAt?: string;
   evaluatedAt?: string;
   availableAt?: string | null;
   receivedAt?: string | null;
@@ -237,7 +238,7 @@ export function replayEvents(entries: readonly MinuteReplayRecord[]) {
         : estimated ? "首次可用或账户投递无法核验"
         : !Number.isFinite(triggerAt) || at < triggerAt ? "触发时间无法核验"
         : at - triggerAt > 120_000 ? "迟到超过 120 秒，仅供复盘" : undefined;
-      active = { stockKey, timelineKey, transitionId, date, time, at, kind: "confirm", estimated,
+      active = { stockKey, timelineKey, transitionId, date, time, at, kind: "confirm", estimated, confirmedAt: change.at,
         ...(change.evaluatedAt && observed <= Date.parse(change.evaluatedAt) && Date.parse(change.evaluatedAt) <= available
           ? { evaluatedAt: change.evaluatedAt } : {}),
         ruleVersion: version, availableAt, receivedAt, exclusion,
@@ -254,20 +255,28 @@ export const replayDefaults: ReplayConfig = { shares: 200, commissionBps: 3, min
 
 type Position = { date: string; through: string; shares: number; cost: number; cash: number; incomplete: boolean };
 type Fill = { quote: ReplayQuote; shares: number; price: number; fee: number; slippage: number; profit: number | null; cash: number };
-type ReplayRow = { event: ReplayEvent; notes: string[]; fill?: Fill };
+type ReplayRow = {
+  event: ReplayEvent; notes: string[]; fill?: Fill;
+  // One outcome per eligible confirmation. A later withdrawal cannot erase a fill.
+  orderState?: "rejected" | "open" | "expired" | "withdrawn" | "interrupted" | "reversed" | "filled";
+  firstBookAt?: number;
+};
 type Queue = { at: number; joined: number; outstanding: number };
 const note = (row: ReplayRow, reason: string) => {
   if (!row.notes.includes(reason)) row.notes.push(reason);
 };
 
+const insufficientDepth = "对手一档不足";
+const upperQueue = "涨停排队";
+const lowerQueue = "跌停排队";
 function blocked(quote: ReplayQuote, buy: boolean, shares: number) {
   if (quote.status !== "trading") return quote.status === "halted" ? "停牌" : "状态未知";
   if (!isReplaySession(quote)) return "非连续交易或盘口延迟超 10 秒";
   if (marketFor(quote.stockKey) === "CN" && (!quote.upper || !quote.lower)) return "缺涨跌停价";
-  if (buy && quote.upper && quote.bid === quote.upper) return "涨停排队";
-  if (!buy && quote.lower && quote.ask === quote.lower) return "跌停排队";
+  if (buy && quote.upper && quote.bid === quote.upper) return upperQueue;
+  if (!buy && quote.lower && quote.ask === quote.lower) return lowerQueue;
   if (!quote.bid || !quote.ask) return "缺双边报价";
-  if ((buy ? quote.askSize : quote.bidSize) < shares) return "对手一档不足";
+  if ((buy ? quote.askSize : quote.bidSize) < shares) return insufficientDepth;
   return "";
 }
 
@@ -307,6 +316,7 @@ export function replayMinutes(events: readonly ReplayEvent[], quotes: readonly R
     if (!row || at <= row.event.at) return;
     const buy = row.event.side === "B";
     if (buy && (date !== row.event.date || quote.receivedAt - row.event.at > 120_000)) {
+      row.orderState = "expired";
       note(row, "入场超时");
       pending.delete(key);
       return;
@@ -318,10 +328,14 @@ export function replayMinutes(events: readonly ReplayEvent[], quotes: readonly R
     const waiting = queues.get(row);
     queues.delete(row);
     let price = buy ? quote.ask : quote.bid;
+    // Only count books actually examined while the order was live. Insufficient
+    // depth and a visible locked queue are observable even without a fill.
+    if (!reason || reason === insufficientDepth) row.firstBookAt ??= quote.receivedAt;
     if (reason) {
       note(row, reason);
       const ahead = buy ? quote.bidSize : quote.askSize;
-      if (price != null || !ahead || (reason !== "涨停排队" && reason !== "跌停排队")) return;
+      if (price != null || !ahead || (reason !== upperQueue && reason !== lowerQueue)) return;
+      row.firstBookAt ??= quote.receivedAt;
       // At a locked limit we join behind the entire displayed queue. Allow
       // only observed, same-price opposing executions after joining to reduce
       // the queue. Disappearing orders need not have traded.
@@ -340,6 +354,7 @@ export function replayMinutes(events: readonly ReplayEvent[], quotes: readonly R
     const slippage = value * slipBps / 10_000;
     const fee = Math.max(minimumFee, value * commissionBps / 10_000) + (buy ? 0 : value * sellBps / 10_000);
     const profit = position ? value - fee - slippage + position.cash - position.cost : null;
+    row.orderState = "filled";
     row.fill = { quote, price, shares: size, fee, slippage, profit, cash: position?.cash ?? 0 };
     if (buy) positions.set(key, { date, through: date, shares, cost: value + fee + slippage, cash: 0, incomplete: false });
     else positions.delete(key);
@@ -371,12 +386,14 @@ export function replayMinutes(events: readonly ReplayEvent[], quotes: readonly R
       rows.push(row);
       let previous = pending.get(key);
       if (previous?.event.side === "B" && at - previous.event.at > 120_000) {
+        previous.orderState = "expired";
         note(previous, "入场超时");
         pending.delete(key);
         previous = undefined;
       }
       if (event.kind !== "confirm") {
         if (previous?.event.timelineKey === event.timelineKey) {
+          previous.orderState = event.kind === "gap" ? "interrupted" : "withdrawn";
           note(previous, event.kind === "gap" ? "变更证据中断" : "成交前撤回");
           pending.delete(key);
           note(row, "取消待成交委托");
@@ -389,15 +406,18 @@ export function replayMinutes(events: readonly ReplayEvent[], quotes: readonly R
       }
       const conflict = sides.get(key)?.size === 2;
       if (previous && (conflict || event.side !== previous.event.side)) {
+        previous.orderState = "reversed";
         note(previous, "反向信号取消");
         pending.delete(key);
       }
+      row.orderState = "rejected";
       if (conflict) note(row, "同批反向，不成交");
       else if (event.side === "S" && !positions.has(key)) note(row, "空仓");
       else if (event.side === "B" && positions.has(key)) note(row, "已有持仓");
       else if (previous?.event.side === event.side) note(row, "同向已有委托");
       else {
         if (marketFor(key) === "CN" && positions.get(key)?.date === event.date) note(row, "A 股 T+1 顺延");
+        row.orderState = "open";
         pending.set(key, row);
       }
     }
@@ -405,4 +425,31 @@ export function replayMinutes(events: readonly ReplayEvent[], quotes: readonly R
   while (cursor < books.length) onQuote(books[cursor++]);
   for (const row of pending.values()) note(row, "未获后续可成交盘口");
   return { rows, positions };
+}
+
+// Bar-level capture is measured separately by minuteForwardStats. Reconfirmation
+// after a withdrawal starts another decision, never another first confirmation.
+export function summarizeReplayOrders(rows: readonly ReplayRow[]) {
+  const empty = () => ({
+    confirmed: 0, available: 0, delivered: 0, eligible: 0, rejected: 0, submitted: 0, quoted: 0,
+    filled: 0, withdrawn: 0, interrupted: 0, reversed: 0, expired: 0, open: 0, withdrawals: 0, gaps: 0,
+  });
+  const counts = { total: empty(), CN: empty(), US: empty() };
+  for (const { event, orderState, firstBookAt } of rows) {
+    const available = Date.parse(event.confirmedAt ?? "") <= Date.parse(event.availableAt ?? "");
+    for (const group of [counts.total, counts[marketFor(event.stockKey)]]) {
+      if (event.kind === "withdraw") { group.withdrawals++; continue; }
+      if (event.kind === "gap") { group.gaps++; continue; }
+      group.confirmed++;
+      if (available) group.available++;
+      if (!event.estimated) group.delivered++;
+      if (!orderState) continue;
+      group.eligible++;
+      group[orderState]++;
+      if (orderState === "rejected") continue;
+      group.submitted++;
+      if (firstBookAt != null) group.quoted++;
+    }
+  }
+  return counts;
 }

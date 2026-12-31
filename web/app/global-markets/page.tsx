@@ -10,6 +10,7 @@ import { previousEquitySessions } from "../lib/equitySessions";
 import { analyzeShanghaiIndexHistory, summarizeIndexBreadth, validSnapshot, GLOBAL_INDEXES, type ASharePressure, type FearGaugeCandle, type FearGaugeQuote, type GlobalIndexFeed, type GlobalIndexQuote, type GlobalRegion, type ShanghaiIndexCandle } from "../lib/globalIndexes";
 import {
   bindKlineWheelGuard,
+  cancelKlineDrag,
   getKlineWheelIntent,
   normalizeWheelDelta,
   panKlineRange,
@@ -21,7 +22,7 @@ import {
   type KlineRange,
 } from "../lib/klineViewport";
 import { createRequestDeadline } from "../lib/requestDeadline";
-import { parseStockRoute } from "../lib/security";
+import { parseStockRoute, stockRouteKey } from "../lib/security";
 import { US_INDEXES, type USIndexSessionQuote, type USMarketPhase } from "../lib/usMarketIndexes";
 import { WorkspacePanel, WorkspaceTabs } from "../components/WorkspaceTabs";
 import { useWorkspaceView } from "../hooks/useWorkspaceView";
@@ -286,7 +287,18 @@ export default function GlobalMarketsPage() {
           <section id="a-share-indexes" className="global-a-share-board" aria-label="A股核心指数行情" tabIndex={-1}>
             <RegionPanel fetchedAt={fetchedAt} statuses={statuses} staleOpenIds={staleOpenIds} region="A股" definitions={GLOBAL_INDEXES.filter((item) => item.region === "A股")} quoteById={quoteById} pressure={pressure} feedState={feedState} onRetry={() => void refresh()} />
           </section>
-          <USMarketPanel fetchedAt={fetchedAt} currentPhase={statuses.get("dow")} quotes={usQuotes} staleOpenIds={staleOpenIds} fearGauge={usFearGauge} feedState={feedState} onRetry={() => void refresh()} />
+          <USMarketPanel fetchedAt={fetchedAt} currentPhase={statuses.get("dow")} quotes={usQuotes} staleOpenIds={staleOpenIds} fearGauge={usFearGauge} feedState={feedState} onRetry={() => void refresh()}
+            stockKey={preservedStock && stockRouteKey(preservedStock)}
+            onOpenTrend={(id) => {
+              setTrend(id);
+              // The link is now hidden. Keep keyboard navigation with the selected index.
+              window.requestAnimationFrame(() => {
+                const choice = document.getElementById(`global-index-${id}`);
+                if (choice?.getAttribute("aria-pressed") !== "true") return;
+                choice.focus({ preventScroll: true });
+                choice.parentElement?.scrollIntoView({ block: "start", behavior: "instant" });
+              });
+            }} />
           {(["美洲", "欧洲", "亚太"] as GlobalRegion[]).map((region) => (
             <RegionPanel fetchedAt={fetchedAt} statuses={statuses} staleOpenIds={staleOpenIds} key={region} region={region} definitions={GLOBAL_INDEXES.filter((item) => item.region === region)} quoteById={quoteById} feedState={feedState} onRetry={() => void refresh()} />
           ))}
@@ -295,7 +307,7 @@ export default function GlobalMarketsPage() {
 
         <WorkspacePanel id="global" view="trend" active={globalView}>
           <div className={styles.trendSwitch} role="group" aria-label="选择指数">
-            {trendKeys.map(id => <button key={id} type="button" aria-pressed={trend === id}
+            {trendKeys.map(id => <button key={id} id={`global-index-${id}`} type="button" aria-pressed={trend === id}
               onClick={() => setTrend(id)}>{trendLabels[id]}</button>)}
           </div>
           {usTrend ? <USIndexTrend key={usTrend.id} index={usTrend} active={globalView === "trend"} refresh={historyRefresh}>
@@ -335,12 +347,13 @@ function MarketPeriods({ label, total, range, onChange }: {
   label: string; total: number; range: KlineRange; onChange: (next: KlineRange) => void;
 }) {
   const periods = [20, 60, 120].filter((value) => !total || value <= total);
-  if (total && total < 120 && !periods.includes(total)) periods.push(total);
+  if (total && !periods.includes(total)) periods.push(total);
   return <div className="global-fear-periods" role="group" aria-label={label}>
     {periods.map((value) => {
       const active = range.to === total - 1 && range.to - range.from + 1 === value;
       return <button key={value} type="button" disabled={!total} className={active ? "is-active" : ""}
-        aria-pressed={active} onClick={() => onChange(rangeForLatest(total, value))}>{value}日</button>;
+        aria-pressed={active} aria-label={value > 120 ? `全部 ${value} 个交易日` : undefined}
+        onClick={() => onChange(rangeForLatest(total, value))}>{value > 120 ? "全部" : `${value}日`}</button>;
     })}
   </div>;
 }
@@ -351,7 +364,7 @@ function ChartGuide({ id, count }: { id: string; count: number }) {
     <details>
       <summary>图表操作与快捷键</summary>
       <p>拖动平移 · Ctrl / ⌘ + 滚轮缩放 · 悬停或轻触查看单日 · 再点同一日收起 · 双击复位</p>
-      <p>← → 平移 · Enter 查看单日 · + / − 缩放 · 0 复位 · Esc 收起详情</p>
+      <p>← → 平移 · Enter 查看单日后用 ← → 逐日查看 · + / − 缩放 · 0 复位 · Esc 收起详情</p>
       <p>日 K 与 MACD 同步定位。DIF 为 12 日和 26 日指数均线之差，DEA 为 DIF 的 9 日指数均线，柱为两线差值的两倍。前 25 根为初始化期。</p>
     </details>
   </div>;
@@ -477,6 +490,7 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
             aria-label={`上证指数 K 线、成交额和 MACD 交互区，当前显示 ${visible.length} 根。按住 Ctrl 或 Command 并滚轮缩放，Shift 加滚轮或横向拖动平移，双击复位`}
             style={{ touchAction: "pan-y pinch-zoom" }}
             onPointerDown={(event) => {
+              if (event.isPrimary === false || dragRef.current) return;
               if (event.pointerType === "mouse" && event.button !== 0) return;
               const intent = event.pointerType === "touch" ? "pending" : "horizontal";
               dragRef.current = {
@@ -495,9 +509,9 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
             onPointerLeave={(event) => { if (event.pointerType !== "touch" && !dragRef.current) setHoverIndex(null); }}
             onBlur={() => setHoverIndex(null)}
             onPointerMove={(event) => {
+              if (dragRef.current ? dragRef.current.pointerId !== event.pointerId : event.pointerType === "touch") return;
               const bounds = event.currentTarget.getBoundingClientRect();
               if (dragRef.current && visible.length) {
-                if (dragRef.current.pointerId !== event.pointerId) return;
                 if (dragRef.current.intent === "pending") {
                   dragRef.current.intent = resolveKlineDragIntent(
                     event.clientX - dragRef.current.x,
@@ -519,6 +533,7 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
               setHoverIndex(plotIndexFromPointer({ pointerX, containerWidth: bounds.width, viewBoxWidth: width, plotLeft: padding.left, plotWidth, pointCount: visible.length }));
             }}
             onPointerUp={(event) => {
+              if (dragRef.current?.pointerId !== event.pointerId) return;
               const gesture = dragRef.current;
               dragRef.current = null;
               setIsDragging(false);
@@ -530,8 +545,8 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
                 setHoverIndex(current => current === next ? null : next);
               }
             }}
-            onPointerCancel={() => { dragRef.current = null; setIsDragging(false); }}
-            onLostPointerCapture={() => { dragRef.current = null; setIsDragging(false); }}
+            onPointerCancel={(event) => cancelKlineDrag(event.pointerId, dragRef, setIsDragging)}
+            onLostPointerCapture={(event) => cancelKlineDrag(event.pointerId, dragRef, setIsDragging)}
             onWheel={(event) => {
               const wheelIntent = getKlineWheelIntent(event);
               if (wheelIntent === "page") return;
@@ -559,6 +574,7 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
             }}
             onDoubleClick={() => { setRange(rangeForLatest(candles.length, 60)); setHoverIndex(null); }}
             onKeyDown={(event) => {
+              if (event.ctrlKey || event.metaKey || event.altKey) return;
               if (event.key === "Escape") {
                 event.preventDefault();
                 setHoverIndex(null);
@@ -669,7 +685,11 @@ function ShanghaiIndexPanel({ candles, quote, feedState, onRetry }: { quote?: Gl
   );
 }
 
-function USMarketPanel({ quotes, staleOpenIds, fearGauge, feedState, onRetry, fetchedAt, currentPhase }: { fetchedAt: string; currentPhase?: string; quotes: USIndexSessionQuote[]; staleOpenIds: Set<string>; fearGauge?: FearGaugeQuote; feedState: FeedState; onRetry: () => void }) {
+function USMarketPanel({ quotes, staleOpenIds, fearGauge, feedState, onRetry, fetchedAt, currentPhase, stockKey, onOpenTrend }: {
+  fetchedAt: string; currentPhase?: string; quotes: USIndexSessionQuote[]; staleOpenIds: Set<string>;
+  fearGauge?: FearGaugeQuote; feedState: FeedState; onRetry: () => void;
+  stockKey: string | null; onOpenTrend: (id: typeof trendKeys[number]) => void;
+}) {
   const quoteById = new Map(quotes.map((quote) => [quote.id, quote]));
   const phase = quotes[0]?.phase;
   const shifted = phase && currentPhase && phase !== currentPhase;
@@ -680,12 +700,13 @@ function USMarketPanel({ quotes, staleOpenIds, fearGauge, feedState, onRetry, fe
         <small>{phase ? `新浪财经 · 纽约采集 ${localCollectionTime(fetchedAt, "America/New_York")} · ${phase}` : feedState === "loading" || feedState === "refreshing" ? "正在连接美股行情" : "美股行情暂不可用"}{shifted && ` · 当前${currentPhase}`}</small>
       </header>
       <div className="global-us-disclosure">
-        <span>现货指数为主口径。盘前盘后参考 ETF，夜盘参考指数期货。休市或日历待核验时仅列最近现货。</span>
+        <span>现货与时段参考<button type="button" aria-label="指数与时段代理说明" data-help="现货指数为主口径。盘前盘后参考 ETF，夜盘参考指数期货。休市或日历待核验时仅列最近现货。" /></span>
         <b>代理仅看方向，不比较点位</b>
       </div>
       <div className="global-us-index-list">
         {US_INDEXES.map((definition) => {
           const quote = quoteById.get(definition.id);
+          const trendId = trendKeys.find(id => id === definition.id);
           const usesProxy = !shifted && (quote?.phaseIsProxy ?? false);
           const spotValue = quote?.cashPrice;
           const spotChangePct = quote?.cashChangePct;
@@ -712,8 +733,13 @@ function USMarketPanel({ quotes, staleOpenIds, fearGauge, feedState, onRetry, fe
               </div> : null}
               {usesProxy && <small className="global-us-quote-time">代理时间 {quote?.phaseUpdatedAt || "未知"}{quote?.phase === "夜盘" && quote.phaseUpdatedAt ? " 北京时间" : ""}</small>}
               {issue && <small className="global-quote-warning">{issue}{stale ? "，未计入开市广度" : ""}</small>}
-              {trendKeys.some(id => id === definition.id) && <a className={styles.trendLink}
-                aria-label={`查看${definition.name}日 K 与 MACD`} href={`/global-markets?view=trend&index=${definition.id}`}>日 K 与 MACD →</a>}
+              {trendId && <a className={styles.trendLink} aria-label={`查看${definition.name}日 K 与 MACD`}
+                href={`/global-markets?view=trend&index=${trendId}${stockKey ? "&stock=" + encodeURIComponent(stockKey) : ""}`}
+                onClick={(event) => {
+                  if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                  event.preventDefault();
+                  onOpenTrend(trendId);
+                }}>日 K 与 MACD →</a>}
             </article>
           );
         })}
@@ -855,6 +881,7 @@ function FearKlineChart({ candles, feedState, onRetry, instrument = vixInstrumen
             aria-label={`${instrument.code} K 线和 MACD 交互区，当前显示 ${visible.length} 根。按住 Ctrl 或 Command 并滚轮缩放，Shift 加滚轮或横向拖动平移，双击复位`}
             style={{ touchAction: "pan-y pinch-zoom" }}
             onPointerDown={(event) => {
+              if (event.isPrimary === false || dragRef.current) return;
               if (event.pointerType === "mouse" && event.button !== 0) return;
               const intent = event.pointerType === "touch" ? "pending" : "horizontal";
               dragRef.current = {
@@ -873,9 +900,9 @@ function FearKlineChart({ candles, feedState, onRetry, instrument = vixInstrumen
             onPointerLeave={(event) => { if (event.pointerType !== "touch" && !dragRef.current) setHoverIndex(null); }}
             onBlur={() => setHoverIndex(null)}
             onPointerMove={(event) => {
+              if (dragRef.current ? dragRef.current.pointerId !== event.pointerId : event.pointerType === "touch") return;
               const bounds = event.currentTarget.getBoundingClientRect();
               if (dragRef.current && visible.length) {
-                if (dragRef.current.pointerId !== event.pointerId) return;
                 if (dragRef.current.intent === "pending") {
                   dragRef.current.intent = resolveKlineDragIntent(
                     event.clientX - dragRef.current.x,
@@ -904,6 +931,7 @@ function FearKlineChart({ candles, feedState, onRetry, instrument = vixInstrumen
               }));
             }}
             onPointerUp={(event) => {
+              if (dragRef.current?.pointerId !== event.pointerId) return;
               const gesture = dragRef.current;
               dragRef.current = null;
               setIsDragging(false);
@@ -922,8 +950,8 @@ function FearKlineChart({ candles, feedState, onRetry, instrument = vixInstrumen
                 setHoverIndex(current => current === next ? null : next);
               }
             }}
-            onPointerCancel={() => { dragRef.current = null; setIsDragging(false); }}
-            onLostPointerCapture={() => { dragRef.current = null; setIsDragging(false); }}
+            onPointerCancel={(event) => cancelKlineDrag(event.pointerId, dragRef, setIsDragging)}
+            onLostPointerCapture={(event) => cancelKlineDrag(event.pointerId, dragRef, setIsDragging)}
             onWheel={(event) => {
               const wheelIntent = getKlineWheelIntent(event);
               if (wheelIntent === "page") return;
@@ -951,6 +979,7 @@ function FearKlineChart({ candles, feedState, onRetry, instrument = vixInstrumen
             }}
             onDoubleClick={() => { setRange(rangeForLatest(candles.length, 60)); setHoverIndex(null); }}
             onKeyDown={(event) => {
+              if (event.ctrlKey || event.metaKey || event.altKey) return;
               if (event.key === "Escape") {
                 event.preventDefault();
                 setHoverIndex(null);

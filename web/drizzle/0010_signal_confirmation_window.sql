@@ -1,0 +1,1 @@
+CREATE INDEX `holding_signal_confirmation_idx` ON `holding_signal_records` (`user_key`,`period`,`first_confirmed_at`);

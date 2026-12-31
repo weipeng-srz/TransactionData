@@ -10,7 +10,7 @@ export type CorporateAction = {
   date: string;
   cash: number; // gross cash in quote currency per OLD share
   ratio: number; // new shares per OLD share
-  source: "新浪美股复权" | "Cboe BZX" | "OCC 60438" | "Direxion";
+  source: "新浪美股复权" | "Cboe BZX" | "OCC 60438" | "Direxion" | "ProShares";
   scheduledPayDate?: string; // issuer schedule, never proof of a broker credit
 };
 
@@ -29,6 +29,12 @@ const corrections: ReadonlyMap<string, CorporateAction[]> = new Map([
   ["MUU", [{ date: "2026-12-10", cash: 0.49981, ratio: 1, source: "OCC 60438" }, decemberIncome(0.13033)]],
   ["SOXL", [decemberIncome(0.15176)]],
   ["ANTO", [decemberIncome(0.05265)]],
+  // https://www.proshares.com/our-etfs/find-leveraged-and-inverse-etfs?product=Recent+Distributions
+  // SKHU's issuer publishes six decimals. The December event is missing from the 2026-12-30 feed.
+  ["SKHU", [
+    { date: "2026-09-23", cash: 0.045061, ratio: 1, source: "ProShares", scheduledPayDate: "2026-09-29" },
+    { date: "2026-12-23", cash: 0.114311, ratio: 1, source: "ProShares", scheduledPayDate: "2026-12-30" },
+  ]],
 ]);
 
 export function exchangeCorrections(code: string) {
@@ -55,7 +61,7 @@ export function readCorporateAction(date: string, cells: Map<string, string>, co
   const source = cells.get("权益来源");
   const cash = Number(cells.get("旧股派现") || NaN);
   const ratio = Number(cells.get("新旧股比") || NaN);
-  if (source === "Direxion") {
+  if (source === "Direxion" || source === "ProShares") {
     const notice = code && exchangeCorrections(code).find(item => item.date === date && item.source === source);
     return notice && notice.cash === cash && notice.ratio === ratio ? { ...notice } : undefined;
   }

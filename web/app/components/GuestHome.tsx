@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { equitySessionLabel } from "../lib/equitySessions";
+import { equitySessionClose, equitySessionLabel } from "../lib/equitySessions";
 import { exchangeClock } from "../lib/quoteEvidence";
 import SiteBanner from "./SiteBanner";
 import { useAppearance } from "./AppearanceProvider";
@@ -40,6 +40,9 @@ function MarketSearch() {
     {(["CN", "US"] as const).map(market => {
       const clock = now && exchangeClock(market, now);
       const session = clock && equitySessionLabel(market, clock.date, clock.time);
+      const close = clock && equitySessionClose(market, clock.date);
+      const hours = !clock ? "正在读取交易日历" : close === undefined ? "当日时段待核验" : !close ? "今日无常规交易"
+        : market === "CN" ? "09:30–11:30  /  13:00–15:00" : "09:30–" + close.slice(0, 5) + (close === "13:00:00" ? " · 提前收盘" : "");
       const label = market === "CN" ? "A 股" : "美股";
       return <button key={market} data-market={market} type="button" onClick={() => window.dispatchEvent(
         new CustomEvent("trendsight:open-search", { detail: { market } }),
@@ -50,14 +53,15 @@ function MarketSearch() {
         </span>
         <span className={styles.localTime}><b>{clock ? clock.time.slice(0, 5) : "—"}</b>
           <span>{market === "CN" ? "上海" : "纽约"} · {clock?.date.slice(5) ?? "—"}</span></span>
+        <span className={styles.sessionFoot}><span>{hours}</span>
         <span className={styles.marketLink}>搜索{label}
           <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M3 10h14m-6-6 6 6-6 6" />
           </svg>
-        </span>
+        </span></span>
       </button>;
     })}
-    <p>当地时间和交易时段按设备时间与市场日历推算。</p>
+    <p>时间均为市场当地时间，常规交易时段按设备时钟和交易日历显示。</p>
   </section>;
 }
 
@@ -68,8 +72,8 @@ export default function GuestHome({ onOpenStock }: { onOpenStock: (code: string)
     <main className={styles.main}>
       <section className={styles.hero}>
         <span className={styles.eyebrow}>个股研究</span>
-        <h1>查询 A 股与美股</h1>
-        <p>无需登录，输入名称或代码即可查看行情、财报和新闻。</p>
+        <h1>查询 <em>A 股</em>与<em>美股</em></h1>
+        <p>输入股票名称或代码，查看行情、财报和新闻。<br />无需登录即可开始研究。</p>
         <button type="button" className={styles.startSearch} aria-keyshortcuts="Meta+K Control+K" onClick={() => window.dispatchEvent(new Event("trendsight:open-search"))}>
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
           搜索股票
@@ -80,6 +84,7 @@ export default function GuestHome({ onOpenStock }: { onOpenStock: (code: string)
         <h2>快速查看</h2>
         {examples.map(({ code, name, market }) => (
           <button type="button" key={code} onClick={() => onOpenStock(code)}>
+            <span className={styles.ticker} data-us={market === "美股"} aria-hidden="true">{market === "沪市" ? "沪" : market === "深市" ? "深" : "美"}</span>
             <strong>{name}</strong>
             <span>{market} · {code.replace(/^US:/, "")}</span>
             <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">

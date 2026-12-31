@@ -478,6 +478,40 @@ test("quick observation carries quote time and text into the very same draft, bu
   assert.equal(button(trade.render(), "确认并继续填写").props.disabled, true);
 });
 
+test("quick trade restores manual fills only for the same instrument and date", () => {
+  const h = editor(journal.createReviewEntry("2026-10-13"));
+  h.props.quickStart = true;
+  const choose = label => button(h.render(), label).props.onClick();
+  const change = (label, value) => {
+    const row = nodes(h.render(), n => n.type === "label" && text(n).startsWith(label))[0];
+    const control = nodes(row, n => n.type === "input" || n.type === "AppSelect")[0];
+    control.props.onChange({ target: { value } });
+  };
+  choose("记录成交");
+  change("股票代码", "600519");
+  change("成交类型", "reduce");
+  change("数量", "200");
+  change("本次成交价", "15.25");
+  choose("快速观察");
+  assert.equal(h.props.entry.operationPrice, null);
+  assert.equal(h.props.entry.quantity, null);
+  choose("记录成交");
+  assert.equal(h.props.entry.operation, "reduce");
+  assert.equal(h.props.entry.quantity, 200);
+  assert.equal(h.props.entry.operationPrice, 15.25);
+  for (const [label, value] of [["股票代码", "000001"], ["观察日期", "2026-10-12"], ["市场", "US"]]) {
+    change("成交类型", "sell");
+    change("数量", "100");
+    change("本次成交价", "8.50");
+    choose("快速观察");
+    change(label, value);
+    choose("记录成交");
+    assert.equal(h.props.entry.operation, "buy");
+    assert.equal(h.props.entry.quantity, null);
+    assert.equal(h.props.entry.operationPrice, null);
+  }
+});
+
 test("sticky validation jump follows corrections without attempting a second submission", () => {
   const harness = editor(validEntry({ operationPrice: null, lesson: "" }));
   harness.render().props.onSubmit({ preventDefault() {} });

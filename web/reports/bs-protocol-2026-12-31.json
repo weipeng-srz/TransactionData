@@ -1,0 +1,20 @@
+{
+  "asOf":"2026-12-30",
+  "start":"2022-01-01",
+  "prior":"outputs/bs-retest-20261231",
+  "universe":"400 frozen, same 383 eligible, >=60 bars warmup",
+  "control":["stable","v2","v3"],
+  "rules":{
+    "quality":"V3 formal B score >=4, S unchanged",
+    "trend":"V3 formal B except strong down, S only strong down",
+    "combined":"V3 formal B score >=4 except strong down, S only strong down"
+  },
+  "down":"ADX14>=25 and -DI>+DI and close<KAMA(10,2,30) and KAMA falling vs previous session",
+  "unready":"no formal points for trend/combined before 60 prior bars and valid indicators",
+  "timing":"retain original V3 cooldown, downgrade failed points to watch, no re-trigger; price/volume through signal only",
+  "costPct":0.25,
+  "nominal":80000,
+  "primaryHorizon":10,
+  "otherHorizons":[5,20],
+  "validation":"event, signal date, matched sector, quarterly, 2026 descriptive only; no parameter selection after rerun"
+}

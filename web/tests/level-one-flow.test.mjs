@@ -7,7 +7,7 @@ import * as React from "react";
 import * as jsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import { buildDailyTradesCsv } from "../app/lib/dailyTrades.ts";
-import { analyzeLevelOneCsv, loadLevelOneFile } from "../app/lib/levelOneFlow.ts";
+import { analyzeLevelOneCsv, loadLevelOneFile, staleLevelOneFile } from "../app/lib/levelOneFlow.ts";
 
 const request = { code: "600410", date: "2026-12-22", name: "测试,切片", previousClose: 9 };
 const trade = (time, sideCode, amount) => ({
@@ -114,18 +114,41 @@ test("L1 loading retries 502 once, reuses exactly the same bytes for analysis an
   assert.equal(attempts, 2);
 });
 
-test("the after-close details target is mounted while loading, and shows uncertain records alongside actual after-hours rows", () => {
+function levelOneRenderer() {
   const source = readFileSync(new URL("../app/components/LevelOneFlow.tsx", import.meta.url), "utf8");
   const compiled = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
   }).outputText;
   const exports = {};
   vm.runInNewContext(compiled, { exports, require: (name) => name === "react" ? React : name === "react/jsx-runtime" ? jsxRuntime : { default: {} } });
-  const render = (metadata) => renderToStaticMarkup(jsxRuntime.jsx(exports.default, { metadata, loading: !metadata }));
+  return (metadata) => renderToStaticMarkup(jsxRuntime.jsx(exports.default, { metadata, loading: !metadata }));
+}
+
+test("the after-close details target is mounted while loading, and shows uncertain records alongside actual after-hours rows", () => {
+  const render = levelOneRenderer();
   assert.match(render(null), /<details id="level1-after-close">/);
   const html = render(analyzeLevelOneCsv(closingCsv, request));
   assert.match(html, /15:00:02<\/th><td>时段待核验/);
   assert.match(html, /盘后 2 条 · 时段待核验 3 条/);
   assert.match(html, /上游提供成交笔数 否/);
   assert.match(html, /不能证明机构身份/);
+});
+
+test("L1 labels reserve 0% and 100% for exact coverage and suppress stale trends", () => {
+  const render = levelOneRenderer();
+  const sample = (known, unknown) => csvFor([
+    trade("14:55:11", "2", known), trade("14:55:12", "M", unknown),
+  ]);
+  const full = sample(5_000_000, 1_000);
+  const html = render(analyzeLevelOneCsv(full, request));
+  assert.match(html, /大于 99\.9%<small>未知 小于 0\.1%/);
+  assert.match(html, /100\.0%<small>未知 0\.0%/); // The larger threshold excludes the unknown slice.
+  assert.match(html, /相邻窗口买卖与方向覆盖[\s\S]*?大于 99\.9%/);
+  assert.match(html, /15 分钟分段趋势[\s\S]*?大于 99\.9%/);
+  const low = render(analyzeLevelOneCsv(sample(1_000, 5_000_000), request));
+  assert.match(low, /小于 0\.1%<small>未知 大于 99\.9%/);
+  assert.match(low, /0\.0%<small>未知 100\.0%/);
+  const stale = render(staleLevelOneFile(full, request, "测试超时").metadata);
+  assert.match(stale, /净差暂停/);
+  assert.doesNotMatch(stale, /分钟分段趋势/);
 });

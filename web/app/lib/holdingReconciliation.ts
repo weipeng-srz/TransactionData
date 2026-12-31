@@ -181,3 +181,32 @@ export async function submitHoldingChanges(
   }
   if (Object.keys(writes).length && !commit(writes, rejected).length) throw new Error("持仓未提交，请检查录入明细。");
 }
+
+// An execution preview already contains the replayed trade chain. Passing it
+// through csvUpdate would turn its share delta back into an unexplained balance.
+export async function submitExecutions(updates: StockHoldings, userId: string, revision: number, base: string,
+  commit: (updates: StockHoldings) => unknown[]) {
+  function verify() {
+    if (!userId || getAccountStorageStatus().userId !== userId || isAccountStorageKeyPending(holdingsStorageKey)
+      || (getConfirmedAccountEntry(holdingsStorageKey)?.revision ?? 0) !== revision)
+      throw new Error("账户或持仓版本已变化，请重新预览成交。");
+  }
+  verify();
+  if (!await refreshAccountStorageKey(holdingsStorageKey)) throw new Error("无法核对服务器持仓，未提交。");
+  verify();
+  const book = readPositionBook(getConfirmedAccountEntry(holdingsStorageKey)?.value ?? null);
+  if (JSON.stringify([parseHoldings(book.active), [...book.closed.values()]]) !== base)
+    throw new Error("预览与服务器持仓不一致，请重新预览。");
+  const keys = Object.keys(updates);
+  if (!keys.length || commit(updates).length !== keys.length) throw new Error("成交未全部提交，请检查持仓回执。");
+  await flushAccountStorageKey(holdingsStorageKey);
+  const receipt = getConfirmedAccountEntry(holdingsStorageKey);
+  if (getAccountStorageStatus().userId !== userId || receipt?.revision !== revision + 1)
+    throw new Error("未确认预期版本，请核对服务器持仓。");
+  const saved = parseHoldings(readPositionBook(receipt.value).active);
+  if (keys.some(key => saved[key]?.shares !== updates[key].shares || saved[key]?.cost !== updates[key].cost
+    || JSON.stringify(saved[key]?.trades) !== JSON.stringify(updates[key].trades)
+    || JSON.stringify(saved[key]?.balanceChanges) !== JSON.stringify(updates[key].balanceChanges)))
+    throw new Error("回执与预览不符，请核对服务器持仓。");
+  return receipt.revision;
+}

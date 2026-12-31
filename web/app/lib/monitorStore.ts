@@ -10,7 +10,7 @@ import type { ScreenerFeed } from "./screenerTypes.ts";
 import { createRequestDeadline } from "./requestDeadline.ts";
 import { rechecksCnClose } from "./quoteEvidence.ts";
 import { planTurnovers } from "./monitorTurnover.ts";
-import { closeDate } from "./monitorEarnings.ts";
+import { closeDate, evidenceDate, finalizeMonitorEarnings, newUSCorrection } from "./monitorEarnings.ts";
 
 export type MonitorRow = { key: string; captured_at: string; revision: number; payload: string; delivery_id: string | null };
 export type PositionRow = { value: string | null; revision: number };
@@ -43,6 +43,13 @@ export async function capturePosition(db: D1Database, user: string, key: string,
   const previous = prior && JSON.parse(prior.payload);
   const { observations, snapshot } = await collect(stock, signal, previous?.watermark);
   const now = new Date().toISOString();
+  // HTTP success can still leave a missing feed. Give each new outage one
+  // early retry, without polling every 30 seconds during a prolonged failure.
+  const previousRisk = prior?.revision === revision ? previous?.risk : undefined;
+  const retryFeed = (snapshot.risk?.dailyFetch === "error" && previousRisk?.dailyFetch !== "error")
+    || (snapshot.risk?.realtimeFetch === "error" && previousRisk?.realtimeFetch !== "error")
+    || (snapshot.closeMinutePending && (prior?.revision !== revision || previous?.date !== snapshot.date
+      || !previous?.closeMinutePending));
   const priorClose = prior?.revision === revision ? previous?.earnings : undefined;
   const watermark = previous?.watermark;
   const sameDay = !!watermark && watermark.date === snapshot.date;
@@ -58,6 +65,9 @@ export async function capturePosition(db: D1Database, user: string, key: string,
     snapshot.quality.valuation = snapshot.quality.dayProfit = "unavailable";
     snapshot.profitIssue = "报价时点倒退";
     snapshot.estimatedProfit = snapshot.profit = snapshot.price = null;
+    snapshot.evidence.valuation = undefined;
+    snapshot.evidence.dayProfit = undefined;
+    if (snapshot.risk) snapshot.risk.quoteRefreshFailed = true;
     snapshot.evidence.distribution = undefined;
     observations.length = 0;
   } else if (minuteBack) {
@@ -69,7 +79,7 @@ export async function capturePosition(db: D1Database, user: string, key: string,
   // Keep the actual verification timestamps during transient errors. A newly
   // observed dispute replaces the pair, even if the latest price is blocked.
   if (regressed || !snapshot.earnings) {
-    snapshot.earnings = priorClose?.date === closeDate(marketOf(stock), new Date(now)) ? priorClose : undefined;
+    snapshot.earnings = priorClose?.date === evidenceDate(marketOf(stock), new Date(now)) ? priorClose : undefined;
   }
   const next = regressed || !snapshot.fetchedAt ? watermark : {
     date: snapshot.date, time: snapshot.time, fetchedAt: snapshot.fetchedAt,
@@ -82,7 +92,8 @@ export async function capturePosition(db: D1Database, user: string, key: string,
   if (!parseSignalObservations(batch, now)) throw new Error("采集证据无效");
   const id = batch.length ? crypto.randomUUID() : undefined;
   const book = !regressed && snapshot.evidence.book?.stockKey === key ? snapshot.evidence.book : undefined;
-  const captureId = book ? id ?? crypto.randomUUID() : undefined;
+  // Millisecond timestamps can collide, even without a book or any signals.
+  const captureId = id ?? crypto.randomUUID();
   // Compare both versions in the write itself. A late response cannot overwrite
   // a newer observation, a pending delivery or a changed position book.
   const write = db.prepare(`INSERT INTO monitor_snapshots(user_key,key,revision,captured_at,payload,pending,delivery_id)
@@ -90,16 +101,19 @@ export async function capturePosition(db: D1Database, user: string, key: string,
       (SELECT 1 FROM account_data WHERE user_key=?1 AND key=?8 AND revision=?3)
     ON CONFLICT(user_key,key) DO UPDATE SET revision=excluded.revision,captured_at=excluded.captured_at,
       payload=excluded.payload,pending=excluded.pending,delivery_id=excluded.delivery_id
-    WHERE monitor_snapshots.pending IS NULL AND monitor_snapshots.captured_at=?9`)
-    .bind(user, key, revision, now, JSON.stringify({ ...snapshot, watermark: next, captureId }), id ? JSON.stringify(batch) : null, id ?? null,
-      holdingsStorageKey, prior?.captured_at ?? "");
-  if (!book || !captureId) await write.run();
+    WHERE monitor_snapshots.pending IS NULL AND monitor_snapshots.captured_at=?9
+      AND (monitor_snapshots.payload->>'captureId') IS ?10
+    RETURNING captured_at`)
+    .bind(user, key, revision, now, JSON.stringify({ ...snapshot, watermark: next, captureId, retryFeed: retryFeed || undefined }), id ? JSON.stringify(batch) : null, id ?? null,
+      holdingsStorageKey, prior?.captured_at ?? "", previous?.captureId ?? null);
+  let acceptedAt: string | undefined;
+  if (!book) acceptedAt = (await write.all<{ captured_at: string }>()).results?.[0]?.captured_at;
   else {
     // Separate server and browser slots preserve both first observations.
     // Guard on the winning snapshot, including when two polls end in the same ms.
     const slot = -Math.floor(book.at / 30_000);
     const accepted = `EXISTS (SELECT 1 FROM monitor_snapshots WHERE user_key=?1 AND key=?2 AND payload->>'captureId'=?3)`;
-    await db.batch([
+    const [saved] = await db.batch<{ captured_at: string }>([
       write,
       db.prepare(`INSERT INTO holding_signal_timelines(user_key,started_at,revision)
         SELECT ?1,?6,1 WHERE ${accepted} AND NOT EXISTS (SELECT 1 FROM holding_signal_books
@@ -110,8 +124,15 @@ export async function capturePosition(db: D1Database, user: string, key: string,
         SELECT ?1,?2,?4,?5,revision,?6 FROM holding_signal_timelines WHERE user_key=?1 AND ${accepted}`)
         .bind(user, key, captureId, book.date, slot, JSON.stringify(book)),
     ]);
+    acceptedAt = saved.results?.[0]?.captured_at;
   }
+  if (acceptedAt !== now) return { stored: false } as const;
   if (id) await drainMonitor(db, user, key, id);
+  if (!regressed && marketOf(stock) === "US" && newUSCorrection(priorClose, snapshot.earnings, new Date(now))) {
+    await finalizeMonitorEarnings(db, user, "US", new Date(now));
+  }
+  return { stored: true, dailyMissing: snapshot.risk?.dailyFetch === "error",
+    quoteMissing: snapshot.risk?.realtimeFetch === "error", valuationBlocked: snapshot.quality.valuation !== "verified" };
 }
 
 export function candidateEvidence(feed: ScreenerFeed) {
@@ -178,13 +199,14 @@ export async function captureCandidates(db: D1Database, user: string, market: St
     WHERE monitor_snapshots.captured_at=?`).bind(user, key, at, JSON.stringify(result), row?.captured_at ?? "").run();
 }
 
-export async function planMonitor(db: D1Database, user: string, now: Date) {
+export async function planMonitor(db: D1Database, user: string, now: Date, recover = false) {
   const { revision, stocks } = await positions(db, user);
   const current = await db.prepare(`SELECT key,revision,captured_at,delivery_id,
     CASE WHEN key LIKE 'scan-%' THEN json_object('continuing',json_type(payload,'$.progress')='object',
     'active',payload->>'startedActive','status',payload->>'status','stamp',payload->>'$.batch.fetchedAt','version',payload->>'$.batch.version',
     'startedAt',payload->>'$.batch.startedAt','tradeDate',payload->>'$.batch.tradeDate')
     WHEN key LIKE 'turnover-%' THEN payload->>'schedule'
+    WHEN payload->>'retryFeed' = 1 THEN 'retry'
     ELSE json_type(payload,'$.quality.dayProfit') END AS payload FROM monitor_snapshots WHERE user_key=?`)
     .bind(user).all<MonitorRow>();
   const saved = new Map(current.results?.map(row => [row.key, row]));
@@ -196,10 +218,12 @@ export async function planMonitor(db: D1Database, user: string, now: Date) {
       WHERE monitor_snapshots.captured_at<excluded.captured_at`).bind(user, now.toISOString()).run();
   }
   const due = new Set([...saved.values()].filter(row => row.delivery_id).map(row => row.key));
+  const cadence = { CN: monitorCadence("CN", now), US: monitorCadence("US", now) };
   for (const stock of stocks) {
     const key = stockStorageKey(stock), row = saved.get(key);
     const elapsed = now.getTime() - Date.parse(row?.captured_at ?? "");
-    if (!row || !row.payload || row.revision !== revision || elapsed >= monitorCadence(marketOf(stock), now).interval) due.add(key);
+    if (recover || !row || !row.payload || row.revision !== revision || (row.payload === "retry" && elapsed >= 30_000)
+      || elapsed >= cadence[marketOf(stock)].interval) due.add(key);
   }
   const scans = (["CN", "US"] as const).filter(market => {
     const row = saved.get("scan-" + market);
@@ -208,7 +232,7 @@ export async function planMonitor(db: D1Database, user: string, now: Date) {
     const elapsed = now.getTime() - Date.parse(row.captured_at);
     if (state.status === "unavailable") return elapsed >= (state.continuing ? 15_000 : 120_000);
     if (state.continuing || !state.version) return true;
-    const { active, settling } = monitorCadence(market, now);
+    const { active, settling } = cadence[market];
     if (active && !state.active) return true;
     if (market === "US") {
       const dates = usScoreEvidence(state.tradeDate, now);

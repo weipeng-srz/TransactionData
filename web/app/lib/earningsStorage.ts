@@ -4,10 +4,11 @@ import { parseEarningsHistory, type EarningsDay, type EarningsHistory } from "./
 // One account key and one revision protect the entire calendar. In v2 each
 // position string is interned, then each ordered position list is interned.
 // A one-position change costs only that position and a new list of indices.
-type PackedDay = Omit<EarningsDay, "signature" | "closeTimes" | "dailyTimes"> & {
+type PackedDay = Omit<EarningsDay, "signature" | "closeTimes" | "dailyTimes" | "recheck"> & {
   signature: number;
   closeTimes?: number | string;
   dailyTimes?: number | string;
+  recheck?: { observedAt: string; closeOffsets?: number | string; dailyOffsets?: number | string };
 };
 type PackedHistory = { version: 2; positions: string[]; signatures: number[][]; days: PackedDay[] };
 class EarningsStorageError extends Error {}
@@ -66,7 +67,7 @@ export function serializeEarningsHistory(history: EarningsHistory): string {
   const positions = new Map<string, number>();
   const indices = new Map<string, number>();
   const signatures: number[][] = [];
-  const days = history.days.map(({ signature, closeTimes, dailyTimes, ...day }) => {
+  const days = history.days.map(({ signature, closeTimes, dailyTimes, recheck, ...day }) => {
     if (!indices.has(signature)) {
       indices.set(signature, signatures.length);
       signatures.push(signature.split("|").map(position => {
@@ -74,7 +75,12 @@ export function serializeEarningsHistory(history: EarningsHistory): string {
         return positions.get(position)!;
       }));
     }
-    return { ...day, signature: indices.get(signature)!, closeTimes: packTimes(closeTimes), dailyTimes: packTimes(dailyTimes) };
+    // A later sweep often advances all receipts by the same interval. Preserve
+    // exact per-symbol differences and leave the original v2 fields intact.
+    const offsets = (values?: number[], original?: number[]) => packTimes(values?.map((value, i) => value - (original?.[i] ?? 0)));
+    return { ...day, signature: indices.get(signature)!, closeTimes: packTimes(closeTimes), dailyTimes: packTimes(dailyTimes),
+      recheck: recheck && { observedAt: recheck.observedAt, closeOffsets: offsets(recheck.closeTimes, closeTimes),
+        dailyOffsets: offsets(recheck.dailyTimes, dailyTimes) } };
   });
   const packed: PackedHistory = { version: 2, positions: [...positions.keys()], signatures, days };
   const value = JSON.stringify(packed);
@@ -99,12 +105,16 @@ function unpackHistory(packed: PackedHistory): EarningsHistory {
       return positions[index];
     }).join("|");
   });
-  return { version: 1, days: days.map(({ signature, closeTimes, dailyTimes, ...day }) => {
+  return { version: 1, days: days.map(({ signature, closeTimes, dailyTimes, recheck, ...day }) => {
     if (!Number.isInteger(signature) || signature < 0 || signature >= resolved.length) invalid();
+    const quotes = unpackTimes(closeTimes, day.positions, day.observedAt);
+    const daily = unpackTimes(dailyTimes, day.positions, day.observedAt);
+    const restore = (offsets: number | string | undefined, original?: number[]) =>
+      unpackTimes(offsets, day.positions, recheck!.observedAt)?.map((offset, i) => (original?.[i] ?? 0) + offset);
     return {
-      ...day, signature: resolved[signature],
-      closeTimes: unpackTimes(closeTimes, day.positions, day.observedAt),
-      dailyTimes: unpackTimes(dailyTimes, day.positions, day.observedAt),
+      ...day, signature: resolved[signature], closeTimes: quotes, dailyTimes: daily,
+      recheck: recheck && { observedAt: recheck.observedAt,
+        closeTimes: restore(recheck.closeOffsets, quotes), dailyTimes: restore(recheck.dailyOffsets, daily) },
     };
   }) };
 }

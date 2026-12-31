@@ -40,13 +40,62 @@ function observedBar(date: string, [open, close, high, low, volume]: Prices, amo
   return { date, open, close, high, low, volume, amount, rawPriceDigits: "3/3/3/3" };
 }
 
+// usSKHU.AM, USD. Two independent responses from Tencent: kline/kline.day
+// (3 decimals) and usfqkline/get.qfqday (2 decimals), both through Dec 30.
+// An ordinary day array in the adjusted endpoint is never qfq evidence.
+function tencentGap(id: string, asOf: Date, current?: ReadonlyMap<string, USDailyRow>) {
+  const seen = "2026-12-31T05:44:43.000Z";
+  if (id !== "107.SKHU" || !(asOf.getTime() >= Date.parse(seen))) return;
+  const pair: [string, Prices, Prices][] = [
+    ["2026-11-20", [7.790, 5.900, 7.810, 5.750, 748604], [7.68, 5.81, 7.70, 5.67, 748604]],
+    ["2026-11-23", [8.590, 8.240, 8.680, 7.870, 1413089], [8.47, 8.12, 8.55, 7.76, 1413089]],
+  ];
+  const raw = new Map<string, USDailyRow>(), adjusted = new Map<string, USDailyRow>();
+  for (const [date, before, after] of pair) {
+    const bar = observedBar(date, before, before[1] * before[4]);
+    const fresh = current?.get(date);
+    if (current && (!fresh || fresh.date !== date || fresh.volume !== bar.volume || fresh.open !== bar.open
+      || fresh.close !== bar.close || fresh.high !== bar.high || fresh.low !== bar.low)) return;
+    raw.set(date, { ...bar, amountEstimated: true });
+    adjusted.set(date, { ...observedBar(date, after, after[1] * after[4]), amountEstimated: true, rawPriceDigits: "2/2/2/2" });
+  }
+  return { raw, adjusted, archivedAt: seen, basisThrough: "2026-12-30", provider: "腾讯" as const };
+}
+
+// Only these two adjacent sessions have matching volume across all feeds.
+// Robinhood regular OHLC and Stock Analysis split-adjusted OHLC are separate
+// observations. No split on record; Cboe 12/29 cash = 0. The provider's
+// dividend-adjusted close is separately checked. Never infer adjusted OHLC
+// from the unadjusted Tencent day response, or extrapolate to July.
+function neutralGap(id: string, asOf: Date, current?: ReadonlyMap<string, USDailyRow>) {
+  const seen = "2026-12-31T05:48:00.000Z";
+  if (id !== "107.AXTC" || !(asOf.getTime() >= Date.parse(seen))) return;
+  const pair: [string, Prices, Prices, number][] = [
+    ["2026-11-20", [2.5600, 2.2600, 2.7200, 2.2250, 19155], [2.56, 2.26, 2.72, 2.225, 19155], 2.26],
+    ["2026-11-23", [3.3600, 3.3500, 3.6700, 3.2800, 15049], [3.36, 3.35, 3.67, 3.28, 15049], 3.35],
+  ];
+  const raw = new Map<string, USDailyRow>(), adjusted = new Map<string, USDailyRow>();
+  for (const [date, regular, splitAdjusted, adjustedClose] of pair) {
+    const bar = observedBar(date, regular, regular[1] * regular[4]);
+    const other = observedBar(date, splitAdjusted, splitAdjusted[1] * splitAdjusted[4]);
+    const fresh = current?.get(date);
+    if (bar.close !== adjustedClose || other.close !== adjustedClose || (current && (!fresh || fresh.date !== date
+      || fresh.volume !== bar.volume || fresh.open !== bar.open || fresh.close !== bar.close
+      || fresh.high !== bar.high || fresh.low !== bar.low))) return;
+    raw.set(date, { ...bar, rawPriceDigits: "4/4/4/4", amountEstimated: true });
+    adjusted.set(date, { ...other, amountEstimated: true });
+  }
+  return { raw, adjusted, archivedAt: seen, basisThrough: "2026-12-30", provider: "Robinhood + Stock Analysis" as const };
+}
+
 // Only supplies paired evidence to confirmsUSGap. Never splice into a chart,
 // create a settlement, or infer a factor. Fresh raw evidence can veto a pair.
 export function archivedUSGapEvidence(
   id: string, asOf: Date, currentRaw?: ReadonlyMap<string, USDailyRow>,
 ): (USAdjustmentEvidence & { archivedAt: string }) | undefined {
   const rows = records.get(id);
-  if (!rows || !(asOf.getTime() >= Date.parse(archivedAt))) return;
+  if (!rows) return tencentGap(id, asOf, currentRaw) ?? neutralGap(id, asOf, currentRaw);
+  if (!(asOf.getTime() >= Date.parse(archivedAt))) return;
   const raw = new Map<string, USDailyRow>(), adjusted = new Map<string, USDailyRow>();
   for (const [date, before, after, amount] of rows) {
     const bar = observedBar(date, before, amount);
@@ -56,5 +105,5 @@ export function archivedUSGapEvidence(
     raw.set(date, bar);
     adjusted.set(date, observedBar(date, after, amount));
   }
-  return raw.size ? { raw, adjusted, archivedAt } : undefined;
+  return raw.size ? { raw, adjusted, archivedAt, basisThrough: "2026-12-28" } : undefined;
 }

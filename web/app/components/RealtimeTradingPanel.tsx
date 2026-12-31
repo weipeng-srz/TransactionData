@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import KlineViewportControls from "./KlineViewportControls";
 import {
   bindKlineWheelGuard,
+  cancelKlineDrag,
   getKlineWheelIntent,
   klineRangeLength,
   normalizeKlineRange,
@@ -289,7 +290,7 @@ export default function RealtimeTradingPanel({
             </div>}
             <div className="realtime-chart-footer">
               {series?.count ? <span>1 分钟 K 线 · {series.count} 根{market === "CN" && series.source ? ` · ${series.source}` : ""}</span> : null}
-              {series?.count ? <span>{market === "CN" ? "固定四小时交易轴 · 悬停、点按或方向键定位" : "普通滚轮滚页面 · Ctrl/⌘ + 滚轮缩放 · Shift + 滚轮/横拖平移"}</span> : null}
+              {series?.count ? <span>{market === "CN" ? "固定四小时交易轴 · 悬停、点按、横滑或方向键定位" : "普通滚轮滚页面 · Ctrl/⌘ + 滚轮缩放 · Shift + 滚轮/横拖平移"}</span> : null}
               {series?.count && clock && (minutesStale || issue || minuteStamp !== snapshot.fetchedAt)
                 ? <span>分钟采集 {clock.date} {clock.time} {market === "US" ? "美东时间" : "北京时间"}</span> : null}
               <span>{snapshot.source} · 报价获取 {formatFetchedAt(snapshot.fetchedAt, market)}</span>
@@ -367,7 +368,7 @@ function MinuteCandlestickChart({
   const [isDragging, setIsDragging] = useState(false);
   const fixedCnSession = market === "CN";
   useEffect(() => fixedCnSession ? undefined : bindKlineWheelGuard(canvasRef.current), [fixedCnSession]);
-  const priceDigits = !fixedCnSession && quote.price < 1 ? 4 : 3;
+  const priceDigits = fixedCnSession ? 3 : 4;
   // Seed EMA once from today's observed closes, before applying the US
   // viewport. Display-only observations must never feed the B/S analysis.
   const sessionEntries = useMemo<MinuteChartEntry[]>(() => {
@@ -709,10 +710,16 @@ function MinuteCandlestickChart({
     return { time: candles[index].time };
   };
 
-  const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
+  const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>, scrub = false) => {
     if (!visibleCandles.length) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const pointerX = (event.clientX - rect.left) * (size.width / Math.max(rect.width, 1));
+    if (scrub) {
+      // Follow the fixed time axis, including gaps, and read the bar's close under the finger.
+      const time = plot.timeAt(Math.max(plot.left, Math.min(pointerX, plot.left + plot.plotWidth)));
+      setHover(current => current?.time === time && current.pointerY == null ? current : { time });
+      return;
+    }
     const pointerY = (event.clientY - rect.top) * (size.height / Math.max(rect.height, 1));
     const localIndex = visibleEntries.reduce((closest, _entry, index) =>
       Math.abs(plot.x(index) - pointerX) < Math.abs(plot.x(closest) - pointerX) ? index : closest, 0);
@@ -771,10 +778,11 @@ function MinuteCandlestickChart({
         role="img"
         tabIndex={0}
         aria-label={fixedCnSession
-          ? `A股当前交易日固定四小时1分钟K线，09:30至11:30、13:00至15:00，最新价${quote.price.toFixed(priceDigits)}，涨跌幅${quote.changePct >= 0 ? "+" : ""}${quote.changePct.toFixed(2)}%，交易时段共${visibleCandles.length}根；尾盘竞价${closingAuction.status}，15点至16点盘后${postMarket.count}根；可悬停、点按或用左右方向键查看`
+          ? `A股当前交易日固定四小时1分钟K线，09:30至11:30、13:00至15:00，最新价${quote.price.toFixed(priceDigits)}，涨跌幅${quote.changePct >= 0 ? "+" : ""}${quote.changePct.toFixed(2)}%，交易时段共${visibleCandles.length}根；尾盘竞价${closingAuction.status}，15点至16点盘后${postMarket.count}根；可悬停、点按、横滑或用左右方向键查看`
           : `当前交易日1分钟K线，最新价${quote.price.toFixed(priceDigits)}，涨跌幅${quote.changePct >= 0 ? "+" : ""}${quote.changePct.toFixed(2)}%，共${candles.length}根，当前显示第${range.from + 1}至${range.to + 1}根；按住 Ctrl 或 Command 并滚轮缩放，Shift 加滚轮或横向拖动平移，也可用键盘操作`}
         style={{ touchAction: "pan-y pinch-zoom" }}
         onPointerDown={(event) => {
+          if (event.isPrimary === false || dragRef.current) return;
           if (event.pointerType === "mouse" && event.button !== 0) return;
           if (fixedCnSession) {
             if (event.pointerType === "touch") {
@@ -805,6 +813,7 @@ function MinuteCandlestickChart({
           }
         }}
         onPointerMove={(event) => {
+          if (dragRef.current ? dragRef.current.pointerId !== event.pointerId : event.pointerType === "touch") return;
           if (fixedCnSession) {
             if (dragRef.current?.pointerId === event.pointerId && dragRef.current.intent === "pending") {
               dragRef.current.intent = resolveKlineDragIntent(
@@ -813,11 +822,11 @@ function MinuteCandlestickChart({
               );
               return;
             }
-            if (event.pointerType !== "touch") handlePointerMove(event);
+            if (dragRef.current?.intent === "horizontal") handlePointerMove(event, true);
+            else if (event.pointerType !== "touch") handlePointerMove(event);
             return;
           }
           if (!dragRef.current || !visibleCandles.length) return handlePointerMove(event);
-          if (dragRef.current.pointerId !== event.pointerId) return;
           if (dragRef.current.intent === "pending") {
             dragRef.current.intent = resolveKlineDragIntent(
               event.clientX - dragRef.current.x,
@@ -836,10 +845,12 @@ function MinuteCandlestickChart({
           setRange(panKlineRange(dragRef.current.range, candles.length, delta));
         }}
         onPointerUp={(event) => {
+          if (fixedCnSession && !dragRef.current && event.pointerType !== "touch") return handlePointerMove(event);
+          if (dragRef.current?.pointerId !== event.pointerId) return;
           if (fixedCnSession) {
             const gesture = dragRef.current;
             dragRef.current = null;
-            if (event.pointerType !== "touch" || gesture?.intent === "pending") handlePointerMove(event);
+            if (gesture.intent !== "vertical") handlePointerMove(event, gesture.intent === "horizontal");
             return;
           }
           const gesture = dragRef.current;
@@ -848,8 +859,8 @@ function MinuteCandlestickChart({
           if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
           if (event.pointerType !== "touch" || gesture?.intent === "pending") handlePointerMove(event);
         }}
-        onPointerCancel={() => { dragRef.current = null; setIsDragging(false); }}
-        onLostPointerCapture={() => { dragRef.current = null; setIsDragging(false); }}
+        onPointerCancel={(event) => cancelKlineDrag(event.pointerId, dragRef, setIsDragging)}
+        onLostPointerCapture={(event) => cancelKlineDrag(event.pointerId, dragRef, setIsDragging)}
         onPointerLeave={(event) => { if (event.pointerType !== "touch" && !dragRef.current) setHover(null); }}
         onBlur={() => setHover(null)}
         onWheel={(event) => {
@@ -1067,7 +1078,7 @@ function summarizeMinuteWindow(candles: RealtimeMinuteCandle[]) {
 }
 
 function quotePrice(value: number, market: StockMarket) {
-  return Number.isFinite(value) && value > 0 ? value.toFixed(market === "US" && value < 1 ? 4 : 3) : "—";
+  return Number.isFinite(value) && value > 0 ? value.toFixed(market === "US" && (value < 1 || Number(value.toFixed(3)) !== value) ? 4 : 3) : "—";
 }
 
 function RealtimeMetric({ label, value, unit }: { label: string; value: string; unit?: string }) {

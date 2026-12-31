@@ -1,0 +1,46 @@
+.study {
+  min-width: 0;
+  border-top: 1px solid var(--apple-border);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.study summary {
+  min-height: 44px;
+  padding-block: 11px;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--apple-accent);
+  cursor: pointer;
+}
+.values {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(76px, 1fr));
+  gap: 8px;
+  margin: 8px 0;
+  font-variant-numeric: tabular-nums;
+}
+.values dd { margin: 0; font-size: 15px; font-weight: 600; }
+.values dt, .description { color: var(--apple-secondary); }
+.study .description { margin: 6px 0 10px; }
+.controls { display: flex; align-items: center; flex-wrap: wrap; gap: 0 16px; }
+.controls label { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; }
+.periods { display: inline-flex; gap: 4px; padding-block: 4px; }
+.periods button {
+  min-height: 40px;
+  min-width: 52px;
+  border-radius: 8px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--apple-border);
+  cursor: pointer;
+}
+.periods button[aria-pressed="true"] {
+  border-color: var(--apple-accent);
+  color: var(--apple-accent);
+  background: color-mix(in srgb, var(--apple-accent) 10%, transparent);
+  font-weight: 650;
+}
+.controls input { flex: none; width: 16px; height: 16px; }
+.scroll { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; font-variant-numeric: tabular-nums; }
+.scroll :is(th, td) { white-space: nowrap; }

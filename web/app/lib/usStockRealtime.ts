@@ -8,6 +8,7 @@ import { equitySessionClose, equitySessionLabel, previousEquitySessions } from "
 import { cancelledUSPrint, extendedQuote } from "./usMinuteSession.ts";
 import { crossCheckUSQuote } from "./usQuoteCrossCheck.ts";
 import { exchangeClock } from "./quoteEvidence.ts";
+import { dailyReviewSession } from "./holdingDailyLevels.ts";
 
 const quoteEndpoint = "https://hq.sinajs.cn/list=gb_";
 const maxResponseBytes = 512 * 1024;
@@ -93,21 +94,50 @@ async function fetchUSRealtimeSnapshotInternal(code: string, signal?: AbortSigna
   const budget = createRequestDeadline(signal, 10_000);
   const deadline = createRequestDeadline(budget.signal, 6_000);
   try {
-    const quote = await deadline.run(async () => {
-      const quoteSymbol = code.toLowerCase().replaceAll(".", "$");
-      const response = await fetch(`${quoteEndpoint}${quoteSymbol}`, {
-        cache: "no-store",
-        headers: {
-          Accept: "*/*",
-          Referer: "https://finance.sina.com.cn/stock/usstock/",
-          "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)",
-        },
-        signal: deadline.signal,
-      });
+    const quoteSymbol = code.toLowerCase().replaceAll(".", "$");
+    const request = (signal: AbortSignal) => fetch(quoteEndpoint + quoteSymbol, {
+      cache: "no-store", signal,
+      headers: {
+        Accept: "*/*",
+        Referer: "https://finance.sina.com.cn/stock/usstock/",
+        "User-Agent": "Mozilla/5.0 (compatible; TrendSight/2.0)",
+      },
+    });
+    const read = (received?: Response) => deadline.run(async () => {
+      const response = received ?? await request(deadline.signal);
       if (!providerOk(response)) throw new Error(`HTTP ${response.status}`);
       const body = await readProviderText(response, maxResponseBytes, deadline.signal, "gbk");
       return parseUSQuoteResponse(body, code);
     });
+    // One retry slot within the original 6s. The 3s timer covers headers only.
+    const first = createRequestDeadline(deadline.signal, 3_000);
+    let response: Response | undefined;
+    try {
+      response = await first.run(() => request(AbortSignal.any([first.signal, deadline.signal])));
+    } catch (error) {
+      deadline.signal.throwIfAborted();
+      if (!(error instanceof TypeError) && first.signal.reason?.name !== "TimeoutError") throw error;
+    } finally {
+      first.dispose();
+    }
+    let quote = await read(response);
+    const captured = new Date(quote.fetchedAt);
+    const session = dailyReviewSession("US", captured);
+    if (response && session && (!quote.time || quote.date !== session.date)) {
+      const delayed = newYorkExchangeClock(new Date(+captured - 20 * 60_000));
+      if (delayed.date + delayed.time >= session.date + session.closeTime) {
+        // Never promote an unstamped print, extended quote or daily bar to a close.
+        // A failed correction keeps the original observation and its capture time.
+        try {
+          const next = await read();
+          if (next.date === session.date && next.time === session.closeTime && next.fetchedAt >= quote.fetchedAt
+            && next.open > 0 && next.high > 0 && next.low > 0 && next.volume > 0
+            && dailyReviewSession("US", new Date(next.fetchedAt))?.date === session.date) quote = next;
+        } catch {
+          budget.signal.throwIfAborted();
+        }
+      }
+    }
     deadline.dispose();
     return { ...quote, crossCheck: await crossCheckUSQuote(quote, budget.signal) };
   } catch (quoteReason) {
@@ -139,13 +169,15 @@ async function fallbackFromDaily(code: string, signal?: AbortSignal): Promise<Re
   if (!previous || previous.date !== previousEquitySessions("US", latest.date, 1)[0]) throw new Error("日 K 缺少前一交易日收盘价");
   if (invalidDate && invalidDate >= previous.date) throw new Error("美股日 K 价量异常：" + invalidDate);
   const previousClose = previous.close;
-  const closed = latest.date < newYorkExchangeClock(captured).date;
+  const session = dailyReviewSession("US", captured);
+  const current = session?.date === latest.date;
+  const closed = current && latest.date < session.localDate;
   return {
     code,
     name,
     date: latest.date,
     time: "",
-    marketStatus: closed ? "最近收盘" : "日 K 备用",
+    marketStatus: !current ? "日 K 备用（交易日待更新）" : closed ? "最近收盘" : "日 K 备用",
     price: latest.close,
     previousClose,
     open: latest.open,

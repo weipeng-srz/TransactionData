@@ -296,7 +296,8 @@ export default function ReviewWorkspace() {
     (!date || item.date === date) && (!fromDate || item.date >= fromDate) && (!toDate || item.date <= toDate) &&
     (!dueOnly || dueNow(item)) &&
     (!query || [item.title, item.code, item.name, item.setup, item.thesis, item.lesson, item.nextAction, ...item.tags, ...item.mistakes]
-      .some((value) => value.toLowerCase().includes(query)))
+      .some((value) => value.toLowerCase().includes(query))
+      || item.followUps?.some(({ result }) => result.toLowerCase().includes(query)))
   );
   const trades = matching.filter((item) => item.kind === "trade").length;
   const kindCounts = { all: matching.length, trade: trades, observation: matching.length - trades };
@@ -453,7 +454,9 @@ export default function ReviewWorkspace() {
       assertUnchanged(`strategy:${strategy.id}`, current, base, next);
       return { ...latest, strategies: [next, ...latest.strategies.filter((item) => item.id !== strategy.id)] };
     });
-    if (saved) setNotice("策略已保存。下一篇复盘可直接载入策略与规则，历史名称与检查快照保持不变。");
+    if (saved) setNotice(strategy.status === "archived"
+      ? "策略已停用。历史复盘与规则关联仍然保留。"
+      : "策略已保存。下一篇复盘可直接载入策略与规则，历史名称与检查快照保持不变。");
     return saved;
   }
   async function removeEntry(item: ReviewEntry) {
@@ -618,8 +621,9 @@ export default function ReviewWorkspace() {
                 }} />
               </div>
               <details className={styles.guide}>
-                <summary>复盘时可以问自己</summary>
+                <summary>复盘指南</summary>
                 <ol><li>当时为什么操作？</li><li>遵守了哪些规则？</li><li>下次具体做什么？</li></ol>
+                <p>设置复核日期后，可在「到期复核」回看原计划。</p>
               </details>
             </aside>
             <section ref={journalResults} className={styles.records} id="journal-results" tabIndex={-1} aria-label="历史复盘记录">
@@ -649,7 +653,7 @@ export default function ReviewWorkspace() {
                 </div>
               </div>}
               {hasStockCodes && <details className={styles.guide}>
-                <summary>操作后涨跌与交易盈亏的区别</summary>
+                <summary>涨跌与盈亏怎么算</summary>
                 <p>操作后涨跌按标的原币种、未复权价格比较最新价和操作价。它不含分红或费用，拆股和除权会影响可比性。</p>
                 <p>已实现净盈亏取自手填的成交和费用。草稿及未平仓交易暂不计入。</p>
               </details>}
@@ -666,7 +670,7 @@ export default function ReviewWorkspace() {
                     </g>
                   </svg>}
                   <h3>{firstVisit ? "从第一篇复盘开始" : "没有符合条件的复盘"}</h3>
-                  <p>{firstVisit ? "记下当时的判断，或补录一笔成交。设置复核日期后，可以从「到期复核」回看原计划。" : "调整筛选条件，或选择另一个日期。"}</p>
+                  {!firstVisit && <p>调整筛选条件，或选择另一个日期。</p>}
                   {!firstVisit ? <button className={styles.primary} onClick={resetFilters}>查看全部复盘</button>
                     : <button disabled={blocked || saving} className={styles.primary} onClick={() => openEntry()}>记录一次交易或观察</button>}
                 </div> : <div className={styles.recordList}>{visibleEntries.map((item) => {
@@ -678,11 +682,14 @@ export default function ReviewWorkspace() {
                 return <article key={item.id} className={styles.record}>
                   <header><div className={styles.recordDate}><time>{item.date}</time><span data-complete={item.status === "complete"}>{item.status === "complete" ? "已完成" : "草稿"}</span>{dueNow(item) && <span>待复核</span>}</div><div className={styles.rowActions}><button aria-label={`编辑${item.title || "未命名复盘"}`} onClick={() => openEntry(item)}>编辑</button><button aria-label={`删除${item.title || "未命名复盘"}`} onClick={() => removeEntry(item)}>删除</button></div></header>
                   <h3><button onClick={() => openEntry(item)}>{item.title || "未命名复盘"}</button></h3>
-                  <p className={styles.identity}>
+                  <div className={styles.identity}>
                     {item.code && <a href={`/?stock=${encodeURIComponent(item.market === "US" ? `US:${item.code}` : item.code)}`}>{item.name || item.code} <span>{item.name && `${item.code} · `}{item.market === "US" ? "美股" : "A 股"} ↗</span></a>}
-                    <span>{!item.code && item.kind === "observation" ? "市场观察" : operationLabels[item.operation]}</span>
+                    {item.code ? <span>{operationLabels[item.operation]}</span> : <details className={styles.trackingGuide}>
+                      <summary>{item.kind === "observation" ? "市场观察" : operationLabels[item.operation]}</summary>
+                      <p>填写标的与操作时价格后可跟踪涨跌。</p>
+                    </details>}
                     {item.setup && <span>{item.setup}</span>}
-                  </p>
+                  </div>
                   {(item.code || item.kind === "trade" || item.operationPrice != null) && <div className={styles.priceStrip}>
                     <div><span>{item.quoteTime ? "观察参考价" : "操作时价格"}</span><strong>{money(item.operationPrice, item.market)}</strong></div>
                     <div><span>{quote?.stale ? "上次行情价" : "最新行情价"}</span><strong>{money(quote?.price ?? null, item.market)}</strong></div>
@@ -693,7 +700,7 @@ export default function ReviewWorkspace() {
                       <small>{group === "closed" ? "按手动录入成交计算" : group === "draft" ? "草稿 · 未计入统计" : tradeGroupLabels[group]}</small>
                     </div>}
                   </div>}
-                  <p className={styles.quoteTime}>{item.quoteTime && <span>观察报价 · {item.quoteTime}</span>}{quote ? `${quote.stale ? "上次行情" : "行情时点"} · ${quote.updatedAt || "数据源未提供"}${!comparable ? " · 行情时点不足或原观察报价过期，暂不计算涨跌" : ""}` : item.code ? quotesLoading ? "正在获取最新行情…" : "暂无可用行情，可稍后刷新" : "填写标的与操作时价格后可跟踪涨跌"}</p>
+                  {(item.code || item.quoteTime || quote) && <p className={styles.quoteTime}>{item.quoteTime && <span>观察报价 · {item.quoteTime}</span>}{quote ? `${quote.stale ? "上次行情" : "行情时点"} · ${quote.updatedAt || "数据源未提供"}${!comparable ? " · 行情时点不足或原观察报价过期，暂不计算涨跌" : ""}` : item.code && (quotesLoading ? "正在获取最新行情…" : "暂无可用行情，可稍后刷新")}</p>}
                   {item.thesis && item.thesis !== item.title && <details className={styles.thesis}><summary>{item.kind === "observation" ? "观察依据" : "决策依据"}</summary><p>{item.thesis}</p></details>}
                   {item.lesson && (item.lesson.length > 120 || item.lesson.includes("\n")
                     ? <details className={styles.thesis}><summary>核心经验</summary><p>{item.lesson}</p></details>
@@ -726,7 +733,7 @@ export default function ReviewWorkspace() {
       <WorkspacePanel id="review" view="rules" active={view}>
         <div className={styles.sectionHeading}><h2>交易规则</h2><button disabled={!ready || blocked || saving} className={styles.primary} onClick={() => { if (rule && !window.confirm("放弃当前规则编辑并新建？")) return; setRule(createTradingRule()); setBaseRule(""); setRuleErrors([]); setReturnToEntry(false); }}>＋ 新建规则</button></div>
 
-        {!state.rules.length && !rule && <div className={styles.empty}><h3>还没有交易规则</h3><p>点击「新建规则」，或在复盘结论中点击「提炼交易规则」保留来源记录。</p></div>}
+        {!state.rules.length && !rule && <div className={styles.empty}><h3>还没有交易规则</h3><p>从复盘结论中提炼规则，可保留来源记录。</p></div>}
         {view === "rules" && state.rules.length > 0 && <div className={styles.ruleFilters}>
           <label>搜索规则<input type="search" placeholder="名称、类别、条件或动作" value={ruleQuery} onChange={(event) => setRuleQuery(event.target.value)} /></label>
           <label>规则状态<AppSelect value={ruleFilter} onChange={(event) => setRuleFilter(event.target.value as typeof ruleFilter)}>
@@ -766,7 +773,7 @@ export default function ReviewWorkspace() {
       </ReviewDialog>
       <ReviewDialog open={Boolean(entry) && !rule} title={entry?.code && !quickStart ? `${editorTitle} · ${entry.market === "US" ? "美股" : "A 股"} ${entry.code}` : editorTitle} onClose={closeEntry} busy={saving}>
         {entry && <div className={styles.editor}>
-          <p className={draftError ? styles.error : styles.draftStatus} role="status">{saving ? "正在保存到个人数据库…" : draftError || (quickStart ? "选择记录方式后，编辑内容会自动暂存到你的账户" : !hasTagInput && JSON.stringify(entry) === baseEntry ? "本条记录已保存" : draftSaved ? "编辑草稿已保存 · 提交后进入历史记录" : "编辑内容将自动暂存到你的账户")}</p>
+          <p className={draftError ? styles.error : styles.draftStatus} role="status">{saving ? "正在保存到个人数据库…" : draftError || (quickStart ? "选择后自动暂存到账户" : !hasTagInput && JSON.stringify(entry) === baseEntry ? "本条记录已保存" : draftSaved ? "编辑草稿已保存 · 提交后进入历史记录" : "编辑内容将自动暂存到账户")}</p>
           {error && <p ref={saveError} className={styles.error} role="alert">{error}</p>}
           <AccountConflicts />
           {changedElsewhere && <details className={styles.followUp}>

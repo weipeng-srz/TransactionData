@@ -139,6 +139,41 @@ test("the trailing detail button opens the same security from both list views", 
   }
 });
 
+test("removing a watchlist row moves lost focus to a safe neighbor or the list only after removal", t => {
+  const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : node?.props ? [node, ...nodes(node.props.children)] : [];
+  const row = PortfolioStockList({ ...props, view: "watchlist" }).props.children[1][0];
+  const remove = nodes(row.type(row.props)).find(node => node.props.title === "移除自选");
+  const focused = [];
+  const list = { isConnected: true, querySelector: () => null, focus: () => focused.push("list") };
+  const adjacent = {
+    isConnected: true,
+    querySelector: selector => selector === ".stockIdentity" ? { focus: () => focused.push("stock") } : null,
+  };
+  const article = { isConnected: true, closest: () => list, nextElementSibling: adjacent };
+  const body = {};
+  let frame;
+  sandbox.document = { body, activeElement: body };
+  sandbox.window = { requestAnimationFrame: callback => { frame = callback; } };
+  t.after(() => { delete sandbox.document; delete sandbox.window; });
+  const click = () => remove.props.onClick({ currentTarget: { closest: () => article } });
+
+  click();
+  frame(); // Rejected write, original row still mounted.
+  assert.deepEqual(focused, []);
+  click();
+  article.isConnected = false;
+  frame();
+  assert.deepEqual(focused, ["stock"]);
+  article.nextElementSibling = null;
+  click();
+  frame();
+  assert.deepEqual(focused, ["stock", "list"]);
+  click();
+  sandbox.document.activeElement = {};
+  frame();
+  assert.deepEqual(focused, ["stock", "list"]);
+});
+
 test("a usable quote with failed daily history exposes a scoped retry and marks provisional earnings", t => {
   // Before the US open, minutes are not yet due and there is nothing to retry.
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse(quote.date + "T20:10:00Z") });

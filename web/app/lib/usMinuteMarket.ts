@@ -246,8 +246,14 @@ export function explainSinaZeros(body: string, code: string, primary: USMinuteRe
   const slots = [row.first_min.slice(3), ...row.other_min];
   const bars = new Map(primary.candles.map(bar => [bar.time, bar]));
   const last = primary.candles.at(-1)?.time;
-  const through = last && usMinuteOffset(primary.date, last);
-  if (!through || slots.length < through || bars.size < 2) return primary;
+  const endOfBars = last && usMinuteOffset(primary.date, last);
+  if (!endOfBars || slots.length < endOfBars || bars.size < 2) return primary;
+  // After the close, explicit zero-volume intervals can also explain the
+  // trailing gap. Never use the extra close slot or future placeholders.
+  const clock = exchangeClock("US", new Date(primary.fetchedAt));
+  const close = nextUSClose(primary.date);
+  const closed = close && primary.date + " " + close + ":00" <= clock.date + " " + clock.time;
+  const through = closed ? Math.min(slots.length, usMinuteOffset(primary.date, close)!) : endOfBars;
   const zero = new Set(primary.noTradeMinutes);
   const before = zero.size;
   let matches = 0, volumeDiff = 0;
@@ -315,7 +321,7 @@ export async function loadUSMinutes(code: string, signal: AbortSignal, quote?: P
       ...snapshot, minuteCandles: last.candles, minuteStatus: "ready", minuteFetchedAt: last.fetchedAt, minuteSource: last.source,
     }, "US"))) break;
   }
-  if (last?.source === usMinuteSources.sina && last.candles.length >= 2 && hasMinuteGap(last.candles, "US")) {
+  if (last?.source === usMinuteSources.sina && last.candles.length >= 2 && needsMinuteBackup(last)) {
     last = await checkSinaZeros(code, last, signal);
     signal.throwIfAborted();
   }

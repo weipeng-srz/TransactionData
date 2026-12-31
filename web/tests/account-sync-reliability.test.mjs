@@ -306,3 +306,48 @@ test("a missing or empty mutation id cannot confirm a newer deletion", async () 
     assert.deepEqual(client.getConfirmedEntry(key), original);
   }
 });
+
+test("two tabs selecting the same workbench mode accept the newer verified row without overwriting it", async () => {
+  const mode = "ticklens.view-mode.v1";
+  const latest = { key: mode, value: "pro", revision: 3, mutationId: "other-tab" };
+  const writes = [];
+  const client = createAccountStorageClient(async (path, init) => {
+    if (init.method !== "PUT") return path.includes("key=") ? rows(latest) : rows();
+    const input = JSON.parse(init.body);
+    writes.push(input);
+    if (writes.length > 1) return acknowledged(input);
+    return Response.json({ code: "ACCOUNT_DATA_CONFLICT", error: "版本冲突" }, { status: 409 });
+  });
+  await client.hydrate(userId);
+  client.storage.setItem(mode, "pro");
+  await client.flushKey(mode);
+  assert.equal(writes.length, 1);
+  assert.deepEqual(client.getConfirmedEntry(mode), latest);
+  assert.equal(client.isPending(mode), false);
+  client.storage.setItem(mode, "basic");
+  await client.flushKey(mode);
+  assert.equal(writes[1].revision, 3);
+});
+
+test("a differing server preference or newer local edit stays pending on conflict", async () => {
+  const mode = "ticklens.view-mode.v1";
+  for (const edited of [true, false]) {
+    let writes = 0;
+    const client = createAccountStorageClient(async (path, init) => {
+      if (init.method === "PUT") {
+        writes++;
+        return Response.json({ code: "ACCOUNT_DATA_CONFLICT", error: "版本冲突" }, { status: 409 });
+      }
+      if (!path.includes("key=")) return rows();
+      if (edited) client.storage.setItem(mode, "basic");
+      return rows({ key: mode, value: edited ? "pro" : "basic", revision: 2, mutationId: "other" });
+    });
+    await client.hydrate(userId);
+    client.storage.setItem(mode, "pro");
+    await assert.rejects(client.flushKey(mode), /版本冲突/);
+    assert.equal(client.storage.getItem(mode), edited ? "basic" : "pro");
+    assert.equal(client.isPending(mode), true);
+    assert.equal(client.listKeys()[0].conflict, true);
+    assert.equal(writes, 1);
+  }
+});

@@ -135,6 +135,40 @@ function correctedDaily(fetchedAt, close, updatedAt = fetchedAt) {
   } });
 }
 
+test("same-value receipts guard both feed clocks without replacing the amount, version or observation time", () => {
+  const initial = save(empty, { [code]: quote(first, "matched") }, first);
+  const checked = save(initial, { [code]: quote(latest, "matched") }, latest);
+  assert.deepEqual(checked.days[0], { ...initial.days[0], recheck: {
+    observedAt: new Date(latest).toISOString(), closeTimes: [Date.parse(latest)],
+  } });
+  const next = reload(save(checked, { [code]: correctedDaily(latest, 11) }, latest));
+  const proof = { observedAt: new Date(latest).toISOString(), closeTimes: [Date.parse(latest)], dailyTimes: [Date.parse(latest)] };
+  assert.deepEqual(next.days[0], { ...initial.days[0], recheck: proof });
+  for (const row of [quote(later, "conflict"), correctedDaily(latest, 10.9, later),
+    correctedDaily(later, 10.9, latest), correctedDaily(latest, 11), quote(first, "matched")]) {
+    assert.equal(save(next, { [code]: row }, weekend), next);
+  }
+  const withdrawn = save(next, { [code]: quote(weekend, "conflict") }, weekend);
+  assert.equal(withdrawn.days[0].profit, null);
+  assert.equal(withdrawn.days[0].recheck, undefined);
+  assert.deepEqual(withdrawn.days[0].dailyTimes, proof.dailyTimes);
+  assert.deepEqual(withdrawn.days[0].corrections, [{ version: 1, profit: 100, observedAt: initial.days[0].observedAt }]);
+  assert.deepEqual(reload(withdrawn), withdrawn);
+});
+
+test("the same close cannot advance receipts with a retained quote or a different book revision", () => {
+  const record = (history, at, revision, patch) => recordPortfolioEarnings(history, holdings,
+    reviewPortfolioPrices({ [code]: quote(at, "matched", patch) }, holdings, new Date(at)), new Date(at), revision);
+  const initial = record(empty, first, 8);
+  assert.equal(record(initial, latest, 9), initial);
+  assert.equal(record(initial, latest, 8, { retainedClose: { at: first } }), initial);
+  const fresh = record(initial, latest, 8);
+  assert.equal(fresh.days[0].holdingsRevision, 8);
+  assert.equal(fresh.days[0].closeVersion, 1);
+  assert.equal(fresh.days[0].observedAt, initial.days[0].observedAt);
+  assert.equal(record(fresh, latest, 8), fresh);
+});
+
 test("first raw-close conflict on Friday, Saturday or Monday before open removes the same 100 CNY", () => {
   const start = save(empty, { [code]: quote(first) }, first);
   for (const at of [later, weekend, "2026-12-28T01:00:00Z"]) {

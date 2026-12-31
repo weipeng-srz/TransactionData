@@ -1,5 +1,6 @@
 import { validMarketDay, validMarketTime } from "./cnMarketValidation.ts";
 import { benchmarkSignalBars } from "./dailyFinality.ts";
+import type { DailySignalInputs } from "./dailySignalInputs.ts";
 import { equitySessionClose } from "./equitySessions.ts";
 import type { HoldingDailyHistory } from "./holdingDailyLevels.ts";
 import { calculateIndicators, type Candle, type ParsedDataset } from "./market.ts";
@@ -9,7 +10,8 @@ import { cnStockCodePattern, usStockSymbolPattern, type StockMarket } from "./se
 
 // Bump the engine revision when the guide rules, cost or execution model changes.
 // Only the normalized market inputs used by this study leave the page.
-const format = "trendsight-daily-bs-v1";
+const legacyFormat = "trendsight-daily-bs-v1";
+const format = "trendsight-daily-bs-v2";
 export const researchFileLimit = 3 * 1024 * 1024;
 export const dailyStudyPeriods = [5, 10, 20];
 export const dailyStudyExecution = {
@@ -35,12 +37,13 @@ export type DailyStudy = Identity & {
   result: SignalBacktest;
 };
 
-type Bar = Pick<Candle, "date" | "open" | "high" | "low" | "close" | "volume" | "amount" | "adjustedAmount"> & {
+type Bar = Pick<Candle, "date" | "open" | "high" | "low" | "close" | "volume" | "amount" | "adjustedAmount"> & DailySignalInputs & {
   factor: number | null;
   raw: [number, number, number, number] | null;
 };
 type Series = {
   code: string; source: string; priceBasis: string; adjustmentSource: string; amountBasis: string;
+  adjustmentEvidence?: string;
   observedAt: string; receivedAt: string; bars: Bar[];
 };
 type Inputs = Identity & {
@@ -54,11 +57,23 @@ type Inputs = Identity & {
   benchmarkRequestedAt: string;
   parameters: typeof dailyStudyExecution & {
     ruleVersion: DailyStudy["rule"]; roundTripCostPct: number; periods: number[];
+    maxParticipationPct?: number | null;
   };
 };
 type StudyResult = { backtest: SignalBacktest; signals: Array<{ date: string; direction: string; score: number }> };
 type StudyBody = { format: string; inputs: Inputs; result: StudyResult };
 export type ResearchVersion = StudyBody & { id: string; savedAt: string; sha256: string };
+
+// Keep an explicit whitelist: uploaded files and live candles may have other,
+// non-market fields. V1 never supplied any of these inputs.
+function signalFields(bar: DailySignalInputs): DailySignalInputs {
+  return {
+    ...(bar.splitRatio !== undefined && { splitRatio: bar.splitRatio }),
+    ...(bar.rawClose !== undefined && { rawClose: bar.rawClose }),
+    ...(bar.amountEstimated && { amountEstimated: true }),
+    ...(bar.amountOutOfRange && { amountOutOfRange: true }),
+  };
+}
 
 function freezeSeries(
   dataset: ParsedDataset | undefined, bars: Candle[], code: string,
@@ -67,12 +82,15 @@ function freezeSeries(
   return {
     code, source, observedAt, receivedAt, priceBasis: dataset?.priceBasis ?? "",
     adjustmentSource: dataset?.adjustmentSource ?? "", amountBasis: dataset?.amountBasis ?? "",
-    bars: bars.map(({ date, open, high, low, close, volume, amount, adjustedAmount }) => {
+    adjustmentEvidence: dataset?.adjustmentEvidence ?? "",
+    bars: bars.map(bar => {
+      const { date, open, high, low, close, volume, amount, adjustedAmount } = bar;
       const raw = history?.priceBasis === "不复权" && history.bars.get(date);
       return {
         date, open, high, low, close, volume, amount, adjustedAmount,
         factor: dataset?.dailyContexts[date]?.adjustmentFactor ?? null,
         raw: raw ? [raw.open, raw.high, raw.low, raw.close] : null,
+        ...signalFields(bar),
       };
     }),
   };
@@ -107,9 +125,10 @@ function prices(values: number[]) {
     && low <= Math.min(open, close) && high >= Math.max(open, close);
 }
 
-function validateSeries(s: Series, market: StockMarket, max: number, benchmark: boolean) {
+function validateSeries(s: Series, market: StockMarket, max: number, benchmark: boolean, legacy: boolean) {
   const symbol = market === "CN" ? cnStockCodePattern : usStockSymbolPattern;
-  requireValue(shape(s, "code source observedAt receivedAt priceBasis adjustmentSource amountBasis bars")
+  requireValue(shape(s, "code source observedAt receivedAt priceBasis adjustmentSource amountBasis bars" + (legacy ? "" : " adjustmentEvidence"))
+    && (legacy || text(s.adjustmentEvidence))
     && [s.code, s.source, s.observedAt, s.receivedAt, s.priceBasis, s.adjustmentSource, s.amountBasis].every(text)
     && symbol.test(s.code) && Array.isArray(s.bars) && s.bars.length <= 2000, "行情版本结构或证券代码无效");
   if (benchmark && !s.bars.length && !s.receivedAt && !s.observedAt) return;
@@ -119,14 +138,20 @@ function validateSeries(s: Series, market: StockMarket, max: number, benchmark: 
   const receipt = exchangeClock(market, new Date(s.receivedAt));
   let prior = "";
   for (const row of s.bars) {
-    requireValue(shape(row, "date open high low close volume amount adjustedAmount factor raw")
+    const extra = legacy || !row ? "" : Object.keys(signalFields(row)).map(key => " " + key).join("");
+    requireValue(shape(row, "date open high low close volume amount adjustedAmount factor raw" + extra)
       && text(row.date) && validMarketDay(row.date) && row.date > prior && row.date <= receipt.date
       && prices([row.open, row.high, row.low, row.close])
       && [row.volume, row.amount, row.adjustedAmount].every(v => Number.isFinite(v) && v >= 0 && v < 1e30)
       && (row.factor === null || (Number.isFinite(row.factor) && row.factor > 0))
-      && (row.raw === null || (Array.isArray(row.raw) && prices(row.raw))), "日 K 日期、顺序、量价或复权数据无效");
+      && (row.splitRatio === undefined || (market === "US" && Number.isFinite(row.splitRatio) && row.splitRatio > 0 && row.splitRatio !== 1))
+      && (row.rawClose === undefined || (Number.isFinite(row.rawClose) && row.rawClose > 0 && row.rawClose < 1e15))
+      && (row.amountEstimated === undefined || row.amountEstimated === true)
+      && (row.amountOutOfRange === undefined || (market === "US" && row.amountOutOfRange === true && !row.amountEstimated && row.rawClose))
+      && (row.raw === null || (Array.isArray(row.raw) && prices(row.raw)
+        && (row.rawClose === undefined || row.rawClose === row.raw[3]))), "日 K 日期、顺序、量价或复权数据无效");
     const close = equitySessionClose(market, row.date);
-    requireValue(benchmark || close !== null, "个股包含已知休市日");
+    requireValue(close !== null, benchmark ? "基准包含已知休市日" : "个股包含已知休市日");
     if (close) requireValue(row.date + " " + close <= (s.observedAt || receipt.date + " " + receipt.time), "日 K 早于收盘时刻采集");
     prior = row.date;
   }
@@ -153,22 +178,27 @@ function validateCloseProof(proof: Inputs["closeProof"], market: StockMarket, en
   }
 }
 
-function validateInputs(input: Inputs, security: Identity, max: number) {
+function validateInputs(input: Inputs, security: Identity, max: number, legacy = false) {
   requireValue(shape(input, "market code name currency daily cachedAt excludedDate closeProof benchmark benchmarkRequestedAt parameters")
     && text(input.name) && text(input.excludedDate) && text(input.cachedAt) && text(input.benchmarkRequestedAt), "版本字段不完整");
   const { market, code, daily, benchmark, parameters, closeProof, excludedDate } = input;
   requireValue(code === security.code && market === security.market && daily?.code === code
     && input.currency === (market === "US" ? "USD" : "CNY"), "版本与当前证券、市场或币种不匹配，请先切换到对应证券");
-  requireValue(shape(parameters, "ruleVersion roundTripCostPct periods costModel positionValue exitRule recentWindowPeriods")
+  const cap = parameters?.maxParticipationPct;
+  requireValue(shape(parameters, "ruleVersion roundTripCostPct periods costModel positionValue exitRule recentWindowPeriods"
+    + (legacy ? "" : " maxParticipationPct"))
+    && (legacy || cap === null || (cap !== undefined && Number.isFinite(cap) && cap >= 0 && cap <= 100))
     && ["stable", "v2", "v3"].includes(parameters.ruleVersion)
     && Number.isFinite(parameters.roundTripCostPct) && parameters.roundTripCostPct >= 0 && parameters.roundTripCostPct <= 5
     && JSON.stringify(parameters.periods) === JSON.stringify(dailyStudyPeriods)
     && Object.entries(dailyStudyExecution).every(([k, v]) => parameters[k as keyof typeof dailyStudyExecution] === v),
   "回测规则、观察期或费用参数不受支持");
-  validateSeries(daily, market, max, false);
-  validateSeries(benchmark, market, max, true);
+  validateSeries(daily, market, max, false, legacy);
+  validateSeries(benchmark, market, max, true, legacy);
   const end = daily.bars.at(-1)!.date;
-  requireValue(!excludedDate || (validMarketDay(excludedDate) && excludedDate > end), "未定稿截断日期无效");
+  // A live candle may arrive after the historical series, but never after the archive.
+  requireValue(!excludedDate || (validMarketDay(excludedDate) && equitySessionClose(market, excludedDate) !== null && excludedDate > end
+    && excludedDate <= exchangeClock(market, new Date(max)).date), "未定稿截断日期无效");
   requireValue(!input.cachedAt || input.cachedAt === daily.receivedAt, "缓存时刻与原始接收时刻不符");
   requireValue(benchmark.receivedAt ? stamp(input.benchmarkRequestedAt, Date.parse(benchmark.receivedAt))
     : !input.benchmarkRequestedAt, "基准请求时间无效");
@@ -183,22 +213,26 @@ function validateInputs(input: Inputs, security: Identity, max: number) {
 // Include all price/volume fields consumed by the current engine. Recompute
 // chart-only derived fields rather than importing indicators or guide decisions.
 function restore(rows: Bar[]): Candle[] {
-  return rows.map(({ date, open, high, low, close, volume, amount, adjustedAmount }, index) => {
+  return rows.map((bar, index) => {
+    const { date, open, high, low, close, volume, amount, adjustedAmount } = bar;
     const previous = rows[index - 1]?.close ?? open;
     return {
       date, key: date, label: date.slice(5), time: "", open, high, low, close, volume, amount, adjustedAmount,
+      ...signalFields(bar),
       turnoverPct: null, vwap: volume ? adjustedAmount / volume : close,
       change: close - previous, changePct: (close - previous) / previous * 100,
     };
   });
 }
 
-function replay(inputs: Inputs): StudyResult {
+function replay(inputs: Inputs, legacyV1 = false): StudyResult {
   const { market, code, name, parameters, excludedDate } = inputs;
   const daily = restore(inputs.daily.bars);
   const benchmark = restore(inputs.benchmark.bars);
   const indicators = calculateIndicators(daily, { version: parameters.ruleVersion, benchmark });
-  const backtest = backtestGuideSignals(daily, indicators, parameters.periods, { ...parameters, market, code, name, benchmark });
+  const backtest = backtestGuideSignals(daily, indicators, parameters.periods, {
+    ...parameters, market, code, name, benchmark, legacyV1, maxParticipationPct: parameters.maxParticipationPct ?? undefined,
+  });
   if (excludedDate) backtest.excludedDate = excludedDate;
   const signals = collectGuideSignals(indicators.guidePoints).map(({ index, guide }) => ({
     date: daily[index].date, direction: guide.type, score: guide.score,
@@ -224,7 +258,8 @@ export function prepareStudy(study: DailyStudy, cutoff = Date.now()): StudyBody 
     benchmark: freezeSeries(index, benchmark.filter(bar => !bar.provisional && bar.date <= end),
       benchmarkCode, index?.provider, index?.observedAt, index?.receivedAt),
     benchmarkRequestedAt: index?.requestedAt.toISOString() ?? "",
-    parameters: { ...dailyStudyExecution, ruleVersion: study.rule, roundTripCostPct: study.fee, periods: [...dailyStudyPeriods] },
+    parameters: { ...dailyStudyExecution, ruleVersion: study.rule, roundTripCostPct: study.fee,
+      maxParticipationPct: result.maxParticipationPct ?? null, periods: [...dailyStudyPeriods] },
   };
   validateInputs(inputs, study, cutoff);
   const saved = replay(inputs);
@@ -247,14 +282,14 @@ export async function saveStudy(study: DailyStudy, savedAt = new Date().toISOStr
 }
 
 const heading = "## 日 K 回测版本";
-const prefix = "<!-- trendsight-daily-bs-v1 -->\n\n```json\n";
+const prefix = /<!-- (trendsight-daily-bs-v[12]) -->\n\n```json\n/;
 
 export function studyMarkdown(version: ResearchVersion) {
   const data = JSON.stringify(version).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e").replaceAll("`", "\\u0060");
   return "\n\n" + heading + "\n\n输入摘要（SHA-256） `" + version.id
     + "`\n\n在专业视图「模型与风险 → 研究数据版本」导入本报告，可用存档日 K 与基准重新计算当次 B/S。"
     + "仅核验内嵌版本，未验证报告其他内容或数据来源。\n\n<details>\n<summary>日 K 输入与复算结果</summary>\n\n"
-    + prefix + data + "\n```\n\n</details>\n";
+    + "<!-- " + version.format + " -->\n\n```json\n" + data + "\n```\n\n</details>\n";
 }
 
 // Only the local summary reader passes null. The page always binds imports to its active security.
@@ -263,21 +298,24 @@ export async function readStudy(content: string, security: Identity | null): Pro
     "文件超过 3 MiB，无法读取");
   const source = content.trim().replaceAll("\r\n", "\n");
   const parts = source.split(prefix);
-  requireValue(parts.length <= 2, "存在多份版本，请分别导入");
-  if (parts.length === 2) requireValue(parts[1].endsWith("\n```\n\n</details>"), "研究报告附件不完整");
-  const json = parts.length === 2 ? parts[1].split("\n```", 1)[0] : source;
+  requireValue(parts.length <= 3, "存在多份版本，请分别导入");
+  if (parts.length === 3) requireValue(parts[2].endsWith("\n```\n\n</details>"), "研究报告附件不完整");
+  const json = parts.length === 3 ? parts[2].split("\n```", 1)[0] : source;
   let archive: ResearchVersion;
   try { archive = JSON.parse(json); } catch { throw new Error("请导入完整的版本 JSON 或包含版本的研究报告"); }
-  requireValue(shape(archive, "format inputs result id savedAt sha256") && archive.format === format
+  requireValue(shape(archive, "format inputs result id savedAt sha256") && [format, legacyFormat].includes(archive.format)
+    && (parts.length === 1 || parts[1] === archive.format)
     && stamp(archive.savedAt) && typeof archive.id === "string" && typeof archive.sha256 === "string", "版本格式或保存时间不受支持");
   const { inputs, result, id, savedAt, sha256 } = archive;
+  const legacy = archive.format === legacyFormat;
   requireValue(inputs?.market === "CN" || inputs?.market === "US", "版本市场无效");
-  validateInputs(inputs, security === null ? inputs : security, Date.parse(savedAt));
-  requireValue(id === await digest({ format, inputs }) && sha256 === await digest({ format, inputs, result, id, savedAt }),
+  validateInputs(inputs, security === null ? inputs : security, Date.parse(savedAt), legacy);
+  requireValue(id === await digest({ format: archive.format, inputs })
+    && sha256 === await digest({ format: archive.format, inputs, result, id, savedAt }),
     "版本摘要不匹配，文件可能被改动");
-  const computed = replay(inputs);
+  const computed = replay(inputs, legacy);
   requireValue(JSON.stringify(computed) === JSON.stringify(result), "回测复算与存档不符，规则或数据可能已变化");
-  return { format, inputs, result: computed, id, savedAt, sha256 };
+  return { format: archive.format, inputs, result: computed, id, savedAt, sha256 };
 }
 
 function compareRows<T extends { date: string }>(before: T[], after: T[]) {
@@ -296,14 +334,17 @@ export function compareStudies(before: StudyBody, after: StudyBody) {
   const a = before.inputs, b = after.inputs;
   requireValue(a.market === b.market && a.code === b.code, "仅支持比较同一市场的同一证券");
   const changes: string[] = [];
+  if (before.format !== after.format) changes.push("回测引擎版本");
   if (a.name !== b.name) changes.push("证券名称");
   if (a.parameters.ruleVersion !== b.parameters.ruleVersion) changes.push("规则");
   if (a.parameters.roundTripCostPct !== b.parameters.roundTripCostPct) changes.push("交易摩擦");
+  if ((a.parameters.maxParticipationPct ?? null) !== (b.parameters.maxParticipationPct ?? null)) changes.push("成交额占比上限");
   if (a.benchmark.code !== b.benchmark.code) changes.push("计算基准");
   if (a.excludedDate !== b.excludedDate) changes.push("未定稿截点");
   for (const key of ["daily", "benchmark"] as const) {
     const label = key === "daily" ? "本股" : "基准";
     if (a[key].priceBasis !== b[key].priceBasis || a[key].adjustmentSource !== b[key].adjustmentSource) changes.push(label + "复权口径");
+    if ((a[key].adjustmentEvidence ?? "") !== (b[key].adjustmentEvidence ?? "")) changes.push(label + "权益核对");
     if (a[key].source !== b[key].source || a[key].amountBasis !== b[key].amountBasis) changes.push(label + "来源或成交额口径");
     if (a[key].receivedAt !== b[key].receivedAt || a[key].observedAt !== b[key].observedAt) changes.push(label + "采集或接收时间");
   }

@@ -23,9 +23,6 @@ type Appearance = "light" | "dark";
 type SearchPhase = "idle" | "opening" | "adding";
 
 const watchlistStorageKey = "ticklens.watchlist.v1";
-const syncLabels = {
-  idle: "账户待同步", loading: "正在同步…", ready: "账户数据已同步", saving: "保存中…", error: "保存失败，请重试",
-};
 
 // Some browsers blur the input without focusing the clicked button. Keep the
 // candidates mounted until the button's own click has selected or opened one.
@@ -56,7 +53,7 @@ export default function SiteBanner({
   onAddStock?: (stock: WatchlistStock, existed: boolean) => void;
   onOpenPortfolio?: () => void;
 }) {
-  const { user, syncStatus } = useAuth();
+  const { user } = useAuth();
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResults | null>(null);
   const [marketFilter, setMarketFilter] = useState<MarketChoice>("all");
@@ -74,6 +71,7 @@ export default function SiteBanner({
   const suggestionControllerRef = useRef<AbortController | null>(null);
   const operationRef = useRef<AbortController | null>(null);
   const composingRef = useRef(false);
+  const [composing, setComposing] = useState(false);
   const [mobile, setMobile] = useState(false);
   const [compact, setCompact] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -120,6 +118,11 @@ export default function SiteBanner({
 
   const cancelSearch = useCallback(() => {
     window.cancelAnimationFrame(focusFrame.current);
+    if (composingRef.current) {
+      composingRef.current = false;
+      setComposing(false);
+      setQuery("");
+    }
     operationRef.current?.abort();
     operationRef.current = null;
     setPhase("idle");
@@ -136,15 +139,15 @@ export default function SiteBanner({
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229 || composingRef.current) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         const modalOpen = Array.from(document.querySelectorAll<HTMLElement>('dialog[open], [aria-modal="true"]'))
           .some((dialog) => dialog.getClientRects().length > 0);
-        if (event.isComposing || composingRef.current) return;
         event.preventDefault();
         if (modalOpen) return;
         openSearch();
       }
-      if (event.key === "Escape" && !event.isComposing && !composingRef.current && formRef.current?.contains(document.activeElement)) {
+      if (event.key === "Escape" && formRef.current?.contains(document.activeElement)) {
         event.preventDefault();
         closeSearch();
       }
@@ -185,7 +188,7 @@ export default function SiteBanner({
 
   useEffect(() => {
     const input = query.trim();
-    if ((input.length < 2 && !isUSStockSymbol(input)) || phase !== "idle" || !suggestionsOpen || results) return;
+    if (composing || (input.length < 2 && !isUSStockSymbol(input)) || phase !== "idle" || !suggestionsOpen || results) return;
     const controller = new AbortController();
     suggestionControllerRef.current = controller;
     const timer = window.setTimeout(async () => {
@@ -194,6 +197,11 @@ export default function SiteBanner({
       try {
         const candidates = await lookupStock(input, marketFilter, controller.signal);
         if (controller.signal.aborted) return;
+        // A quick Tab can land on an inline action during the debounce.
+        // Move focus before the results hide it and blur dismisses the list.
+        if (formRef.current?.contains(document.activeElement) && document.activeElement?.closest("[data-inline-search-action]")) {
+          searchRef.current?.focus({ preventScroll: true });
+        }
         setResults(candidates);
         setMessage("");
       } catch (reason) {
@@ -209,7 +217,7 @@ export default function SiteBanner({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [phase, query, suggestionsOpen, marketFilter, results]);
+  }, [phase, query, suggestionsOpen, marketFilter, results, composing]);
 
   const resolveStock = async (signal: AbortSignal) => {
     const candidates = results ?? await lookupStock(query, marketFilter, signal);
@@ -288,7 +296,7 @@ export default function SiteBanner({
   const authQuery = authReturnPath ? `?next=${encodeURIComponent(authReturnPath)}` : "";
   const busy = phase !== "idle";
   const showSuggestion = suggestionsOpen && Boolean(results) && !busy;
-  const blocked = busy || !query.trim() || (showSuggestion && !suggestion);
+  const blocked = composing || busy || !query.trim() || (showSuggestion && !suggestion);
   const resultsId = `site-stock-results-${activePage}`;
   const statusId = `site-stock-status-${activePage}`;
   const hint = marketFilter === "US" ? "输入美股代码或名称，例如 AAPL。" : marketFilter === "CN"
@@ -302,7 +310,8 @@ export default function SiteBanner({
 
   return (
     <>
-    <header className={styles.banner} data-site-banner data-compact={mobile && compact} data-search-open={mobile && searchOpen} data-guest={!user}>
+    <header className={styles.banner} data-site-banner data-compact={mobile && compact} data-search-open={mobile && searchOpen} data-guest={!user}
+      data-guest-home={!user && activePage === "portfolio" ? "true" : undefined}>
       <Link className={styles.brand} href="/" aria-label="TrendSight 工作台首页" onClick={openPortfolioClick}>
         <span className={styles.brandMark} aria-hidden="true" />
         <strong>TrendSight</strong>
@@ -335,6 +344,20 @@ export default function SiteBanner({
         aria-label="快速搜索股票"
         aria-busy={busy}
         onSubmit={(event) => { event.preventDefault(); if (!composingRef.current) void openStock(); }}
+        onKeyDown={(event) => {
+          if (!mobile || !searchOpen || event.key !== "Tab" || event.defaultPrevented
+            || event.altKey || event.ctrlKey || event.metaKey || composingRef.current
+            || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+          // The backdrop covers the rest of the page. Keep Tab inside the
+          // panel even as results replace the inline action or disable it.
+          const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("button:enabled, input:enabled"))
+            .filter((control) => control.getClientRects().length);
+          const first = controls[0], last = controls.at(-1);
+          if (first && last && event.target === (event.shiftKey ? first : last)) {
+            event.preventDefault();
+            (event.shiftKey ? last : first).focus();
+          }
+        }}
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
             dismissSuggestions();
@@ -376,8 +399,16 @@ export default function SiteBanner({
               setMessage("");
               setMessageIsError(false);
             }}
-            onCompositionStart={() => { composingRef.current = true; }}
-            onCompositionEnd={() => { composingRef.current = false; }}
+            onCompositionStart={() => {
+              composingRef.current = true;
+              setComposing(true);
+              suggestionControllerRef.current?.abort();
+              setIsSearching(false);
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+              setComposing(false);
+            }}
             onKeyDown={(event) => {
               if (composingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
                 if (event.key === "Enter") event.preventDefault();
@@ -423,8 +454,8 @@ export default function SiteBanner({
             </div>
           ) : null}
           <kbd aria-hidden="true">⌘ / Ctrl K</kbd>
-          {user && <button className={styles.addButton} type="button" disabled={blocked} onMouseDown={keepSearchFocus} onClick={() => void addStock()} aria-label="添加自选股">{phase === "adding" ? "添加中…" : "添加自选"}</button>}
-          <button type="submit" disabled={blocked} onMouseDown={keepSearchFocus}>
+          {user && <button data-inline-search-action="" className={styles.addButton} type="button" disabled={blocked} onMouseDown={keepSearchFocus} onClick={() => void addStock()} aria-label="添加自选股">{phase === "adding" ? "添加中…" : "添加自选"}</button>}
+          <button data-inline-search-action="" type="submit" disabled={blocked} onMouseDown={keepSearchFocus}>
             <span className={styles.desktopButtonLabel}>{phase === "opening" ? "打开中…" : activePage === "stock" ? "切换个股" : "查看个股"}</span>
             <span className={styles.mobileButtonLabel}>{phase === "opening" ? "加载" : "查看"}</span>
           </button>
@@ -439,9 +470,7 @@ export default function SiteBanner({
       </form>
 
       <div className={styles.bannerActions}>
-        {user
-          ? <span className={styles.dataState} data-sync={syncStatus} title={statusText} aria-live="polite"><i /><span>{syncLabels[syncStatus]}</span></span>
-          : <span className={styles.srOnly} aria-live="polite">{statusText}</span>}
+        {!user && <span className={styles.srOnly} aria-live="polite">{statusText}</span>}
         <Link className={styles.accountLink} href={user ? "/account" : `/login${authQuery}`} aria-current={activePage === "account" ? "page" : undefined} aria-label={user ? "个人中心" : "登录"} title={user ? "个人中心" : "登录"}><span className={styles.accountAvatar} aria-hidden="true">{user ? Array.from(user.displayName || user.email)[0]?.toLocaleUpperCase() : "访"}</span><span className={styles.accountLabel}>{user ? "个人中心" : "登录"}</span></Link>
         {!user && <Link className={styles.registerLink} href={`/register${authQuery}`}>注册</Link>}
         <button className={styles.iconButton} type="button" onClick={onToggleAppearance} aria-label={`切换到${appearance === "light" ? "深色" : "浅色"}外观`} title={`切换到${appearance === "light" ? "深色" : "浅色"}外观`}>

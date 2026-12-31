@@ -30,6 +30,9 @@ export function usMinuteOffset(date: string, time: string) {
 }
 
 export function usableUSMinute(date: string, bar: RealtimeMinuteCandle, observed: { date: string; time: string }) {
+  // Session-chart bars label interval starts, even at the closing bell.
+  // They can never attest to an end-labelled regular minute.
+  if ("session" in bar && "at" in bar) return false;
   return usMinuteOffset(date, bar.time) != null && date + " " + bar.time + ":00" <= observed.date + " " + observed.time
     && [bar.open, bar.high, bar.low, bar.close, bar.volume].every((n) => Number.isFinite(n) && n > 0)
     && Number.isFinite(bar.amount) && bar.amount >= 0

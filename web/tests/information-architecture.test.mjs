@@ -23,7 +23,7 @@ test("portfolio defaults to watchlist and keeps independent holdings and earning
   assert.match(portfolioSource, /useWorkspaceView\(portfolioViews, "watchlist"/);
   assert.match(portfolioSource, /label="工作台视图"/);
   for (const view of ["watchlist", "holdings", "earnings", "review"]) assert.match(portfolioSource, new RegExp(`id: "${view}"`));
-  assert.match(portfolioSource, /usePortfolioEarningsRecorder\(holdings, quotes, hydrated && !holdingsSync\.invalidBook, holdingsSync\.closed\)/);
+  assert.match(portfolioSource, /usePortfolioEarningsRecorder\(holdings, earningsQuotes, hydrated && !holdingsSync\.invalidBook, holdingsSync\.closed\)/);
   assert.match(portfolioSource, /portfolioStocks.filter\(\(stock\) => holdings\[stockStorageKey\(stock\)\]\)/);
   assert.match(workbenchSource, /aria-label="决策工作台信息分组"/);
 });
@@ -57,10 +57,10 @@ test("screener keeps the full desktop table and batches only mobile candidate ca
   assert.match(screenerSource, /useWorkspaceView\(screenerViews, "candidates", "view", screenerAnchors\)/);
   for (const view of ["candidates", "pool", "evidence"]) assert.match(screenerSource, new RegExp(`view="${view}" active=\\{screenerView\\}`));
   assert.doesNotMatch(screenerSource, /platform-mobile-(chapter|visibility|section-nav)/);
-  assert.match(screenerSource, /const mobileVisibleStocks = visibleStocks\.slice\(0, mobileVisibleStockCount\)/);
-  assert.match(screenerSource, /<tbody>\{visibleStocks\.map/);
+  assert.match(screenerSource, /const mobileVisibleStocks = matchedRows\.slice\(0, mobileVisibleStockCount\)/);
+  assert.match(screenerSource, /<tbody>\{\(monitor \? matchedRows\.slice\(0, desktopRows\) : matchedRows\)\.map/);
   assert.match(screenerSource, /\{mobileVisibleStocks\.map/);
-  assert.match(screenerSource, /再显示 \{Math\.min\(4, visibleStocks\.length - mobileVisibleStocks\.length\)\} 只/);
+  assert.match(screenerSource, /再显示 \{Math\.min\(4, matchedRows\.length - mobileVisibleStocks\.length\)\} 只/);
   assert.match(screenerStyles, /\.mobilePoolPager \{ display: none; \}/);
   assert.match(screenerStyles, /@media \(max-width: 760px\)[\s\S]*\.mobilePoolPager \{[\s\S]*display: flex;/);
 });

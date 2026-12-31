@@ -270,6 +270,7 @@ test("explicit save and follow-up use separate acknowledged account revisions ev
   });
   await client.hydrate("alice");
   const panel = panelComponent({
+    useMemo: (compute) => compute(),
     useRef: (current) => ({ current }), useState: (value) => [value, () => {}],
     useSyncExternalStore: (_subscribe, read) => read(), useEffect() {},
   }, {

@@ -31,6 +31,7 @@ export default function AccountProfile() {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
+  const samePassword = !!newPassword && newPassword === currentPassword;
   const [savingProfile, setSavingProfile] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -54,10 +55,14 @@ export default function AccountProfile() {
   useUnsavedChanges(!!user && !!formWarning && !loggingOut, `${formWarning}。确定放弃修改并离开个人中心吗？`);
   useEffect(() => { if (!user) router.replace("/login?next=%2Faccount"); }, [user, router]);
   useEffect(() => {
-    if (profileError?.field && !savingProfile) {
-      document.querySelector<HTMLInputElement>(`#profile-form [name="${profileError.field}"]`)?.focus();
+    if (profileError && !savingProfile) {
+      const target = profileError.field ? `#profile-form [name="${profileError.field}"]` : "#profile-error";
+      document.querySelector<HTMLElement>(target)?.focus();
     }
   }, [profileError, savingProfile]);
+  useEffect(() => {
+    if (passwordError && !passwordError.field && !savingPassword) document.querySelector<HTMLElement>("#new-password-error")?.focus();
+  }, [passwordError, savingPassword]);
 
   const editProfile = (field: ProfileField, value: string) => {
     if (!latest) return;
@@ -123,7 +128,7 @@ export default function AccountProfile() {
     if (!user || busy) return;
     setPasswordError(null);
     setPasswordMessage("");
-    const validation = passwordValidationMessage(newPassword);
+    const validation = passwordValidationMessage(newPassword) ?? (samePassword ? "新密码不能与当前密码相同。" : null);
     if (validation || newPassword !== confirmation) {
       const field = validation ? "newPassword" : "newPasswordConfirmation";
       setPasswordError({ field, message: validation ?? "两次输入的新密码不一致。" });
@@ -137,8 +142,10 @@ export default function AccountProfile() {
       setNewPassword("");
       setConfirmation("");
       setEmailPassword("");
-      await refresh(true);
-      setPasswordMessage("密码已更新，其他登录会话已退出。");
+      // A failed session probe does not undo the confirmed password change.
+      const confirmed = await refresh(true).catch(() => null);
+      if (confirmed?.id === user.id) setPasswordMessage("密码已更新，其他登录会话已退出。");
+      else setPasswordError({ message: "密码已更新，暂未确认登录状态。请刷新页面，如需重新登录请使用新密码。" });
     } catch (reason) {
       setPasswordError({ message: reason instanceof Error ? reason.message : "密码修改失败，请重试。" });
     } finally {
@@ -211,7 +218,8 @@ export default function AccountProfile() {
               <div className={`${styles.fieldRow} ${styles.profileFields}`}>
                 <label className={styles.field}>昵称<input name="displayName" autoComplete="nickname" required maxLength={40} value={displayName} onChange={(event) => editProfile("displayName", event.target.value)} disabled={busy}
                   aria-invalid={profileError?.field === "displayName"} aria-describedby={profileError?.field === "displayName" ? "profile-error" : undefined} /></label>
-                <label className={styles.field}>登录邮箱<input name="email" type="email" autoComplete="email" autoCapitalize="none" spellCheck={false} required maxLength={254} value={email}
+                <label className={styles.field}>登录邮箱<input name="email" type="email" autoComplete="email" autoCapitalize="none" spellCheck={false} required maxLength={254}
+                  pattern=".+@.+[.].+" title="请输入完整邮箱，如 name@example.com" value={email}
                   onChange={(event) => editProfile("email", event.target.value)} disabled={busy}
                   aria-invalid={profileError?.field === "email"} aria-describedby={profileError?.field === "email" ? "profile-error" : undefined} />
                   <small className={styles.emailHint}>{emailChanged ? "修改后，请使用新邮箱登录。" : "修改邮箱需要验证当前密码。"}</small>
@@ -225,7 +233,7 @@ export default function AccountProfile() {
                   : <small>修改登录邮箱前，请输入当前密码确认身份。</small>}
               </label>}
               <label className={styles.field}><span className={styles.fieldTitle}>个人简介 <span>{bio.length}/500</span></span><textarea name="bio" rows={2} maxLength={500} placeholder="选填，记录你的研究方向或投资习惯" value={bio} onChange={(event) => editProfile("bio", event.target.value)} disabled={busy} /></label>
-              {profileError && profileError.field !== "emailCurrentPassword" && <p id="profile-error" className={styles.error} role="alert">{profileError.message}</p>}
+              {profileError && profileError.field !== "emailCurrentPassword" && <p id="profile-error" className={styles.error} role="alert" tabIndex={-1}>{profileError.message}</p>}
               {conflicts.length > 0 && latest && <div className={styles.profileConflict} role="alert">
                 <strong>其他窗口已修改个人资料。你的输入已保留。</strong>
                 {conflicts.map(field => <p key={field}>{profileLabels[field]} · 服务器当前值 <bdi>{latest[field] || "未填写"}</bdi></p>)}
@@ -257,6 +265,7 @@ export default function AccountProfile() {
               <p>改密后仅保留本次登录，请先保存其他设备上的编辑。</p>
             </div>
             <form className={styles.form} onSubmit={changePassword} aria-busy={savingPassword} onChange={() => { setPasswordMessage(""); setPasswordError(null); }}>
+              {passwordError && !passwordError.field && <p id="new-password-error" className={styles.error} role="alert" tabIndex={-1}>{passwordError.message}</p>}
               <div className={`${styles.fieldRow} ${styles.passwordFields}`}>
                 <label className={styles.field}>当前密码<input type="password" name="currentPassword" autoComplete="current-password" required maxLength={128} value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} disabled={busy} /></label>
                 <label className={styles.field}>新密码<input type="password" name="newPassword" autoComplete="new-password" required minLength={8} maxLength={128}
@@ -266,10 +275,10 @@ export default function AccountProfile() {
                   value={confirmation} onChange={(event) => setConfirmation(event.target.value)} disabled={busy}
                   aria-invalid={passwordError?.field === "newPasswordConfirmation"} aria-describedby={passwordError?.field === "newPasswordConfirmation" ? "new-password-error" : "new-password-help"} /></label>
               </div>
-              <p id="new-password-help" className={styles.helper} aria-live="polite" data-confirmed={!!newPassword && !passwordValidationMessage(newPassword) && confirmation === newPassword}>
-                {passwordError ? "8–128 个字符，同时包含英文字母和数字。" : passwordHint(newPassword, confirmation)}
+              <p id="new-password-help" className={styles.helper} aria-live="polite" data-confirmed={!!newPassword && !samePassword && !passwordValidationMessage(newPassword) && confirmation === newPassword}>
+                {passwordError?.field ? "8–128 个字符，同时包含英文字母和数字。" : samePassword ? "新密码不能与当前密码相同。" : passwordHint(newPassword, confirmation)}
               </p>
-              {passwordError && <p id="new-password-error" className={styles.error} role="alert">{passwordError.message}</p>}
+              {passwordError?.field && <p id="new-password-error" className={styles.error} role="alert">{passwordError.message}</p>}
               {passwordMessage && <p className={styles.success} role="status">{passwordMessage}</p>}
               <div className={styles.formActions}><button className={styles.primaryButton} type="submit" disabled={busy}>{savingPassword ? "正在更新…" : "更新密码"}</button></div>
             </form>

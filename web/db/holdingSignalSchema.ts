@@ -32,6 +32,7 @@ export const holdingSignalRecords = sqliteTable("holding_signal_records", {
   primaryKey({ columns: [table.userKey, table.stockKey, table.period, table.tradeDate, table.barTime] }),
   uniqueIndex("holding_signal_order_idx").on(table.userKey, table.timelineKey),
   index("holding_signal_change_idx").on(table.userKey, table.revision),
+  index("holding_signal_confirmation_idx").on(table.userKey, table.period, table.firstConfirmedAt),
 ]);
 
 export const holdingSignalDailyCoverage = sqliteTable("holding_signal_daily_coverage", {

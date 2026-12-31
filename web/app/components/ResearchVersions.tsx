@@ -62,21 +62,26 @@ function Comparison({ version, current }: { version: ResearchVersion; current?: 
         ].filter(Boolean).join(" · ")}
       </p>)}
     </>}
+    <p>{current ? "每项先列存档复算，再列当前回测。" : "仅展示存档复算。"}S 按反向扣费统计。无完成样本时收益和胜率显示为「—」。</p>
     <div className={styles.scroll} role="region" aria-label="存档复算与当前回测对比" tabIndex={0}>
-      <table><thead><tr><th>方向与周期</th><th>完成样本</th><th>胜率</th><th>平均方向收益</th></tr></thead>
+      <table><thead><tr>
+        <th scope="col">方向与周期</th><th scope="col">完成<wbr />样本</th>
+        <th scope="col">胜率</th><th scope="col">平均<wbr />方向收益</th>
+      </tr></thead>
         <tbody>{(["buy", "sell"] as const).flatMap(side =>
           result.backtest.directions![side].horizons.map((row, i) => {
             const now = current?.result.backtest.directions?.[side].horizons[i];
             return <tr key={side + row.periods}>
-              <th scope="row">{side === "buy" ? "B" : "S"} · {row.periods} 根</th>
-              <td>{row.samples}{now && " → " + now.samples}</td>
-              <td>{percent(row.winRate)}{now && " → " + percent(now.winRate)}</td>
-              <td>{percent(row.averageReturn)}{now && " → " + percent(now.averageReturn)}</td>
+              <th scope="row">{side === "buy" ? "B" : "S"} · {row.periods} 根
+                {now && <span className={styles.order} aria-hidden="true">存档<strong>当前</strong></span>}
+              </th>
+              <td>{row.samples}{now && <strong><span> → </span>{now.samples}</strong>}</td>
+              <td>{percent(row.winRate)}{now && <strong><span> → </span>{percent(now.winRate)}</strong>}</td>
+              <td>{percent(row.averageReturn)}{now && <strong><span> → </span>{percent(now.averageReturn)}</strong>}</td>
             </tr>;
           }))}</tbody>
       </table>
     </div>
-    <p>{current ? "从存档复算指向当前结果。" : "仅展示存档复算。"}S 按反向扣费统计。无完成样本时收益和胜率留空。</p>
     <details className={styles.origin}>
       <summary>查看存档来源、复权和输入摘要</summary>
       <dl>
@@ -99,7 +104,7 @@ function Comparison({ version, current }: { version: ResearchVersion; current?: 
 export default function ResearchVersions({ study }: { study: DailyStudy }) {
   const [versions, setVersions] = useState<ResearchVersion[]>([]);
   const [selectedId, setSelectedId] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<{ text: string; failed?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const selected = versions.find(version => version.id === selectedId) ?? versions[0];
@@ -113,7 +118,7 @@ export default function ResearchVersions({ study }: { study: DailyStudy }) {
   async function capture(file?: File) {
     if (busy) return;
     setBusy(true);
-    setNotice("");
+    setNotice(null);
     try {
       if (file && file.size > researchFileLimit) throw new Error("文件超过 3 MiB，无法读取");
       const version = file ? await readStudy(await file.text(), study) : await saveStudy(study);
@@ -122,9 +127,10 @@ export default function ResearchVersions({ study }: { study: DailyStudy }) {
       setVersions([version, ...versions.filter(item => item.id !== version.id)]);
       setSelectedId(version.id);
       if (!file) download(version);
-      setNotice((file ? "摘要核验及复算通过。" : "已生成版本并开始下载。") + (existing ? "相同输入已合并。" : ""));
+      setNotice({ text: (file ? "摘要核验及复算通过。" : "已生成版本并开始下载。") + (existing ? "相同输入已合并。" : "") });
     } catch (reason) {
-      setNotice(reason instanceof Error ? reason.message : "读取或保存失败，请重试。");
+      const message = reason instanceof Error ? reason.message : "读取或保存失败，请重试。";
+      setNotice({ failed: true, text: file && selected ? `${message}（仍显示原选版本）` : message });
     } finally {
       setBusy(false);
     }
@@ -132,7 +138,7 @@ export default function ResearchVersions({ study }: { study: DailyStudy }) {
 
   return <section className={styles.panel} aria-label="研究数据版本">
     <div className={styles.toolbar}>
-      <h4>研究数据版本</h4>
+      <h4>研究数据版本 <span>{versions.length} / {limit}</span></h4>
       <div>
         <button type="button" disabled={busy || !study.ready || !study.result.throughDate}
           onClick={() => void capture()}>保存当前版本</button>
@@ -145,14 +151,14 @@ export default function ResearchVersions({ study }: { study: DailyStudy }) {
           }} />
       </div>
     </div>
-    <p>保存为 JSON。可读回同一证券的版本或含版本的研究报告（.md）。本页最多比较 8 份，离开个股或刷新后请从文件恢复。</p>
+    <p>保存为 JSON。可导入同一证券的 JSON 或附带版本的报告（.md），单份上限 3 MiB。本页最多保留 {limit} 份，离开个股或刷新后请从文件恢复。</p>
     {(!study.ready || !study.result.throughDate) && <p>暂无可保存的定稿数据。</p>}
-    <p role="status">{busy ? "正在核验定稿数据并复算…" : notice}</p>
+    <p role="status" data-failed={notice?.failed}>{busy ? "正在核验定稿数据并复算…" : notice?.text}</p>
     {selected && <>
       <div className={styles.toolbar}>
         <AppSelect value={selected.id} disabled={busy} aria-label="选择存档版本" onChange={e => {
           setSelectedId(e.target.value);
-          setNotice("");
+          setNotice(null);
         }}>
           {versions.map(item => <SelectOption key={item.id} value={item.id}>{label(item)} · {item.id.slice(0, 8)}</SelectOption>)}
         </AppSelect>
@@ -161,7 +167,7 @@ export default function ResearchVersions({ study }: { study: DailyStudy }) {
           <button type="button" disabled={busy} onClick={() => {
             setVersions(versions.filter(item => item.id !== selected.id));
             setSelectedId("");
-            setNotice("已从本页移除，下载文件不受影响。");
+            setNotice({ text: "已从本页移除，下载文件不受影响。" });
           }}>移除</button>
         </div>
       </div>

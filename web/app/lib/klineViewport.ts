@@ -27,6 +27,15 @@ export function bindKlineWheelGuard(element: HTMLElement | null) {
   return () => element.removeEventListener("wheel", guard);
 }
 
+// Browsers can deliver another finger's cancellation or a delayed loss of
+// capture after the next gesture starts. Only the owner may end a drag.
+export function cancelKlineDrag(pointerId: number, drag: { current: { pointerId: number } | null },
+  setDragging: (active: boolean) => void) {
+  if (drag.current?.pointerId !== pointerId) return;
+  drag.current = null;
+  setDragging(false);
+}
+
 export function resolveKlineDragIntent(deltaX: number, deltaY: number, threshold = 8): KlineDragIntent {
   const horizontalDistance = Math.abs(deltaX);
   const verticalDistance = Math.abs(deltaY);

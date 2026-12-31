@@ -135,6 +135,22 @@ test("VIX and US indexes retain a tapped date and clear mouse hover on exit", ()
   assert.doesNotMatch(globalStyles, /\.fear-crosshair-point/);
 });
 
+test("chart keys leave browser zoom and history shortcuts untouched", () => {
+  const handlers = [...pageSource.matchAll(/onKeyDown=\{([\s\S]*?)\}\s*>\s*<svg/g)];
+  assert.equal(handlers.length, 2);
+  for (const [, handler] of handlers) {
+    let handled = 0;
+    const keydown = vm.runInNewContext("(" + handler + ")", { setHoverIndex() {} });
+    const preventDefault = () => handled++;
+    keydown({ key: "0", metaKey: true, preventDefault });
+    keydown({ key: "-", ctrlKey: true, preventDefault });
+    keydown({ key: "ArrowLeft", altKey: true, preventDefault });
+    assert.equal(handled, 0);
+    keydown({ key: "Enter", preventDefault });
+    assert.equal(handled, 1);
+  }
+});
+
 test("keeps compact map values visible on mobile", () => {
   assert.match(globalStyles, /@media \(max-width: 820px\)[\s\S]*?\.global-marker-label \{[\s\S]*?display: block;/);
   assert.match(globalStyles, /@media \(max-width: 820px\)[\s\S]*?\.global-marker-label strong \{ display: inline;/);

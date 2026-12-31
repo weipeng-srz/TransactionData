@@ -5,12 +5,50 @@
   border-top: 1px solid var(--apple-border);
 }
 
-.study h4 { margin: 0 0 10px; font-size: 14px; }
-.study > div { max-width: 100%; overflow-x: auto; }
+.study h4, .risk h4 { margin: 0 0 10px; font-size: 14px; }
+.study h4:has(+ details) { margin-bottom: 0; }
+.risk { margin-top: 16px; overflow-wrap: anywhere; }
+.breakdown { min-width: 0; overflow-wrap: anywhere; }
+.breakdown > summary {
+  min-height: 44px;
+  padding-block: 10px;
+  color: var(--apple-accent);
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.breakdown > summary:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: -2px; }
+.summaryCount {
+  display: inline-block;
+  max-width: 100%;
+  padding-inline-start: .5em;
+  color: var(--apple-secondary);
+  font-size: var(--apple-caption-size);
+  font-variant-numeric: tabular-nums;
+}
+.auditList {
+  display: grid;
+  gap: 5px;
+  margin: 10px 0;
+  padding-inline-start: 1.4em;
+  color: var(--apple-secondary);
+  font-size: var(--apple-caption-size);
+  line-height: 1.65;
+  font-variant-numeric: tabular-nums;
+}
+.auditList strong, .basis strong { color: var(--apple-text); }
+.breakdown > h4 { margin: 16px 0 8px; font-size: 14px; }
+.breakdown > div, .horizons {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  font-variant-numeric: tabular-nums;
+}
 .study th { white-space: nowrap; }
 
 @media (max-width: 720px) {
-  .study > div table { display: block; min-width: 0; width: 100%; }
+  .study table { display: block; min-width: 0; width: 100%; }
   .study thead { display: none; }
   .study tbody { display: grid; gap: 10px; }
   .study tbody tr {
@@ -55,7 +93,7 @@
 .active { color: var(--apple-fall); }
 .watch { color: var(--apple-warning); }
 .weak { color: var(--apple-rise); }
-.insufficient { color: var(--apple-tertiary); }
+.insufficient { color: var(--apple-warning); }
 
 .directionGrid {
   display: grid;
@@ -68,16 +106,19 @@
   min-width: 0;
   padding: 14px;
   display: grid;
+  grid-template-rows: auto 1fr auto;
   gap: 5px;
-  border: 1px solid color-mix(in srgb, var(--apple-accent) 28%, var(--apple-border));
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--apple-accent) 5%, var(--apple-surface));
+  border: 1px solid var(--apple-border);
+  border-inline-start: 3px solid var(--direction-accent, var(--apple-accent));
+  border-radius: var(--platform-inset-radius);
+  background: var(--apple-surface);
+  font-variant-numeric: tabular-nums;
 }
 
 .directionHero > span,
 .directionHero small,
 .directionHero dt { color: var(--apple-secondary); font-size: 12px; line-height: 1.5; }
-.directionHero > span { font-size: 13px; font-weight: 650; color: var(--apple-text); }
+.directionHero > span { font-size: 14px; font-weight: 650; color: var(--direction-accent, var(--apple-accent)); }
 .directionHero dl {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(90px, 100%), 1fr));
@@ -92,14 +133,18 @@
   overflow-wrap: anywhere;
 }
 
-.basis {
+.basis, .costError, .scrollHint, .statusLine {
   margin: 0 0 10px;
   color: var(--apple-secondary);
   font-size: 12px;
   line-height: 1.65;
 }
+.costError, .statusLine strong { color: var(--apple-warning); font-weight: 600; }
+.statusLine { font-variant-numeric: tabular-nums; }
+.costError, .basis { margin-top: 8px; }
+.scrollHint { display: none; }
 
-.horizons:focus-visible {
+.breakdown > div:focus-visible, .horizons:focus-visible {
   outline: 2px solid var(--apple-accent);
   outline-offset: -2px;
 }
@@ -112,6 +157,7 @@
   border-spacing: 0;
 }
 
+.horizons table thead th { color: var(--apple-secondary); background: var(--apple-surface-soft); }
 .horizons table th:first-child {
   position: sticky;
   left: 0;
@@ -122,11 +168,23 @@
 }
 
 .warningHero {
-  border-color: color-mix(in srgb, var(--apple-warning) 28%, var(--apple-border));
-  background: color-mix(in srgb, var(--apple-warning) 5%, var(--apple-surface));
+  --direction-accent: var(--apple-warning);
 }
 
 .warningRow { background: color-mix(in srgb, var(--apple-warning) 4%, transparent); }
+.horizons table .warningRow th:first-child { color: var(--apple-warning); }
+@media print {
+  .horizons table { width: 100%; table-layout: fixed; }
+  .horizons table th:first-child { position: static; }
+  .horizons table :is(th, td) {
+    padding: 2px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+@media (hover: hover) {
+  .horizons table tbody tr:hover > :is(th:first-child, td) { background: var(--accent-soft); }
+}
 
 .headingControls + div {
   min-width: 0;
@@ -143,16 +201,16 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  border: 1px solid var(--apple-border);
+  border: 1px solid var(--apple-control-stroke);
   border-radius: 10px;
   color: var(--apple-secondary);
-  background: color-mix(in srgb, var(--apple-surface-soft) 78%, transparent);
+  background: var(--apple-surface-soft);
   font-size: var(--apple-caption-size);
-  box-shadow: inset 0 1px color-mix(in srgb, #fff 34%, transparent);
+  transition: border-color var(--apple-motion-fast) var(--apple-motion-curve);
 }
 
 .costControl input {
-  width: 66px;
+  width: 76px;
   min-height: 32px;
   padding: 0 6px;
   border: 1px solid var(--apple-border);
@@ -160,39 +218,40 @@
   color: var(--apple-text);
   background: var(--apple-surface);
   font: 650 var(--apple-caption-size) var(--apple-mono);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
   transition: border-color 150ms ease, box-shadow 150ms ease, background 150ms ease;
 }
 
-.costControl input:focus-visible {
-  outline: 0;
-  border-color: color-mix(in srgb, var(--apple-accent) 62%, var(--apple-border));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--apple-accent) 12%, transparent);
+.costControl input[aria-invalid="true"] {
+  border-color: var(--apple-warning);
+  color: var(--apple-warning);
+  background: color-mix(in srgb, var(--apple-warning) 8%, var(--apple-surface));
 }
 
 .costControl span {
   color: var(--apple-tertiary);
 }
 
+@media (max-width: 820px) {
+  .costControl input { min-height: 44px; font-size: 16px; }
+  .directionHero { padding: 12px; }
+}
+@media (max-width: 760px) {
+  .scrollHint { display: block; }
+}
+@media (max-width: 720px) {
+  .directionGrid { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 560px) {
-  .directionGrid { grid-template-columns: 1fr; }
   .headingControls + div {
     width: 100%;
     justify-content: space-between;
   }
-
-  .costControl { min-height: 44px; }
-  .costControl input { min-height: 36px; }
 }
-
-/* Apple Design craft pass: make cost assumptions clear and tactile. */
-.costControl {
-  border-color: var(--apple-control-stroke);
-  background: var(--apple-control-fill);
-  box-shadow: none;
-  transition:
-    border-color var(--apple-motion-fast) var(--apple-motion-curve),
-    background-color var(--apple-motion-fast) var(--apple-motion-curve),
-    box-shadow var(--apple-motion-fast) var(--apple-motion-curve);
+@media (max-width: 380px) {
+  .directionHero dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .directionHero dl > div:last-child { grid-column: 1 / -1; display: flex; align-items: baseline; justify-content: space-between; }
 }
 
 .costControl:focus-within {

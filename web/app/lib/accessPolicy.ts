@@ -1,7 +1,7 @@
 const publicStockApis = new Set([
   "/api/local-stock-lookup", "/api/us-stock-lookup", "/api/local-stock-data", "/api/us-stock-data",
   "/api/local-stock-financials", "/api/us-stock-financials", "/api/local-stock-news", "/api/us-stock-news",
-  "/api/realtime-market", "/api/us-stock-realtime", "/api/local-stock-trades",
+  "/api/realtime-market", "/api/us-stock-realtime", "/api/us-sessions", "/api/local-stock-trades",
 ]);
 
 /** The same policy protects page navigation, RSC requests, and direct API calls. */

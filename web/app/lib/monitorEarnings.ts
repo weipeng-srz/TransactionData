@@ -12,10 +12,33 @@ export function closeDate(market: StockMarket, now: Date) {
   return close && time > close ? date : null;
 }
 
+// Late US confirmations can arrive after midnight in New York. They may
+// repair an existing observation only, never start a new calendar entry.
+// Do not extend the ordinary closing schedule or cross another midnight.
+export function evidenceDate(market: StockMarket, now: Date) {
+  const current = closeDate(market, now);
+  if (current || market !== "US") return current;
+  const { date, time } = exchangeClock(market, now);
+  if (time >= "09:30:00") return null;
+  const prior = new Date(Date.parse(date) - 86_400_000).toISOString().slice(0, 10);
+  return equitySessionClose("US", prior) ? prior : null;
+}
+
+export function newUSCorrection(previous: EarningsQuote | undefined, next: EarningsQuote | undefined, now: Date) {
+  if (!next || next.date !== evidenceDate("US", now) || next.date >= exchangeClock("US", now).date) return false;
+  // Repeated polls of the same pair update capture times only. Reopen the
+  // book on changed evidence, including a new contradiction or revocation.
+  return !previous || previous.date !== next.date || previous.time !== next.time
+    || previous.verifiedCloseDate !== next.verifiedCloseDate || previous.price !== next.price
+    || previous.previousClose !== next.previousClose || previous.priceReview?.issue !== next.priceReview?.issue
+    || previous.priceReview?.result?.change !== next.priceReview?.result?.change
+    || (previous.crossCheck?.status === "conflict") !== (next.crossCheck?.status === "conflict");
+}
+
 // Project only the evidence consumed by recordPortfolioEarnings. The amount
 // displayed by the reader is never an input, and extended quotes stay separate.
 export function closeEvidence(view: PortfolioQuote, market: StockMarket, now: Date): EarningsQuote | undefined {
-  if (view.date !== closeDate(market, now) || !view.fetchedAt) return;
+  if (view.date !== evidenceDate(market, now) || !view.fetchedAt) return;
   const { date, time, source, status, price, previousClose, fetchedAt, verifiedCloseDate, priceReview,
     quoteKind, marketStatus, dailyFetch, realtimeFetch, dailyHistory, crossCheck, profitPending } = view;
   const conflict = priceReview?.issue || crossCheck?.status === "conflict";
@@ -36,7 +59,7 @@ type Captured = { key: string; captured_at: string; evidence: string | null };
 // No caller-supplied trading date. A prior session must already have its own
 // observation, and is never manufactured from the current account balance.
 export async function finalizeMonitorEarnings(db: D1Database, user: string, market: StockMarket, now: Date) {
-  const date = closeDate(market, now);
+  const date = evidenceDate(market, now);
   if (!date) return { status: "outside-close" };
   const currency = market === "US" ? "USD" : "CNY";
   const [account, snapshots] = await db.batch([
@@ -54,6 +77,7 @@ export async function finalizeMonitorEarnings(db: D1Database, user: string, mark
   const calendar = rows.find(row => row.key === earningsStorageKey);
   const history = readEarningsHistory(calendar?.value ?? null);
   const prior = history.days.find(day => day.currency === currency && day.date === date);
+  if (!prior && date < exchangeClock(market, now).date) return { status: "outside-close" };
   const captures = new Map((snapshots.results as Captured[]).map(row => [row.key, row]));
   const stamps: Record<string, string | null> = {};
   const quotes: Record<string, EarningsQuote> = {};

@@ -1,10 +1,12 @@
 .panel {
+  min-width: 0;
   padding: 12px 16px;
   border-block: 1px solid var(--apple-border);
   color: var(--apple-secondary);
   font-size: 13px;
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 .panel header { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; }
 .panel header strong { font-size: 14px; color: var(--apple-text); }
@@ -29,10 +31,19 @@
 .audit strong { color: var(--apple-text); }
 .audit[data-paused="true"] { border-color: var(--apple-warning); }
 .audit[data-paused="true"] strong { color: var(--apple-warning); }
-.scroll { overflow: auto; max-height: 280px; margin-top: 6px; overscroll-behavior-inline: contain; }
+.scrollHint { display: none; }
+.scroll {
+  overflow: auto;
+  max-height: 280px;
+  margin-top: 6px;
+  overscroll-behavior-inline: contain;
+  border: 1px solid var(--apple-border);
+  border-radius: 10px;
+}
 .panel:focus-visible, .scroll:focus-visible { outline: 2px solid var(--apple-accent); outline-offset: -2px; }
 .scroll table { width: 100%; border-collapse: collapse; text-align: right; white-space: nowrap; font-size: 13px; }
 .scroll td, .scroll th { padding: 4px 9px; border-bottom: 1px solid var(--apple-border); text-align: right; }
+.scroll tbody tr:last-child > * { border-bottom: 0; }
 .scroll td, .scroll tbody th { color: var(--apple-text); }
 .scroll th:first-child { position: sticky; left: 0; text-align: left; background: var(--apple-surface); box-shadow: 1px 0 var(--apple-border); }
 .scroll thead th { position: sticky; top: 0; z-index: 1; background: var(--apple-surface-soft); }
@@ -44,7 +55,13 @@
 .bar i { position: absolute; top: 2px; height: 6px; background: currentColor; }
 @media (max-width: 820px) {
   .panel { padding: 10px 12px; }
+  .panel header { gap: 6px 10px; }
+  .panel header > :is(strong, span) { flex-basis: 100%; }
+  .panel button { flex: 1 1 0; }
   .panel button, .panel summary { min-height: 44px; }
   .panel summary { padding-block: 12px; }
   .scroll td, .scroll th { padding: 7px; }
+}
+@media (max-width: 640px) {
+  .scrollHint { display: block; font-size: var(--apple-caption-size); }
 }

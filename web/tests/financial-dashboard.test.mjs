@@ -16,7 +16,7 @@ const chart = readFileSync(new URL("../app/components/FinancialChart.tsx", impor
 const transpile = source => ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
-const compiled = transpile(dashboard + "\nexport { PeerComparisonPanel, tableRows, expandedSeries, formatTableValue, metricUnit };");
+const compiled = transpile(dashboard + "\nexport { FinancialMatrix, PeerComparisonPanel, tableRows, expandedSeries, formatTableValue, metricUnit };");
 const chartCompiled = transpile(chart);
 const nodes = node => Array.isArray(node) ? node.flatMap(nodes)
   : node?.props ? [node, ...nodes(node.props.children)] : [];
@@ -229,6 +229,41 @@ test("financial chart follows the selected period, distinguishes zero from missi
   assert.ok(!nodes(render()).some(item => item.type === "canvas"));
 });
 
+test("financial chart taps inspect periods but scrolling, cancellation and pinching preserve the selection", () => {
+  const ui = harness();
+  const canvas = () => nodes(ui.render(ui.chart, {
+    labels: ["Q1", "Q2", "Q3", "Q4"], ariaLabel: "收入",
+    series: [{ key: "sales", label: "收入", kind: "bar", values: [10, 20, 30, 40] }],
+  })).find(item => item.type === "canvas").props;
+  const touch = { pointerId: 1, isPrimary: true, pointerType: "touch", clientX: 81, clientY: 124,
+    currentTarget: { getBoundingClientRect: () => ({ left: 0, width: 390 }) } };
+  const other = { ...touch, pointerId: 2, isPrimary: false };
+  const verify = label => assert.ok(canvas()["aria-label"].includes(label));
+  canvas().onPointerDown(touch);
+  verify("Q4");
+  canvas().onPointerCancel(touch);
+  canvas().onPointerUp(touch);
+  verify("Q4");
+  canvas().onPointerDown(touch);
+  canvas().onPointerMove({ ...touch, clientY: 20 });
+  canvas().onPointerUp(touch);
+  verify("Q4");
+  canvas().onPointerDown(touch);
+  canvas().onPointerDown(other);
+  canvas().onPointerUp(other);
+  canvas().onPointerUp(touch);
+  verify("Q4");
+  canvas().onPointerDown(touch);
+  canvas().onLostPointerCapture(touch);
+  canvas().onPointerUp(touch);
+  verify("Q4");
+  canvas().onPointerDown(touch);
+  canvas().onPointerUp({ ...touch, clientY: 127 });
+  verify("Q1");
+  canvas().onPointerMove({ ...touch, pointerType: "mouse", clientX: 260 });
+  verify("Q3");
+});
+
 test("financial charts support keyboard period selection and stop at both ends", () => {
   const ui = harness();
   const render = () => ui.render(ui.chart, {
@@ -286,6 +321,8 @@ test("annual view anchors quality, comparisons and conclusions to Q4, ignoring l
     period.periodLabel = String(period.fiscalYear) + "Q" + period.quarter;
     period.single.grossMargin = 20 + index;
     period.singleYoY.revenue = index ? 15 : 80;
+    period.cumulativeYoY.revenue = index ? -1.2 : 40;
+    period.cumulativeYoY.parentNetProfit = index ? -4.58 : 99;
     period.singleYoY.parentNetProfit = index ? 8 : -5;
     period.singleYoY.operatingCashFlow = 45;
     return period;
@@ -296,7 +333,7 @@ test("annual view anchors quality, comparisons and conclusions to Q4, ignoring l
   const conclusions = text(nodes(view).find(item => item.props.id === "finance-conclusion"));
   assert.match(signals, /2025-12-31/);
   assert.doesNotMatch(signals, /2026-03-31|毛利率连续回落/);
-  assert.match(conclusions, /2025Q4 单季度营收同比 \+15\.00%/);
+  assert.match(conclusions, /2025Q4 累计营收同比 -1\.20%，归母净利润同比 -4\.58%/);
   assert.doesNotMatch(conclusions, /2026-03-31|连续 [234] 个季度/);
   assert.equal(nodes(view).find(item => item.props.label === "现金含量（净利>0）").props.deltaUnit, "倍");
 });
@@ -338,11 +375,64 @@ test("collapsed financial details expose both exports and keep the conclusion on
   assert.equal(details().some(node => node.type === "table"), false);
   assert.match(text(view().find(node => node.props.id === "finance-export-basis")), /TTM · 同比 · CNY/);
   assert.match(text(view().find(node => node.props.id === "finance-raw-basis")), /原始数值按TTM和期末值/);
-  assert.match(text(view().find(node => node.type === "h4" && /财报结论/.test(text(node)))), /单季度/);
+  assert.match(text(view().find(node => node.type === "h4" && /财报结论/.test(text(node)))), /TTM/);
   toggle()[0].props.onClick();
   assert.equal(toggle()[0].props["aria-expanded"], true);
   assert.ok(details().some(node => node.type === "table" && /TTM · 同比/.test(node.props["aria-label"])));
   assert.deepEqual(exports(), ["导出所见表格 CSV", "导出原始数值 CSV"]);
+});
+
+test("a wide financial matrix opens at the latest report and respects manual navigation on resize", () => {
+  let resize;
+  let scroll;
+  let observed = 0;
+  const listeners = new Set();
+  const ui = harness({ browser: {
+    ResizeObserver: class {
+      constructor(fn) { resize = fn; }
+      observe() { observed++; }
+      disconnect() { observed = 0; }
+    },
+  } });
+  const view = () => nodes(ui.render(ui.FinancialMatrix, { first: "24Q1", last: "24Q2" }));
+  let left = 0;
+  const pane = {
+    clientWidth: 0, scrollWidth: 900, firstElementChild: {},
+    get scrollLeft() { return left; },
+    set scrollLeft(value) { left = Math.min(this.scrollWidth - this.clientWidth, value); },
+    addEventListener(name, fn) { assert.equal(name, "scroll"); listeners.add(fn); scroll = fn; },
+    removeEventListener(name, fn) { listeners.delete(fn); },
+  };
+  view().find(node => node.props.id === "finance-matrix").props.ref.current = pane;
+  const cleanup = ui.effects.find(Boolean)();
+  const controls = () => view().filter(node => node.props["aria-controls"] === "finance-matrix");
+  assert.equal(observed, 2);
+  resize();
+  assert.equal(left, 0);
+  pane.clientWidth = 300;
+  resize();
+  assert.equal(left, 600);
+  assert.equal(controls()[1].props["aria-disabled"], true);
+  controls()[0].props.onClick();
+  scroll();
+  assert.equal(left, 0);
+  pane.scrollLeft = 180;
+  scroll();
+  pane.clientWidth = 360;
+  resize();
+  assert.equal(left, 180);
+  controls()[1].props.onClick();
+  scroll();
+  assert.equal(left, 540);
+  pane.scrollWidth = 980;
+  resize();
+  assert.equal(left, 620);
+  pane.clientWidth = pane.scrollWidth;
+  resize();
+  assert.equal(controls().length, 0);
+  cleanup();
+  assert.equal(observed, 0);
+  assert.equal(listeners.size, 0);
 });
 
 test("closing a financial trend restores the selected row after the chart leaves the layout", () => {
